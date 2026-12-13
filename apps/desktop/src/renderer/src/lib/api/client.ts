@@ -16,15 +16,27 @@ import type {
   WsEventEnvelope,
 } from '@singularity/contracts';
 import type {
+  AddConversationMemberInput,
+  ContinueTraceInput,
+  ContinueTraceResponse,
+  ConversationKind,
+  ConversationMember,
   CreateConversationInput,
   DetectedDriver,
+  FileTreeResponse,
   InitializeWorkspaceInput,
   ListMessagesResult,
+  QueuedTurnSummary,
+  ReadFileResponse,
   ResumeTurnResult,
   SendMessageResponse,
   StartProviderAuthResult,
+  SteerTurnResponse,
   TestProviderProfileResult,
+  UpdateConversationInput,
   UpdateWorkspaceSettingsInput,
+  WriteFileInput,
+  WriteFileResponse,
 } from './types';
 
 export class DaemonApiError extends Error {
@@ -375,8 +387,19 @@ export class DaemonClient {
   }
 
   // ---- Conversations & Turns ----
-  async listConversations(): Promise<Conversation[]> {
-    const raw = await this.request<unknown>('/conversations');
+  async listConversations(opts?: {
+    kind?: ConversationKind;
+    parentConversationId?: string;
+    parentMessageId?: string;
+  }): Promise<Conversation[]> {
+    const params = new URLSearchParams();
+    if (opts?.kind) params.set('kind', opts.kind);
+    if (opts?.parentConversationId) {
+      params.set('parentConversationId', opts.parentConversationId);
+    }
+    if (opts?.parentMessageId) params.set('parentMessageId', opts.parentMessageId);
+    const qs = params.toString();
+    const raw = await this.request<unknown>(`/conversations${qs ? `?${qs}` : ''}`);
     return normalizeList<Conversation>(raw, 'conversations');
   }
 
@@ -385,6 +408,52 @@ export class DaemonClient {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  }
+
+  updateConversation(id: string, patch: UpdateConversationInput): Promise<Conversation> {
+    return this.request<Conversation>(`/conversations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async listConversationMembers(conversationId: string): Promise<ConversationMember[]> {
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/members`,
+    );
+    return normalizeList<ConversationMember>(raw, 'members');
+  }
+
+  async addConversationMember(
+    conversationId: string,
+    input: AddConversationMemberInput,
+  ): Promise<ConversationMember[]> {
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return normalizeList<ConversationMember>(raw, 'members');
+  }
+
+  async removeConversationMember(
+    conversationId: string,
+    botId: string,
+  ): Promise<ConversationMember[]> {
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(botId)}`,
+      { method: 'DELETE' },
+    );
+    return normalizeList<ConversationMember>(raw, 'members');
+  }
+
+  async listQueuedTurns(conversationId: string): Promise<QueuedTurnSummary[]> {
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/queue`,
+    );
+    return normalizeList<QueuedTurnSummary>(raw, 'queue');
   }
 
   async listMessages(
@@ -425,11 +494,59 @@ export class DaemonClient {
     );
   }
 
+  steerTurn(conversationId: string, turnId: string): Promise<SteerTurnResponse> {
+    return this.request<SteerTurnResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/steer`,
+      { method: 'POST' },
+    );
+  }
+
   resumeTurn(conversationId: string, turnId: string): Promise<ResumeTurnResult> {
     return this.request<ResumeTurnResult>(
       `/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/resume`,
       { method: 'POST' },
     );
+  }
+
+  continueTrace(
+    conversationId: string,
+    traceId: string,
+    input?: ContinueTraceInput,
+  ): Promise<ContinueTraceResponse> {
+    return this.request<ContinueTraceResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/traces/${encodeURIComponent(traceId)}/continue`,
+      {
+        method: 'POST',
+        body: input ? JSON.stringify(input) : undefined,
+      },
+    );
+  }
+
+  stopTrace(conversationId: string, traceId: string): Promise<{ ok: boolean; traceId: string }> {
+    return this.request<{ ok: boolean; traceId: string }>(
+      `/conversations/${encodeURIComponent(conversationId)}/traces/${encodeURIComponent(traceId)}/stop`,
+      { method: 'POST' },
+    );
+  }
+
+  // ---- Workspace Files ----
+  listFileTree(path = '', depth?: number): Promise<FileTreeResponse> {
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (depth !== undefined) params.set('depth', String(depth));
+    const qs = params.toString();
+    return this.request<FileTreeResponse>(`/files/tree${qs ? `?${qs}` : ''}`);
+  }
+
+  readFile(path: string): Promise<ReadFileResponse> {
+    return this.request<ReadFileResponse>(`/files/read?path=${encodeURIComponent(path)}`);
+  }
+
+  writeFile(input: WriteFileInput): Promise<WriteFileResponse> {
+    return this.request<WriteFileResponse>('/files/write', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
   }
 
   // ---- Approvals ----

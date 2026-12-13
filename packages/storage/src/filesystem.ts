@@ -1,7 +1,14 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BotSlugSchema } from '@singularity/contracts';
+import {
+  BotSlugSchema,
+  type FileBadge,
+  type FileTreeEntry,
+  type ReadFileResponse,
+  type WriteFileResponse,
+} from '@singularity/contracts';
 
 export interface WorkspaceFilesystemPaths {
   rootPath: string;
@@ -187,4 +194,314 @@ export async function initAppInternalDirectory(
   ]);
 
   return paths;
+}
+
+const DEFAULT_MAX_FILE_READ_BYTES = 512 * 1024;
+const DEFAULT_MAX_TREE_DEPTH = 4;
+
+function resolveCanonicalPath(targetPath: string, visited = new Set<string>()): string {
+  const absolute = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let cursor = absolute;
+
+  while (true) {
+    let lstat: fsSync.Stats | undefined;
+    try {
+      lstat = fsSync.lstatSync(cursor);
+    } catch {
+      lstat = undefined;
+    }
+
+    if (lstat) {
+      if (lstat.isSymbolicLink() && !fsSync.existsSync(cursor)) {
+        if (visited.has(cursor) || visited.size >= 40) {
+          throw new Error(`Symlink loop detected while resolving path: ${targetPath}`);
+        }
+        const nextVisited = new Set(visited);
+        nextVisited.add(cursor);
+        const linkTarget = fsSync.readlinkSync(cursor);
+        let parentReal = path.dirname(cursor);
+        try {
+          parentReal = fsSync.realpathSync(parentReal);
+        } catch {
+          // Keep dirname if parent cannot be resolved
+        }
+        const resolvedTarget = path.resolve(parentReal, linkTarget);
+        const realTarget = resolveCanonicalPath(resolvedTarget, nextVisited);
+        return missingSegments.length > 0
+          ? path.join(realTarget, ...missingSegments.reverse())
+          : realTarget;
+      }
+
+      const realBase = fsSync.realpathSync(cursor);
+      return missingSegments.length > 0
+        ? path.join(realBase, ...missingSegments.reverse())
+        : realBase;
+    }
+
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return absolute;
+    }
+    missingSegments.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function isWithinOrEqual(parentReal: string, candidateReal: string): boolean {
+  if (candidateReal === parentReal) return true;
+  const prefix = parentReal.endsWith(path.sep) ? parentReal : `${parentReal}${path.sep}`;
+  return candidateReal.startsWith(prefix);
+}
+
+/**
+ * Classifies a workspace-relative POSIX path for UI badges and privacy markers.
+ */
+export function classifyWorkspacePath(relativePosixPath: string): {
+  badge?: FileBadge;
+  isPrivate: boolean;
+} {
+  const normalized = relativePosixPath.replace(/^\/+|\/+$/g, '');
+  if (!normalized) {
+    return { isPrivate: false };
+  }
+  const parts = normalized.split('/');
+  if (parts[0] === 'shared') {
+    return { badge: parts.length === 1 ? 'shared' : undefined, isPrivate: false };
+  }
+  if (parts[0] === 'services') {
+    return { badge: parts.length === 1 ? 'services' : undefined, isPrivate: false };
+  }
+  if (parts[0] === 'bots') {
+    if (parts.length === 2) {
+      return { badge: 'bot_home', isPrivate: false };
+    }
+    if (parts.length >= 3 && parts[2] === 'private') {
+      return {
+        badge: parts.length === 3 ? 'private' : undefined,
+        isPrivate: true,
+      };
+    }
+  }
+  return { isPrivate: false };
+}
+
+/**
+ * Resolves a workspace-relative path safely, rejecting `..` escapes, null bytes,
+ * and symlinks targeting paths outside `workspaceRoot`.
+ */
+export function resolveWorkspaceRelativePath(
+  workspaceRoot: string,
+  relativePath = '',
+): { absolutePath: string; relativePath: string } {
+  if (relativePath.includes('\0')) {
+    throw new Error('Path must not contain null bytes');
+  }
+  const resolvedRoot = resolveCanonicalPath(expandHomePath(workspaceRoot));
+  const trimmed = relativePath.trim();
+  if (path.isAbsolute(trimmed)) {
+    throw new Error('Workspace file path must be relative to workspace root');
+  }
+
+  const candidate =
+    trimmed === '' || trimmed === '.'
+      ? resolvedRoot
+      : path.resolve(resolvedRoot, trimmed);
+  const canonicalCandidate = resolveCanonicalPath(candidate);
+
+  if (!isWithinOrEqual(resolvedRoot, canonicalCandidate)) {
+    throw new Error(`Path "${relativePath}" escapes workspace root`);
+  }
+
+  const rel = path.relative(resolvedRoot, canonicalCandidate);
+  const posixRel = rel ? rel.split(path.sep).join('/') : '';
+  return { absolutePath: canonicalCandidate, relativePath: posixRel };
+}
+
+/**
+ * Lists the visible Workspace directory tree safely for human inspection.
+ */
+export async function listWorkspaceTree(
+  workspaceRoot: string,
+  relativePath = '',
+  opts?: { maxDepth?: number },
+): Promise<FileTreeEntry[]> {
+  const maxDepth = Math.min(Math.max(opts?.maxDepth ?? DEFAULT_MAX_TREE_DEPTH, 1), 8);
+  const rootCanonical = resolveCanonicalPath(expandHomePath(workspaceRoot));
+  const { absolutePath, relativePath: baseRel } = resolveWorkspaceRelativePath(
+    workspaceRoot,
+    relativePath,
+  );
+
+  const stat = await fs.stat(absolutePath);
+  if (!stat.isDirectory()) {
+    throw new Error(`Path "${relativePath}" is not a directory`);
+  }
+
+  const walk = async (
+    dirAbs: string,
+    dirRel: string,
+    depth: number,
+  ): Promise<FileTreeEntry[]> => {
+    const dirents = await fs.readdir(dirAbs, { withFileTypes: true });
+    const entries: FileTreeEntry[] = [];
+
+    for (const dirent of dirents) {
+      if (dirent.name === '.DS_Store') continue;
+      const entryAbs = path.join(dirAbs, dirent.name);
+      let entryReal: string;
+      try {
+        entryReal = resolveCanonicalPath(entryAbs);
+      } catch {
+        continue;
+      }
+      if (!isWithinOrEqual(rootCanonical, entryReal)) {
+        continue;
+      }
+
+      let entryStat: fsSync.Stats;
+      try {
+        entryStat = await fs.stat(entryReal);
+      } catch {
+        continue;
+      }
+
+      const entryRel = dirRel ? `${dirRel}/${dirent.name}` : dirent.name;
+      const canonicalRel = path.relative(rootCanonical, entryReal).split(path.sep).join('/');
+      const apparentClass = classifyWorkspacePath(entryRel);
+      const canonicalClass = classifyWorkspacePath(canonicalRel);
+      const badge = apparentClass.badge ?? canonicalClass.badge;
+      const isPrivate = apparentClass.isPrivate || canonicalClass.isPrivate;
+
+      if (entryStat.isDirectory()) {
+        const children =
+          depth < maxDepth ? await walk(entryReal, entryRel, depth + 1) : undefined;
+        entries.push({
+          name: dirent.name,
+          path: entryRel,
+          kind: 'directory',
+          modifiedAt: entryStat.mtime.toISOString(),
+          ...(badge ? { badge } : {}),
+          isPrivate,
+          ...(children !== undefined ? { children } : {}),
+        });
+      } else if (entryStat.isFile()) {
+        entries.push({
+          name: dirent.name,
+          path: entryRel,
+          kind: 'file',
+          size: entryStat.size,
+          modifiedAt: entryStat.mtime.toISOString(),
+          ...(badge ? { badge } : {}),
+          isPrivate,
+        });
+      }
+    }
+
+    entries.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    return entries;
+  };
+
+  return walk(absolutePath, baseRel, 1);
+}
+
+/**
+ * Reads a text file inside the Workspace safely (human-scoped).
+ */
+export async function readWorkspaceFile(
+  workspaceRoot: string,
+  relativePath: string,
+  opts?: { maxBytes?: number },
+): Promise<ReadFileResponse> {
+  if (!relativePath.trim()) {
+    throw new Error('File path is required');
+  }
+  const maxBytes = opts?.maxBytes ?? DEFAULT_MAX_FILE_READ_BYTES;
+  const { absolutePath, relativePath: rel } = resolveWorkspaceRelativePath(
+    workspaceRoot,
+    relativePath,
+  );
+
+  const stat = await fs.stat(absolutePath);
+  if (!stat.isFile()) {
+    throw new Error(`Path "${relativePath}" is not a file`);
+  }
+
+  const { isPrivate } = classifyWorkspacePath(rel);
+  const truncated = stat.size > maxBytes;
+  let content: string;
+  if (truncated) {
+    const handle = await fs.open(absolutePath, 'r');
+    try {
+      const buffer = Buffer.alloc(maxBytes);
+      const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+      content = buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  } else {
+    content = await fs.readFile(absolutePath, 'utf8');
+  }
+
+  return {
+    path: rel,
+    content,
+    size: stat.size,
+    modifiedAt: stat.mtime.toISOString(),
+    isPrivate,
+    truncated,
+  };
+}
+
+/**
+ * Writes a text file inside the Workspace safely (human-scoped).
+ */
+export async function writeWorkspaceFile(
+  workspaceRoot: string,
+  relativePath: string,
+  content: string,
+): Promise<WriteFileResponse> {
+  if (!relativePath.trim()) {
+    throw new Error('File path is required');
+  }
+  const { absolutePath, relativePath: rel } = resolveWorkspaceRelativePath(
+    workspaceRoot,
+    relativePath,
+  );
+  if (!rel) {
+    throw new Error('Cannot write to workspace root directory');
+  }
+
+  try {
+    const existing = await fs.stat(absolutePath);
+    if (existing.isDirectory()) {
+      throw new Error(`Path "${relativePath}" is a directory`);
+    }
+  } catch (err) {
+    if (
+      !(
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err as { code?: string }).code === 'ENOENT'
+      )
+    ) {
+      throw err;
+    }
+  }
+
+  await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+  await fs.writeFile(absolutePath, content, 'utf8');
+  const stat = await fs.stat(absolutePath);
+
+  return {
+    ok: true,
+    path: rel,
+    size: stat.size,
+    modifiedAt: stat.mtime.toISOString(),
+  };
 }

@@ -11,6 +11,8 @@
   let slugEdited = $state(false);
   let emoji = $state('🤖');
   let instructions = $state('');
+  let overrideBasePrompt = $state(false);
+  let isolationEnabled = $state(true);
   let profileId = $state('');
   let autonomyMode = $state<AutonomyMode>('workspace_auto');
   let submitting = $state(false);
@@ -72,6 +74,8 @@
         avatar: { kind: 'emoji', value: emoji },
         defaultProviderProfileId: profileId,
         instructions: instructions.trim(),
+        overrideBasePrompt,
+        isolationEnabled,
         autonomyPolicy: { mode: autonomyMode, rules: [] },
       });
       const conv = await conversationsStore.openDirectChatForBot(bot);
@@ -227,6 +231,25 @@
           placeholder="Optional role instructions for this Bot..."
           class="textarea mt-1 w-full resize-none rounded-2xl bg-base-100 text-[12px] leading-relaxed"
         ></textarea>
+      </div>
+
+      <div class="space-y-2 rounded-2xl bg-base-100/70 p-3 text-[12px]">
+        <label class="flex cursor-pointer items-center justify-between gap-3">
+          <span class="text-base-content/80">OS execution isolation (Seatbelt)</span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-xs"
+            bind:checked={isolationEnabled}
+          />
+        </label>
+        <label class="flex cursor-pointer items-center justify-between gap-3">
+          <span class="text-base-content/80">Override App Base Prompt</span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-xs"
+            bind:checked={overrideBasePrompt}
+          />
+        </label>
       </div>
 
       <div class="flex justify-end gap-2 pt-2">

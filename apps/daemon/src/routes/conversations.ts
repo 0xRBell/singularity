@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import {
+  AddConversationMemberInputSchema,
+  ContinueTraceInputSchema,
   ConversationKindSchema,
   CreateConversationInputSchema,
   SendMessageInputSchema,
@@ -41,9 +43,14 @@ export function createConversationRoutes(
       kind = parsed.data;
     }
 
+    const parentConversationId = c.req.query('parentConversationId') || undefined;
+    const parentMessageId = c.req.query('parentMessageId') || undefined;
     const includeArchived = c.req.query('includeArchived') === 'true';
+
     const conversations = await options.storage.repos.conversations.list(workspaceId, {
       kind,
+      parentConversationId,
+      parentMessageId,
       includeArchived,
     });
     return c.json({ conversations });
@@ -57,9 +64,14 @@ export function createConversationRoutes(
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     const now = new Date().toISOString();
 
-    const responderBotId = body.data.botId ?? null;
+    let responderBotId =
+      body.data.defaultResponderBotId !== undefined
+        ? body.data.defaultResponderBotId
+        : (body.data.botId ?? null);
 
     let title = body.data.title;
+    const memberBotIdSet = new Set<string>(body.data.memberBotIds ?? []);
+
     if (body.data.kind === 'direct_chat') {
       if (!responderBotId) {
         return c.json({ error: 'botId is required for direct_chat' }, 400);
@@ -76,8 +88,81 @@ export function createConversationRoutes(
         return c.json({ error: 'Bot not found' }, 404);
       }
       title = title ?? bot.name;
+      memberBotIdSet.add(bot.id);
+    } else if (body.data.kind === 'thread') {
+      if (!body.data.parentConversationId) {
+        return c.json({ error: 'parentConversationId is required for thread' }, 400);
+      }
+      const parentConv = await options.storage.repos.conversations.getById(
+        body.data.parentConversationId,
+      );
+      if (!parentConv || parentConv.workspaceId !== workspaceId) {
+        return c.json({ error: 'Parent conversation not found' }, 404);
+      }
+
+      if (body.data.parentMessageId) {
+        const parentMsg = await options.storage.repos.messages.getById(
+          body.data.parentMessageId,
+        );
+        if (!parentMsg || parentMsg.conversationId !== parentConv.id) {
+          return c.json({ error: 'Parent message not found in parent conversation' }, 404);
+        }
+
+        // Reuse existing active thread for this parent message if one already exists
+        const existingThreads = await options.storage.repos.conversations.list(workspaceId, {
+          kind: 'thread',
+          parentConversationId: parentConv.id,
+          parentMessageId: parentMsg.id,
+        });
+        if (existingThreads[0]) {
+          return c.json(existingThreads[0], 200);
+        }
+
+        if (!title) {
+          const excerpt = parentMsg.contentMd.replace(/\s+/g, ' ').trim().slice(0, 60);
+          title = excerpt || `Thread in ${parentConv.title}`;
+        }
+        if (!responderBotId && parentMsg.actor.kind === 'bot') {
+          responderBotId = parentMsg.actor.id;
+        }
+      }
+
+      if (!title) {
+        title = `Thread in ${parentConv.title}`;
+      }
+      if (!responderBotId && parentConv.defaultResponderBotId) {
+        responderBotId = parentConv.defaultResponderBotId;
+      }
+
+      // Inherit Bot members from parent conversation if none explicitly provided
+      if (memberBotIdSet.size === 0) {
+        const parentMembers = await options.storage.repos.conversations.listMembers(
+          parentConv.id,
+        );
+        for (const m of parentMembers) {
+          if (m.actorKind === 'bot') {
+            memberBotIdSet.add(m.actorId);
+          }
+        }
+      }
     } else if (!title) {
-      return c.json({ error: 'title is required for channel or thread' }, 400);
+      return c.json({ error: 'title is required for channel' }, 400);
+    }
+
+    if (responderBotId) {
+      const bot = await options.storage.repos.bots.getById(responderBotId);
+      if (!bot || bot.workspaceId !== workspaceId) {
+        return c.json({ error: 'Responder Bot not found' }, 400);
+      }
+      memberBotIdSet.add(responderBotId);
+    }
+
+    // Validate all requested member Bots exist in this workspace
+    for (const botId of memberBotIdSet) {
+      const bot = await options.storage.repos.bots.getById(botId);
+      if (!bot || bot.workspaceId !== workspaceId) {
+        return c.json({ error: `Member Bot not found: ${botId}` }, 400);
+      }
     }
 
     const conversation: Conversation = {
@@ -104,11 +189,11 @@ export function createConversationRoutes(
       joinedAt: now,
     });
 
-    if (responderBotId) {
+    for (const botId of memberBotIdSet) {
       await options.storage.repos.conversations.addMember({
         conversationId: saved.id,
         actorKind: 'bot',
-        actorId: responderBotId,
+        actorId: botId,
         role: 'member',
         joinedAt: now,
       });
@@ -143,6 +228,58 @@ export function createConversationRoutes(
       }
     }
 
+    if (body.data.memberBotIds !== undefined) {
+      const desiredIds = new Set(body.data.memberBotIds);
+      const effectiveDefault =
+        body.data.defaultResponderBotId !== undefined
+          ? body.data.defaultResponderBotId
+          : existing.defaultResponderBotId;
+      if (effectiveDefault) {
+        desiredIds.add(effectiveDefault);
+      }
+
+      for (const botId of desiredIds) {
+        const bot = await options.storage.repos.bots.getById(botId);
+        if (!bot || bot.workspaceId !== workspaceId) {
+          return c.json({ error: `Member Bot not found: ${botId}` }, 400);
+        }
+      }
+
+      const currentMembers = await options.storage.repos.conversations.listMembers(existing.id);
+      const currentBotIds = new Set(
+        currentMembers.filter((m) => m.actorKind === 'bot').map((m) => m.actorId),
+      );
+      const now = new Date().toISOString();
+
+      for (const botId of desiredIds) {
+        if (!currentBotIds.has(botId)) {
+          await options.storage.repos.conversations.addMember({
+            conversationId: existing.id,
+            actorKind: 'bot',
+            actorId: botId,
+            role: 'member',
+            joinedAt: now,
+          });
+        }
+      }
+      for (const botId of currentBotIds) {
+        if (!desiredIds.has(botId)) {
+          await options.storage.repos.conversations.removeMember(existing.id, {
+            kind: 'bot',
+            id: botId,
+          });
+        }
+      }
+    } else if (body.data.defaultResponderBotId) {
+      await options.storage.repos.conversations.addMember({
+        conversationId: existing.id,
+        actorKind: 'bot',
+        actorId: body.data.defaultResponderBotId,
+        role: 'member',
+        joinedAt: new Date().toISOString(),
+      });
+    }
+
     const updated: Conversation = {
       ...existing,
       title: body.data.title ?? existing.title,
@@ -160,6 +297,81 @@ export function createConversationRoutes(
 
     const saved = await options.storage.repos.conversations.upsert(updated);
     return c.json(saved);
+  });
+
+  router.get('/:id/members', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    const members = await options.storage.repos.conversations.listMembers(conv.id);
+    return c.json({ conversationId: conv.id, members });
+  });
+
+  router.post('/:id/members', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+
+    const body = await parseJsonBody(c, AddConversationMemberInputSchema);
+    if (!body.ok) return body.response;
+
+    const bot = await options.storage.repos.bots.getById(body.data.botId);
+    if (!bot || bot.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+
+    await options.storage.repos.conversations.addMember({
+      conversationId: conv.id,
+      actorKind: 'bot',
+      actorId: bot.id,
+      role: body.data.role,
+      joinedAt: new Date().toISOString(),
+    });
+
+    const members = await options.storage.repos.conversations.listMembers(conv.id);
+    return c.json({ conversationId: conv.id, members }, 201);
+  });
+
+  router.delete('/:id/members/:botId', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    if (conv.kind === 'direct_chat') {
+      return c.json({ error: 'Cannot remove Bot from Direct Chat' }, 400);
+    }
+
+    const botId = c.req.param('botId');
+    await options.storage.repos.conversations.removeMember(conv.id, {
+      kind: 'bot',
+      id: botId,
+    });
+
+    if (conv.defaultResponderBotId === botId) {
+      await options.storage.repos.conversations.upsert({
+        ...conv,
+        defaultResponderBotId: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    const members = await options.storage.repos.conversations.listMembers(conv.id);
+    return c.json({ conversationId: conv.id, members });
+  });
+
+  router.get('/:id/queue', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    const queue = options.orchestrator.listQueuedTurns(conv.id);
+    return c.json({ queue });
   });
 
   router.get('/:id/messages', async (c) => {
@@ -198,35 +410,12 @@ export function createConversationRoutes(
     const body = await parseJsonBody(c, SendMessageInputSchema);
     if (!body.ok) return body.response;
 
-    const botId = conv.defaultResponderBotId;
-    if (!botId) {
-      return c.json({ error: 'No responder Bot configured for conversation' }, 400);
-    }
-
-    const bot = await options.storage.repos.bots.getById(botId);
-    if (!bot || bot.workspaceId !== workspaceId) {
-      return c.json({ error: 'Responder Bot not found' }, 404);
-    }
-
-    const profileId = body.data.providerProfileId ?? bot.defaultProviderProfileId;
-    const profile = await options.storage.repos.providerProfiles.getById(profileId);
-    if (!profile || profile.workspaceId !== workspaceId) {
-      return c.json({ error: 'Provider profile not found' }, 400);
-    }
-
-    const driver = options.runtime.getDriver(profile.driverId);
-    if (!driver) {
-      return c.json({ error: `Driver not found: ${profile.driverId}` }, 400);
-    }
-
-    const result = await options.orchestrator.sendUserMessage({
+    const result = await options.orchestrator.sendHumanMessage({
       workspaceId: conv.workspaceId,
       actorId: ctx.actor.id,
       conversation: conv,
-      bot,
-      profile,
-      driver,
       contentMd: body.data.contentMd,
+      providerProfileId: body.data.providerProfileId,
       mode: body.data.mode,
     });
 
@@ -244,6 +433,21 @@ export function createConversationRoutes(
     const cancelled = await options.orchestrator.cancelTurn(turnId, conv.id);
     if (!cancelled) {
       return c.json({ error: 'Active turn not found' }, 404);
+    }
+    return c.json({ ok: true, turnId });
+  });
+
+  router.post('/:id/turns/:turnId/steer', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+
+    const turnId = c.req.param('turnId');
+    const steered = await options.orchestrator.steerQueuedTurn(conv.id, turnId);
+    if (!steered) {
+      return c.json({ error: 'Queued turn not found' }, 404);
     }
     return c.json({ ok: true, turnId });
   });
@@ -298,6 +502,58 @@ export function createConversationRoutes(
     });
 
     return c.json({ ok: true, ...resumed });
+  });
+
+  router.post('/:id/traces/:traceId/continue', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+
+    let additionalHops: number | undefined;
+    const rawText = await c.req.text();
+    if (rawText.trim().length > 0) {
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: 'Invalid JSON request body' }, 400);
+      }
+      const parsed = ContinueTraceInputSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        return c.json({ error: 'Validation failed', details: parsed.error.issues }, 400);
+      }
+      additionalHops = parsed.data.additionalHops;
+    }
+
+    const traceId = c.req.param('traceId');
+    const result = await options.orchestrator.continueTrace(
+      conv.id,
+      traceId,
+      additionalHops,
+    );
+    if (!result) {
+      return c.json({ error: 'Paused trace not found for conversation' }, 404);
+    }
+
+    return c.json({
+      ok: true,
+      traceId,
+      ...result,
+    });
+  });
+
+  router.post('/:id/traces/:traceId/stop', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+
+    const traceId = c.req.param('traceId');
+    options.orchestrator.stopTrace(conv.id, traceId);
+    return c.json({ ok: true, traceId });
   });
 
   return router;

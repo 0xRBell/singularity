@@ -6,10 +6,12 @@
 
   let name = $state('');
   let baseSystemPrompt = $state('');
+  let maxAutonomousHops = $state(6);
   let isolationGlobalEnabled = $state(true);
   let keepDaemonOnQuit = $state(true);
   let launchAtLogin = $state(false);
-  let syncedWorkspaceId = $state<string | null>(null);
+  let syncedWorkspaceId: string | null = null;
+  let savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
   let saving = $state(false);
   let savedFlash = $state(false);
@@ -21,10 +23,17 @@
       syncedWorkspaceId = ws.id;
       name = ws.name;
       baseSystemPrompt = ws.baseSystemPrompt;
+      maxAutonomousHops = ws.maxAutonomousHops;
       isolationGlobalEnabled = ws.isolationGlobalEnabled;
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
     }
+    return () => {
+      if (savedFlashTimer) {
+        clearTimeout(savedFlashTimer);
+        savedFlashTimer = null;
+      }
+    };
   });
 
   async function handleSave(e: SubmitEvent): Promise<void> {
@@ -36,6 +45,7 @@
       await workspaceStore.updateWorkspace({
         name: name.trim() || undefined,
         baseSystemPrompt,
+        maxAutonomousHops: Math.min(Math.max(Math.round(maxAutonomousHops) || 6, 1), 50),
         isolationGlobalEnabled,
         settings: {
           keepDaemonOnQuit,
@@ -43,8 +53,10 @@
         },
       });
       savedFlash = true;
-      setTimeout(() => {
+      if (savedFlashTimer) clearTimeout(savedFlashTimer);
+      savedFlashTimer = setTimeout(() => {
         savedFlash = false;
+        savedFlashTimer = null;
       }, 2000);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to save Workspace settings';
@@ -113,6 +125,26 @@
             bind:value={baseSystemPrompt}
             class="textarea mt-2 w-full resize-y rounded-2xl bg-base-100 text-[12px] leading-relaxed"
           ></textarea>
+        </div>
+
+        <div>
+          <label
+            class="block text-[12px] font-medium text-base-content/80"
+            for="settings-max-hops"
+          >
+            Autonomous Hop Limit (Loop Guard)
+          </label>
+          <p class="mt-0.5 text-[11px] text-base-content/50">
+            Maximum bot-to-bot mentions or delegations per trace before pausing for human Continue.
+          </p>
+          <input
+            id="settings-max-hops"
+            type="number"
+            min="1"
+            max="50"
+            bind:value={maxAutonomousHops}
+            class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
+          />
         </div>
       </div>
 

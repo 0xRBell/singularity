@@ -8,6 +8,7 @@ export type InlineSpan =
 export type MarkdownBlock =
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'heading'; level: 1 | 2 | 3; spans: InlineSpan[] }
+  | { kind: 'blockquote'; spans: InlineSpan[] }
   | { kind: 'list'; items: InlineSpan[][] }
   | { kind: 'paragraph'; spans: InlineSpan[] };
 
@@ -95,6 +96,20 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       continue;
     }
 
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i] ?? '')) {
+        quoteLines.push((lines[i] ?? '').replace(/^\s*>\s?/, ''));
+        i += 1;
+      }
+      blocks.push({
+        kind: 'blockquote',
+        spans: parseInlineSpans(quoteLines.join('\n')),
+      });
+      continue;
+    }
+
     // Bullet list
     if (/^\s*[-*]\s+/.test(line)) {
       const items: InlineSpan[][] = [];
@@ -114,6 +129,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       (lines[i] ?? '').trim() !== '' &&
       !/^```/.test(lines[i] ?? '') &&
       !/^#{1,3}\s+/.test(lines[i] ?? '') &&
+      !/^\s*>\s?/.test(lines[i] ?? '') &&
       !/^\s*[-*]\s+/.test(lines[i] ?? '')
     ) {
       paraLines.push(lines[i] ?? '');

@@ -96,6 +96,12 @@
           {@render renderSpans(block.spans)}
         </h5>
       {/if}
+    {:else if block.kind === 'blockquote'}
+      <blockquote
+        class="border-l-2 border-primary/40 bg-base-200/50 py-1.5 pr-3 pl-3.5 text-base-content/80 rounded-r-xl"
+      >
+        <p class="whitespace-pre-wrap break-words">{@render renderSpans(block.spans)}</p>
+      </blockquote>
     {:else if block.kind === 'list'}
       <ul class="list-disc space-y-1.5 pl-5 marker:text-base-content/35">
         {#each block.items as item}

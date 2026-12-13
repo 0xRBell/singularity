@@ -4,12 +4,16 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertPathWithin,
+  classifyWorkspacePath,
   expandHomePath,
   initAppInternalDirectory,
   initBotHomeDirectory,
   initWorkspaceFilesystem,
+  listWorkspaceTree,
+  readWorkspaceFile,
   resolveBotWorkspacePaths,
   resolveWorkspacePaths,
+  writeWorkspaceFile,
 } from './filesystem.js';
 
 describe('Workspace filesystem initialization & path safety', () => {
@@ -83,5 +87,58 @@ describe('Workspace filesystem initialization & path safety', () => {
     if (process.platform !== 'win32') {
       expect((await fs.stat(internalPaths.appInternalRoot)).mode & 0o777).toBe(0o700);
     }
+  });
+
+  it('lists, reads, and writes Workspace files safely while tagging private/ and blocking symlink escapes', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-explorer-test-'));
+    createdDirs.push(tmpRoot);
+
+    const wsRoot = path.join(tmpRoot, 'workspace');
+    const outsideSecret = path.join(tmpRoot, 'outside-secret.txt');
+    await fs.writeFile(outsideSecret, 'TOP_SECRET', 'utf8');
+
+    await initWorkspaceFilesystem(wsRoot);
+    await initBotHomeDirectory(wsRoot, 'researcher');
+
+    const written = await writeWorkspaceFile(wsRoot, 'shared/notes.md', '# Team Notes\nHello');
+    expect(written.ok).toBe(true);
+    expect(written.path).toBe('shared/notes.md');
+
+    await writeWorkspaceFile(wsRoot, 'bots/researcher/private/diary.md', 'private thoughts');
+
+    // Symlink pointing outside workspace must be skipped in tree and rejected on read/write
+    await fs.symlink(outsideSecret, path.join(wsRoot, 'shared', 'escape.txt'));
+
+    const tree = await listWorkspaceTree(wsRoot);
+    const sharedNode = tree.find((e) => e.path === 'shared');
+    expect(sharedNode?.badge).toBe('shared');
+    expect(sharedNode?.children?.some((c) => c.name === 'notes.md')).toBe(true);
+    expect(sharedNode?.children?.some((c) => c.name === 'escape.txt')).toBe(false);
+
+    const botsNode = tree.find((e) => e.path === 'bots');
+    const researcherNode = botsNode?.children?.find((e) => e.path === 'bots/researcher');
+    expect(researcherNode?.badge).toBe('bot_home');
+    const privateNode = researcherNode?.children?.find(
+      (e) => e.path === 'bots/researcher/private',
+    );
+    expect(privateNode?.badge).toBe('private');
+    expect(privateNode?.isPrivate).toBe(true);
+
+    const readShared = await readWorkspaceFile(wsRoot, 'shared/notes.md');
+    expect(readShared.content).toBe('# Team Notes\nHello');
+    expect(readShared.isPrivate).toBe(false);
+
+    const readPriv = await readWorkspaceFile(wsRoot, 'bots/researcher/private/diary.md');
+    expect(readPriv.content).toBe('private thoughts');
+    expect(readPriv.isPrivate).toBe(true);
+
+    await expect(readWorkspaceFile(wsRoot, '../outside-secret.txt')).rejects.toThrow(/escapes/i);
+    await expect(readWorkspaceFile(wsRoot, 'shared/escape.txt')).rejects.toThrow(/escapes/i);
+    await expect(writeWorkspaceFile(wsRoot, 'shared/escape.txt', 'pwn')).rejects.toThrow(
+      /escapes/i,
+    );
+
+    expect(classifyWorkspacePath('bots/researcher/private/sub/a.txt').isPrivate).toBe(true);
+    expect(classifyWorkspacePath('bots/researcher/artifacts/a.txt').isPrivate).toBe(false);
   });
 });

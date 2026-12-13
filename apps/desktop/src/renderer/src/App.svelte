@@ -6,29 +6,37 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
-  import DirectChatView from '$lib/components/chat/DirectChatView.svelte';
+  import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import LeftRail from '$lib/components/workbench/LeftRail.svelte';
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
+  import NewChannelModal from '$lib/components/workbench/NewChannelModal.svelte';
   import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import SettingsView from '$lib/components/workbench/SettingsView.svelte';
 
   let theme = $state<'singularity-dark' | 'singularity-light'>('singularity-dark');
 
-  let selectedBot = $derived(
-    workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId) ??
-      workspaceStore.bots[0] ??
-      null,
-  );
   let selectedConversation = $derived(
     uiStore.selectedConversationId
       ? (conversationsStore.conversations.find((c) => c.id === uiStore.selectedConversationId) ??
           null)
-      : selectedBot
-        ? (conversationsStore.findDirectChatForBot(selectedBot.id) ?? null)
+      : uiStore.selectedBotId
+        ? (conversationsStore.findDirectChatForBot(uiStore.selectedBotId) ?? null)
         : null,
+  );
+
+  let selectedBot = $derived(
+    selectedConversation?.kind === 'channel'
+      ? null
+      : (workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId) ??
+          (selectedConversation?.kind === 'direct_chat' &&
+          selectedConversation.defaultResponderBotId
+            ? (workspaceStore.bots.find(
+                (b) => b.id === selectedConversation.defaultResponderBotId,
+              ) ?? null)
+            : null)),
   );
 
   let statusLabel = $derived(
@@ -62,13 +70,21 @@
     document.documentElement.dataset.theme = theme;
   }
 
+  async function handleStopAll(): Promise<void> {
+    await workspaceStore.stopAll();
+    conversationsStore.clearPausedAndQueued();
+  }
+
   async function resyncActiveState(): Promise<void> {
     await workspaceStore.hydrate();
     if (!workspaceStore.initialized) return;
     await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
     const activeConvId = uiStore.selectedConversationId ?? selectedConversation?.id;
     if (activeConvId) {
-      await conversationsStore.loadMessages(activeConvId).catch(() => {});
+      await conversationsStore.openConversation(activeConvId).catch(() => {});
+    }
+    if (uiStore.activeThreadId) {
+      await conversationsStore.openConversation(uiStore.activeThreadId).catch(() => {});
     }
   }
 
@@ -87,10 +103,16 @@
     if (workspaceStore.initialized) {
       await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
 
+      const firstChannel = conversationsStore.channels[0];
       const firstBot = workspaceStore.bots[0];
-      if (firstBot && !uiStore.selectedBotId) {
-        const conv = await conversationsStore.openDirectChatForBot(firstBot);
-        uiStore.selectBotChat(firstBot.id, conv.id);
+      if (!uiStore.selectedConversationId && !uiStore.selectedBotId) {
+        if (firstChannel) {
+          await conversationsStore.openConversation(firstChannel.id);
+          uiStore.selectChannel(firstChannel.id);
+        } else if (firstBot) {
+          const conv = await conversationsStore.openDirectChatForBot(firstBot);
+          uiStore.selectBotChat(firstBot.id, conv.id);
+        }
       }
     }
 
@@ -126,9 +148,13 @@
     } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
       e.preventDefault();
       uiStore.toggleInspector();
-    } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.') {
+    } else if (
+      (e.metaKey || e.ctrlKey) &&
+      e.shiftKey &&
+      (e.code === 'Period' || e.key === '.' || e.key === '>')
+    ) {
       e.preventDefault();
-      void workspaceStore.stopAll();
+      void handleStopAll();
     }
   }
 </script>
@@ -155,7 +181,7 @@
       {#if uiStore.connectionState === 'online' && !needsOnboarding}
         <button
           type="button"
-          onclick={() => workspaceStore.stopAll()}
+          onclick={handleStopAll}
           class="btn btn-soft btn-error btn-xs rounded-full gap-1 px-2.5 font-medium"
           title="Stop All Active Turns (Cmd+Shift+.)"
         >
@@ -247,11 +273,11 @@
           <ProvidersView />
         {:else if uiStore.activeView === 'settings'}
           <SettingsView />
-        {:else if selectedBot}
-          <DirectChatView bot={selectedBot} conversation={selectedConversation} />
+        {:else if selectedConversation || selectedBot}
+          <ConversationView conversation={selectedConversation} bot={selectedBot} />
         {:else}
           <div class="flex flex-1 items-center justify-center text-[13px] text-base-content/50">
-            Select a Bot from the left rail to start a Direct Chat.
+            Select a Channel or Bot from the left rail to start collaborating.
           </div>
         {/if}
       </main>
@@ -264,5 +290,9 @@
 
   {#if uiStore.newBotModalOpen}
     <NewBotModal />
+  {/if}
+
+  {#if uiStore.newChannelModalOpen}
+    <NewChannelModal />
   {/if}
 </div>

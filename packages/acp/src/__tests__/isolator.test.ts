@@ -83,6 +83,13 @@ describe('ExecutionIsolator & Path ACL', () => {
     const profileText = buildSeatbeltProfile(policy);
     expect(profileText).toContain('(version 1)');
     expect(profileText).toContain('(allow default)');
+    expect(profileText).toContain('(deny file-write*)');
+    expect(profileText).toContain(
+      `(allow file-write* (subpath "${fs.realpathSync(policy.sharedDir)}"))`,
+    );
+    expect(profileText).toContain(
+      `(allow file-write* (subpath "${fs.realpathSync(policy.extraReadWritePaths[0]!)}"))`,
+    );
     expect(profileText).toContain(
       `(deny file-read* file-write* (subpath "${realInternal}"))`,
     );
@@ -90,6 +97,14 @@ describe('ExecutionIsolator & Path ACL', () => {
       `(deny file-read* file-write* (subpath "${realBetaPrivate}"))`,
     );
     expect(profileText).toContain(`(deny file-write* (subpath "${realBetaHome}"))`);
+
+    // Control characters in paths must be rejected to prevent SBPL injection
+    expect(() =>
+      buildSeatbeltProfile({
+        ...policy,
+        extraReadWritePaths: ['/tmp/safe")\n(allow file-write*'],
+      }),
+    ).toThrow(/control character/i);
 
     const isolator = new MacOsSeatbeltIsolator();
     const wrapped = isolator.wrapSpawn('echo', ['hello'], policy);
@@ -138,15 +153,52 @@ describe('ExecutionIsolator & Path ACL', () => {
         .allowed,
     ).toBe(false);
 
-    // Outside allowed RW roots: write denied
+    // Outside Workspace and granted paths: both read and write denied
     expect(checkPathAccess(path.join(root, 'outside.txt'), 'write', policy).allowed).toBe(
       false,
     );
+    expect(checkPathAccess(path.join(root, 'outside.txt'), 'read', policy).allowed).toBe(
+      false,
+    );
+    expect(checkPathAccess('/etc/passwd', 'read', policy).allowed).toBe(false);
+
+    // Case-insensitive PRIVATE segment on macOS/Windows cannot bypass peer private deny
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      expect(
+        checkPathAccess(
+          path.join(policy.otherBotHomes[0]!, 'PRIVATE', 'new-secret.txt'),
+          'read',
+          policy,
+        ).allowed,
+      ).toBe(false);
+    }
 
     // Symlink escape from botHomeDir into appInternalRoot: denied
     const linkPath = path.join(policy.botHomeDir, 'escape-link');
     fs.symlinkSync(path.join(policy.appInternalRoot, 'daemon.token'), linkPath);
     expect(checkPathAccess(linkPath, 'read', policy).allowed).toBe(false);
+
+    // Dangling symlink pointing into peer bot private dir: read & write denied
+    const danglingPrivLink = path.join(policy.botHomeDir, 'dangling-priv');
+    fs.symlinkSync(
+      path.join(policy.otherBotPrivateDirs[0]!, 'new-secret.txt'),
+      danglingPrivLink,
+    );
+    expect(checkPathAccess(danglingPrivLink, 'write', policy).allowed).toBe(false);
+    expect(checkPathAccess(danglingPrivLink, 'read', policy).allowed).toBe(false);
+
+    // Symlink directory pointing into peer bot home: write inside it denied, read allowed
+    const peerDirLink = path.join(policy.botHomeDir, 'peer-home-link');
+    fs.symlinkSync(policy.otherBotHomes[0]!, peerDirLink);
+    expect(
+      checkPathAccess(path.join(peerDirLink, 'artifacts', 'out.md'), 'read', policy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(peerDirLink, 'artifacts', 'out.md'), 'write', policy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(peerDirLink, 'private', 'secret.txt'), 'read', policy).allowed,
+    ).toBe(false);
   });
 
   it('handles symlink loops and NUL byte paths safely without crashing', () => {

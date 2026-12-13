@@ -72,6 +72,16 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     task: z.string(),
     status: z.enum(['running', 'completed', 'failed']),
     summary: z.string().optional(),
+    toolCalls: z
+      .array(
+        z.object({
+          callId: z.string(),
+          name: z.string(),
+          status: z.enum(['running', 'completed', 'failed', 'denied']),
+          output: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
   z.object({
     kind: z.literal('handoff'),
@@ -105,6 +115,7 @@ export const CreateConversationInputSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   topic: z.string().optional(),
   botId: z.string().min(1).optional(),
+  defaultResponderBotId: z.string().min(1).nullable().optional(),
   memberBotIds: z.array(z.string().min(1)).optional(),
   parentConversationId: z.string().min(1).optional(),
   parentMessageId: z.string().min(1).optional(),
@@ -115,9 +126,22 @@ export const UpdateConversationInputSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   topic: z.string().optional(),
   defaultResponderBotId: z.string().nullable().optional(),
+  memberBotIds: z.array(z.string().min(1)).optional(),
   archivedAt: z.string().datetime().nullable().optional(),
 });
 export type UpdateConversationInput = z.infer<typeof UpdateConversationInputSchema>;
+
+export const AddConversationMemberInputSchema = z.object({
+  botId: z.string().min(1),
+  role: z.enum(['owner', 'member']).default('member'),
+});
+export type AddConversationMemberInput = z.infer<typeof AddConversationMemberInputSchema>;
+
+export const ConversationMembersResponseSchema = z.object({
+  conversationId: z.string().min(1),
+  members: z.array(ConversationMemberSchema),
+});
+export type ConversationMembersResponse = z.infer<typeof ConversationMembersResponseSchema>;
 
 export const ListConversationsResponseSchema = z.object({
   conversations: z.array(ConversationSchema),
@@ -134,10 +158,21 @@ export const SendMessageInputSchema = z.object({
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 
+export const TriggeredTurnSummarySchema = z.object({
+  turnId: z.string().min(1),
+  messageId: z.string().min(1),
+  botId: z.string().min(1),
+  queued: z.boolean(),
+});
+export type TriggeredTurnSummary = z.infer<typeof TriggeredTurnSummarySchema>;
+
 export const SendMessageResponseSchema = z.object({
   userMessage: MessageSchema,
   assistantMessage: MessageSchema.optional(),
+  assistantMessages: z.array(MessageSchema).optional(),
   turnId: z.string().nullable().optional(),
+  turns: z.array(TriggeredTurnSummarySchema).optional(),
+  traceId: z.string().nullable().optional(),
   queued: z.boolean().default(false),
 });
 export type SendMessageResponse = z.infer<typeof SendMessageResponseSchema>;
@@ -148,12 +183,41 @@ export const CancelTurnResponseSchema = z.object({
 });
 export type CancelTurnResponse = z.infer<typeof CancelTurnResponseSchema>;
 
+export const SteerTurnResponseSchema = z.object({
+  ok: z.boolean(),
+  turnId: z.string().min(1),
+});
+export type SteerTurnResponse = z.infer<typeof SteerTurnResponseSchema>;
+
 export const ResumeTurnResponseSchema = z.object({
   ok: z.boolean(),
   assistantMessage: MessageSchema,
   turnId: z.string().min(1),
 });
 export type ResumeTurnResponse = z.infer<typeof ResumeTurnResponseSchema>;
+
+export const ContinueTraceInputSchema = z.object({
+  additionalHops: z.number().int().min(1).max(50).optional(),
+});
+export type ContinueTraceInput = z.infer<typeof ContinueTraceInputSchema>;
+
+export const ContinueTraceResponseSchema = z.object({
+  ok: z.boolean(),
+  traceId: z.string().min(1),
+  newMaxHops: z.number().int().min(1),
+  resumedCount: z.number().int().min(0),
+});
+export type ContinueTraceResponse = z.infer<typeof ContinueTraceResponseSchema>;
+
+export const QueuedTurnSummarySchema = z.object({
+  turnId: z.string().min(1),
+  messageId: z.string().min(1),
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  promptPreview: z.string(),
+  position: z.number().int().min(1),
+});
+export type QueuedTurnSummary = z.infer<typeof QueuedTurnSummarySchema>;
 
 export const PaginatedMessagesResponseSchema = z.object({
   messages: z.array(MessageSchema),

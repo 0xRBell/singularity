@@ -1,15 +1,25 @@
-import type { Approval, Message, MessageBlock, WsEventEnvelope } from '@singularity/contracts';
+import type {
+  Approval,
+  Message,
+  MessageBlock,
+  QueuedTurnSummary,
+  WsEventEnvelope,
+} from '@singularity/contracts';
 import type {
   ApprovalCreatedPayload,
   ApprovalResolvedPayload,
   BotRuntimeStatus,
   BotStatusChangedPayload,
+  MessageCreatedPayload,
   SessionHandoffPayload,
+  TraceContinuedPayload,
+  TraceHopLimitReachedPayload,
   TurnBlockPayload,
   TurnCompletedPayload,
   TurnDeltaPayload,
   TurnFailedPayload,
   TurnInterruptedPayload,
+  TurnQueuedPayload,
   TurnStartedPayload,
 } from '../api/types';
 
@@ -23,6 +33,9 @@ export interface ConversationEventState {
   messagesByConversation: Record<string, Message[]>;
   botStatuses: Record<string, BotRuntimeStatus>;
   activeTurnByConversation: Record<string, ActiveTurnInfo | undefined>;
+  activeTurnsByConversation?: Record<string, ActiveTurnInfo[]>;
+  queuedTurnsByConversation?: Record<string, QueuedTurnSummary[]>;
+  pausedTracesByConversation?: Record<string, TraceHopLimitReachedPayload[]>;
 }
 
 export function mergeMessageBlock(
@@ -78,6 +91,40 @@ export function mergeMessageBlock(
   return [...blocks, incoming];
 }
 
+export function mergeInitialMessageInMap(
+  map: Record<string, Message[]>,
+  conversationId: string,
+  incoming: Message,
+): Record<string, Message[]> {
+  const existing = map[conversationId] ?? [];
+  const idx = existing.findIndex((m) => m.id === incoming.id);
+  if (idx < 0) {
+    return {
+      ...map,
+      [conversationId]: [...existing, incoming],
+    };
+  }
+  const current = existing[idx]!;
+  // Preserve streamed content/blocks/status if WS already advanced beyond the HTTP placeholder
+  const merged: Message = {
+    ...incoming,
+    contentMd:
+      current.contentMd.length >= incoming.contentMd.length
+        ? current.contentMd
+        : incoming.contentMd,
+    blocks:
+      current.blocks.length >= incoming.blocks.length ? current.blocks : incoming.blocks,
+    status:
+      current.status !== 'streaming' && incoming.status === 'streaming'
+        ? current.status
+        : incoming.status,
+  };
+  return {
+    ...map,
+    [conversationId]: existing.map((m, i) => (i === idx ? merged : m)),
+  };
+}
+
 export function upsertMessageInMap(
   map: Record<string, Message[]>,
   conversationId: string,
@@ -111,16 +158,86 @@ function updateMessageInMap(
   };
 }
 
-function clearActiveTurnIfMatching(
-  activeMap: Record<string, ActiveTurnInfo | undefined>,
+function addActiveTurn(
+  state: ConversationEventState,
+  conversationId: string,
+  info: ActiveTurnInfo,
+): {
+  activeTurnByConversation: Record<string, ActiveTurnInfo | undefined>;
+  activeTurnsByConversation: Record<string, ActiveTurnInfo[]>;
+} {
+  const map = state.activeTurnsByConversation ?? {};
+  const list = map[conversationId] ?? [];
+  const nextList = list.some((t) => t.turnId === info.turnId)
+    ? list.map((t) => (t.turnId === info.turnId ? info : t))
+    : [...list, info];
+  return {
+    activeTurnsByConversation: {
+      ...map,
+      [conversationId]: nextList,
+    },
+    activeTurnByConversation: {
+      ...state.activeTurnByConversation,
+      [conversationId]: nextList[nextList.length - 1],
+    },
+  };
+}
+
+function removeActiveTurn(
+  state: ConversationEventState,
   conversationId: string,
   turnId: string,
-): Record<string, ActiveTurnInfo | undefined> {
-  const active = activeMap[conversationId];
-  if (!active || active.turnId !== turnId) return activeMap;
+): {
+  activeTurnByConversation: Record<string, ActiveTurnInfo | undefined>;
+  activeTurnsByConversation: Record<string, ActiveTurnInfo[]>;
+} {
+  const map = state.activeTurnsByConversation ?? {};
+  const existingList = map[conversationId];
+  if (existingList) {
+    const nextList = existingList.filter((t) => t.turnId !== turnId);
+    return {
+      activeTurnsByConversation: {
+        ...map,
+        [conversationId]: nextList,
+      },
+      activeTurnByConversation: {
+        ...state.activeTurnByConversation,
+        [conversationId]: nextList[nextList.length - 1],
+      },
+    };
+  }
+  const active = state.activeTurnByConversation[conversationId];
+  if (!active || active.turnId !== turnId) {
+    return {
+      activeTurnByConversation: state.activeTurnByConversation,
+      activeTurnsByConversation: map,
+    };
+  }
   return {
-    ...activeMap,
-    [conversationId]: undefined,
+    activeTurnsByConversation: map,
+    activeTurnByConversation: {
+      ...state.activeTurnByConversation,
+      [conversationId]: undefined,
+    },
+  };
+}
+
+function removeQueuedTurn(
+  queuedMap: Record<string, QueuedTurnSummary[]> | undefined,
+  conversationId: string,
+  turnId: string,
+): Record<string, QueuedTurnSummary[]> {
+  const map = queuedMap ?? {};
+  const existing = map[conversationId];
+  if (!existing || !existing.some((q) => q.turnId === turnId)) {
+    return map;
+  }
+  const next = existing
+    .filter((q) => q.turnId !== turnId)
+    .map((q, idx) => ({ ...q, position: idx + 1 }));
+  return {
+    ...map,
+    [conversationId]: next,
   };
 }
 
@@ -129,16 +246,50 @@ export function applyConversationWsEvent(
   event: WsEventEnvelope,
 ): ConversationEventState {
   switch (event.type) {
-    case 'turn.started': {
-      const p = event.payload as TurnStartedPayload;
-      const activeTurnByConversation: Record<string, ActiveTurnInfo | undefined> = {
-        ...state.activeTurnByConversation,
-        [p.conversationId]: {
-          turnId: p.turnId,
-          messageId: p.messageId,
-          botId: p.botId,
+    case 'message.created': {
+      const p = event.payload as MessageCreatedPayload;
+      if (!p.message) return state;
+      return {
+        ...state,
+        messagesByConversation: upsertMessageInMap(
+          state.messagesByConversation,
+          p.conversationId,
+          p.message,
+        ),
+      };
+    }
+
+    case 'turn.queued': {
+      const p = event.payload as TurnQueuedPayload;
+      const queuedMap = state.queuedTurnsByConversation ?? {};
+      const existing = queuedMap[p.conversationId] ?? [];
+      const item: QueuedTurnSummary = {
+        turnId: p.turnId,
+        messageId: p.messageId,
+        conversationId: p.conversationId,
+        botId: p.botId,
+        promptPreview: p.promptPreview,
+        position: p.position,
+      };
+      const nextList = existing.some((q) => q.turnId === p.turnId)
+        ? existing.map((q) => (q.turnId === p.turnId ? item : q))
+        : [...existing, item];
+      return {
+        ...state,
+        queuedTurnsByConversation: {
+          ...queuedMap,
+          [p.conversationId]: nextList,
         },
       };
+    }
+
+    case 'turn.started': {
+      const p = event.payload as TurnStartedPayload;
+      const turnUpdates = addActiveTurn(state, p.conversationId, {
+        turnId: p.turnId,
+        messageId: p.messageId,
+        botId: p.botId,
+      });
 
       const existing = state.messagesByConversation[p.conversationId] ?? [];
       let messagesByConversation = state.messagesByConversation;
@@ -169,7 +320,12 @@ export function applyConversationWsEvent(
       return {
         ...state,
         messagesByConversation,
-        activeTurnByConversation,
+        ...turnUpdates,
+        queuedTurnsByConversation: removeQueuedTurn(
+          state.queuedTurnsByConversation,
+          p.conversationId,
+          p.turnId,
+        ),
       };
     }
 
@@ -242,8 +398,9 @@ export function applyConversationWsEvent(
       return {
         ...state,
         messagesByConversation,
-        activeTurnByConversation: clearActiveTurnIfMatching(
-          state.activeTurnByConversation,
+        ...removeActiveTurn(state, p.conversationId, p.turnId),
+        queuedTurnsByConversation: removeQueuedTurn(
+          state.queuedTurnsByConversation,
           p.conversationId,
           p.turnId,
         ),
@@ -265,8 +422,9 @@ export function applyConversationWsEvent(
       return {
         ...state,
         messagesByConversation,
-        activeTurnByConversation: clearActiveTurnIfMatching(
-          state.activeTurnByConversation,
+        ...removeActiveTurn(state, p.conversationId, p.turnId),
+        queuedTurnsByConversation: removeQueuedTurn(
+          state.queuedTurnsByConversation,
           p.conversationId,
           p.turnId,
         ),
@@ -291,8 +449,9 @@ export function applyConversationWsEvent(
       return {
         ...state,
         messagesByConversation,
-        activeTurnByConversation: clearActiveTurnIfMatching(
-          state.activeTurnByConversation,
+        ...removeActiveTurn(state, p.conversationId, p.turnId),
+        queuedTurnsByConversation: removeQueuedTurn(
+          state.queuedTurnsByConversation,
           p.conversationId,
           p.turnId,
         ),
@@ -312,7 +471,10 @@ export function applyConversationWsEvent(
 
     case 'session.handoff': {
       const p = event.payload as SessionHandoffPayload;
-      const active = state.activeTurnByConversation[p.conversationId];
+      const activeList = state.activeTurnsByConversation?.[p.conversationId] ?? [];
+      const active =
+        activeList.find((t) => t.botId === p.botId) ??
+        state.activeTurnByConversation[p.conversationId];
       if (!active) return state;
       const messagesByConversation = updateMessageInMap(
         state.messagesByConversation,
@@ -331,6 +493,40 @@ export function applyConversationWsEvent(
       return {
         ...state,
         messagesByConversation,
+      };
+    }
+
+    case 'trace.hop_limit_reached': {
+      const p = event.payload as TraceHopLimitReachedPayload;
+      const map = state.pausedTracesByConversation ?? {};
+      const existing = map[p.conversationId] ?? [];
+      const alreadyExists = existing.some(
+        (item) =>
+          item.traceId === p.traceId &&
+          item.fromBotId === p.fromBotId &&
+          item.targetBotId === p.targetBotId,
+      );
+      const nextList = alreadyExists ? existing : [...existing, p];
+      return {
+        ...state,
+        pausedTracesByConversation: {
+          ...map,
+          [p.conversationId]: nextList,
+        },
+      };
+    }
+
+    case 'trace.continued': {
+      const p = event.payload as TraceContinuedPayload;
+      const map = state.pausedTracesByConversation ?? {};
+      const existing = map[p.conversationId];
+      if (!existing) return state;
+      return {
+        ...state,
+        pausedTracesByConversation: {
+          ...map,
+          [p.conversationId]: existing.filter((item) => item.traceId !== p.traceId),
+        },
       };
     }
 

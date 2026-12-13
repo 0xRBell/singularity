@@ -5,6 +5,8 @@ import { ActorRefSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
 
 export const WsEventTypeSchema = z.enum([
+  'message.created',
+  'turn.queued',
   'turn.started',
   'turn.delta',
   'turn.block',
@@ -16,6 +18,7 @@ export const WsEventTypeSchema = z.enum([
   'approval.created',
   'approval.resolved',
   'trace.hop_limit_reached',
+  'trace.continued',
   'routine.run_updated',
   'service.status_changed',
   'service.log_chunk',
@@ -71,6 +74,42 @@ export const AuditLogSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type AuditLog = z.infer<typeof AuditLogSchema>;
+
+export const MessageCreatedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  message: MessageSchema,
+});
+export type MessageCreatedPayload = z.infer<typeof MessageCreatedPayloadSchema>;
+
+export const TurnQueuedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  botId: z.string().min(1),
+  promptPreview: z.string(),
+  position: z.number().int().min(1),
+});
+export type TurnQueuedPayload = z.infer<typeof TurnQueuedPayloadSchema>;
+
+export const TraceHopLimitReachedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  traceId: z.string().min(1),
+  hopCount: z.number().int().min(1),
+  maxHops: z.number().int().min(1),
+  fromBotId: z.string().min(1),
+  fromBotSlug: z.string().min(1),
+  targetBotId: z.string().min(1),
+  targetBotSlug: z.string().min(1),
+  kind: z.enum(['mention', 'ping', 'delegation']),
+});
+export type TraceHopLimitReachedPayload = z.infer<typeof TraceHopLimitReachedPayloadSchema>;
+
+export const TraceContinuedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  traceId: z.string().min(1),
+  newMaxHops: z.number().int().min(1),
+});
+export type TraceContinuedPayload = z.infer<typeof TraceContinuedPayloadSchema>;
 
 export const TurnStartedPayloadSchema = z.object({
   conversationId: z.string().min(1),
@@ -183,6 +222,8 @@ export const WsServerControlFrameSchema = z.discriminatedUnion('type', [
 export type WsServerControlFrame = z.infer<typeof WsServerControlFrameSchema>;
 
 export interface WsEventPayloadMap {
+  'message.created': MessageCreatedPayload;
+  'turn.queued': TurnQueuedPayload;
   'turn.started': TurnStartedPayload;
   'turn.delta': TurnDeltaPayload;
   'turn.block': TurnBlockPayload;
@@ -193,6 +234,8 @@ export interface WsEventPayloadMap {
   'bot.status_changed': BotStatusChangedPayload;
   'approval.created': ApprovalCreatedPayload;
   'approval.resolved': ApprovalResolvedPayload;
+  'trace.hop_limit_reached': TraceHopLimitReachedPayload;
+  'trace.continued': TraceContinuedPayload;
   'pty.output': PtyOutputPayload;
   'pty.exit': PtyExitPayload;
 }

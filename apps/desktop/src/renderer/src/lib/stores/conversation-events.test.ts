@@ -3,6 +3,7 @@ import type { Approval, MessageBlock, WsEventEnvelope } from '@singularity/contr
 import {
   applyApprovalWsEvent,
   applyConversationWsEvent,
+  mergeInitialMessageInMap,
   mergeMessageBlock,
   type ConversationEventState,
 } from './conversation-events';
@@ -220,6 +221,193 @@ describe('applyConversationWsEvent', () => {
       toProviderProfileId: 'prof_2',
       toProviderProfileName: 'Claude Work',
     });
+  });
+
+  it('tracks parallel active turns, queued turns, delegation blocks, and loop-guard trace banners', () => {
+    let state = emptyState();
+
+    // Two bots start in parallel in #launch
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_a',
+        turnId: 't_a',
+        botId: 'bot_a',
+        providerProfileId: 'p1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-01-01T00:00:00.100Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_b',
+        turnId: 't_b',
+        botId: 'bot_b',
+        providerProfileId: 'p2',
+      },
+    });
+    expect(state.activeTurnsByConversation?.chan_1).toHaveLength(2);
+
+    // A third turn queues behind bot_a
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-01-01T00:00:00.200Z',
+      workspaceId: 'ws_1',
+      type: 'turn.queued',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_q',
+        turnId: 't_q',
+        botId: 'bot_a',
+        promptPreview: 'Follow up',
+        position: 1,
+      },
+    });
+    expect(state.queuedTurnsByConversation?.chan_1).toHaveLength(1);
+
+    // Delegation block streams into m_a and updates in place
+    state = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-01-01T00:00:00.300Z',
+      workspaceId: 'ws_1',
+      type: 'turn.block',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_a',
+        turnId: 't_a',
+        block: {
+          kind: 'delegation',
+          delegationId: 'del_1',
+          targetBotId: 'bot_b',
+          targetBotSlug: 'beta',
+          task: 'Check numbers',
+          status: 'running',
+        },
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 5,
+      ts: '2026-01-01T00:00:00.400Z',
+      workspaceId: 'ws_1',
+      type: 'turn.block',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_a',
+        turnId: 't_a',
+        block: {
+          kind: 'delegation',
+          delegationId: 'del_1',
+          targetBotId: 'bot_b',
+          targetBotSlug: 'beta',
+          task: 'Check numbers',
+          status: 'completed',
+          summary: 'Verified: 42',
+        },
+      },
+    });
+    const msgA = state.messagesByConversation.chan_1?.find((m) => m.id === 'm_a');
+    expect(msgA?.blocks).toHaveLength(1);
+    expect(msgA?.blocks[0]).toMatchObject({ kind: 'delegation', status: 'completed', summary: 'Verified: 42' });
+
+    // Completing t_a leaves t_b active; starting t_q removes it from queue
+    state = applyConversationWsEvent(state, {
+      seq: 6,
+      ts: '2026-01-01T00:00:00.500Z',
+      workspaceId: 'ws_1',
+      type: 'turn.completed',
+      payload: { conversationId: 'chan_1', messageId: 'm_a', turnId: 't_a' },
+    });
+    expect(state.activeTurnsByConversation?.chan_1).toHaveLength(1);
+    state = applyConversationWsEvent(state, {
+      seq: 7,
+      ts: '2026-01-01T00:00:00.600Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'chan_1',
+        messageId: 'm_q',
+        turnId: 't_q',
+        botId: 'bot_a',
+        providerProfileId: 'p1',
+      },
+    });
+    expect(state.queuedTurnsByConversation?.chan_1).toHaveLength(0);
+
+    // Loop-guard pause and continue
+    state = applyConversationWsEvent(state, {
+      seq: 8,
+      ts: '2026-01-01T00:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'trace.hop_limit_reached',
+      payload: {
+        conversationId: 'chan_1',
+        traceId: 'trace_1',
+        hopCount: 6,
+        maxHops: 6,
+        fromBotId: 'bot_a',
+        fromBotSlug: 'alpha',
+        targetBotId: 'bot_b',
+        targetBotSlug: 'beta',
+        kind: 'mention',
+      },
+    });
+    expect(state.pausedTracesByConversation?.chan_1).toHaveLength(1);
+
+    state = applyConversationWsEvent(state, {
+      seq: 9,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'trace.continued',
+      payload: {
+        conversationId: 'chan_1',
+        traceId: 'trace_1',
+        newMaxHops: 12,
+      },
+    });
+    expect(state.pausedTracesByConversation?.chan_1).toHaveLength(0);
+  });
+
+  it('mergeInitialMessageInMap never wipes already-streamed WS tokens or blocks', () => {
+    const streamed = {
+      id: 'm_fast',
+      workspaceId: 'ws_1',
+      conversationId: 'c1',
+      actor: { kind: 'bot' as const, id: 'bot_1' },
+      turnId: 't1',
+      providerProfileId: 'p1',
+      status: 'completed' as const,
+      contentMd: 'Fast streamed reply',
+      blocks: [
+        {
+          kind: 'handoff' as const,
+          fromProviderProfileId: 'p0',
+          toProviderProfileId: 'p1',
+          toProviderProfileName: 'Claude Work',
+        },
+      ],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+    };
+    const httpPlaceholder = {
+      ...streamed,
+      status: 'streaming' as const,
+      contentMd: '',
+      blocks: [],
+    };
+    const merged = mergeInitialMessageInMap({ c1: [streamed] }, 'c1', httpPlaceholder);
+    expect(merged.c1?.[0]?.contentMd).toBe('Fast streamed reply');
+    expect(merged.c1?.[0]?.status).toBe('completed');
+    expect(merged.c1?.[0]?.blocks).toHaveLength(1);
   });
 });
 

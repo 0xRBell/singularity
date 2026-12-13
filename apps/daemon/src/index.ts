@@ -25,6 +25,10 @@ async function main(): Promise<void> {
     if (recovered > 0) {
       console.log(`[daemon] Marked ${recovered} interrupted in-flight turn(s) on boot.`);
     }
+    const parkedSessions = await storage.repos.sessions.markAllParked(workspace.id);
+    if (parkedSessions > 0) {
+      console.log(`[daemon] Parked ${parkedSessions} prior warm session(s) on boot.`);
+    }
   }
 
   const token = ensureLocalDaemonToken(tokenPath);

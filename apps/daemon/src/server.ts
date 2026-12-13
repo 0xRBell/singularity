@@ -1,4 +1,6 @@
 import type http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -7,10 +9,12 @@ import { createDefaultDriverRegistry, type ExecutionIsolator } from '@singularit
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken, type AuthStrategy } from './auth.js';
+import { HarnessMcpServer } from './harness-mcp.js';
 import { TurnOrchestrator } from './orchestrator.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createBotRoutes } from './routes/bots.js';
 import { createConversationRoutes } from './routes/conversations.js';
+import { createFileRoutes } from './routes/files.js';
 import type { DaemonAppEnv } from './routes/helpers.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
 import { createSystemRoutes } from './routes/system.js';
@@ -26,6 +30,8 @@ export interface DaemonServerOptions {
   isolator?: ExecutionIsolator;
   appInternalRoot?: string;
   wsBufferSize?: number;
+  sessionIdleTtlMs?: number;
+  sessionReapIntervalMs?: number;
 }
 
 export interface RunningDaemon {
@@ -34,6 +40,7 @@ export interface RunningDaemon {
   readonly wsHub: WsHub;
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
+  readonly harnessMcp: HarnessMcpServer;
   close(): Promise<void>;
 }
 
@@ -42,6 +49,7 @@ export interface DaemonRuntimeContext {
   wsHub: WsHub;
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
+  harnessMcp: HarnessMcpServer;
 }
 
 function createDefaultRuntimeAdapter(): ProviderRuntimeAdapter {
@@ -56,15 +64,26 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   const startedAt = Date.now();
   const version = options.version ?? '0.1.0';
   const runtime = options.runtime ?? createDefaultRuntimeAdapter();
+  const appInternalRoot =
+    options.appInternalRoot ??
+    process.env.SINGULARITY_HOME ??
+    path.join(os.homedir(), '.singularity');
   const wsHub = new WsHub({ bufferSize: options.wsBufferSize });
   const approvalGate = new ApprovalGate(options.storage, wsHub);
+  const harnessMcp = new HarnessMcpServer({
+    storage: options.storage,
+    appInternalRoot,
+  });
   const orchestrator = new TurnOrchestrator({
     storage: options.storage,
     wsHub,
     approvalGate,
     runtime,
+    harnessMcp,
     isolator: options.isolator,
-    appInternalRoot: options.appInternalRoot,
+    appInternalRoot,
+    sessionIdleTtlMs: options.sessionIdleTtlMs,
+    sessionReapIntervalMs: options.sessionReapIntervalMs,
   });
 
   const app = new Hono<DaemonAppEnv>();
@@ -118,6 +137,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       version,
       startedAt,
       onStopAll: () => orchestrator.stopAll(),
+      onSettingsUpdated: () => orchestrator.invalidateWarmSessions(),
     }),
   );
 
@@ -133,6 +153,8 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     '/api/v1/bots',
     createBotRoutes({
       storage: options.storage,
+      onBotCreated: () => orchestrator.invalidateWarmSessions(),
+      onBotUpdated: (botId) => orchestrator.invalidateWarmSessions(botId),
       onBotDeleted: (botId) => orchestrator.closeSessionsForBot(botId),
     }),
   );
@@ -154,7 +176,16 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     }),
   );
 
-  return { app, wsHub, approvalGate, orchestrator };
+  app.route(
+    '/api/v1/files',
+    createFileRoutes({
+      storage: options.storage,
+    }),
+  );
+
+  app.route('/internal/mcp/harness', harnessMcp.createRoutes());
+
+  return { app, wsHub, approvalGate, orchestrator, harnessMcp };
 }
 
 export function createDaemonApp(options: DaemonServerOptions): Hono<DaemonAppEnv> {
@@ -165,7 +196,7 @@ export async function startDaemonServer(
   options: DaemonServerOptions,
 ): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
-  const { app, wsHub, approvalGate, orchestrator } = createDaemonContext(options);
+  const { app, wsHub, approvalGate, orchestrator, harnessMcp } = createDaemonContext(options);
 
   const server = await new Promise<http.Server>((resolve) => {
     const srv = serve(
@@ -223,13 +254,16 @@ export async function startDaemonServer(
 
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : options.port;
+  const baseUrl = `http://${host}:${actualPort}`;
+  orchestrator.setDaemonBaseUrl(baseUrl);
 
   return {
-    url: `http://${host}:${actualPort}`,
+    url: baseUrl,
     port: actualPort,
     wsHub,
     approvalGate,
     orchestrator,
+    harnessMcp,
     async close() {
       await orchestrator.closeAllSessions();
       wsHub.closeAll();

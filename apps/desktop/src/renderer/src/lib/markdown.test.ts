@@ -38,4 +38,18 @@ describe('parseMarkdownBlocks', () => {
     const unsafe = parseInlineSpans('[Click](javascript:alert(1))');
     expect(unsafe.every((s) => s.kind !== 'link')).toBe(true);
   });
+
+  it('parses leading > lines into blockquote blocks with inline formatting', () => {
+    const blocks = parseMarkdownBlocks('> Quoted **Channel** summary');
+    expect(blocks).toEqual([
+      {
+        kind: 'blockquote',
+        spans: [
+          { kind: 'text', text: 'Quoted ' },
+          { kind: 'bold', text: 'Channel' },
+          { kind: 'text', text: ' summary' },
+        ],
+      },
+    ]);
+  });
 });

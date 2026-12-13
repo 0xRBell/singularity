@@ -41,7 +41,17 @@ export class SymlinkLoopError extends Error {
 }
 
 function escapeSeatbeltString(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Invalid control character in Seatbelt path: ${JSON.stringify(value)}`);
+  }
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function escapeSeatbeltRegex(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Invalid control character in Seatbelt regex path: ${JSON.stringify(value)}`);
+  }
+  return value.replace(/[.*+?^${}()|[\]\\"]/g, '\\$&');
 }
 
 function expandCanonicalPaths(dirs: string[]): string[] {
@@ -64,8 +74,44 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   const lines: string[] = [
     '(version 1)',
     '(allow default)',
+    '(deny file-write*)',
   ];
 
+  // Explicitly allow writes to safe system/temp locations and granted Workspace paths
+  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/dtracehelper'];
+  for (const lit of allowWriteLiterals) {
+    lines.push(`(allow file-write* (literal "${escapeSeatbeltString(lit)}"))`);
+  }
+
+  const allowWriteSubpaths = expandCanonicalPaths([
+    '/tmp',
+    '/private/tmp',
+    '/var/folders',
+    '/private/var/folders',
+    os.tmpdir(),
+    policy.botHomeDir,
+    policy.botPrivateDir,
+    policy.sharedDir,
+    ...policy.extraReadWritePaths,
+  ]);
+  for (const resolved of allowWriteSubpaths) {
+    lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Deny reading or writing any Bot's private/ directory (including future Bots),
+  // then re-allow this Bot's own private/ directory.
+  const botsDir = path.join(policy.workspaceRoot, 'bots');
+  for (const resolved of expandCanonicalPaths([botsDir])) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(
+      `(deny file-read* file-write* (regex #"^${escapeSeatbeltRegex(resolved)}/[^/]+/private(/|$)"))`,
+    );
+  }
+  for (const resolved of expandCanonicalPaths([policy.botHomeDir, policy.botPrivateDir])) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Explicit final denies (last matching rule wins in macOS Seatbelt SBPL)
   const denyReadWriteDirs = expandCanonicalPaths([
     policy.appInternalRoot,
     ...policy.otherBotPrivateDirs,
@@ -163,7 +209,13 @@ export function resolveRealPathSafe(
         const nextVisited = new Set(visited);
         nextVisited.add(cursor);
         const linkTarget = fs.readlinkSync(cursor);
-        const resolvedTarget = path.resolve(path.dirname(cursor), linkTarget);
+        let parentReal = path.dirname(cursor);
+        try {
+          parentReal = fs.realpathSync(parentReal);
+        } catch {
+          // Keep dirname if parent cannot be resolved
+        }
+        const resolvedTarget = path.resolve(parentReal, linkTarget);
         const realTarget = resolveRealPathSafe(resolvedTarget, undefined, nextVisited);
         return missingSegments.length > 0
           ? path.join(realTarget, ...missingSegments.reverse())
@@ -198,13 +250,20 @@ export function resolveRealPathSafe(
   }
 }
 
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+
+function normalizeForComparison(p: string): string {
+  return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
+}
+
 function isSubpath(candidate: string, parentDir: string): boolean {
-  const resolvedParent = resolveRealPathSafe(parentDir);
-  if (candidate === resolvedParent) return true;
+  const resolvedParent = normalizeForComparison(resolveRealPathSafe(parentDir));
+  const normCandidate = normalizeForComparison(candidate);
+  if (normCandidate === resolvedParent) return true;
   const prefix = resolvedParent.endsWith(path.sep)
     ? resolvedParent
     : `${resolvedParent}${path.sep}`;
-  return candidate.startsWith(prefix);
+  return normCandidate.startsWith(prefix);
 }
 
 export interface PathAccessResult {
@@ -285,6 +344,25 @@ export function checkPathAccess(
         reason: `Write access denied outside bot home, shared directory, and granted paths: ${resolved}`,
       };
     }
+    return { allowed: true, resolvedPath: resolved };
+  }
+
+  const readRoots = [
+    policy.workspaceRoot,
+    policy.botHomeDir,
+    policy.botPrivateDir,
+    policy.sharedDir,
+    ...policy.otherBotHomes,
+    ...policy.extraReadWritePaths,
+  ].filter(Boolean);
+
+  const inAllowedRead = readRoots.some((root) => isSubpath(resolved, root));
+  if (!inAllowedRead) {
+    return {
+      allowed: false,
+      resolvedPath: resolved,
+      reason: `Read access denied outside Workspace and granted paths: ${resolved}`,
+    };
   }
 
   return { allowed: true, resolvedPath: resolved };

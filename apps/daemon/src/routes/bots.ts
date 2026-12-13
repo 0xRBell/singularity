@@ -11,6 +11,8 @@ import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
 export interface BotRoutesOptions {
   storage: StorageProvider;
+  onBotCreated?: (botId: string) => Promise<void>;
+  onBotUpdated?: (botId: string) => Promise<void>;
   onBotDeleted?: (botId: string) => Promise<void>;
 }
 
@@ -85,6 +87,9 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     }
 
     const saved = await options.storage.repos.bots.upsert(bot);
+    if (options.onBotCreated) {
+      await options.onBotCreated(saved.id);
+    }
     return c.json(saved, 201);
   });
 
@@ -143,6 +148,9 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     }
 
     const saved = await options.storage.repos.bots.upsert(updated);
+    if (options.onBotUpdated) {
+      await options.onBotUpdated(saved.id);
+    }
     return c.json(saved);
   });
 

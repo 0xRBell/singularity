@@ -1,19 +1,30 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
   Bot,
   Conversation,
+  McpServerConfig,
   Message,
   MessageBlock,
   ProviderProfile,
+  QueuedTurnSummary,
   SessionContextType,
   SessionPointer,
+  TriggeredTurnSummary,
   Workspace,
 } from '@singularity/contracts';
 import {
+  buildHandoffContextPack,
   checkPathAccess,
   createExecutionIsolator,
+  DEFAULT_HANDOFF_MAX_CHARS,
+  DEFAULT_HANDOFF_MAX_MESSAGES,
+  DEFAULT_SESSION_IDLE_TTL_MS,
+  formatArchivedTranscript,
+  makeSessionKey,
+  SessionPool,
   type AcpSessionHandle,
   type AcpTurnEvent,
   type ExecutionIsolator,
@@ -25,11 +36,17 @@ import {
 } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from './approval-gate.js';
+import type {
+  HarnessDelegationResult,
+  HarnessMcpServer,
+  HarnessPingResult,
+  HarnessSessionContext,
+} from './harness-mcp.js';
+import { parseBotMentions } from './mentions.js';
 import type { ProviderRuntimeAdapter } from './routes/providers.js';
+import { composeSystemPrompt } from './system-prompt.js';
 import type { WsHub } from './ws-hub.js';
 
-const MAX_HANDOFF_MESSAGES = 12;
-const MAX_HANDOFF_CHARS = 12_000;
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
 
 export interface TurnOrchestratorOptions {
@@ -37,8 +54,11 @@ export interface TurnOrchestratorOptions {
   wsHub: WsHub;
   approvalGate: ApprovalGate;
   runtime: ProviderRuntimeAdapter;
+  harnessMcp?: HarnessMcpServer;
   isolator?: ExecutionIsolator;
   appInternalRoot?: string;
+  sessionIdleTtlMs?: number;
+  sessionReapIntervalMs?: number;
 }
 
 interface ActiveTurn {
@@ -48,10 +68,14 @@ interface ActiveTurn {
   workspaceId: string;
   botId: string;
   messageId: string;
+  traceId: string | null;
+  hopCount: number;
   sessionHandle: AcpSessionHandle | null;
   cancelled: boolean;
   settledPromise: Promise<void>;
   resolveSettled: () => void;
+  /** Allows in-flight harness delegation calls to append/update live MessageBlocks on this turn. */
+  applyLiveBlock?: (block: MessageBlock) => void;
 }
 
 interface QueuedTurnJob {
@@ -63,19 +87,47 @@ interface QueuedTurnJob {
   driver: ProviderDriver;
   promptText: string;
   assistantMessage: Message;
+  triggeringUserMessageId?: string;
+  handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
+  suppressAutoMentions?: boolean;
 }
 
-interface WarmSession {
-  key: string;
-  botId: string;
-  providerProfileId: string;
-  providerProfileName: string;
-  handle: AcpSessionHandle;
-  currentTurnSink?: (event: AcpTurnEvent) => void;
-  currentPermissionSink?: (
-    request: PermissionRequest,
-  ) => Promise<PermissionResolution>;
+interface PausedTraceTrigger {
+  kind: 'mention' | 'ping' | 'delegation';
+  conversationId: string;
+  workspaceId: string;
+  traceId: string;
+  hopCount: number;
+  fromBotId: string;
+  fromBotSlug: string;
+  targetBotId: string;
+  targetBotSlug: string;
+  promptText: string;
+  task?: string;
+  providerProfileId?: string;
+  parentMessageId?: string | null;
 }
+
+interface TraceBudgetState {
+  workspaceId: string;
+  conversationId: string;
+  hopsUsed: number;
+  maxHops: number;
+  pausedTriggers: PausedTraceTrigger[];
+}
+
+interface ActiveDelegation {
+  delegationId: string;
+  delegationTurnId: string;
+  parentTurnId: string | null;
+  targetBotId: string;
+  handle: AcpSessionHandle | null;
+  cancelled: boolean;
+  settledPromise: Promise<void>;
+  resolveSettled: () => void;
+}
+
+const MAX_TRACKED_TRACES = 200;
 
 type DriverTerminalState =
   | { kind: 'completed' }
@@ -90,6 +142,8 @@ function createActiveTurn(params: {
   workspaceId: string;
   botId: string;
   messageId: string;
+  traceId: string | null;
+  hopCount: number;
 }): ActiveTurn {
   let resolveSettled = () => {};
   const settledPromise = new Promise<void>((resolve) => {
@@ -104,13 +158,27 @@ function createActiveTurn(params: {
   };
 }
 
+function summarizePromptPreview(text: string, maxLen = 120): string {
+  const single = text.replace(/\s+/g, ' ').trim();
+  if (single.length <= maxLen) return single;
+  return `${single.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 export class TurnOrchestrator {
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly activeTurnBySession = new Map<string, ActiveTurn>();
+  private readonly activeTurnByMessage = new Map<string, ActiveTurn>();
+  private readonly activeDelegations = new Map<string, ActiveDelegation>();
   private readonly queuedTurnsBySession = new Map<string, QueuedTurnJob[]>();
-  private readonly warmSessions = new Map<string, WarmSession>();
+  private readonly traceBudgets = new Map<string, TraceBudgetState>();
+  private readonly harnessTokensBySession = new Map<string, string>();
+  private readonly sessionSpawnEpoch = new Map<string, number>();
+  private readonly botConfigEpoch = new Map<string, number>();
+  private globalConfigEpoch = 0;
+  private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
+  private daemonBaseUrl: string | null = null;
 
   constructor(private readonly options: TurnOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
@@ -118,9 +186,118 @@ export class TurnOrchestrator {
       options.appInternalRoot ??
       process.env.SINGULARITY_HOME ??
       path.join(os.homedir(), '.singularity');
+
+    this.sessionPool = new SessionPool({
+      idleTtlMs: options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS,
+      reapIntervalMs: options.sessionReapIntervalMs,
+      onPark: async (entry) => {
+        this.revokeHarnessToken(entry.key);
+        this.sessionSpawnEpoch.delete(entry.key);
+        try {
+          const existing = await this.options.storage.repos.sessions.getByKey(
+            entry.workspaceId,
+            entry.botId,
+            entry.contextType,
+            entry.contextId,
+          );
+          if (existing && existing.acpSessionId !== entry.acpSessionId) {
+            // A newer session replaced this one; do not regress its pointer to parked
+            return;
+          }
+          const parkedAt = new Date(entry.lastActiveAt).toISOString();
+          await this.options.storage.repos.sessions.upsert({
+            id: existing?.id ?? `sess_${crypto.randomUUID()}`,
+            workspaceId: entry.workspaceId,
+            botId: entry.botId,
+            contextType: entry.contextType,
+            contextId: entry.contextId,
+            providerProfileId: entry.providerProfileId,
+            acpSessionId: entry.acpSessionId,
+            state: 'parked',
+            lastActiveAt: parkedAt,
+            createdAt: existing?.createdAt ?? parkedAt,
+          });
+        } catch {
+          // Best-effort persistence on idle park
+        }
+      },
+    });
+    this.sessionPool.startReaper();
+
+    if (options.harnessMcp) {
+      options.harnessMcp.setCallbacks({
+        pingBot: (params) => this.handleHarnessPingBot(params),
+        delegateToBot: (params) => this.handleHarnessDelegateToBot(params),
+      });
+    }
   }
 
-  hasActiveTurnForConversation(conversationId: string): boolean {
+  public setDaemonBaseUrl(url: string): void {
+    this.daemonBaseUrl = url.replace(/\/+$/, '');
+  }
+
+  public getSessionPool(): SessionPool {
+    return this.sessionPool;
+  }
+
+  /**
+   * Invalidates warm sessions when Bots or Workspace isolation/prompt settings change.
+   * Idle sessions are evicted immediately; busy sessions are marked stale and re-spawn
+   * with fresh IsolationPolicy and system prompts on their next turn.
+   */
+  public async invalidateWarmSessions(botId?: string): Promise<void> {
+    if (botId) {
+      this.botConfigEpoch.set(botId, (this.botConfigEpoch.get(botId) ?? 0) + 1);
+      for (const entry of this.sessionPool.listEntries()) {
+        if (entry.botId === botId && !entry.busy) {
+          this.revokeHarnessToken(entry.key);
+          this.sessionSpawnEpoch.delete(entry.key);
+          await this.sessionPool.evict(entry.key);
+        }
+      }
+      return;
+    }
+
+    this.globalConfigEpoch += 1;
+    await this.sessionPool.evictIdle();
+  }
+
+  private getRequiredEpoch(botId: string): number {
+    return this.globalConfigEpoch * 1_000_000 + (this.botConfigEpoch.get(botId) ?? 0);
+  }
+
+  private async resolveWorkspace(workspaceId: string): Promise<Workspace | null> {
+    return (
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault())
+    );
+  }
+
+  private isBotBusy(botId: string): boolean {
+    for (const turn of this.activeTurns.values()) {
+      if (turn.botId === botId && !turn.cancelled) return true;
+    }
+    for (const del of this.activeDelegations.values()) {
+      if (del.targetBotId === botId && !del.cancelled) return true;
+    }
+    return false;
+  }
+
+  private broadcastBotIdleIfUnbusy(
+    workspaceId: string,
+    botId: string,
+    conversationId: string,
+  ): void {
+    if (!this.isBotBusy(botId)) {
+      this.options.wsHub.broadcast(workspaceId, 'bot.status_changed', {
+        botId,
+        conversationId,
+        status: 'idle',
+      });
+    }
+  }
+
+  public hasActiveTurnForConversation(conversationId: string): boolean {
     for (const turn of this.activeTurns.values()) {
       if (turn.conversationId === conversationId && !turn.cancelled) {
         return true;
@@ -129,7 +306,160 @@ export class TurnOrchestrator {
     return false;
   }
 
-  async sendUserMessage(params: {
+  public listQueuedTurns(conversationId: string): QueuedTurnSummary[] {
+    const result: QueuedTurnSummary[] = [];
+    for (const queue of this.queuedTurnsBySession.values()) {
+      let pos = 0;
+      for (const job of queue) {
+        if (job.conversation.id === conversationId && !job.activeTurn.cancelled) {
+          pos += 1;
+          result.push({
+            turnId: job.activeTurn.turnId,
+            messageId: job.assistantMessage.id,
+            conversationId: job.conversation.id,
+            botId: job.bot.id,
+            promptPreview: summarizePromptPreview(job.promptText),
+            position: pos,
+          });
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Resolves addressing rules for Direct Chats, Channels, and Threads, persists the
+   * human message, mints a fresh traceId (hopCount = 0), and starts all addressed Bots
+   * in parallel (with per-session queueing/steering for same-Bot turns).
+   */
+  public async sendHumanMessage(params: {
+    workspaceId: string;
+    actorId: string;
+    conversation: Conversation;
+    contentMd: string;
+    providerProfileId?: string;
+    mode?: 'queue' | 'steer';
+  }): Promise<{
+    userMessage: Message;
+    assistantMessage?: Message;
+    assistantMessages: Message[];
+    turnId: string | null;
+    turns: TriggeredTurnSummary[];
+    traceId: string;
+    queued: boolean;
+  }> {
+    const mode = params.mode ?? 'queue';
+    const traceId = `trace_${crypto.randomUUID()}`;
+    const nowMs = Date.now();
+
+    const targetBots = await this.resolveAddressedBots(
+      params.workspaceId,
+      params.conversation,
+      params.contentMd,
+    );
+
+    // Pre-validate profiles & drivers before writing messages so invalid requests fail cleanly with 400
+    const resolvedTargets: Array<{
+      bot: Bot;
+      profile: ProviderProfile;
+      driver: ProviderDriver;
+    }> = [];
+
+    for (const bot of targetBots) {
+      const profileId = params.providerProfileId ?? bot.defaultProviderProfileId;
+      const profile = await this.options.storage.repos.providerProfiles.getById(profileId);
+      if (!profile || profile.workspaceId !== params.workspaceId) {
+        const err = new Error('Provider profile not found');
+        (err as unknown as { status: number }).status = 400;
+        throw err;
+      }
+      const driver = this.options.runtime.getDriver(profile.driverId);
+      if (!driver) {
+        const err = new Error(`Driver not found: ${profile.driverId}`);
+        (err as unknown as { status: number }).status = 400;
+        throw err;
+      }
+      resolvedTargets.push({ bot, profile, driver });
+    }
+
+    const userMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId,
+      conversationId: params.conversation.id,
+      actor: { kind: 'human', id: params.actorId },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd: params.contentMd,
+      blocks: [],
+      traceId,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+
+    await this.options.storage.repos.messages.upsert(userMessage);
+    this.options.wsHub.broadcast(params.workspaceId, 'message.created', {
+      conversationId: params.conversation.id,
+      message: userMessage,
+    });
+
+    const ws = await this.resolveWorkspace(params.workspaceId);
+    this.ensureTraceBudget(
+      traceId,
+      params.workspaceId,
+      params.conversation.id,
+      ws?.maxAutonomousHops ?? 6,
+    );
+
+    const assistantMessages: Message[] = [];
+    const turns: TriggeredTurnSummary[] = [];
+
+    // Trigger all addressed Bots concurrently (different Bots have independent sessionKeys)
+    const dispatched = await Promise.all(
+      resolvedTargets.map((target, index) =>
+        this.dispatchBotTurn({
+          workspaceId: params.workspaceId,
+          conversation: params.conversation,
+          bot: target.bot,
+          profile: target.profile,
+          driver: target.driver,
+          promptText: params.contentMd,
+          traceId,
+          hopCount: 0,
+          mode,
+          triggeringUserMessageId: userMessage.id,
+          createdAtMs: nowMs + 1 + index,
+        }),
+      ),
+    );
+
+    for (const item of dispatched) {
+      assistantMessages.push(item.assistantMessage);
+      turns.push({
+        turnId: item.turnId,
+        messageId: item.assistantMessage.id,
+        botId: item.assistantMessage.actor.id,
+        queued: item.queued,
+      });
+    }
+
+    return {
+      userMessage,
+      assistantMessage: assistantMessages[0],
+      assistantMessages,
+      turnId: turns[0]?.turnId ?? null,
+      turns,
+      traceId,
+      queued: turns.length > 0 && turns.every((t) => t.queued),
+    };
+  }
+
+  /**
+   * Legacy single-bot send helper retained for backwards compatibility.
+   */
+  public async sendUserMessage(params: {
     workspaceId: string;
     actorId: string;
     conversation: Conversation;
@@ -145,15 +475,8 @@ export class TurnOrchestrator {
     queued: boolean;
   }> {
     const mode = params.mode ?? 'queue';
-    const sessionKey = this.makeSessionKey(
-      params.workspaceId,
-      params.bot.id,
-      params.conversation.kind,
-      params.conversation.id,
-    );
-
+    const traceId = `trace_${crypto.randomUUID()}`;
     const nowMs = Date.now();
-    const turnId = `turn_${crypto.randomUUID()}`;
 
     const userMessage: Message = {
       id: `msg_${crypto.randomUUID()}`,
@@ -165,82 +488,41 @@ export class TurnOrchestrator {
       status: 'completed',
       contentMd: params.contentMd,
       blocks: [],
-      traceId: null,
+      traceId,
       hopCount: 0,
       parentDelegationId: null,
       createdAt: new Date(nowMs).toISOString(),
       updatedAt: new Date(nowMs).toISOString(),
     };
-
-    const assistantMessage: Message = {
-      id: `msg_${crypto.randomUUID()}`,
-      workspaceId: params.workspaceId,
-      conversationId: params.conversation.id,
-      actor: { kind: 'bot', id: params.bot.id, displayName: params.bot.name },
-      turnId,
-      providerProfileId: params.profile.id,
-      status: 'streaming',
-      contentMd: '',
-      blocks: [],
-      traceId: null,
-      hopCount: 0,
-      parentDelegationId: null,
-      createdAt: new Date(nowMs + 1).toISOString(),
-      updatedAt: new Date(nowMs + 1).toISOString(),
-    };
-
     await this.options.storage.repos.messages.upsert(userMessage);
-    await this.options.storage.repos.messages.upsert(assistantMessage);
-
-    const activeTurn = createActiveTurn({
-      turnId,
-      sessionKey,
+    this.options.wsHub.broadcast(params.workspaceId, 'message.created', {
       conversationId: params.conversation.id,
-      workspaceId: params.workspaceId,
-      botId: params.bot.id,
-      messageId: assistantMessage.id,
+      message: userMessage,
     });
-    this.activeTurns.set(turnId, activeTurn);
 
-    const job: QueuedTurnJob = {
-      activeTurn,
+    const dispatched = await this.dispatchBotTurn({
       workspaceId: params.workspaceId,
       conversation: params.conversation,
       bot: params.bot,
       profile: params.profile,
       driver: params.driver,
       promptText: params.contentMd,
-      assistantMessage,
+      traceId,
+      hopCount: 0,
+      mode,
+      triggeringUserMessageId: userMessage.id,
+      createdAtMs: nowMs + 1,
+    });
+
+    return {
+      userMessage,
+      assistantMessage: dispatched.assistantMessage,
+      turnId: dispatched.turnId,
+      queued: dispatched.queued,
     };
-
-    const existingActive = this.activeTurnBySession.get(sessionKey);
-    if (existingActive) {
-      if (mode === 'steer') {
-        await this.cancelTurn(existingActive.turnId);
-        await existingActive.settledPromise;
-      } else {
-        const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
-        queue.push(job);
-        this.queuedTurnsBySession.set(sessionKey, queue);
-        return { userMessage, assistantMessage, turnId, queued: true };
-      }
-    }
-
-    // Re-check in case another turn took the slot while awaiting steer cancellation
-    if (this.activeTurnBySession.has(sessionKey)) {
-      const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
-      queue.unshift(job);
-      this.queuedTurnsBySession.set(sessionKey, queue);
-      return { userMessage, assistantMessage, turnId, queued: true };
-    }
-
-    this.activeTurnBySession.set(sessionKey, activeTurn);
-    void this.executeTurn(job);
-
-    return { userMessage, assistantMessage, turnId, queued: false };
   }
 
-  async resumeTurn(params: {
+  public async resumeTurn(params: {
     workspaceId: string;
     conversation: Conversation;
     bot: Bot;
@@ -248,7 +530,7 @@ export class TurnOrchestrator {
     driver: ProviderDriver;
     interruptedMessage: Message;
   }): Promise<{ assistantMessage: Message; turnId: string }> {
-    const sessionKey = this.makeSessionKey(
+    const sessionKey = makeSessionKey(
       params.workspaceId,
       params.bot.id,
       params.conversation.kind,
@@ -273,8 +555,11 @@ export class TurnOrchestrator {
       workspaceId: params.workspaceId,
       botId: params.bot.id,
       messageId: assistantMessage.id,
+      traceId: assistantMessage.traceId,
+      hopCount: assistantMessage.hopCount,
     });
     this.activeTurns.set(turnId, activeTurn);
+    this.activeTurnByMessage.set(assistantMessage.id, activeTurn);
 
     const job: QueuedTurnJob = {
       activeTurn,
@@ -285,12 +570,14 @@ export class TurnOrchestrator {
       driver: params.driver,
       promptText: 'Continue from where you left off.',
       assistantMessage,
+      handoffReason: 'resume',
     };
 
     if (this.activeTurnBySession.has(sessionKey)) {
       const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
       queue.push(job);
       this.queuedTurnsBySession.set(sessionKey, queue);
+      this.broadcastQueuedTurn(job, queue.length);
       return { assistantMessage, turnId };
     }
 
@@ -300,7 +587,34 @@ export class TurnOrchestrator {
     return { assistantMessage, turnId };
   }
 
-  async cancelTurn(turnId: string, expectedConversationId?: string): Promise<boolean> {
+  /**
+   * Promotes an already-queued turn to run next by interrupting the currently active
+   * turn on the same (Bot, ConversationContext) session.
+   */
+  public async steerQueuedTurn(conversationId: string, turnId: string): Promise<boolean> {
+    for (const [sessionKey, queue] of this.queuedTurnsBySession.entries()) {
+      const idx = queue.findIndex(
+        (job) => job.activeTurn.turnId === turnId && job.conversation.id === conversationId,
+      );
+      if (idx < 0) continue;
+
+      if (idx > 0) {
+        const [job] = queue.splice(idx, 1);
+        if (job) {
+          queue.unshift(job);
+        }
+      }
+
+      const running = this.activeTurnBySession.get(sessionKey);
+      if (running) {
+        await this.cancelTurn(running.turnId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  public async cancelTurn(turnId: string, expectedConversationId?: string): Promise<boolean> {
     const active = this.activeTurns.get(turnId);
     if (!active) return false;
     if (expectedConversationId && active.conversationId !== expectedConversationId) {
@@ -309,8 +623,6 @@ export class TurnOrchestrator {
 
     active.cancelled = true;
 
-    // If this turn is still queued (not yet started), remove it from the queue and
-    // finalize it as interrupted right away.
     const queue = this.queuedTurnsBySession.get(active.sessionKey);
     if (queue) {
       const idx = queue.findIndex((job) => job.activeTurn.turnId === turnId);
@@ -322,6 +634,7 @@ export class TurnOrchestrator {
         if (removed) {
           await this.finalizeInterrupted(active, removed.assistantMessage);
           this.activeTurns.delete(turnId);
+          this.activeTurnByMessage.delete(active.messageId);
           active.resolveSettled();
         }
         return true;
@@ -329,6 +642,13 @@ export class TurnOrchestrator {
     }
 
     await this.options.approvalGate.cancelForTurn(turnId, 'Turn cancelled');
+
+    // Also cancel any in-flight delegations spawned by this turn
+    for (const del of this.activeDelegations.values()) {
+      if (del.parentTurnId === turnId) {
+        await this.cancelDelegation(del.delegationId);
+      }
+    }
 
     try {
       await active.sessionHandle?.cancel();
@@ -339,54 +659,1074 @@ export class TurnOrchestrator {
     return true;
   }
 
-  async stopAll(): Promise<number> {
-    const turns = Array.from(this.activeTurns.values());
-    await this.options.approvalGate.cancelAll('Stopped all active turns');
-    await Promise.all(turns.map((turn) => this.cancelTurn(turn.turnId)));
-    return turns.length;
+  private async cancelDelegation(delegationId: string): Promise<void> {
+    const del = this.activeDelegations.get(delegationId);
+    if (!del || del.cancelled) return;
+    del.cancelled = true;
+    await this.options.approvalGate.cancelForTurn(
+      del.delegationTurnId,
+      'Delegation cancelled',
+    );
+    try {
+      await del.handle?.cancel();
+    } catch {
+      // Ignore cancel errors
+    }
+    try {
+      await del.handle?.close();
+    } catch {
+      // Ignore close errors
+    }
   }
 
-  async closeSessionsForBot(botId: string): Promise<void> {
+  /**
+   * Extends the hop budget for a paused traceId and resumes all paused triggers
+   * matching the target conversationId (including cross-channel ping_bot triggers).
+   */
+  public async continueTrace(
+    conversationId: string,
+    traceId: string,
+    additionalHops?: number,
+  ): Promise<{ newMaxHops: number; resumedCount: number } | null> {
+    const budget = this.traceBudgets.get(traceId);
+    if (!budget) {
+      return null;
+    }
+
+    const matchingIndices: number[] = [];
+    budget.pausedTriggers.forEach((t, idx) => {
+      if (t.conversationId === conversationId) matchingIndices.push(idx);
+    });
+    if (budget.conversationId !== conversationId && matchingIndices.length === 0) {
+      return null;
+    }
+
+    const ws = await this.resolveWorkspace(budget.workspaceId);
+    const increment = additionalHops ?? ws?.maxAutonomousHops ?? 6;
+    budget.maxHops += increment;
+
+    const pending: PausedTraceTrigger[] = [];
+    const remaining: PausedTraceTrigger[] = [];
+    for (const trigger of budget.pausedTriggers) {
+      if (trigger.conversationId === conversationId) {
+        pending.push(trigger);
+      } else {
+        remaining.push(trigger);
+      }
+    }
+    budget.pausedTriggers = remaining;
+
+    this.options.wsHub.broadcast(budget.workspaceId, 'trace.continued', {
+      conversationId,
+      traceId,
+      newMaxHops: budget.maxHops,
+    });
+
+    let resumedCount = 0;
+    for (const trigger of pending) {
+      if (trigger.kind === 'delegation') {
+        void this.handleHarnessDelegateToBot({
+          session: {
+            workspaceId: trigger.workspaceId,
+            botId: trigger.fromBotId,
+            botSlug: trigger.fromBotSlug,
+            conversationId: trigger.conversationId,
+            messageId: trigger.parentMessageId ?? null,
+            traceId: trigger.traceId,
+            hopCount: Math.max(0, trigger.hopCount - 1),
+          },
+          targetBotSlug: trigger.targetBotSlug,
+          task: trigger.task ?? trigger.promptText,
+          providerProfileId: trigger.providerProfileId,
+        });
+        resumedCount += 1;
+        continue;
+      }
+
+      const conv = await this.options.storage.repos.conversations.getById(
+        trigger.conversationId,
+      );
+      const targetBot = await this.options.storage.repos.bots.getById(trigger.targetBotId);
+      if (!conv || !targetBot || targetBot.archivedAt) continue;
+
+      const profileId = trigger.providerProfileId ?? targetBot.defaultProviderProfileId;
+      const profile = await this.options.storage.repos.providerProfiles.getById(profileId);
+      if (!profile) continue;
+      const driver = this.options.runtime.getDriver(profile.driverId);
+      if (!driver) continue;
+
+      budget.hopsUsed = Math.max(budget.hopsUsed, trigger.hopCount);
+      await this.dispatchBotTurn({
+        workspaceId: trigger.workspaceId,
+        conversation: conv,
+        bot: targetBot,
+        profile,
+        driver,
+        promptText: trigger.promptText,
+        traceId: trigger.traceId,
+        hopCount: trigger.hopCount,
+        mode: 'queue',
+      });
+      resumedCount += 1;
+    }
+
+    return { newMaxHops: budget.maxHops, resumedCount };
+  }
+
+  public stopTrace(conversationId: string, traceId: string): boolean {
+    const budget = this.traceBudgets.get(traceId);
+    if (!budget) return false;
+    const hasMatch =
+      budget.conversationId === conversationId ||
+      budget.pausedTriggers.some((t) => t.conversationId === conversationId);
+    if (!hasMatch) return false;
+    budget.pausedTriggers = budget.pausedTriggers.filter(
+      (t) => t.conversationId !== conversationId,
+    );
+    this.options.wsHub.broadcast(budget.workspaceId, 'trace.continued', {
+      conversationId,
+      traceId,
+      newMaxHops: budget.maxHops,
+    });
+    return true;
+  }
+
+  public async stopAll(): Promise<number> {
+    const turns = Array.from(this.activeTurns.values());
+    const delegations = Array.from(this.activeDelegations.values());
+    this.traceBudgets.clear();
+    await this.options.approvalGate.cancelAll('Stopped all active turns');
+    await Promise.all([
+      ...turns.map((turn) => this.cancelTurn(turn.turnId)),
+      ...delegations.map((del) => this.cancelDelegation(del.delegationId)),
+    ]);
+    return turns.length + delegations.length;
+  }
+
+  public async closeSessionsForBot(botId: string): Promise<void> {
     for (const turn of this.activeTurns.values()) {
       if (turn.botId === botId) {
         await this.cancelTurn(turn.turnId);
       }
     }
-    const matching = Array.from(this.warmSessions.values()).filter(
-      (s) => s.botId === botId,
-    );
-    for (const s of matching) {
-      this.warmSessions.delete(s.key);
-      try {
-        await s.handle.close();
-      } catch {
-        // Ignore close errors
+    for (const del of this.activeDelegations.values()) {
+      if (del.targetBotId === botId) {
+        await this.cancelDelegation(del.delegationId);
       }
+    }
+    for (const entry of this.sessionPool.listEntries()) {
+      if (entry.botId === botId) {
+        this.revokeHarnessToken(entry.key);
+        this.sessionSpawnEpoch.delete(entry.key);
+      }
+    }
+    await this.sessionPool.evictByBot(botId);
+  }
+
+  public async closeAllSessions(): Promise<void> {
+    const inFlightTurns = Array.from(this.activeTurns.values());
+    const inFlightDelegations = Array.from(this.activeDelegations.values());
+    await this.stopAll();
+    if (inFlightTurns.length > 0 || inFlightDelegations.length > 0) {
+      await Promise.allSettled([
+        ...inFlightTurns.map((turn) => turn.settledPromise),
+        ...inFlightDelegations.map((del) => del.settledPromise),
+      ]);
+    }
+    await this.sessionPool.closeAll();
+    for (const token of this.harnessTokensBySession.values()) {
+      this.options.harnessMcp?.revokeToken(token);
+    }
+    this.harnessTokensBySession.clear();
+    this.sessionSpawnEpoch.clear();
+  }
+
+  private ensureTraceBudget(
+    traceId: string,
+    workspaceId: string,
+    conversationId: string,
+    defaultMaxHops: number,
+  ): TraceBudgetState {
+    let budget = this.traceBudgets.get(traceId);
+    if (!budget) {
+      // Bound trace map size to prevent unbounded memory growth
+      if (this.traceBudgets.size >= MAX_TRACKED_TRACES) {
+        const oldestKey = this.traceBudgets.keys().next().value;
+        if (oldestKey) {
+          this.traceBudgets.delete(oldestKey);
+        }
+      }
+      budget = {
+        workspaceId,
+        conversationId,
+        hopsUsed: 0,
+        maxHops: defaultMaxHops,
+        pausedTriggers: [],
+      };
+      this.traceBudgets.set(traceId, budget);
+    }
+    return budget;
+  }
+
+  private async resolveChannelMemberBots(
+    workspaceId: string,
+    conversation: Conversation,
+  ): Promise<Bot[]> {
+    const [members, allBots] = await Promise.all([
+      this.options.storage.repos.conversations.listMembers(conversation.id),
+      this.options.storage.repos.bots.list(workspaceId),
+    ]);
+    const botById = new Map(allBots.map((b) => [b.id, b]));
+    const memberBots: Bot[] = [];
+    for (const m of members) {
+      if (m.actorKind !== 'bot') continue;
+      const bot = botById.get(m.actorId);
+      if (bot && !memberBots.some((b) => b.id === bot.id)) {
+        memberBots.push(bot);
+      }
+    }
+    return memberBots;
+  }
+
+  private async resolveThreadMemberBots(
+    workspaceId: string,
+    thread: Conversation,
+  ): Promise<Bot[]> {
+    const directMembers = await this.resolveChannelMemberBots(workspaceId, thread);
+    if (directMembers.length > 0) return directMembers;
+
+    if (thread.parentConversationId) {
+      const parent = await this.options.storage.repos.conversations.getById(
+        thread.parentConversationId,
+      );
+      if (parent) {
+        return this.resolveChannelMemberBots(workspaceId, parent);
+      }
+    }
+    return [];
+  }
+
+  private async resolveAddressedBots(
+    workspaceId: string,
+    conversation: Conversation,
+    contentMd: string,
+  ): Promise<Bot[]> {
+    if (conversation.kind === 'direct_chat') {
+      const botId = conversation.defaultResponderBotId;
+      if (!botId) {
+        const err = new Error('No responder Bot configured for conversation');
+        (err as unknown as { status: number }).status = 400;
+        throw err;
+      }
+      const bot = await this.options.storage.repos.bots.getById(botId);
+      if (!bot || bot.workspaceId !== workspaceId) {
+        const err = new Error('Responder Bot not found');
+        (err as unknown as { status: number }).status = 404;
+        throw err;
+      }
+      return [bot];
+    }
+
+    const parsed = parseBotMentions(contentMd);
+
+    if (conversation.kind === 'channel') {
+      const memberBots = await this.resolveChannelMemberBots(workspaceId, conversation);
+      if (parsed.hasAll) {
+        return memberBots;
+      }
+      if (parsed.mentions.length > 0) {
+        const bySlug = new Map(memberBots.map((b) => [b.slug, b]));
+        const matched: Bot[] = [];
+        for (const slug of parsed.mentions) {
+          const found = bySlug.get(slug);
+          if (found && !matched.some((b) => b.id === found.id)) {
+            matched.push(found);
+          }
+        }
+        return matched;
+      }
+      if (conversation.defaultResponderBotId) {
+        const defaultBot = await this.options.storage.repos.bots.getById(
+          conversation.defaultResponderBotId,
+        );
+        if (defaultBot && defaultBot.workspaceId === workspaceId && !defaultBot.archivedAt) {
+          return [defaultBot];
+        }
+      }
+      return [];
+    }
+
+    // Thread addressing rules
+    const threadMembers = await this.resolveThreadMemberBots(workspaceId, conversation);
+    if (parsed.hasAll) {
+      return threadMembers;
+    }
+    if (parsed.mentions.length > 0) {
+      const bySlug = new Map(threadMembers.map((b) => [b.slug, b]));
+      const matched: Bot[] = [];
+      for (const slug of parsed.mentions) {
+        const found = bySlug.get(slug);
+        if (found && !matched.some((b) => b.id === found.id)) {
+          matched.push(found);
+        }
+      }
+      return matched;
+    }
+
+    // No explicit mention in Thread: address last active Bot in this Thread
+    const recentThreadMsgs = await this.options.storage.repos.messages.listByConversation(
+      conversation.id,
+      { limit: 25 },
+    );
+    const lastBotMsg = [...recentThreadMsgs]
+      .reverse()
+      .find((m) => m.actor.kind === 'bot');
+    if (lastBotMsg) {
+      const lastBot = await this.options.storage.repos.bots.getById(lastBotMsg.actor.id);
+      if (lastBot && lastBot.workspaceId === workspaceId && !lastBot.archivedAt) {
+        return [lastBot];
+      }
+    }
+
+    if (conversation.defaultResponderBotId) {
+      const defaultBot = await this.options.storage.repos.bots.getById(
+        conversation.defaultResponderBotId,
+      );
+      if (defaultBot && defaultBot.workspaceId === workspaceId && !defaultBot.archivedAt) {
+        return [defaultBot];
+      }
+    }
+
+    if (conversation.parentMessageId) {
+      const parentMsg = await this.options.storage.repos.messages.getById(
+        conversation.parentMessageId,
+      );
+      if (parentMsg && parentMsg.actor.kind === 'bot') {
+        const parentBot = await this.options.storage.repos.bots.getById(parentMsg.actor.id);
+        if (parentBot && parentBot.workspaceId === workspaceId && !parentBot.archivedAt) {
+          return [parentBot];
+        }
+      }
+    }
+
+    if (conversation.parentConversationId) {
+      const parentConv = await this.options.storage.repos.conversations.getById(
+        conversation.parentConversationId,
+      );
+      if (parentConv?.defaultResponderBotId) {
+        const fallbackBot = await this.options.storage.repos.bots.getById(
+          parentConv.defaultResponderBotId,
+        );
+        if (fallbackBot && fallbackBot.workspaceId === workspaceId && !fallbackBot.archivedAt) {
+          return [fallbackBot];
+        }
+      }
+    }
+
+    return [];
+  }
+
+  private async dispatchBotTurn(params: {
+    workspaceId: string;
+    conversation: Conversation;
+    bot: Bot;
+    profile: ProviderProfile;
+    driver: ProviderDriver;
+    promptText: string;
+    traceId: string;
+    hopCount: number;
+    mode: 'queue' | 'steer';
+    triggeringUserMessageId?: string;
+    createdAtMs?: number;
+  }): Promise<{ assistantMessage: Message; turnId: string; queued: boolean }> {
+    const sessionKey = makeSessionKey(
+      params.workspaceId,
+      params.bot.id,
+      params.conversation.kind,
+      params.conversation.id,
+    );
+    const turnId = `turn_${crypto.randomUUID()}`;
+    const ts = new Date(params.createdAtMs ?? Date.now()).toISOString();
+
+    const assistantMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId,
+      conversationId: params.conversation.id,
+      actor: { kind: 'bot', id: params.bot.id, displayName: params.bot.name },
+      turnId,
+      providerProfileId: params.profile.id,
+      status: 'streaming',
+      contentMd: '',
+      blocks: [],
+      traceId: params.traceId,
+      hopCount: params.hopCount,
+      parentDelegationId: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    await this.options.storage.repos.messages.upsert(assistantMessage);
+
+    const activeTurn = createActiveTurn({
+      turnId,
+      sessionKey,
+      conversationId: params.conversation.id,
+      workspaceId: params.workspaceId,
+      botId: params.bot.id,
+      messageId: assistantMessage.id,
+      traceId: params.traceId,
+      hopCount: params.hopCount,
+    });
+    this.activeTurns.set(turnId, activeTurn);
+    this.activeTurnByMessage.set(assistantMessage.id, activeTurn);
+
+    const job: QueuedTurnJob = {
+      activeTurn,
+      workspaceId: params.workspaceId,
+      conversation: params.conversation,
+      bot: params.bot,
+      profile: params.profile,
+      driver: params.driver,
+      promptText: params.promptText,
+      assistantMessage,
+      triggeringUserMessageId: params.triggeringUserMessageId,
+    };
+
+    const existingActive = this.activeTurnBySession.get(sessionKey);
+    if (existingActive) {
+      if (params.mode === 'steer') {
+        // Place steered job at the front of the queue BEFORE cancelling the active turn
+        // so executeTurn's finally block drains THIS job next rather than older queued jobs.
+        const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
+        queue.unshift(job);
+        this.queuedTurnsBySession.set(sessionKey, queue);
+        await this.cancelTurn(existingActive.turnId);
+        await existingActive.settledPromise;
+        return { assistantMessage, turnId, queued: false };
+      }
+      const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
+      queue.push(job);
+      this.queuedTurnsBySession.set(sessionKey, queue);
+      this.broadcastQueuedTurn(job, queue.length);
+      return { assistantMessage, turnId, queued: true };
+    }
+
+    if (this.activeTurnBySession.has(sessionKey)) {
+      const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
+      queue.unshift(job);
+      this.queuedTurnsBySession.set(sessionKey, queue);
+      this.broadcastQueuedTurn(job, 1);
+      return { assistantMessage, turnId, queued: true };
+    }
+
+    this.activeTurnBySession.set(sessionKey, activeTurn);
+    void this.executeTurn(job);
+    return { assistantMessage, turnId, queued: false };
+  }
+
+  private broadcastQueuedTurn(job: QueuedTurnJob, position: number): void {
+    this.options.wsHub.broadcast(job.workspaceId, 'turn.queued', {
+      conversationId: job.conversation.id,
+      messageId: job.assistantMessage.id,
+      turnId: job.activeTurn.turnId,
+      botId: job.bot.id,
+      promptPreview: summarizePromptPreview(job.promptText),
+      position,
+    });
+  }
+
+  private async handlePostTurnMentions(
+    ws: Workspace | null,
+    conversation: Conversation,
+    sourceBot: Bot,
+    completedMessage: Message,
+  ): Promise<void> {
+    if (conversation.kind === 'direct_chat') return;
+    if (!completedMessage.contentMd.trim()) return;
+
+    const parsed = parseBotMentions(completedMessage.contentMd);
+    if (!parsed.hasAll && parsed.mentions.length === 0) return;
+
+    const memberBots =
+      conversation.kind === 'channel'
+        ? await this.resolveChannelMemberBots(conversation.workspaceId, conversation)
+        : await this.resolveThreadMemberBots(conversation.workspaceId, conversation);
+
+    const eligiblePeers = memberBots.filter((b) => b.id !== sourceBot.id && !b.archivedAt);
+    if (eligiblePeers.length === 0) return;
+
+    let targets: Bot[];
+    if (parsed.hasAll) {
+      targets = eligiblePeers;
+    } else {
+      const bySlug = new Map(eligiblePeers.map((b) => [b.slug, b]));
+      targets = [];
+      for (const slug of parsed.mentions) {
+        const found = bySlug.get(slug);
+        if (found && !targets.some((b) => b.id === found.id)) {
+          targets.push(found);
+        }
+      }
+    }
+    if (targets.length === 0) return;
+
+    const traceId = completedMessage.traceId ?? `trace_${crypto.randomUUID()}`;
+    const budget = this.ensureTraceBudget(
+      traceId,
+      conversation.workspaceId,
+      conversation.id,
+      ws?.maxAutonomousHops ?? 6,
+    );
+
+    for (const targetBot of targets) {
+      const nextHopCount = budget.hopsUsed + 1;
+      const promptText = `Message from @${sourceBot.slug} in ${conversation.kind === 'channel' ? `#${conversation.title}` : conversation.title}:\n\n${completedMessage.contentMd}`;
+
+      if (nextHopCount >= budget.maxHops) {
+        budget.pausedTriggers.push({
+          kind: 'mention',
+          conversationId: conversation.id,
+          workspaceId: conversation.workspaceId,
+          traceId,
+          hopCount: nextHopCount,
+          fromBotId: sourceBot.id,
+          fromBotSlug: sourceBot.slug,
+          targetBotId: targetBot.id,
+          targetBotSlug: targetBot.slug,
+          promptText,
+        });
+        this.options.wsHub.broadcast(conversation.workspaceId, 'trace.hop_limit_reached', {
+          conversationId: conversation.id,
+          traceId,
+          hopCount: nextHopCount,
+          maxHops: budget.maxHops,
+          fromBotId: sourceBot.id,
+          fromBotSlug: sourceBot.slug,
+          targetBotId: targetBot.id,
+          targetBotSlug: targetBot.slug,
+          kind: 'mention',
+        });
+        continue;
+      }
+
+      budget.hopsUsed = nextHopCount;
+      const profile = await this.options.storage.repos.providerProfiles.getById(
+        targetBot.defaultProviderProfileId,
+      );
+      if (!profile) continue;
+      const driver = this.options.runtime.getDriver(profile.driverId);
+      if (!driver) continue;
+
+      await this.dispatchBotTurn({
+        workspaceId: conversation.workspaceId,
+        conversation,
+        bot: targetBot,
+        profile,
+        driver,
+        promptText,
+        traceId,
+        hopCount: nextHopCount,
+        mode: 'queue',
+      });
     }
   }
 
-  async closeAllSessions(): Promise<void> {
-    await this.stopAll();
-    const sessions = Array.from(this.warmSessions.values());
-    this.warmSessions.clear();
-    await Promise.all(
-      sessions.map(async (s) => {
+  private async handleHarnessPingBot(params: {
+    session: HarnessSessionContext;
+    targetBotSlug: string;
+    message: string;
+    channelId?: string;
+    threadId?: string;
+  }): Promise<HarnessPingResult> {
+    const { session, targetBotSlug, message } = params;
+    const targetBot = await this.options.storage.repos.bots.getBySlug(
+      session.workspaceId,
+      targetBotSlug,
+    );
+    if (!targetBot || targetBot.archivedAt) {
+      throw new Error(`Bot "@${targetBotSlug}" not found in workspace`);
+    }
+    if (targetBot.id === session.botId) {
+      throw new Error('A Bot cannot ping itself');
+    }
+
+    const targetConvId = params.threadId ?? params.channelId ?? session.conversationId;
+    const conv = await this.options.storage.repos.conversations.getById(targetConvId);
+    if (!conv || conv.workspaceId !== session.workspaceId) {
+      throw new Error(`Target conversation "${targetConvId}" not found`);
+    }
+    if (conv.kind === 'direct_chat') {
+      throw new Error(
+        'Cannot use ping_bot on a Direct Chat; use delegate_to_bot for subtasks or ping inside a Channel/Thread',
+      );
+    }
+
+    // Verify calling Bot belongs to the target Channel/Thread
+    const callerMembers =
+      conv.kind === 'channel'
+        ? await this.resolveChannelMemberBots(session.workspaceId, conv)
+        : await this.resolveThreadMemberBots(session.workspaceId, conv);
+    if (!callerMembers.some((b) => b.id === session.botId)) {
+      throw new Error(
+        `Bot "@${session.botSlug}" is not a member of target conversation "${conv.id}"`,
+      );
+    }
+
+    const ws = await this.resolveWorkspace(session.workspaceId);
+    const traceId = session.traceId ?? `trace_${crypto.randomUUID()}`;
+    const budget = this.ensureTraceBudget(
+      traceId,
+      session.workspaceId,
+      conv.id,
+      ws?.maxAutonomousHops ?? 6,
+    );
+    const nextHopCount = budget.hopsUsed + 1;
+
+    const promptText = `Handoff ping from @${session.botSlug}:\n\n${message}`;
+
+    if (nextHopCount >= budget.maxHops) {
+      budget.pausedTriggers.push({
+        kind: 'ping',
+        conversationId: conv.id,
+        workspaceId: session.workspaceId,
+        traceId,
+        hopCount: nextHopCount,
+        fromBotId: session.botId,
+        fromBotSlug: session.botSlug,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        promptText,
+      });
+      this.options.wsHub.broadcast(session.workspaceId, 'trace.hop_limit_reached', {
+        conversationId: conv.id,
+        traceId,
+        hopCount: nextHopCount,
+        maxHops: budget.maxHops,
+        fromBotId: session.botId,
+        fromBotSlug: session.botSlug,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        kind: 'ping',
+      });
+      return {
+        status: 'paused_hop_limit',
+        conversationId: conv.id,
+        targetBotSlug: targetBot.slug,
+        traceId,
+        hopCount: nextHopCount,
+        maxHops: budget.maxHops,
+      };
+    }
+
+    budget.hopsUsed = nextHopCount;
+
+    // Ensure target Bot is a member of the Channel/Thread when explicitly pinged
+    if (conv.kind === 'channel' || conv.kind === 'thread') {
+      await this.options.storage.repos.conversations.addMember({
+        conversationId: conv.id,
+        actorKind: 'bot',
+        actorId: targetBot.id,
+        role: 'member',
+        joinedAt: new Date().toISOString(),
+      });
+    }
+
+    const profile = await this.options.storage.repos.providerProfiles.getById(
+      targetBot.defaultProviderProfileId,
+    );
+    if (!profile) {
+      throw new Error(`Provider profile not found for @${targetBot.slug}`);
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new Error(`Driver not found: ${profile.driverId}`);
+    }
+
+    const dispatched = await this.dispatchBotTurn({
+      workspaceId: session.workspaceId,
+      conversation: conv,
+      bot: targetBot,
+      profile,
+      driver,
+      promptText,
+      traceId,
+      hopCount: nextHopCount,
+      mode: 'queue',
+    });
+
+    return {
+      status: 'triggered',
+      conversationId: conv.id,
+      targetBotSlug: targetBot.slug,
+      turnId: dispatched.turnId,
+      messageId: dispatched.assistantMessage.id,
+      traceId,
+      hopCount: nextHopCount,
+    };
+  }
+
+  private async handleHarnessDelegateToBot(params: {
+    session: HarnessSessionContext;
+    targetBotSlug: string;
+    task: string;
+    providerProfileId?: string;
+  }): Promise<HarnessDelegationResult> {
+    const { session, targetBotSlug, task, providerProfileId } = params;
+    const targetBot = await this.options.storage.repos.bots.getBySlug(
+      session.workspaceId,
+      targetBotSlug,
+    );
+    if (!targetBot || targetBot.archivedAt) {
+      throw new Error(`Bot "@${targetBotSlug}" not found in workspace`);
+    }
+    if (targetBot.id === session.botId) {
+      throw new Error('A Bot cannot delegate to itself');
+    }
+
+    const ws = await this.resolveWorkspace(session.workspaceId);
+    const traceId = session.traceId ?? `trace_${crypto.randomUUID()}`;
+    const budget = this.ensureTraceBudget(
+      traceId,
+      session.workspaceId,
+      session.conversationId,
+      ws?.maxAutonomousHops ?? 6,
+    );
+    const nextHopCount = budget.hopsUsed + 1;
+
+    const delegationId = `del_${crypto.randomUUID()}`;
+
+    if (nextHopCount >= budget.maxHops) {
+      budget.pausedTriggers.push({
+        kind: 'delegation',
+        conversationId: session.conversationId,
+        workspaceId: session.workspaceId,
+        traceId,
+        hopCount: nextHopCount,
+        fromBotId: session.botId,
+        fromBotSlug: session.botSlug,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        promptText: `Delegated task from @${session.botSlug}:\n\n${task}`,
+        task,
+        providerProfileId,
+        parentMessageId: session.messageId,
+      });
+      this.options.wsHub.broadcast(session.workspaceId, 'trace.hop_limit_reached', {
+        conversationId: session.conversationId,
+        traceId,
+        hopCount: nextHopCount,
+        maxHops: budget.maxHops,
+        fromBotId: session.botId,
+        fromBotSlug: session.botSlug,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        kind: 'delegation',
+      });
+      return {
+        status: 'paused_hop_limit',
+        delegationId,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        traceId,
+        hopCount: nextHopCount,
+        maxHops: budget.maxHops,
+      };
+    }
+
+    budget.hopsUsed = nextHopCount;
+
+    const profileId = providerProfileId ?? targetBot.defaultProviderProfileId;
+    const profile = await this.options.storage.repos.providerProfiles.getById(profileId);
+    if (!profile || profile.workspaceId !== session.workspaceId) {
+      throw new Error(`Provider profile not found: ${profileId}`);
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new Error(`Driver not found: ${profile.driverId}`);
+    }
+
+    const delegationToolCalls: Array<{
+      callId: string;
+      name: string;
+      status: 'running' | 'completed' | 'failed' | 'denied';
+      output?: string;
+    }> = [];
+
+    const emitParentDelegationBlock = async (
+      status: 'running' | 'completed' | 'failed',
+      summary?: string,
+    ): Promise<void> => {
+      const block: MessageBlock = {
+        kind: 'delegation',
+        delegationId,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        task,
+        status,
+        ...(summary !== undefined ? { summary } : {}),
+        ...(delegationToolCalls.length > 0
+          ? { toolCalls: delegationToolCalls.map((tc) => ({ ...tc })) }
+          : {}),
+      };
+      if (session.messageId) {
+        const parentTurn = this.activeTurnByMessage.get(session.messageId);
+        if (parentTurn?.applyLiveBlock) {
+          parentTurn.applyLiveBlock(block);
+          return;
+        }
+        // Fallback if parent turn already settled: patch persisted message directly
+        const parentMsg = await this.options.storage.repos.messages.getById(session.messageId);
+        if (parentMsg) {
+          const idx = parentMsg.blocks.findIndex(
+            (b) => b.kind === 'delegation' && b.delegationId === delegationId,
+          );
+          const nextBlocks =
+            idx >= 0
+              ? parentMsg.blocks.map((b, i) => (i === idx ? block : b))
+              : [...parentMsg.blocks, block];
+          await this.options.storage.repos.messages.upsert({
+            ...parentMsg,
+            blocks: nextBlocks,
+            updatedAt: new Date().toISOString(),
+          });
+          this.options.wsHub.broadcast(session.workspaceId, 'turn.block', {
+            conversationId: session.conversationId,
+            messageId: parentMsg.id,
+            turnId: parentMsg.turnId ?? delegationId,
+            block,
+          });
+        }
+      }
+    };
+
+    await emitParentDelegationBlock('running');
+
+    const delegationContextId = `delegation_${delegationId}`;
+    const delegationTurnId = `turn_${crypto.randomUUID()}`;
+    const parentTurnId = session.messageId
+      ? (this.activeTurnByMessage.get(session.messageId)?.turnId ?? null)
+      : null;
+
+    let resolveDelegationSettled = () => {};
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveDelegationSettled = resolve;
+    });
+    const activeDelegation: ActiveDelegation = {
+      delegationId,
+      delegationTurnId,
+      parentTurnId,
+      targetBotId: targetBot.id,
+      handle: null,
+      cancelled: false,
+      settledPromise,
+      resolveSettled: resolveDelegationSettled,
+    };
+    this.activeDelegations.set(delegationId, activeDelegation);
+
+    const allBots = await this.options.storage.repos.bots.list(session.workspaceId);
+    const cwd = ws?.rootPath
+      ? path.join(ws.rootPath, 'bots', targetBot.slug)
+      : process.cwd();
+    const isolationPolicy = await this.buildIsolationPolicy(ws, session.workspaceId, targetBot);
+    const isolator =
+      this.explicitIsolator ??
+      createExecutionIsolator(
+        Boolean(ws?.isolationGlobalEnabled && targetBot.isolationEnabled),
+      );
+    const systemPromptText = composeSystemPrompt({
+      workspace: ws,
+      bot: targetBot,
+      peerBots: allBots,
+    });
+
+    const delegationHarnessToken = this.options.harnessMcp?.issueToken({
+      workspaceId: session.workspaceId,
+      botId: targetBot.id,
+      botSlug: targetBot.slug,
+      conversationId: session.conversationId,
+      messageId: session.messageId,
+      traceId,
+      hopCount: nextHopCount,
+    });
+
+    const mcpServers = this.buildHarnessMcpServers(delegationHarnessToken);
+
+    let outputText = '';
+    let handle: AcpSessionHandle | null = null;
+    try {
+      this.options.wsHub.broadcast(session.workspaceId, 'bot.status_changed', {
+        botId: targetBot.id,
+        conversationId: session.conversationId,
+        status: 'thinking',
+      });
+
+      handle = await driver.spawnSession({
+        profile,
+        botId: targetBot.id,
+        cwd,
+        mcpServers,
+        systemPrompt: systemPromptText
+          ? {
+              mode: 'append',
+              text: systemPromptText,
+            }
+          : undefined,
+        isolator,
+        isolationPolicy,
+        env: {},
+        onEvent: (event) => {
+          if (activeDelegation.cancelled) return;
+          if (event.type === 'message.delta' && event.delta) {
+            outputText += event.delta;
+          } else if (event.type === 'tool.started' && event.callId && event.name) {
+            delegationToolCalls.push({
+              callId: event.callId,
+              name: event.name,
+              status: 'running',
+            });
+            void emitParentDelegationBlock('running');
+          } else if (event.type === 'tool.completed' && event.callId && event.status) {
+            const existing = delegationToolCalls.find((t) => t.callId === event.callId);
+            if (existing) {
+              existing.status = event.status;
+              if (event.output !== undefined) {
+                existing.output = event.output.slice(0, 240);
+              }
+              void emitParentDelegationBlock('running');
+            }
+          }
+        },
+        onPermissionRequest: async (request) => {
+          const payload: Record<string, unknown> = { ...request.payload };
+          if (
+            request.category === 'file_write' &&
+            typeof payload.outsideWorkspace !== 'boolean'
+          ) {
+            const { path: targetPath } = extractApprovalFields(
+              request.category,
+              payload,
+              request.title,
+            );
+            if (isolationPolicy && targetPath) {
+              try {
+                const access = checkPathAccess(targetPath, 'write', isolationPolicy);
+                payload.outsideWorkspace = !access.allowed;
+              } catch {
+                payload.outsideWorkspace = true;
+              }
+            }
+          }
+          const decision = await this.options.approvalGate.requestPermission({
+            workspaceId: session.workspaceId,
+            bot: targetBot,
+            conversationId: session.conversationId,
+            messageId: session.messageId,
+            turnId: delegationTurnId,
+            category: request.category,
+            title: request.title,
+            payload,
+          });
+          return { decision };
+        },
+      });
+      activeDelegation.handle = handle;
+
+      if (activeDelegation.cancelled) {
+        throw new Error('Delegation cancelled');
+      }
+
+      await handle.prompt(
+        `Delegated subtask from @${session.botSlug} (id: ${delegationContextId}):\n\n${task}`,
+        delegationTurnId,
+      );
+
+      if (activeDelegation.cancelled) {
+        throw new Error('Delegation cancelled');
+      }
+
+      const summary = outputText.trim() || '(Delegated Bot returned no text output)';
+      await emitParentDelegationBlock('completed', summary);
+      this.activeDelegations.delete(delegationId);
+      this.broadcastBotIdleIfUnbusy(
+        session.workspaceId,
+        targetBot.id,
+        session.conversationId,
+      );
+
+      return {
+        status: 'completed',
+        delegationId,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        summary,
+        traceId,
+        hopCount: nextHopCount,
+      };
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+      this.activeDelegations.delete(delegationId);
+      if (activeDelegation.cancelled) {
+        this.broadcastBotIdleIfUnbusy(
+          session.workspaceId,
+          targetBot.id,
+          session.conversationId,
+        );
+      } else {
+        this.options.wsHub.broadcast(session.workspaceId, 'bot.status_changed', {
+          botId: targetBot.id,
+          conversationId: session.conversationId,
+          status: 'error',
+        });
+      }
+      return {
+        status: 'failed',
+        delegationId,
+        targetBotId: targetBot.id,
+        targetBotSlug: targetBot.slug,
+        error: errorMessage,
+        traceId,
+        hopCount: nextHopCount,
+      };
+    } finally {
+      this.activeDelegations.delete(delegationId);
+      if (delegationHarnessToken) {
+        this.options.harnessMcp?.revokeToken(delegationHarnessToken);
+      }
+      if (handle) {
         try {
-          await s.handle.close();
+          await handle.close();
         } catch {
           // Ignore close errors
         }
-      }),
-    );
+      }
+      activeDelegation.resolveSettled();
+    }
   }
 
-  private makeSessionKey(
-    workspaceId: string,
-    botId: string,
-    contextType: SessionContextType,
-    contextId: string,
-  ): string {
-    return `${workspaceId}:${botId}:${contextType}:${contextId}`;
+  private buildHarnessMcpServers(token: string | undefined): McpServerConfig[] {
+    if (!token || !this.daemonBaseUrl) {
+      return [];
+    }
+    return [
+      {
+        id: 'singularity-harness',
+        name: 'singularity-harness',
+        transport: 'http',
+        url: `${this.daemonBaseUrl}/internal/mcp/harness`,
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    ];
+  }
+
+  private revokeHarnessToken(sessionKey: string): void {
+    const token = this.harnessTokensBySession.get(sessionKey);
+    if (token) {
+      this.harnessTokensBySession.delete(sessionKey);
+      this.options.harnessMcp?.revokeToken(token);
+    }
   }
 
   private async executeTurn(job: QueuedTurnJob): Promise<void> {
@@ -399,9 +1739,11 @@ export class TurnOrchestrator {
       driver,
       promptText,
       assistantMessage,
+      triggeringUserMessageId,
+      handoffReason,
     } = job;
 
-    const ws = await this.options.storage.repos.workspaces.getDefault();
+    const ws = await this.resolveWorkspace(workspaceId);
     const contextType: SessionContextType = conversation.kind;
     const sessionKey = activeTurn.sessionKey;
 
@@ -425,8 +1767,6 @@ export class TurnOrchestrator {
     };
     let driverTerminal: DriverTerminalState = null;
 
-    // Serialized checkpoint writer so periodic delta/tool checkpoints never race
-    // with final status persistence.
     let checkpointChain: Promise<void> = Promise.resolve();
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
     let dirtyDelta = false;
@@ -440,7 +1780,7 @@ export class TurnOrchestrator {
           await this.options.storage.repos.messages.upsert(snapshot);
         })
         .catch(() => {
-          // Best-effort intermediate checkpoint; final write will persist full state
+          // Best-effort intermediate checkpoint
         });
     };
 
@@ -465,6 +1805,35 @@ export class TurnOrchestrator {
         checkpointTimer = null;
       }
       await checkpointChain;
+    };
+
+    activeTurn.applyLiveBlock = (block: MessageBlock) => {
+      if (block.kind === 'delegation') {
+        const idx = mutableMessage.blocks.findIndex(
+          (b) => b.kind === 'delegation' && b.delegationId === block.delegationId,
+        );
+        if (idx >= 0) {
+          mutableMessage.blocks[idx] = block;
+        } else {
+          mutableMessage.blocks.push(block);
+        }
+      } else {
+        mutableMessage.blocks.push(block);
+      }
+      mutableMessage = {
+        ...mutableMessage,
+        updatedAt: new Date().toISOString(),
+      };
+      this.options.wsHub.broadcast(workspaceId, 'turn.block', {
+        conversationId: conversation.id,
+        messageId: mutableMessage.id,
+        turnId: activeTurn.turnId,
+        block: { ...block },
+      });
+      enqueueCheckpoint({
+        ...mutableMessage,
+        blocks: mutableMessage.blocks.map((b) => ({ ...b })),
+      });
     };
 
     const handleEvent = (event: AcpTurnEvent): void => {
@@ -498,7 +1867,6 @@ export class TurnOrchestrator {
           turnId: activeTurn.turnId,
           block: blockSnapshot,
         });
-        // Checkpoint immediately on tool/plan/diff boundaries
         enqueueCheckpoint({
           ...mutableMessage,
           blocks: mutableMessage.blocks.map((b) => ({ ...b })),
@@ -515,18 +1883,41 @@ export class TurnOrchestrator {
       }
     };
 
+    let slotReleased = false;
+    const releaseSessionSlot = (): void => {
+      if (slotReleased) return;
+      slotReleased = true;
+      this.sessionPool.markIdle(sessionKey);
+      this.activeTurns.delete(activeTurn.turnId);
+      this.activeTurnByMessage.delete(activeTurn.messageId);
+      if (this.activeTurnBySession.get(sessionKey)?.turnId === activeTurn.turnId) {
+        this.activeTurnBySession.delete(sessionKey);
+      }
+      activeTurn.resolveSettled();
+    };
+
+    let completedForMentions: Message | null = null;
+
     try {
       const { handle, handoffFromProfileId, handoffPromptPrefix } =
-        await this.getOrSpawnSession({
+        await this.acquireSessionForTurn({
           sessionKey,
           workspace: ws,
           workspaceId,
+          conversation,
           bot,
           profile,
           driver,
           contextType,
           contextId: conversation.id,
-          excludeMessageId: mutableMessage.id,
+          messageId: mutableMessage.id,
+          traceId: activeTurn.traceId,
+          hopCount: activeTurn.hopCount,
+          excludeMessageIds: [
+            mutableMessage.id,
+            ...(triggeringUserMessageId ? [triggeringUserMessageId] : []),
+          ],
+          handoffReason,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
             const payload: Record<string, unknown> = { ...request.payload };
@@ -623,16 +2014,15 @@ export class TurnOrchestrator {
         updatedAt: new Date().toISOString(),
       };
       await this.options.storage.repos.messages.upsert(completed);
+      completedForMentions = completed;
+      releaseSessionSlot();
       this.options.wsHub.broadcast(workspaceId, 'turn.completed', {
         conversationId: conversation.id,
         messageId: completed.id,
         turnId: activeTurn.turnId,
+        message: completed,
       });
-      this.options.wsHub.broadcast(workspaceId, 'bot.status_changed', {
-        botId: bot.id,
-        conversationId: conversation.id,
-        status: 'idle',
-      });
+      this.broadcastBotIdleIfUnbusy(workspaceId, bot.id, conversation.id);
     } catch (err) {
       await flushAndStopCheckpoints();
 
@@ -645,13 +2035,8 @@ export class TurnOrchestrator {
       await this.finalizeFailed(activeTurn, mutableMessage, errorMessage, sessionKey);
     } finally {
       await flushAndStopCheckpoints();
-      this.activeTurns.delete(activeTurn.turnId);
-      if (this.activeTurnBySession.get(sessionKey)?.turnId === activeTurn.turnId) {
-        this.activeTurnBySession.delete(sessionKey);
-      }
-      activeTurn.resolveSettled();
+      releaseSessionSlot();
 
-      // Drain next queued turn for this session if any
       const queue = this.queuedTurnsBySession.get(sessionKey);
       const nextJob = queue?.shift();
       if (queue && queue.length === 0) {
@@ -660,6 +2045,10 @@ export class TurnOrchestrator {
       if (nextJob && !nextJob.activeTurn.cancelled) {
         this.activeTurnBySession.set(sessionKey, nextJob.activeTurn);
         void this.executeTurn(nextJob);
+      }
+
+      if (completedForMentions && !job.suppressAutoMentions) {
+        void this.handlePostTurnMentions(ws, conversation, bot, completedForMentions);
       }
     }
   }
@@ -680,11 +2069,11 @@ export class TurnOrchestrator {
       messageId: interrupted.id,
       turnId: activeTurn.turnId,
     });
-    this.options.wsHub.broadcast(activeTurn.workspaceId, 'bot.status_changed', {
-      botId: activeTurn.botId,
-      conversationId: activeTurn.conversationId,
-      status: 'idle',
-    });
+    this.broadcastBotIdleIfUnbusy(
+      activeTurn.workspaceId,
+      activeTurn.botId,
+      activeTurn.conversationId,
+    );
   }
 
   private async finalizeFailed(
@@ -693,20 +2082,21 @@ export class TurnOrchestrator {
     errorMessage: string,
     sessionKey: string,
   ): Promise<void> {
-    // Evict potentially broken subprocess session so the next turn starts cleanly
-    const broken = this.warmSessions.get(sessionKey);
-    if (broken) {
-      this.warmSessions.delete(sessionKey);
-      try {
-        await broken.handle.close();
-      } catch {
-        // Ignore close errors on dead handle
-      }
-    }
+    this.revokeHarnessToken(sessionKey);
+    this.sessionSpawnEpoch.delete(sessionKey);
+    await this.sessionPool.evict(sessionKey);
+
+    const suffix = `Error: ${errorMessage}`;
+    const persistedContent = mutableMessage.contentMd.endsWith(suffix)
+      ? mutableMessage.contentMd
+      : mutableMessage.contentMd
+        ? `${mutableMessage.contentMd}\n\n${suffix}`
+        : suffix;
 
     const failed: Message = {
       ...mutableMessage,
       status: 'failed',
+      contentMd: persistedContent,
       updatedAt: new Date().toISOString(),
     };
     await this.options.storage.repos.messages.upsert(failed);
@@ -724,16 +2114,21 @@ export class TurnOrchestrator {
     });
   }
 
-  private async getOrSpawnSession(params: {
+  private async acquireSessionForTurn(params: {
     sessionKey: string;
     workspace: Workspace | null;
     workspaceId: string;
+    conversation: Conversation;
     bot: Bot;
     profile: ProviderProfile;
     driver: ProviderDriver;
     contextType: SessionContextType;
     contextId: string;
-    excludeMessageId: string;
+    messageId: string;
+    traceId: string | null;
+    hopCount: number;
+    excludeMessageIds: string[];
+    handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
       request: PermissionRequest,
@@ -743,48 +2138,27 @@ export class TurnOrchestrator {
     handoffFromProfileId?: string | null;
     handoffPromptPrefix?: string;
   }> {
-    const existingWarm = this.warmSessions.get(params.sessionKey);
-    if (existingWarm && existingWarm.handle.isAlive && !existingWarm.handle.isAlive()) {
-      this.warmSessions.delete(params.sessionKey);
-      try {
-        await existingWarm.handle.close();
-      } catch {
-        // Ignore close error on already-dead handle
-      }
+    const requiredEpoch = this.getRequiredEpoch(params.bot.id);
+    if (
+      this.sessionPool.get(params.sessionKey) &&
+      this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch
+    ) {
+      this.revokeHarnessToken(params.sessionKey);
+      this.sessionSpawnEpoch.delete(params.sessionKey);
+      await this.sessionPool.evict(params.sessionKey);
     }
 
-    const liveWarm = this.warmSessions.get(params.sessionKey);
-    if (liveWarm && liveWarm.providerProfileId === params.profile.id) {
-      liveWarm.currentTurnSink = params.onEvent;
-      liveWarm.currentPermissionSink = params.onPermissionRequest;
-      return { handle: liveWarm.handle };
-    }
+    const existingPointer = await this.options.storage.repos.sessions.getByKey(
+      params.workspaceId,
+      params.bot.id,
+      params.contextType,
+      params.contextId,
+    );
 
-    let handoffFromProfileId: string | null | undefined;
-    if (liveWarm && liveWarm.providerProfileId !== params.profile.id) {
-      handoffFromProfileId = liveWarm.providerProfileId;
-      try {
-        await liveWarm.handle.close();
-      } catch {
-        // Ignore close error on handoff
-      }
-      this.warmSessions.delete(params.sessionKey);
-    }
-
-    const warmEntry: WarmSession = {
-      key: params.sessionKey,
-      botId: params.bot.id,
-      providerProfileId: params.profile.id,
-      providerProfileName: params.profile.name,
-      handle: null as unknown as AcpSessionHandle,
-      currentTurnSink: params.onEvent,
-      currentPermissionSink: params.onPermissionRequest,
-    };
-
+    const allBots = await this.options.storage.repos.bots.list(params.workspaceId);
     const cwd = params.workspace?.rootPath
       ? path.join(params.workspace.rootPath, 'bots', params.bot.slug)
       : process.cwd();
-
     const isolationPolicy = await this.buildIsolationPolicy(
       params.workspace,
       params.workspaceId,
@@ -795,71 +2169,89 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(params.workspace?.isolationGlobalEnabled && params.bot.isolationEnabled),
       );
+    const systemPromptText = composeSystemPrompt({
+      workspace: params.workspace,
+      bot: params.bot,
+      conversation: params.conversation,
+      peerBots: allBots,
+    });
 
-    const systemPromptText = this.composeSystemPrompt(params.workspace, params.bot);
-    const spawnParams: SpawnSessionParams = {
-      profile: params.profile,
+    const acquireResult = await this.sessionPool.acquire({
+      workspaceId: params.workspaceId,
       botId: params.bot.id,
-      cwd,
-      mcpServers: [],
-      systemPrompt: systemPromptText
-        ? {
-            mode: params.bot.overrideBasePrompt ? 'override' : 'append',
-            text: systemPromptText,
-          }
-        : undefined,
-      isolator,
-      isolationPolicy,
-      env: {},
-      onEvent: (event) => warmEntry.currentTurnSink?.(event),
-      onPermissionRequest: async (request) => {
-        if (warmEntry.currentPermissionSink) {
-          return warmEntry.currentPermissionSink(request);
+      contextType: params.contextType,
+      contextId: params.contextId,
+      profile: params.profile,
+      driver: params.driver,
+      existingPointer,
+      onEvent: params.onEvent,
+      onPermissionRequest: params.onPermissionRequest,
+      buildSpawnParams: (sinks): SpawnSessionParams => {
+        this.revokeHarnessToken(params.sessionKey);
+        const token = this.options.harnessMcp?.issueToken({
+          workspaceId: params.workspaceId,
+          botId: params.bot.id,
+          botSlug: params.bot.slug,
+          conversationId: params.conversation.id,
+          messageId: params.messageId,
+          traceId: params.traceId,
+          hopCount: params.hopCount,
+        });
+        if (token) {
+          this.harnessTokensBySession.set(params.sessionKey, token);
         }
-        return { decision: 'deny' };
+
+        return {
+          profile: params.profile,
+          botId: params.bot.id,
+          cwd,
+          mcpServers: this.buildHarnessMcpServers(token),
+          systemPrompt: systemPromptText
+            ? {
+                mode: 'append',
+                text: systemPromptText,
+              }
+            : undefined,
+          isolator,
+          isolationPolicy,
+          env: {},
+          onEvent: sinks.onEvent,
+          onPermissionRequest: sinks.onPermissionRequest,
+        };
       },
-    };
+    });
 
-    const existingPointer = await this.options.storage.repos.sessions.getByKey(
-      params.workspaceId,
-      params.bot.id,
-      params.contextType,
-      params.contextId,
-    );
-
-    if (
-      handoffFromProfileId === undefined &&
-      existingPointer &&
-      existingPointer.providerProfileId !== params.profile.id
-    ) {
-      handoffFromProfileId = existingPointer.providerProfileId;
+    this.sessionPool.markBusy(params.sessionKey);
+    if (!acquireResult.reused) {
+      this.sessionSpawnEpoch.set(params.sessionKey, requiredEpoch);
+      // Persist newly negotiated driver capabilities (e.g. supportsLoadSession)
+      if (
+        acquireResult.handle.capabilities &&
+        acquireResult.handle.capabilities.supportsLoadSession !==
+          params.profile.capabilities.supportsLoadSession
+      ) {
+        void this.options.storage.repos.providerProfiles
+          .upsert({
+            ...params.profile,
+            capabilities: {
+              ...params.profile.capabilities,
+              ...acquireResult.handle.capabilities,
+            },
+            updatedAt: new Date().toISOString(),
+          })
+          .catch(() => {});
+      }
     }
 
-    let handle: AcpSessionHandle;
-    let needsHandoffContext = handoffFromProfileId !== undefined;
-
-    if (
-      !needsHandoffContext &&
-      existingPointer?.acpSessionId &&
-      existingPointer.providerProfileId === params.profile.id &&
-      params.profile.capabilities.supportsLoadSession
-    ) {
-      try {
-        handle = await params.driver.resumeSession({
-          ...spawnParams,
-          acpSessionId: existingPointer.acpSessionId,
-        });
-      } catch {
-        // Fallback to fresh session + handoff context pack
-        needsHandoffContext = true;
-        handle = await params.driver.spawnSession(spawnParams);
-      }
-    } else {
-      if (existingPointer && !liveWarm) {
-        // Cold rehydration without supportsLoadSession: seed from canonical transcript
-        needsHandoffContext = true;
-      }
-      handle = await params.driver.spawnSession(spawnParams);
+    // Update live harness turn context for warm reused sessions too
+    const existingToken = this.harnessTokensBySession.get(params.sessionKey);
+    if (existingToken) {
+      this.options.harnessMcp?.updateTurnContext(existingToken, {
+        conversationId: params.conversation.id,
+        messageId: params.messageId,
+        traceId: params.traceId,
+        hopCount: params.hopCount,
+      });
     }
 
     const now = new Date().toISOString();
@@ -870,31 +2262,121 @@ export class TurnOrchestrator {
       contextType: params.contextType,
       contextId: params.contextId,
       providerProfileId: params.profile.id,
-      acpSessionId: handle.acpSessionId,
+      acpSessionId: acquireResult.handle.acpSessionId,
       state: 'warm',
       lastActiveAt: now,
       createdAt: existingPointer?.createdAt ?? now,
     };
     await this.options.storage.repos.sessions.upsert(pointer);
 
-    warmEntry.handle = handle;
-    this.warmSessions.set(params.sessionKey, warmEntry);
-
     let handoffPromptPrefix: string | undefined;
-    if (needsHandoffContext) {
-      handoffPromptPrefix = await this.buildHandoffContextPack(
-        params.contextId,
-        params.bot,
-        params.profile,
-        params.excludeMessageId,
-      );
+    if (acquireResult.needsHandoffContext) {
+      const fromProfileName =
+        acquireResult.handoffFromProfileName ??
+        (acquireResult.handoffFromProfileId
+          ? (
+              await this.options.storage.repos.providerProfiles.getById(
+                acquireResult.handoffFromProfileId,
+              )
+            )?.name ?? null
+          : null);
+
+      handoffPromptPrefix = await this.buildHandoffPrefix({
+        workspace: params.workspace,
+        conversation: params.conversation,
+        bot: params.bot,
+        fromProviderProfileName: fromProfileName,
+        toProviderProfileName: params.profile.name,
+        reason:
+          params.handoffReason ??
+          (acquireResult.handoffFromProfileId ? 'provider_switch' : 'rehydrate'),
+        excludeMessageIds: params.excludeMessageIds,
+        allBots,
+      });
     }
 
     return {
-      handle,
-      handoffFromProfileId,
+      handle: acquireResult.handle,
+      handoffFromProfileId: acquireResult.handoffFromProfileId,
       handoffPromptPrefix,
     };
+  }
+
+  private async buildHandoffPrefix(params: {
+    workspace: Workspace | null;
+    conversation: Conversation;
+    bot: Bot;
+    fromProviderProfileName: string | null;
+    toProviderProfileName: string;
+    reason: 'provider_switch' | 'rehydrate' | 'resume';
+    excludeMessageIds: string[];
+    allBots: Bot[];
+  }): Promise<string | undefined> {
+    const history = await this.options.storage.repos.messages.listByConversation(
+      params.conversation.id,
+      { limit: 200 },
+    );
+
+    const botSlugById: Record<string, string> = {};
+    for (const b of params.allBots) {
+      botSlugById[b.id] = b.slug;
+    }
+
+    const excludeSet = new Set(params.excludeMessageIds);
+    const eligible = history.filter(
+      (m) =>
+        !excludeSet.has(m.id) &&
+        (m.contentMd.trim().length > 0 || m.blocks.length > 0),
+    );
+    if (eligible.length === 0) return undefined;
+
+    let archiveFilePath: string | undefined;
+    if (
+      eligible.length > DEFAULT_HANDOFF_MAX_MESSAGES &&
+      params.workspace?.rootPath
+    ) {
+      const relArchive = `bots/${params.bot.slug}/memory/handoff-${params.conversation.id}.md`;
+      const absArchive = path.join(params.workspace.rootPath, relArchive);
+      const policy = await this.buildIsolationPolicy(
+        params.workspace,
+        params.conversation.workspaceId,
+        params.bot,
+      );
+      const writeCheck = policy
+        ? checkPathAccess(absArchive, 'write', policy, params.workspace.rootPath)
+        : { allowed: true, resolvedPath: absArchive };
+      if (writeCheck.allowed) {
+        try {
+          await fs.mkdir(path.dirname(writeCheck.resolvedPath), { recursive: true });
+          await fs.writeFile(
+            writeCheck.resolvedPath,
+            formatArchivedTranscript(params.conversation.title, eligible, botSlugById),
+            'utf8',
+          );
+          archiveFilePath = relArchive;
+        } catch {
+          // Best-effort transcript archive
+        }
+      }
+    }
+
+    const pack = buildHandoffContextPack({
+      botSlug: params.bot.slug,
+      botName: params.bot.name,
+      conversationKind: params.conversation.kind,
+      conversationTitle: params.conversation.title,
+      conversationTopic: params.conversation.topic,
+      fromProviderProfileName: params.fromProviderProfileName,
+      toProviderProfileName: params.toProviderProfileName,
+      reason: params.reason,
+      messages: eligible,
+      botSlugById,
+      archiveFilePath,
+      maxMessages: DEFAULT_HANDOFF_MAX_MESSAGES,
+      maxChars: DEFAULT_HANDOFF_MAX_CHARS,
+    });
+
+    return pack?.promptPrefix;
   }
 
   private async buildIsolationPolicy(
@@ -922,63 +2404,6 @@ export class TurnOrchestrator {
       sharedDir: path.join(workspace.rootPath, 'shared'),
       extraReadWritePaths: [],
     };
-  }
-
-  private async buildHandoffContextPack(
-    conversationId: string,
-    bot: Bot,
-    profile: ProviderProfile,
-    excludeMessageId: string,
-  ): Promise<string | undefined> {
-    const recent = await this.options.storage.repos.messages.listByConversation(
-      conversationId,
-      { limit: MAX_HANDOFF_MESSAGES + 2 },
-    );
-    const history = recent.filter(
-      (m) => m.id !== excludeMessageId && m.contentMd.trim().length > 0,
-    );
-    if (history.length <= 1) {
-      // Only the current user message exists; no prior turns to hand off
-      return undefined;
-    }
-    // Exclude the very last message since it's the current prompt being sent now
-    const prior = history.slice(0, -1).slice(-MAX_HANDOFF_MESSAGES);
-    if (prior.length === 0) return undefined;
-
-    const lines: string[] = [];
-    let totalChars = 0;
-    for (const msg of prior) {
-      const label =
-        msg.actor.kind === 'human'
-          ? '[Human]'
-          : msg.actor.displayName
-            ? `[@${msg.actor.displayName}]`
-            : `[${msg.actor.kind}:${msg.actor.id}]`;
-      const entry = `${label}: ${msg.contentMd.trim()}`;
-      if (totalChars + entry.length > MAX_HANDOFF_CHARS) break;
-      lines.push(entry);
-      totalChars += entry.length;
-    }
-
-    if (lines.length === 0) return undefined;
-
-    return [
-      `<session_handoff bot="@${bot.slug}" provider="${profile.name}">`,
-      'Continuing conversation from Singularity canonical history:',
-      ...lines,
-      '</session_handoff>',
-    ].join('\n');
-  }
-
-  private composeSystemPrompt(workspace: Workspace | null, bot: Bot): string {
-    const parts: string[] = [];
-    if (!bot.overrideBasePrompt && workspace?.baseSystemPrompt) {
-      parts.push(workspace.baseSystemPrompt);
-    }
-    if (bot.instructions.trim().length > 0) {
-      parts.push(bot.instructions.trim());
-    }
-    return parts.join('\n\n');
   }
 
   private applyBlockEvent(

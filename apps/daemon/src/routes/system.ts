@@ -21,6 +21,7 @@ export interface SystemRoutesOptions {
   version: string;
   startedAt: number;
   onStopAll?: () => Promise<number>;
+  onSettingsUpdated?: () => Promise<void>;
 }
 
 export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonAppEnv> {
@@ -122,6 +123,9 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
     };
 
     const saved = await options.storage.repos.workspaces.upsert(updated);
+    if (options.onSettingsUpdated) {
+      await options.onSettingsUpdated();
+    }
     return c.json(saved);
   });
 

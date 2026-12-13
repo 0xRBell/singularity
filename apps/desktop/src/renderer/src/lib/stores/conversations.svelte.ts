@@ -1,33 +1,94 @@
 import type {
   Bot,
   Conversation,
+  ConversationMember,
   Message,
+  QueuedTurnSummary,
   SendMessageInput,
+  TraceHopLimitReachedPayload,
+  UpdateConversationInput,
   WsEventEnvelope,
 } from '@singularity/contracts';
 import { DaemonApiError, daemonClient } from '../api/client';
 import type { BotRuntimeStatus } from '../api/types';
 import {
   applyConversationWsEvent,
+  mergeInitialMessageInMap,
   upsertMessageInMap,
   type ActiveTurnInfo,
 } from './conversation-events';
 
 class ConversationsStore {
   conversations = $state<Conversation[]>([]);
+  membersByConversation = $state<Record<string, ConversationMember[]>>({});
   messagesByConversation = $state<Record<string, Message[]>>({});
   loadingByConversation = $state<Record<string, boolean>>({});
   botStatuses = $state<Record<string, BotRuntimeStatus>>({});
   activeTurnByConversation = $state<Record<string, ActiveTurnInfo | undefined>>({});
+  activeTurnsByConversation = $state<Record<string, ActiveTurnInfo[]>>({});
+  queuedTurnsByConversation = $state<Record<string, QueuedTurnSummary[]>>({});
+  pausedTracesByConversation = $state<Record<string, TraceHopLimitReachedPayload[]>>({});
+
+  channels = $derived(
+    this.conversations.filter((c) => c.kind === 'channel' && !c.archivedAt),
+  );
+  directChats = $derived(
+    this.conversations.filter((c) => c.kind === 'direct_chat' && !c.archivedAt),
+  );
+  threads = $derived(
+    this.conversations.filter((c) => c.kind === 'thread' && !c.archivedAt),
+  );
 
   async hydrate(): Promise<void> {
     this.conversations = await daemonClient.listConversations();
+  }
+
+  findById(id: string | null): Conversation | undefined {
+    if (!id) return undefined;
+    return this.conversations.find((c) => c.id === id);
   }
 
   findDirectChatForBot(botId: string): Conversation | undefined {
     return this.conversations.find(
       (c) => c.kind === 'direct_chat' && c.defaultResponderBotId === botId && !c.archivedAt,
     );
+  }
+
+  findThreadForMessage(
+    parentConversationId: string,
+    parentMessageId: string,
+  ): Conversation | undefined {
+    return this.conversations.find(
+      (c) =>
+        c.kind === 'thread' &&
+        c.parentConversationId === parentConversationId &&
+        c.parentMessageId === parentMessageId &&
+        !c.archivedAt,
+    );
+  }
+
+  threadsForConversation(parentConversationId: string): Conversation[] {
+    return this.conversations.filter(
+      (c) =>
+        c.kind === 'thread' &&
+        c.parentConversationId === parentConversationId &&
+        !c.archivedAt,
+    );
+  }
+
+  getActiveTurns(conversationId: string): ActiveTurnInfo[] {
+    const list = this.activeTurnsByConversation[conversationId];
+    if (list && list.length > 0) return list;
+    const single = this.activeTurnByConversation[conversationId];
+    return single ? [single] : [];
+  }
+
+  getQueuedTurns(conversationId: string): QueuedTurnSummary[] {
+    return this.queuedTurnsByConversation[conversationId] ?? [];
+  }
+
+  getPausedTraces(conversationId: string): TraceHopLimitReachedPayload[] {
+    return this.pausedTracesByConversation[conversationId] ?? [];
   }
 
   async openDirectChatForBot(bot: Bot): Promise<Conversation> {
@@ -42,8 +103,120 @@ class ConversationsStore {
         this.conversations = [conv, ...this.conversations];
       }
     }
+    await this.loadQueue(conv.id);
     await this.loadMessages(conv.id);
     return conv;
+  }
+
+  async openConversation(conversationId: string): Promise<void> {
+    await Promise.all([this.loadMembers(conversationId), this.loadQueue(conversationId)]);
+    await this.loadMessages(conversationId);
+  }
+
+  async createChannel(input: {
+    title: string;
+    topic?: string;
+    memberBotIds: string[];
+    defaultResponderBotId?: string | null;
+  }): Promise<Conversation> {
+    const conv = await daemonClient.createConversation({
+      kind: 'channel',
+      title: input.title,
+      topic: input.topic ?? '',
+      memberBotIds: input.memberBotIds,
+      defaultResponderBotId: input.defaultResponderBotId ?? null,
+    });
+    if (!this.conversations.some((c) => c.id === conv.id)) {
+      this.conversations = [...this.conversations, conv];
+    }
+    await this.loadMembers(conv.id);
+    return conv;
+  }
+
+  async updateConversation(
+    id: string,
+    patch: UpdateConversationInput,
+  ): Promise<Conversation> {
+    const updated = await daemonClient.updateConversation(id, patch);
+    this.conversations = this.conversations.map((c) => (c.id === id ? updated : c));
+    if (patch.memberBotIds !== undefined || patch.defaultResponderBotId !== undefined) {
+      await this.loadMembers(id);
+    }
+    return updated;
+  }
+
+  async openOrCreateThread(
+    parentConversation: Conversation,
+    parentMessage?: Message,
+  ): Promise<Conversation> {
+    let existing = parentMessage
+      ? this.findThreadForMessage(parentConversation.id, parentMessage.id)
+      : undefined;
+
+    if (!existing) {
+      const excerpt = parentMessage
+        ? parentMessage.contentMd.replace(/\s+/g, ' ').trim().slice(0, 60)
+        : '';
+      const created = await daemonClient.createConversation({
+        kind: 'thread',
+        title: excerpt || `Thread in ${parentConversation.title}`,
+        parentConversationId: parentConversation.id,
+        parentMessageId: parentMessage?.id,
+      });
+      existing = created;
+      if (!this.conversations.some((c) => c.id === created.id)) {
+        this.conversations = [...this.conversations, created];
+      }
+    }
+
+    await this.openConversation(existing.id);
+    return existing;
+  }
+
+  async loadMembers(conversationId: string): Promise<ConversationMember[]> {
+    const members = await daemonClient.listConversationMembers(conversationId);
+    this.membersByConversation = {
+      ...this.membersByConversation,
+      [conversationId]: members,
+    };
+    return members;
+  }
+
+  async addMember(conversationId: string, botId: string): Promise<void> {
+    const members = await daemonClient.addConversationMember(conversationId, {
+      botId,
+      role: 'member',
+    });
+    this.membersByConversation = {
+      ...this.membersByConversation,
+      [conversationId]: members,
+    };
+  }
+
+  async removeMember(conversationId: string, botId: string): Promise<void> {
+    const members = await daemonClient.removeConversationMember(conversationId, botId);
+    this.membersByConversation = {
+      ...this.membersByConversation,
+      [conversationId]: members,
+    };
+    // Keep defaultResponderBotId synced locally if removed bot was the default responder
+    this.conversations = this.conversations.map((c) =>
+      c.id === conversationId && c.defaultResponderBotId === botId
+        ? { ...c, defaultResponderBotId: null }
+        : c,
+    );
+  }
+
+  async loadQueue(conversationId: string): Promise<void> {
+    try {
+      const queue = await daemonClient.listQueuedTurns(conversationId);
+      this.queuedTurnsByConversation = {
+        ...this.queuedTurnsByConversation,
+        [conversationId]: queue,
+      };
+    } catch {
+      // Non-fatal
+    }
   }
 
   async loadMessages(conversationId: string): Promise<void> {
@@ -54,25 +227,25 @@ class ConversationsStore {
         ...this.messagesByConversation,
         [conversationId]: res.messages,
       };
-      // Reconstruct activeTurn if a streaming message exists after reload/resync
-      const streamingMsg = [...res.messages]
-        .reverse()
-        .find((m) => m.status === 'streaming' && m.turnId);
-      if (streamingMsg && streamingMsg.turnId) {
-        this.activeTurnByConversation = {
-          ...this.activeTurnByConversation,
-          [conversationId]: {
-            turnId: streamingMsg.turnId,
-            messageId: streamingMsg.id,
-            botId: streamingMsg.actor.id,
-          },
-        };
-      } else {
-        this.activeTurnByConversation = {
-          ...this.activeTurnByConversation,
-          [conversationId]: undefined,
-        };
-      }
+      const queuedTurnIds = new Set(
+        (this.queuedTurnsByConversation[conversationId] ?? []).map((q) => q.turnId),
+      );
+      const streamingMsgs = res.messages.filter(
+        (m) => m.status === 'streaming' && m.turnId && !queuedTurnIds.has(m.turnId),
+      );
+      const activeList: ActiveTurnInfo[] = streamingMsgs.map((m) => ({
+        turnId: m.turnId!,
+        messageId: m.id,
+        botId: m.actor.id,
+      }));
+      this.activeTurnsByConversation = {
+        ...this.activeTurnsByConversation,
+        [conversationId]: activeList,
+      };
+      this.activeTurnByConversation = {
+        ...this.activeTurnByConversation,
+        [conversationId]: activeList[activeList.length - 1],
+      };
     } finally {
       this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: false };
     }
@@ -85,23 +258,52 @@ class ConversationsStore {
     if (result.userMessage) {
       nextMap = upsertMessageInMap(nextMap, conversationId, result.userMessage);
     }
-    if (result.assistantMessage) {
-      nextMap = upsertMessageInMap(nextMap, conversationId, result.assistantMessage);
+
+    const assistantList =
+      result.assistantMessages && result.assistantMessages.length > 0
+        ? result.assistantMessages
+        : result.assistantMessage
+          ? [result.assistantMessage]
+          : [];
+
+    for (const assistantMsg of assistantList) {
+      nextMap = mergeInitialMessageInMap(nextMap, conversationId, assistantMsg);
     }
     this.messagesByConversation = nextMap;
 
-    if (
-      result.assistantMessage &&
-      result.turnId &&
-      (!result.queued || !this.activeTurnByConversation[conversationId])
-    ) {
+    const triggeredTurns =
+      result.turns && result.turns.length > 0
+        ? result.turns
+        : result.assistantMessage && result.turnId
+          ? [
+              {
+                turnId: result.turnId,
+                messageId: result.assistantMessage.id,
+                botId: result.assistantMessage.actor.id,
+                queued: Boolean(result.queued),
+              },
+            ]
+          : [];
+
+    let nextActive = [...(this.activeTurnsByConversation[conversationId] ?? [])];
+    for (const turn of triggeredTurns) {
+      if (!turn.queued && !nextActive.some((t) => t.turnId === turn.turnId)) {
+        nextActive.push({
+          turnId: turn.turnId,
+          messageId: turn.messageId,
+          botId: turn.botId,
+        });
+      }
+    }
+
+    if (triggeredTurns.length > 0) {
+      this.activeTurnsByConversation = {
+        ...this.activeTurnsByConversation,
+        [conversationId]: nextActive,
+      };
       this.activeTurnByConversation = {
         ...this.activeTurnByConversation,
-        [conversationId]: {
-          turnId: result.turnId,
-          messageId: result.assistantMessage.id,
-          botId: result.assistantMessage.actor.id,
-        },
+        [conversationId]: nextActive[nextActive.length - 1],
       };
     }
   }
@@ -110,38 +312,89 @@ class ConversationsStore {
     try {
       await daemonClient.cancelTurn(conversationId, turnId);
     } catch (err) {
-      // If the turn already ended on the daemon, clear local active turn state cleanly
       if (err instanceof DaemonApiError && err.status === 404) {
+        const remaining = (this.activeTurnsByConversation[conversationId] ?? []).filter(
+          (t) => t.turnId !== turnId,
+        );
+        this.activeTurnsByConversation = {
+          ...this.activeTurnsByConversation,
+          [conversationId]: remaining,
+        };
         this.activeTurnByConversation = {
           ...this.activeTurnByConversation,
-          [conversationId]: undefined,
+          [conversationId]: remaining[remaining.length - 1],
         };
-        await this.loadMessages(conversationId).catch(() => {});
+        await Promise.all([
+          this.loadMessages(conversationId).catch(() => {}),
+          this.loadQueue(conversationId).catch(() => {}),
+        ]);
         return;
       }
       throw err;
     }
   }
 
+  async steerTurn(conversationId: string, turnId: string): Promise<void> {
+    await daemonClient.steerTurn(conversationId, turnId);
+  }
+
   async resumeTurn(conversationId: string, turnId: string): Promise<void> {
     const result = await daemonClient.resumeTurn(conversationId, turnId);
     if (result.assistantMessage) {
-      this.messagesByConversation = upsertMessageInMap(
+      this.messagesByConversation = mergeInitialMessageInMap(
         this.messagesByConversation,
         conversationId,
         result.assistantMessage,
       );
       if (result.turnId) {
+        const info: ActiveTurnInfo = {
+          turnId: result.turnId,
+          messageId: result.assistantMessage.id,
+          botId: result.assistantMessage.actor.id,
+        };
+        const current = this.activeTurnsByConversation[conversationId] ?? [];
+        const next = [...current.filter((t) => t.turnId !== info.turnId), info];
+        this.activeTurnsByConversation = {
+          ...this.activeTurnsByConversation,
+          [conversationId]: next,
+        };
         this.activeTurnByConversation = {
           ...this.activeTurnByConversation,
-          [conversationId]: {
-            turnId: result.turnId,
-            messageId: result.assistantMessage.id,
-            botId: result.assistantMessage.actor.id,
-          },
+          [conversationId]: info,
         };
       }
     }
+  }
+
+  async continueTrace(
+    conversationId: string,
+    traceId: string,
+    additionalHops?: number,
+  ): Promise<void> {
+    await daemonClient.continueTrace(
+      conversationId,
+      traceId,
+      additionalHops ? { additionalHops } : undefined,
+    );
+    const existing = this.pausedTracesByConversation[conversationId] ?? [];
+    this.pausedTracesByConversation = {
+      ...this.pausedTracesByConversation,
+      [conversationId]: existing.filter((t) => t.traceId !== traceId),
+    };
+  }
+
+  async stopTrace(conversationId: string, traceId: string): Promise<void> {
+    await daemonClient.stopTrace(conversationId, traceId);
+    const existing = this.pausedTracesByConversation[conversationId] ?? [];
+    this.pausedTracesByConversation = {
+      ...this.pausedTracesByConversation,
+      [conversationId]: existing.filter((t) => t.traceId !== traceId),
+    };
+  }
+
+  clearPausedAndQueued(): void {
+    this.queuedTurnsByConversation = {};
+    this.pausedTracesByConversation = {};
   }
 
   applyWsEvent(event: WsEventEnvelope): void {
@@ -150,12 +403,18 @@ class ConversationsStore {
         messagesByConversation: this.messagesByConversation,
         botStatuses: this.botStatuses,
         activeTurnByConversation: this.activeTurnByConversation,
+        activeTurnsByConversation: this.activeTurnsByConversation,
+        queuedTurnsByConversation: this.queuedTurnsByConversation,
+        pausedTracesByConversation: this.pausedTracesByConversation,
       },
       event,
     );
     this.messagesByConversation = next.messagesByConversation;
     this.botStatuses = next.botStatuses;
     this.activeTurnByConversation = next.activeTurnByConversation;
+    this.activeTurnsByConversation = next.activeTurnsByConversation ?? {};
+    this.queuedTurnsByConversation = next.queuedTurnsByConversation ?? {};
+    this.pausedTracesByConversation = next.pausedTracesByConversation ?? {};
   }
 }
 

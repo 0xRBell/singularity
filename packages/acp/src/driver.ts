@@ -457,9 +457,12 @@ export class BaseAcpDriver implements ProviderDriver {
 
       authMethods = initResult?.authMethods ?? [];
       const capabilities = normalizeAgentCapabilities(initResult);
+      const supportedMcpServers = params.mcpServers.filter(
+        (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
+      );
       const newSessionParams: AcpNewSessionParams = {
         cwd: params.cwd,
-        mcpServers: toAcpMcpServers(params.mcpServers),
+        mcpServers: toAcpMcpServers(supportedMcpServers),
         ...(params.profile.defaultModel ? { model: params.profile.defaultModel } : {}),
       };
 
@@ -556,12 +559,15 @@ export class BaseAcpDriver implements ProviderDriver {
         throw new SessionLoadUnsupportedError(this.id);
       }
 
+      const supportedMcpServers = params.mcpServers.filter(
+        (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
+      );
       await spawned.transport.request(
         'session/load',
         {
           sessionId: params.acpSessionId,
           cwd: params.cwd,
-          mcpServers: toAcpMcpServers(params.mcpServers),
+          mcpServers: toAcpMcpServers(supportedMcpServers),
         },
         { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
       );

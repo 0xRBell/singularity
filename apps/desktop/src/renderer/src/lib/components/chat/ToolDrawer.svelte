@@ -50,7 +50,7 @@
       type="button"
       aria-expanded={expanded}
       onclick={() => (expanded = !expanded)}
-      class="inline-flex items-center gap-1.5 rounded-full bg-base-200/85 px-3 py-1 text-[12px] text-base-content/65 ring-1 ring-base-content/8 transition-colors hover:bg-base-300/70 hover:text-base-content"
+      class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full bg-base-200/85 px-3 py-1 text-[12px] text-base-content/65 ring-1 ring-base-content/8 transition-colors hover:bg-base-300/70 hover:text-base-content"
     >
       {#if expanded}
         <ChevronDown class="h-3.5 w-3.5" />

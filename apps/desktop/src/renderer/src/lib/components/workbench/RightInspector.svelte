@@ -1,26 +1,182 @@
 <script lang="ts">
-  import { Shield, Sparkles } from 'lucide-svelte';
+  import { FolderOpen, Hash, Info, MessageSquare, Shield, Sparkles, Users } from 'lucide-svelte';
+  import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import FileBrowser from './FileBrowser.svelte';
+  import ThreadView from './ThreadView.svelte';
 
   let selectedBot = $derived(
     workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId) ?? null,
+  );
+  let selectedConversation = $derived(
+    conversationsStore.findById(uiStore.selectedConversationId) ?? null,
+  );
+  let activeThread = $derived(
+    conversationsStore.findById(uiStore.activeThreadId) ?? null,
   );
   let selectedBotProfile = $derived(
     selectedBot
       ? workspaceStore.profiles.find((p) => p.id === selectedBot.defaultProviderProfileId)
       : null,
   );
+  let channelMembers = $derived.by(() => {
+    if (!selectedConversation || selectedConversation.kind !== 'channel') return [];
+    const members = conversationsStore.membersByConversation[selectedConversation.id] ?? [];
+    const botIds = new Set(
+      members.filter((m) => m.actorKind === 'bot').map((m) => m.actorId),
+    );
+    return workspaceStore.bots.filter((b) => botIds.has(b.id));
+  });
+  let conversationThreads = $derived(
+    selectedConversation
+      ? conversationsStore.threadsForConversation(selectedConversation.id)
+      : [],
+  );
 </script>
 
-<aside class="flex w-76 shrink-0 flex-col bg-base-200/60 p-4 text-[13px]">
-  <div class="px-1 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
-    Inspector
+<aside class="flex w-84 shrink-0 flex-col bg-base-200/60 p-4 text-[13px]">
+  <div class="mb-3 flex items-center gap-1 rounded-2xl bg-base-300/55 p-1">
+    <button
+      type="button"
+      onclick={() => uiStore.setInspectorTab('details')}
+      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+      'details'
+        ? 'bg-base-100 text-base-content shadow-xs'
+        : 'text-base-content/60 hover:text-base-content'}"
+    >
+      <Info class="h-3 w-3" />
+      <span>Details</span>
+    </button>
+    <button
+      type="button"
+      onclick={() => uiStore.setInspectorTab('thread')}
+      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+      'thread'
+        ? 'bg-base-100 text-base-content shadow-xs'
+        : 'text-base-content/60 hover:text-base-content'}"
+    >
+      <MessageSquare class="h-3 w-3" />
+      <span>Thread</span>
+      {#if activeThread}
+        <span class="inline-block h-1.5 w-1.5 rounded-full bg-primary"></span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      onclick={() => uiStore.setInspectorTab('files')}
+      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+      'files'
+        ? 'bg-base-100 text-base-content shadow-xs'
+        : 'text-base-content/60 hover:text-base-content'}"
+    >
+      <FolderOpen class="h-3 w-3" />
+      <span>Files</span>
+    </button>
   </div>
 
-  {#if selectedBot && uiStore.activeView === 'chat'}
-    <div class="mt-4 space-y-4 overflow-y-auto">
+  {#if uiStore.inspectorTab === 'files'}
+    <FileBrowser />
+  {:else if uiStore.inspectorTab === 'thread'}
+    {#if activeThread}
+      <ThreadView thread={activeThread} />
+    {:else}
+      <div class="flex flex-1 flex-col justify-between">
+        <div class="space-y-3 overflow-y-auto">
+          {#if conversationThreads.length > 0}
+            <div class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+              Active Threads
+            </div>
+            {#each conversationThreads as t (t.id)}
+              <button
+                type="button"
+                onclick={async () => {
+                  await conversationsStore.openConversation(t.id);
+                  uiStore.openThread(t.id);
+                }}
+                class="flex w-full items-center gap-2 rounded-2xl bg-base-100/80 px-3 py-2.5 text-left text-[12px] ring-1 ring-base-content/6 transition-colors hover:bg-base-100"
+              >
+                <MessageSquare class="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span class="truncate text-base-content">{t.title}</span>
+              </button>
+            {/each}
+          {:else}
+            <p class="px-1 pt-2 text-[12px] leading-relaxed text-base-content/50">
+              Hover any message in a Channel or Direct Chat and click
+              <span class="font-medium text-base-content/75">Reply in Thread</span> to branch a
+              focused sub-conversation here.
+            </p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  {:else if selectedConversation?.kind === 'channel' && uiStore.activeView === 'chat'}
+    <div class="space-y-4 overflow-y-auto">
+      <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+        <div class="flex items-center gap-3">
+          <div
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-base-200 text-base-content/75"
+          >
+            <Hash class="h-5 w-5" />
+          </div>
+          <div class="min-w-0">
+            <div class="truncate text-[14px] font-semibold text-base-content">
+              #{selectedConversation.title}
+            </div>
+            <div class="truncate text-[11px] text-base-content/50">
+              {selectedConversation.topic || 'Shared multi-bot Channel'}
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-4 space-y-2 border-t border-base-content/6 pt-3 text-[12px]">
+          <div class="flex items-center justify-between">
+            <span class="text-base-content/55">Addressing</span>
+            <Badge tone="neutral">
+              {selectedConversation.defaultResponderBotId
+                ? `Default @${workspaceStore.bots.find((b) => b.id === selectedConversation.defaultResponderBotId)?.slug ?? 'bot'}`
+                : '@mention / @all'}
+            </Badge>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-base-content/55">Threads</span>
+            <span class="font-mono-tabular text-base-content/75">{conversationThreads.length}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-base-100/75 p-4 ring-1 ring-base-content/6">
+        <div
+          class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+        >
+          <Users class="h-3 w-3" />
+          Member Bots ({channelMembers.length})
+        </div>
+        {#if channelMembers.length === 0}
+          <p class="mt-2 text-[12px] text-base-content/50">No Bots added yet.</p>
+        {:else}
+          <div class="mt-2.5 space-y-2">
+            {#each channelMembers as member (member.id)}
+              {@const memberProfile = workspaceStore.profiles.find(
+                (p) => p.id === member.defaultProviderProfileId,
+              )}
+              <div class="flex items-center justify-between gap-2 text-[12px]">
+                <span class="flex min-w-0 items-center gap-2">
+                  <span>{member.avatar.kind === 'emoji' ? member.avatar.value : '🤖'}</span>
+                  <span class="font-mono-tabular truncate text-base-content">@{member.slug}</span>
+                </span>
+                {#if memberProfile}
+                  <span class="truncate text-[10px] text-base-content/45">{memberProfile.name}</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {:else if selectedBot && uiStore.activeView === 'chat'}
+    <div class="space-y-4 overflow-y-auto">
       <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
         <div class="flex items-center gap-3">
           <div
@@ -74,15 +230,15 @@
       {/if}
     </div>
   {:else if workspaceStore.workspace}
-    <div class="mt-4 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+    <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
       <div class="text-[13px] font-semibold">{workspaceStore.workspace.name}</div>
       <div class="font-mono-tabular mt-1.5 break-all text-[11px] text-base-content/55">
         {workspaceStore.workspace.rootPath}
       </div>
     </div>
   {:else}
-    <p class="mt-4 px-1 text-[12px] leading-relaxed text-base-content/50">
-      Select a Bot to inspect its Provider Profile, Autonomy Policy, and instructions.
+    <p class="px-1 text-[12px] leading-relaxed text-base-content/50">
+      Select a Channel or Bot to inspect its members, Threads, and Workspace files.
     </p>
   {/if}
 </aside>

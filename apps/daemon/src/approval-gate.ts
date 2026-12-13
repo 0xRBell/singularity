@@ -13,7 +13,7 @@ export interface ApprovalRequestInput {
   workspaceId: string;
   bot: Bot;
   conversationId: string;
-  messageId: string;
+  messageId?: string | null;
   turnId?: string;
   category: ApprovalCategory;
   title: string;
@@ -198,7 +198,7 @@ export class ApprovalGate {
         actor: { kind: 'bot', id: latestBot.id, displayName: latestBot.name },
         action: 'approval.auto_approved',
         targetType: 'approval',
-        targetId: input.messageId,
+        targetId: input.messageId ?? input.conversationId,
         detail: { category: input.category, title: input.title },
         createdAt: new Date().toISOString(),
       });
@@ -212,7 +212,7 @@ export class ApprovalGate {
         actor: { kind: 'bot', id: latestBot.id, displayName: latestBot.name },
         action: 'approval.auto_denied',
         targetType: 'approval',
-        targetId: input.messageId,
+        targetId: input.messageId ?? input.conversationId,
         detail: { category: input.category, title: input.title },
         createdAt: new Date().toISOString(),
       });
@@ -225,7 +225,7 @@ export class ApprovalGate {
       workspaceId: input.workspaceId,
       botId: latestBot.id,
       conversationId: input.conversationId,
-      messageId: input.messageId,
+      messageId: input.messageId ?? null,
       routineRunId: null,
       category: input.category,
       title: input.title,

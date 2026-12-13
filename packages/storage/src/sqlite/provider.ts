@@ -513,6 +513,14 @@ function buildRepositories(
         if (opts?.kind) {
           conds.push(eq(schema.conversationsTable.kind, opts.kind));
         }
+        if (opts?.parentConversationId) {
+          conds.push(
+            eq(schema.conversationsTable.parentConversationId, opts.parentConversationId),
+          );
+        }
+        if (opts?.parentMessageId) {
+          conds.push(eq(schema.conversationsTable.parentMessageId, opts.parentMessageId));
+        }
         if (!opts?.includeArchived) {
           conds.push(isNull(schema.conversationsTable.archivedAt));
         }
@@ -843,6 +851,19 @@ function buildRepositories(
           })
           .run();
         return session;
+      },
+      async markAllParked(workspaceId) {
+        const res = db
+          .update(schema.sessionsTable)
+          .set({ state: 'parked' })
+          .where(
+            and(
+              eq(schema.sessionsTable.workspaceId, workspaceId),
+              eq(schema.sessionsTable.state, 'warm'),
+            ),
+          )
+          .run();
+        return res.changes;
       },
       async delete(id) {
         db.delete(schema.sessionsTable).where(eq(schema.sessionsTable.id, id)).run();

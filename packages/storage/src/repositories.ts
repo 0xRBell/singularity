@@ -44,7 +44,12 @@ export interface BotRepository {
 export interface ConversationRepository {
   list(
     workspaceId: string,
-    opts?: { kind?: ConversationKind; includeArchived?: boolean },
+    opts?: {
+      kind?: ConversationKind;
+      parentConversationId?: string;
+      parentMessageId?: string;
+      includeArchived?: boolean;
+    },
   ): Promise<Conversation[]>;
   getById(id: string): Promise<Conversation | null>;
   findDirectChat(workspaceId: string, botId: string): Promise<Conversation | null>;
@@ -83,6 +88,7 @@ export interface SessionRepository {
   ): Promise<SessionPointer | null>;
   listByBot(botId: string): Promise<SessionPointer[]>;
   upsert(session: SessionPointer): Promise<SessionPointer>;
+  markAllParked(workspaceId: string): Promise<number>;
   delete(id: string): Promise<void>;
 }
 
