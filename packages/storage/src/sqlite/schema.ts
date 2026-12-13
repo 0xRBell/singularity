@@ -1,0 +1,320 @@
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
+
+export const workspacesTable = sqliteTable('workspaces', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  rootPath: text('root_path').notNull(),
+  baseSystemPrompt: text('base_system_prompt').notNull(),
+  maxAutonomousHops: integer('max_autonomous_hops').notNull().default(6),
+  isolationGlobalEnabled: integer('isolation_global_enabled', { mode: 'boolean' })
+    .notNull()
+    .default(true),
+  settingsJson: text('settings_json').notNull(),
+  initialized: integer('initialized', { mode: 'boolean' }).notNull().default(false),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const providerProfilesTable = sqliteTable(
+  'provider_profiles',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    driverId: text('driver_id').notNull(),
+    name: text('name').notNull(),
+    commandOverride: text('command_override'),
+    argsJson: text('args_json').notNull(),
+    defaultModel: text('default_model'),
+    envSecretRefsJson: text('env_secret_refs_json').notNull(),
+    capabilitiesJson: text('capabilities_json').notNull(),
+    authStatus: text('auth_status').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_provider_profiles_workspace').on(table.workspaceId)],
+);
+
+export const botsTable = sqliteTable(
+  'bots',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    avatarJson: text('avatar_json').notNull(),
+    defaultProviderProfileId: text('default_provider_profile_id').notNull(),
+    defaultModel: text('default_model'),
+    instructions: text('instructions').notNull(),
+    overrideBasePrompt: integer('override_base_prompt', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    autonomyPolicyJson: text('autonomy_policy_json').notNull(),
+    isolationEnabled: integer('isolation_enabled', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    mcpOverridesJson: text('mcp_overrides_json').notNull(),
+    skillOverridesJson: text('skill_overrides_json').notNull(),
+    archivedAt: text('archived_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [uniqueIndex('uq_bots_workspace_slug').on(table.workspaceId, table.slug)],
+);
+
+export const conversationsTable = sqliteTable(
+  'conversations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    topic: text('topic').notNull(),
+    parentConversationId: text('parent_conversation_id'),
+    parentMessageId: text('parent_message_id'),
+    defaultResponderBotId: text('default_responder_bot_id'),
+    archivedAt: text('archived_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_conversations_workspace_kind').on(table.workspaceId, table.kind)],
+);
+
+export const conversationMembersTable = sqliteTable(
+  'conversation_members',
+  {
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    actorKind: text('actor_kind').notNull(),
+    actorId: text('actor_id').notNull(),
+    role: text('role').notNull(),
+    joinedAt: text('joined_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.actorKind, table.actorId] }),
+  ],
+);
+
+export const messagesTable = sqliteTable(
+  'messages',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    actorKind: text('actor_kind').notNull(),
+    actorId: text('actor_id').notNull(),
+    actorDisplayName: text('actor_display_name'),
+    turnId: text('turn_id'),
+    providerProfileId: text('provider_profile_id'),
+    status: text('status').notNull(),
+    contentMd: text('content_md').notNull(),
+    blocksJson: text('blocks_json').notNull(),
+    traceId: text('trace_id'),
+    hopCount: integer('hop_count').notNull().default(0),
+    parentDelegationId: text('parent_delegation_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_messages_conv_created').on(table.conversationId, table.createdAt),
+    index('idx_messages_trace').on(table.traceId),
+  ],
+);
+
+export const sessionsTable = sqliteTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id')
+      .notNull()
+      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    contextType: text('context_type').notNull(),
+    contextId: text('context_id').notNull(),
+    providerProfileId: text('provider_profile_id').notNull(),
+    acpSessionId: text('acp_session_id'),
+    state: text('state').notNull(),
+    lastActiveAt: text('last_active_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_sessions_context').on(
+      table.workspaceId,
+      table.botId,
+      table.contextType,
+      table.contextId,
+    ),
+  ],
+);
+
+export const pluginsTable = sqliteTable(
+  'plugins',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    pluginId: text('plugin_id').notNull(),
+    sourceKind: text('source_kind').notNull(),
+    sourceUri: text('source_uri').notNull(),
+    version: text('version').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    manifestJson: text('manifest_json').notNull(),
+    installPath: text('install_path').notNull(),
+    installedAt: text('installed_at').notNull(),
+  },
+  (table) => [uniqueIndex('uq_plugins_workspace_pid').on(table.workspaceId, table.pluginId)],
+);
+
+export const mcpServersTable = sqliteTable(
+  'mcp_servers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    pluginId: text('plugin_id'),
+    name: text('name').notNull(),
+    configJson: text('config_json').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    lastHealthJson: text('last_health_json'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_mcp_servers_workspace').on(table.workspaceId)],
+);
+
+export const routinesTable = sqliteTable(
+  'routines',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    triggerJson: text('trigger_json').notNull(),
+    precheckJson: text('precheck_json'),
+    targetJson: text('target_json').notNull(),
+    unattendedApprovalMode: text('unattended_approval_mode').notNull(),
+    approvalTimeoutMs: integer('approval_timeout_ms'),
+    lastRunAt: text('last_run_at'),
+    nextRunAt: text('next_run_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_routines_workspace').on(table.workspaceId)],
+);
+
+export const routineRunsTable = sqliteTable(
+  'routine_runs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    routineId: text('routine_id')
+      .notNull()
+      .references(() => routinesTable.id, { onDelete: 'cascade' }),
+    status: text('status').notNull(),
+    triggerPayloadJson: text('trigger_payload_json'),
+    precheckOutputJson: text('precheck_output_json'),
+    resultConversationId: text('result_conversation_id'),
+    resultMessageId: text('result_message_id'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+  },
+  (table) => [index('idx_routine_runs_routine_started').on(table.routineId, table.startedAt)],
+);
+
+export const servicesTable = sqliteTable(
+  'services',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    manifestPath: text('manifest_path').notNull(),
+    autostart: integer('autostart', { mode: 'boolean' }).notNull().default(false),
+    assignedPort: integer('assigned_port'),
+    desiredState: text('desired_state').notNull(),
+    runtimeStatus: text('runtime_status').notNull(),
+    pid: integer('pid'),
+    lastHealthAt: text('last_health_at'),
+    createdByActorKind: text('created_by_actor_kind').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [uniqueIndex('uq_services_workspace_slug').on(table.workspaceId, table.slug)],
+);
+
+export const approvalsTable = sqliteTable(
+  'approvals',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id').notNull(),
+    conversationId: text('conversation_id'),
+    messageId: text('message_id'),
+    routineRunId: text('routine_run_id'),
+    category: text('category').notNull(),
+    title: text('title').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    status: text('status').notNull(),
+    resolvedByActorId: text('resolved_by_actor_id'),
+    resolutionNote: text('resolution_note'),
+    createdAt: text('created_at').notNull(),
+    resolvedAt: text('resolved_at'),
+  },
+  (table) => [
+    index('idx_approvals_workspace_status_created').on(
+      table.workspaceId,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const auditLogsTable = sqliteTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    actorKind: text('actor_kind').notNull(),
+    actorId: text('actor_id').notNull(),
+    action: text('action').notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: text('target_id').notNull(),
+    detailJson: text('detail_json').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_audit_logs_workspace_created').on(table.workspaceId, table.createdAt)],
+);

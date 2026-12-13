@@ -1,0 +1,50 @@
+import { z } from 'zod';
+
+export const ApprovalStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'denied',
+  'expired',
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const ApprovalCategorySchema = z.enum([
+  'shell',
+  'file_write',
+  'mcp_tool',
+  'service_lifecycle',
+  'connector_outbound',
+  'plugin_install',
+]);
+export type ApprovalCategory = z.infer<typeof ApprovalCategorySchema>;
+
+export const ApprovalDecisionSchema = z.enum([
+  'approve_once',
+  'approve_always',
+  'deny',
+]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
+
+export const ApprovalSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  botId: z.string().min(1),
+  conversationId: z.string().nullable().default(null),
+  messageId: z.string().nullable().default(null),
+  routineRunId: z.string().nullable().default(null),
+  category: ApprovalCategorySchema,
+  title: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  status: ApprovalStatusSchema.default('pending'),
+  resolvedByActorId: z.string().nullable().default(null),
+  resolutionNote: z.string().nullable().default(null),
+  createdAt: z.string().datetime(),
+  resolvedAt: z.string().datetime().nullable().default(null),
+});
+export type Approval = z.infer<typeof ApprovalSchema>;
+
+export const ResolveApprovalInputSchema = z.object({
+  decision: ApprovalDecisionSchema,
+  note: z.string().optional(),
+});
+export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;

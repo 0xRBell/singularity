@@ -1,0 +1,27 @@
+{
+  "name": "@singularity/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.8",
+    "@singularity/acp": "workspace:*",
+    "@singularity/contracts": "workspace:*",
+    "@singularity/plugins": "workspace:*",
+    "@singularity/storage": "workspace:*",
+    "hono": "^4.7.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.14",
+    "tsx": "^4.19.2"
+  }
+}

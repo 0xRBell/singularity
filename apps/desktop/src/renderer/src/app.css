@@ -1,0 +1,54 @@
+@import 'tailwindcss';
+
+:root {
+  --surface-chrome: #f7f7f8;
+  --surface-canvas: #ffffff;
+  --surface-elevated: #fafafb;
+  --border-hairline: rgba(0, 0, 0, 0.08);
+  --text-primary: #141416;
+  --text-muted: #66666e;
+  --accent-focus: #3b5ccc;
+  --status-ok: #15803d;
+  --status-warn: #b45309;
+  --status-err: #be123c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-chrome: #111113;
+    --surface-canvas: #161618;
+    --surface-elevated: #1c1c1f;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #ededef;
+    --text-muted: #8a8a94;
+    --accent-focus: #6b8afd;
+    --status-ok: #22c55e;
+    --status-warn: #f59e0b;
+    --status-err: #fb7185;
+  }
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}

@@ -1,0 +1,308 @@
+import type Database from 'better-sqlite3';
+
+export interface SqliteMigration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const SQLITE_MIGRATIONS: SqliteMigration[] = [
+  {
+    version: 1,
+    name: '0001_initial_schema',
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        base_system_prompt TEXT NOT NULL,
+        max_autonomous_hops INTEGER NOT NULL DEFAULT 6,
+        isolation_global_enabled INTEGER NOT NULL DEFAULT 1,
+        settings_json TEXT NOT NULL,
+        initialized INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS provider_profiles (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        driver_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        command_override TEXT,
+        args_json TEXT NOT NULL,
+        default_model TEXT,
+        env_secret_refs_json TEXT NOT NULL,
+        capabilities_json TEXT NOT NULL,
+        auth_status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_provider_profiles_workspace
+        ON provider_profiles(workspace_id);
+
+      CREATE TABLE IF NOT EXISTS bots (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        avatar_json TEXT NOT NULL,
+        default_provider_profile_id TEXT NOT NULL,
+        default_model TEXT,
+        instructions TEXT NOT NULL,
+        override_base_prompt INTEGER NOT NULL DEFAULT 0,
+        autonomy_policy_json TEXT NOT NULL,
+        isolation_enabled INTEGER NOT NULL DEFAULT 1,
+        mcp_overrides_json TEXT NOT NULL,
+        skill_overrides_json TEXT NOT NULL,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_bots_workspace_slug
+        ON bots(workspace_id, slug);
+
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        parent_conversation_id TEXT,
+        parent_message_id TEXT,
+        default_responder_bot_id TEXT,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conversations_workspace_kind
+        ON conversations(workspace_id, kind);
+
+      CREATE TABLE IF NOT EXISTS conversation_members (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        actor_kind TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        joined_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, actor_kind, actor_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        actor_kind TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_display_name TEXT,
+        turn_id TEXT,
+        provider_profile_id TEXT,
+        status TEXT NOT NULL,
+        content_md TEXT NOT NULL,
+        blocks_json TEXT NOT NULL,
+        trace_id TEXT,
+        hop_count INTEGER NOT NULL DEFAULT 0,
+        parent_delegation_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_messages_conv_created
+        ON messages(conversation_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_trace
+        ON messages(trace_id);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        message_id UNINDEXED,
+        workspace_id UNINDEXED,
+        conversation_id UNINDEXED,
+        content_md
+      );
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_insert
+      AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(message_id, workspace_id, conversation_id, content_md)
+        VALUES (new.id, new.workspace_id, new.conversation_id, new.content_md);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_update
+      AFTER UPDATE OF content_md ON messages BEGIN
+        DELETE FROM messages_fts WHERE message_id = old.id;
+        INSERT INTO messages_fts(message_id, workspace_id, conversation_id, content_md)
+        VALUES (new.id, new.workspace_id, new.conversation_id, new.content_md);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+      AFTER DELETE ON messages BEGIN
+        DELETE FROM messages_fts WHERE message_id = old.id;
+      END;
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        context_type TEXT NOT NULL,
+        context_id TEXT NOT NULL,
+        provider_profile_id TEXT NOT NULL,
+        acp_session_id TEXT,
+        state TEXT NOT NULL,
+        last_active_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_sessions_context
+        ON sessions(workspace_id, bot_id, context_type, context_id);
+
+      CREATE TABLE IF NOT EXISTS plugins (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        plugin_id TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        source_uri TEXT NOT NULL,
+        version TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        manifest_json TEXT NOT NULL,
+        install_path TEXT NOT NULL,
+        installed_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_plugins_workspace_pid
+        ON plugins(workspace_id, plugin_id);
+
+      CREATE TABLE IF NOT EXISTS mcp_servers (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        plugin_id TEXT,
+        name TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_health_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_servers_workspace
+        ON mcp_servers(workspace_id);
+
+      CREATE TABLE IF NOT EXISTS routines (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trigger_json TEXT NOT NULL,
+        precheck_json TEXT,
+        target_json TEXT NOT NULL,
+        unattended_approval_mode TEXT NOT NULL,
+        approval_timeout_ms INTEGER,
+        last_run_at TEXT,
+        next_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_routines_workspace
+        ON routines(workspace_id);
+
+      CREATE TABLE IF NOT EXISTS routine_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        trigger_payload_json TEXT,
+        precheck_output_json TEXT,
+        result_conversation_id TEXT,
+        result_message_id TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_routine_runs_routine_started
+        ON routine_runs(routine_id, started_at);
+
+      CREATE TABLE IF NOT EXISTS services (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        manifest_path TEXT NOT NULL,
+        autostart INTEGER NOT NULL DEFAULT 0,
+        assigned_port INTEGER,
+        desired_state TEXT NOT NULL,
+        runtime_status TEXT NOT NULL,
+        pid INTEGER,
+        last_health_at TEXT,
+        created_by_actor_kind TEXT NOT NULL,
+        created_by_actor_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_services_workspace_slug
+        ON services(workspace_id, slug);
+
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL,
+        conversation_id TEXT,
+        message_id TEXT,
+        routine_run_id TEXT,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        resolved_by_actor_id TEXT,
+        resolution_note TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_approvals_workspace_status_created
+        ON approvals(workspace_id, status, created_at);
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        actor_kind TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        detail_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_workspace_created
+        ON audit_logs(workspace_id, created_at);
+    `,
+  },
+];
+
+export function configureSqlitePragmas(db: Database.Database): void {
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('synchronous = NORMAL');
+}
+
+export function runSqliteMigrations(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _singularity_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const applied = new Set<number>(
+    (db.prepare('SELECT version FROM _singularity_migrations').all() as { version: number }[]).map(
+      (row) => row.version,
+    ),
+  );
+
+  for (const migration of SQLITE_MIGRATIONS) {
+    if (applied.has(migration.version)) {
+      continue;
+    }
+
+    const apply = db.transaction(() => {
+      db.exec(migration.sql);
+      db.prepare(
+        'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+      ).run(migration.version, migration.name, new Date().toISOString());
+    });
+    apply();
+  }
+}

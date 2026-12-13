@@ -1,0 +1,1105 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { and, asc, desc, eq, isNull, lt } from 'drizzle-orm';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type {
+  ActorKind,
+  Approval,
+  ApprovalCategory,
+  ApprovalStatus,
+  AuditLog,
+  AuthStatus,
+  AutonomyPolicy,
+  Bot,
+  BotAvatar,
+  Conversation,
+  ConversationKind,
+  ConversationMember,
+  DriverCapabilities,
+  McpServerConfig,
+  McpServerRecord,
+  Message,
+  MessageBlock,
+  MessageStatus,
+  PluginManifest,
+  PluginRecord,
+  ProviderProfile,
+  Routine,
+  RoutinePreCheck,
+  RoutineRun,
+  RoutineRunStatus,
+  RoutineTarget,
+  RoutineTrigger,
+  ServiceRecord,
+  ServiceRuntimeStatus,
+  SessionContextType,
+  SessionPointer,
+  SessionState,
+  Workspace,
+  WorkspaceSettings,
+} from '@singularity/contracts';
+import type {
+  MessageSearchHit,
+  StorageProvider,
+  StorageRepositories,
+} from '../repositories.js';
+import { configureSqlitePragmas, runSqliteMigrations } from './migrations.js';
+import * as schema from './schema.js';
+
+export interface SqliteStorageOptions {
+  /** File path or ':memory:' for ephemeral/test databases. */
+  dbPath: string;
+}
+
+function parseJson<T>(raw: string): T {
+  return JSON.parse(raw) as T;
+}
+
+function parseNullableJson<T>(raw: string | null): T | null {
+  return raw === null ? null : (JSON.parse(raw) as T);
+}
+
+function toWorkspace(row: typeof schema.workspacesTable.$inferSelect): Workspace {
+  return {
+    id: row.id,
+    name: row.name,
+    rootPath: row.rootPath,
+    baseSystemPrompt: row.baseSystemPrompt,
+    maxAutonomousHops: row.maxAutonomousHops,
+    isolationGlobalEnabled: row.isolationGlobalEnabled,
+    settings: parseJson<WorkspaceSettings>(row.settingsJson),
+    initialized: row.initialized,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toProviderProfile(
+  row: typeof schema.providerProfilesTable.$inferSelect,
+): ProviderProfile {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    driverId: row.driverId,
+    name: row.name,
+    commandOverride: row.commandOverride,
+    args: parseJson<string[]>(row.argsJson),
+    defaultModel: row.defaultModel,
+    envSecretRefs: parseJson<Record<string, string>>(row.envSecretRefsJson),
+    capabilities: parseJson<DriverCapabilities>(row.capabilitiesJson),
+    authStatus: row.authStatus as AuthStatus,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toBot(row: typeof schema.botsTable.$inferSelect): Bot {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    avatar: parseJson<BotAvatar>(row.avatarJson),
+    defaultProviderProfileId: row.defaultProviderProfileId,
+    defaultModel: row.defaultModel,
+    instructions: row.instructions,
+    overrideBasePrompt: row.overrideBasePrompt,
+    autonomyPolicy: parseJson<AutonomyPolicy>(row.autonomyPolicyJson),
+    isolationEnabled: row.isolationEnabled,
+    mcpOverrides: parseJson<Record<string, boolean>>(row.mcpOverridesJson),
+    skillOverrides: parseJson<Record<string, boolean>>(row.skillOverridesJson),
+    archivedAt: row.archivedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toConversation(row: typeof schema.conversationsTable.$inferSelect): Conversation {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    kind: row.kind as ConversationKind,
+    title: row.title,
+    topic: row.topic,
+    parentConversationId: row.parentConversationId,
+    parentMessageId: row.parentMessageId,
+    defaultResponderBotId: row.defaultResponderBotId,
+    archivedAt: row.archivedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toMessage(row: typeof schema.messagesTable.$inferSelect): Message {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    conversationId: row.conversationId,
+    actor: {
+      kind: row.actorKind as ActorKind,
+      id: row.actorId,
+      ...(row.actorDisplayName ? { displayName: row.actorDisplayName } : {}),
+    },
+    turnId: row.turnId,
+    providerProfileId: row.providerProfileId,
+    status: row.status as MessageStatus,
+    contentMd: row.contentMd,
+    blocks: parseJson<MessageBlock[]>(row.blocksJson),
+    traceId: row.traceId,
+    hopCount: row.hopCount,
+    parentDelegationId: row.parentDelegationId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toSession(row: typeof schema.sessionsTable.$inferSelect): SessionPointer {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    botId: row.botId,
+    contextType: row.contextType as SessionContextType,
+    contextId: row.contextId,
+    providerProfileId: row.providerProfileId,
+    acpSessionId: row.acpSessionId,
+    state: row.state as SessionState,
+    lastActiveAt: row.lastActiveAt,
+    createdAt: row.createdAt,
+  };
+}
+
+function toPlugin(row: typeof schema.pluginsTable.$inferSelect): PluginRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    pluginId: row.pluginId,
+    sourceKind: row.sourceKind as PluginRecord['sourceKind'],
+    sourceUri: row.sourceUri,
+    version: row.version,
+    enabled: row.enabled,
+    manifest: parseJson<PluginManifest>(row.manifestJson),
+    installPath: row.installPath,
+    installedAt: row.installedAt,
+  };
+}
+
+function toMcpServer(row: typeof schema.mcpServersTable.$inferSelect): McpServerRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    pluginId: row.pluginId,
+    name: row.name,
+    config: parseJson<McpServerConfig>(row.configJson),
+    enabled: row.enabled,
+    lastHealth: parseNullableJson<McpServerRecord['lastHealth']>(row.lastHealthJson),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toRoutine(row: typeof schema.routinesTable.$inferSelect): Routine {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    enabled: row.enabled,
+    trigger: parseJson<RoutineTrigger>(row.triggerJson),
+    preCheck: parseNullableJson<RoutinePreCheck>(row.precheckJson),
+    target: parseJson<RoutineTarget>(row.targetJson),
+    unattendedApprovalMode:
+      row.unattendedApprovalMode as Routine['unattendedApprovalMode'],
+    approvalTimeoutMs: row.approvalTimeoutMs,
+    lastRunAt: row.lastRunAt,
+    nextRunAt: row.nextRunAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toRoutineRun(row: typeof schema.routineRunsTable.$inferSelect): RoutineRun {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    routineId: row.routineId,
+    status: row.status as RoutineRunStatus,
+    triggerPayload: parseNullableJson<unknown>(row.triggerPayloadJson) ?? undefined,
+    preCheckOutput: parseNullableJson<unknown>(row.precheckOutputJson) ?? undefined,
+    resultConversationId: row.resultConversationId,
+    resultMessageId: row.resultMessageId,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+  };
+}
+
+function toService(row: typeof schema.servicesTable.$inferSelect): ServiceRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    manifestPath: row.manifestPath,
+    autostart: row.autostart,
+    assignedPort: row.assignedPort,
+    desiredState: row.desiredState as ServiceRecord['desiredState'],
+    runtimeStatus: row.runtimeStatus as ServiceRuntimeStatus,
+    pid: row.pid,
+    lastHealthAt: row.lastHealthAt,
+    createdBy: {
+      kind: row.createdByActorKind as ActorKind,
+      id: row.createdByActorId,
+    },
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toApproval(row: typeof schema.approvalsTable.$inferSelect): Approval {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    botId: row.botId,
+    conversationId: row.conversationId,
+    messageId: row.messageId,
+    routineRunId: row.routineRunId,
+    category: row.category as ApprovalCategory,
+    title: row.title,
+    payload: parseJson<Record<string, unknown>>(row.payloadJson),
+    status: row.status as ApprovalStatus,
+    resolvedByActorId: row.resolvedByActorId,
+    resolutionNote: row.resolutionNote,
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt,
+  };
+}
+
+function toAuditLog(row: typeof schema.auditLogsTable.$inferSelect): AuditLog {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    actor: {
+      kind: row.actorKind as ActorKind,
+      id: row.actorId,
+    },
+    action: row.action,
+    targetType: row.targetType,
+    targetId: row.targetId,
+    detail: parseJson<Record<string, unknown>>(row.detailJson),
+    createdAt: row.createdAt,
+  };
+}
+
+function buildRepositories(
+  sqlite: Database.Database,
+  db: BetterSQLite3Database<typeof schema>,
+): StorageRepositories {
+  return {
+    workspaces: {
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.workspacesTable)
+          .where(eq(schema.workspacesTable.id, id))
+          .get();
+        return row ? toWorkspace(row) : null;
+      },
+      async getDefault() {
+        const row = db
+          .select()
+          .from(schema.workspacesTable)
+          .orderBy(asc(schema.workspacesTable.createdAt))
+          .limit(1)
+          .get();
+        return row ? toWorkspace(row) : null;
+      },
+      async upsert(workspace) {
+        const values = {
+          id: workspace.id,
+          name: workspace.name,
+          rootPath: workspace.rootPath,
+          baseSystemPrompt: workspace.baseSystemPrompt,
+          maxAutonomousHops: workspace.maxAutonomousHops,
+          isolationGlobalEnabled: workspace.isolationGlobalEnabled,
+          settingsJson: JSON.stringify(workspace.settings),
+          initialized: workspace.initialized,
+          createdAt: workspace.createdAt,
+          updatedAt: workspace.updatedAt,
+        };
+        db.insert(schema.workspacesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.workspacesTable.id,
+            set: {
+              name: values.name,
+              rootPath: values.rootPath,
+              baseSystemPrompt: values.baseSystemPrompt,
+              maxAutonomousHops: values.maxAutonomousHops,
+              isolationGlobalEnabled: values.isolationGlobalEnabled,
+              settingsJson: values.settingsJson,
+              initialized: values.initialized,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return workspace;
+      },
+    },
+
+    providerProfiles: {
+      async list(workspaceId) {
+        return db
+          .select()
+          .from(schema.providerProfilesTable)
+          .where(eq(schema.providerProfilesTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.providerProfilesTable.createdAt))
+          .all()
+          .map(toProviderProfile);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.providerProfilesTable)
+          .where(eq(schema.providerProfilesTable.id, id))
+          .get();
+        return row ? toProviderProfile(row) : null;
+      },
+      async upsert(profile) {
+        const values = {
+          id: profile.id,
+          workspaceId: profile.workspaceId,
+          driverId: profile.driverId,
+          name: profile.name,
+          commandOverride: profile.commandOverride,
+          argsJson: JSON.stringify(profile.args),
+          defaultModel: profile.defaultModel,
+          envSecretRefsJson: JSON.stringify(profile.envSecretRefs),
+          capabilitiesJson: JSON.stringify(profile.capabilities),
+          authStatus: profile.authStatus,
+          createdAt: profile.createdAt,
+          updatedAt: profile.updatedAt,
+        };
+        db.insert(schema.providerProfilesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.providerProfilesTable.id,
+            set: {
+              driverId: values.driverId,
+              name: values.name,
+              commandOverride: values.commandOverride,
+              argsJson: values.argsJson,
+              defaultModel: values.defaultModel,
+              envSecretRefsJson: values.envSecretRefsJson,
+              capabilitiesJson: values.capabilitiesJson,
+              authStatus: values.authStatus,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return profile;
+      },
+      async delete(id) {
+        db.delete(schema.providerProfilesTable)
+          .where(eq(schema.providerProfilesTable.id, id))
+          .run();
+      },
+    },
+
+    bots: {
+      async list(workspaceId, opts) {
+        const conds = [eq(schema.botsTable.workspaceId, workspaceId)];
+        if (!opts?.includeArchived) {
+          conds.push(isNull(schema.botsTable.archivedAt));
+        }
+        return db
+          .select()
+          .from(schema.botsTable)
+          .where(and(...conds))
+          .orderBy(asc(schema.botsTable.createdAt))
+          .all()
+          .map(toBot);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.botsTable)
+          .where(eq(schema.botsTable.id, id))
+          .get();
+        return row ? toBot(row) : null;
+      },
+      async getBySlug(workspaceId, slug) {
+        const row = db
+          .select()
+          .from(schema.botsTable)
+          .where(
+            and(
+              eq(schema.botsTable.workspaceId, workspaceId),
+              eq(schema.botsTable.slug, slug),
+            ),
+          )
+          .get();
+        return row ? toBot(row) : null;
+      },
+      async upsert(bot) {
+        const values = {
+          id: bot.id,
+          workspaceId: bot.workspaceId,
+          slug: bot.slug,
+          name: bot.name,
+          description: bot.description,
+          avatarJson: JSON.stringify(bot.avatar),
+          defaultProviderProfileId: bot.defaultProviderProfileId,
+          defaultModel: bot.defaultModel,
+          instructions: bot.instructions,
+          overrideBasePrompt: bot.overrideBasePrompt,
+          autonomyPolicyJson: JSON.stringify(bot.autonomyPolicy),
+          isolationEnabled: bot.isolationEnabled,
+          mcpOverridesJson: JSON.stringify(bot.mcpOverrides),
+          skillOverridesJson: JSON.stringify(bot.skillOverrides),
+          archivedAt: bot.archivedAt,
+          createdAt: bot.createdAt,
+          updatedAt: bot.updatedAt,
+        };
+        db.insert(schema.botsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.botsTable.id,
+            set: {
+              slug: values.slug,
+              name: values.name,
+              description: values.description,
+              avatarJson: values.avatarJson,
+              defaultProviderProfileId: values.defaultProviderProfileId,
+              defaultModel: values.defaultModel,
+              instructions: values.instructions,
+              overrideBasePrompt: values.overrideBasePrompt,
+              autonomyPolicyJson: values.autonomyPolicyJson,
+              isolationEnabled: values.isolationEnabled,
+              mcpOverridesJson: values.mcpOverridesJson,
+              skillOverridesJson: values.skillOverridesJson,
+              archivedAt: values.archivedAt,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return bot;
+      },
+      async delete(id) {
+        db.delete(schema.botsTable).where(eq(schema.botsTable.id, id)).run();
+      },
+    },
+
+    conversations: {
+      async list(workspaceId, opts) {
+        const conds = [eq(schema.conversationsTable.workspaceId, workspaceId)];
+        if (opts?.kind) {
+          conds.push(eq(schema.conversationsTable.kind, opts.kind));
+        }
+        if (!opts?.includeArchived) {
+          conds.push(isNull(schema.conversationsTable.archivedAt));
+        }
+        return db
+          .select()
+          .from(schema.conversationsTable)
+          .where(and(...conds))
+          .orderBy(asc(schema.conversationsTable.createdAt))
+          .all()
+          .map(toConversation);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.conversationsTable)
+          .where(eq(schema.conversationsTable.id, id))
+          .get();
+        return row ? toConversation(row) : null;
+      },
+      async upsert(conversation) {
+        const values = {
+          id: conversation.id,
+          workspaceId: conversation.workspaceId,
+          kind: conversation.kind,
+          title: conversation.title,
+          topic: conversation.topic,
+          parentConversationId: conversation.parentConversationId,
+          parentMessageId: conversation.parentMessageId,
+          defaultResponderBotId: conversation.defaultResponderBotId,
+          archivedAt: conversation.archivedAt,
+          createdAt: conversation.createdAt,
+          updatedAt: conversation.updatedAt,
+        };
+        db.insert(schema.conversationsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.conversationsTable.id,
+            set: {
+              title: values.title,
+              topic: values.topic,
+              defaultResponderBotId: values.defaultResponderBotId,
+              archivedAt: values.archivedAt,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return conversation;
+      },
+      async listMembers(conversationId) {
+        return db
+          .select()
+          .from(schema.conversationMembersTable)
+          .where(eq(schema.conversationMembersTable.conversationId, conversationId))
+          .all()
+          .map(
+            (row): ConversationMember => ({
+              conversationId: row.conversationId,
+              actorKind: row.actorKind as ActorKind,
+              actorId: row.actorId,
+              role: row.role as ConversationMember['role'],
+              joinedAt: row.joinedAt,
+            }),
+          );
+      },
+      async addMember(member) {
+        db.insert(schema.conversationMembersTable)
+          .values(member)
+          .onConflictDoNothing()
+          .run();
+      },
+      async removeMember(conversationId, actor) {
+        db.delete(schema.conversationMembersTable)
+          .where(
+            and(
+              eq(schema.conversationMembersTable.conversationId, conversationId),
+              eq(schema.conversationMembersTable.actorKind, actor.kind),
+              eq(schema.conversationMembersTable.actorId, actor.id),
+            ),
+          )
+          .run();
+      },
+    },
+
+    messages: {
+      async listByConversation(conversationId, opts) {
+        const conds = [eq(schema.messagesTable.conversationId, conversationId)];
+        if (opts?.beforeCreatedAt) {
+          conds.push(lt(schema.messagesTable.createdAt, opts.beforeCreatedAt));
+        }
+        const rows = db
+          .select()
+          .from(schema.messagesTable)
+          .where(and(...conds))
+          .orderBy(asc(schema.messagesTable.createdAt))
+          .limit(opts?.limit ?? 100)
+          .all();
+        return rows.map(toMessage);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.messagesTable)
+          .where(eq(schema.messagesTable.id, id))
+          .get();
+        return row ? toMessage(row) : null;
+      },
+      async upsert(message) {
+        const values = {
+          id: message.id,
+          workspaceId: message.workspaceId,
+          conversationId: message.conversationId,
+          actorKind: message.actor.kind,
+          actorId: message.actor.id,
+          actorDisplayName: message.actor.displayName ?? null,
+          turnId: message.turnId,
+          providerProfileId: message.providerProfileId,
+          status: message.status,
+          contentMd: message.contentMd,
+          blocksJson: JSON.stringify(message.blocks),
+          traceId: message.traceId,
+          hopCount: message.hopCount,
+          parentDelegationId: message.parentDelegationId,
+          createdAt: message.createdAt,
+          updatedAt: message.updatedAt,
+        };
+        db.insert(schema.messagesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.messagesTable.id,
+            set: {
+              status: values.status,
+              contentMd: values.contentMd,
+              blocksJson: values.blocksJson,
+              providerProfileId: values.providerProfileId,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return message;
+      },
+      async markInFlightInterrupted(workspaceId) {
+        const res = db
+          .update(schema.messagesTable)
+          .set({ status: 'interrupted', updatedAt: new Date().toISOString() })
+          .where(
+            and(
+              eq(schema.messagesTable.workspaceId, workspaceId),
+              eq(schema.messagesTable.status, 'streaming'),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+      async updateStatus(id, status) {
+        db.update(schema.messagesTable)
+          .set({ status, updatedAt: new Date().toISOString() })
+          .where(eq(schema.messagesTable.id, id))
+          .run();
+      },
+      async search(workspaceId, query, limit = 25) {
+        const rows = sqlite
+          .prepare(
+            `
+            SELECT
+              f.message_id AS messageId,
+              f.conversation_id AS conversationId,
+              snippet(messages_fts, 3, '[', ']', '...', 16) AS snippet,
+              m.created_at AS createdAt
+            FROM messages_fts f
+            JOIN messages m ON m.id = f.message_id
+            WHERE f.workspace_id = ? AND messages_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+          `,
+          )
+          .all(workspaceId, query, limit) as MessageSearchHit[];
+        return rows;
+      },
+    },
+
+    sessions: {
+      async getByKey(workspaceId, botId, contextType, contextId) {
+        const row = db
+          .select()
+          .from(schema.sessionsTable)
+          .where(
+            and(
+              eq(schema.sessionsTable.workspaceId, workspaceId),
+              eq(schema.sessionsTable.botId, botId),
+              eq(schema.sessionsTable.contextType, contextType),
+              eq(schema.sessionsTable.contextId, contextId),
+            ),
+          )
+          .get();
+        return row ? toSession(row) : null;
+      },
+      async listByBot(botId) {
+        return db
+          .select()
+          .from(schema.sessionsTable)
+          .where(eq(schema.sessionsTable.botId, botId))
+          .orderBy(desc(schema.sessionsTable.lastActiveAt))
+          .all()
+          .map(toSession);
+      },
+      async upsert(session) {
+        db.insert(schema.sessionsTable)
+          .values(session)
+          .onConflictDoUpdate({
+            target: schema.sessionsTable.id,
+            set: {
+              providerProfileId: session.providerProfileId,
+              acpSessionId: session.acpSessionId,
+              state: session.state,
+              lastActiveAt: session.lastActiveAt,
+            },
+          })
+          .run();
+        return session;
+      },
+      async delete(id) {
+        db.delete(schema.sessionsTable).where(eq(schema.sessionsTable.id, id)).run();
+      },
+    },
+
+    plugins: {
+      async listPlugins(workspaceId) {
+        return db
+          .select()
+          .from(schema.pluginsTable)
+          .where(eq(schema.pluginsTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.pluginsTable.installedAt))
+          .all()
+          .map(toPlugin);
+      },
+      async upsertPlugin(plugin) {
+        const values = {
+          id: plugin.id,
+          workspaceId: plugin.workspaceId,
+          pluginId: plugin.pluginId,
+          sourceKind: plugin.sourceKind,
+          sourceUri: plugin.sourceUri,
+          version: plugin.version,
+          enabled: plugin.enabled,
+          manifestJson: JSON.stringify(plugin.manifest),
+          installPath: plugin.installPath,
+          installedAt: plugin.installedAt,
+        };
+        db.insert(schema.pluginsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.pluginsTable.id,
+            set: {
+              version: values.version,
+              enabled: values.enabled,
+              manifestJson: values.manifestJson,
+              installPath: values.installPath,
+            },
+          })
+          .run();
+        return plugin;
+      },
+      async deletePlugin(id) {
+        db.delete(schema.pluginsTable).where(eq(schema.pluginsTable.id, id)).run();
+      },
+      async listMcpServers(workspaceId) {
+        return db
+          .select()
+          .from(schema.mcpServersTable)
+          .where(eq(schema.mcpServersTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.mcpServersTable.createdAt))
+          .all()
+          .map(toMcpServer);
+      },
+      async upsertMcpServer(server) {
+        const values = {
+          id: server.id,
+          workspaceId: server.workspaceId,
+          pluginId: server.pluginId,
+          name: server.name,
+          configJson: JSON.stringify(server.config),
+          enabled: server.enabled,
+          lastHealthJson: server.lastHealth ? JSON.stringify(server.lastHealth) : null,
+          createdAt: server.createdAt,
+          updatedAt: server.updatedAt,
+        };
+        db.insert(schema.mcpServersTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.mcpServersTable.id,
+            set: {
+              name: values.name,
+              configJson: values.configJson,
+              enabled: values.enabled,
+              lastHealthJson: values.lastHealthJson,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return server;
+      },
+      async deleteMcpServer(id) {
+        db.delete(schema.mcpServersTable).where(eq(schema.mcpServersTable.id, id)).run();
+      },
+    },
+
+    routines: {
+      async list(workspaceId) {
+        return db
+          .select()
+          .from(schema.routinesTable)
+          .where(eq(schema.routinesTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.routinesTable.createdAt))
+          .all()
+          .map(toRoutine);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.routinesTable)
+          .where(eq(schema.routinesTable.id, id))
+          .get();
+        return row ? toRoutine(row) : null;
+      },
+      async upsert(routine) {
+        const values = {
+          id: routine.id,
+          workspaceId: routine.workspaceId,
+          name: routine.name,
+          enabled: routine.enabled,
+          triggerJson: JSON.stringify(routine.trigger),
+          precheckJson: routine.preCheck ? JSON.stringify(routine.preCheck) : null,
+          targetJson: JSON.stringify(routine.target),
+          unattendedApprovalMode: routine.unattendedApprovalMode,
+          approvalTimeoutMs: routine.approvalTimeoutMs,
+          lastRunAt: routine.lastRunAt,
+          nextRunAt: routine.nextRunAt,
+          createdAt: routine.createdAt,
+          updatedAt: routine.updatedAt,
+        };
+        db.insert(schema.routinesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.routinesTable.id,
+            set: {
+              name: values.name,
+              enabled: values.enabled,
+              triggerJson: values.triggerJson,
+              precheckJson: values.precheckJson,
+              targetJson: values.targetJson,
+              unattendedApprovalMode: values.unattendedApprovalMode,
+              approvalTimeoutMs: values.approvalTimeoutMs,
+              lastRunAt: values.lastRunAt,
+              nextRunAt: values.nextRunAt,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return routine;
+      },
+      async delete(id) {
+        db.delete(schema.routinesTable).where(eq(schema.routinesTable.id, id)).run();
+      },
+      async listRuns(routineId, limit = 50) {
+        return db
+          .select()
+          .from(schema.routineRunsTable)
+          .where(eq(schema.routineRunsTable.routineId, routineId))
+          .orderBy(desc(schema.routineRunsTable.startedAt))
+          .limit(limit)
+          .all()
+          .map(toRoutineRun);
+      },
+      async upsertRun(run) {
+        const values = {
+          id: run.id,
+          workspaceId: run.workspaceId,
+          routineId: run.routineId,
+          status: run.status,
+          triggerPayloadJson:
+            run.triggerPayload !== undefined ? JSON.stringify(run.triggerPayload) : null,
+          precheckOutputJson:
+            run.preCheckOutput !== undefined ? JSON.stringify(run.preCheckOutput) : null,
+          resultConversationId: run.resultConversationId,
+          resultMessageId: run.resultMessageId,
+          startedAt: run.startedAt,
+          finishedAt: run.finishedAt,
+        };
+        db.insert(schema.routineRunsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.routineRunsTable.id,
+            set: {
+              status: values.status,
+              precheckOutputJson: values.precheckOutputJson,
+              resultConversationId: values.resultConversationId,
+              resultMessageId: values.resultMessageId,
+              finishedAt: values.finishedAt,
+            },
+          })
+          .run();
+        return run;
+      },
+    },
+
+    services: {
+      async list(workspaceId) {
+        return db
+          .select()
+          .from(schema.servicesTable)
+          .where(eq(schema.servicesTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.servicesTable.createdAt))
+          .all()
+          .map(toService);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.servicesTable)
+          .where(eq(schema.servicesTable.id, id))
+          .get();
+        return row ? toService(row) : null;
+      },
+      async getBySlug(workspaceId, slug) {
+        const row = db
+          .select()
+          .from(schema.servicesTable)
+          .where(
+            and(
+              eq(schema.servicesTable.workspaceId, workspaceId),
+              eq(schema.servicesTable.slug, slug),
+            ),
+          )
+          .get();
+        return row ? toService(row) : null;
+      },
+      async upsert(service) {
+        const values = {
+          id: service.id,
+          workspaceId: service.workspaceId,
+          slug: service.slug,
+          name: service.name,
+          description: service.description,
+          manifestPath: service.manifestPath,
+          autostart: service.autostart,
+          assignedPort: service.assignedPort,
+          desiredState: service.desiredState,
+          runtimeStatus: service.runtimeStatus,
+          pid: service.pid,
+          lastHealthAt: service.lastHealthAt,
+          createdByActorKind: service.createdBy.kind,
+          createdByActorId: service.createdBy.id,
+          createdAt: service.createdAt,
+          updatedAt: service.updatedAt,
+        };
+        db.insert(schema.servicesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.servicesTable.id,
+            set: {
+              name: values.name,
+              description: values.description,
+              manifestPath: values.manifestPath,
+              autostart: values.autostart,
+              assignedPort: values.assignedPort,
+              desiredState: values.desiredState,
+              runtimeStatus: values.runtimeStatus,
+              pid: values.pid,
+              lastHealthAt: values.lastHealthAt,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return service;
+      },
+      async delete(id) {
+        db.delete(schema.servicesTable).where(eq(schema.servicesTable.id, id)).run();
+      },
+    },
+
+    approvals: {
+      async list(workspaceId, opts) {
+        const conds = [eq(schema.approvalsTable.workspaceId, workspaceId)];
+        if (opts?.status) {
+          conds.push(eq(schema.approvalsTable.status, opts.status));
+        }
+        return db
+          .select()
+          .from(schema.approvalsTable)
+          .where(and(...conds))
+          .orderBy(desc(schema.approvalsTable.createdAt))
+          .all()
+          .map(toApproval);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.approvalsTable)
+          .where(eq(schema.approvalsTable.id, id))
+          .get();
+        return row ? toApproval(row) : null;
+      },
+      async upsert(approval) {
+        const values = {
+          id: approval.id,
+          workspaceId: approval.workspaceId,
+          botId: approval.botId,
+          conversationId: approval.conversationId,
+          messageId: approval.messageId,
+          routineRunId: approval.routineRunId,
+          category: approval.category,
+          title: approval.title,
+          payloadJson: JSON.stringify(approval.payload),
+          status: approval.status,
+          resolvedByActorId: approval.resolvedByActorId,
+          resolutionNote: approval.resolutionNote,
+          createdAt: approval.createdAt,
+          resolvedAt: approval.resolvedAt,
+        };
+        db.insert(schema.approvalsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.approvalsTable.id,
+            set: {
+              status: values.status,
+              resolvedByActorId: values.resolvedByActorId,
+              resolutionNote: values.resolutionNote,
+              resolvedAt: values.resolvedAt,
+            },
+          })
+          .run();
+        return approval;
+      },
+    },
+
+    auditLogs: {
+      async append(entry) {
+        db.insert(schema.auditLogsTable)
+          .values({
+            id: entry.id,
+            workspaceId: entry.workspaceId,
+            actorKind: entry.actor.kind,
+            actorId: entry.actor.id,
+            action: entry.action,
+            targetType: entry.targetType,
+            targetId: entry.targetId,
+            detailJson: JSON.stringify(entry.detail),
+            createdAt: entry.createdAt,
+          })
+          .run();
+      },
+      async listRecent(workspaceId, limit = 100) {
+        return db
+          .select()
+          .from(schema.auditLogsTable)
+          .where(eq(schema.auditLogsTable.workspaceId, workspaceId))
+          .orderBy(desc(schema.auditLogsTable.createdAt))
+          .limit(limit)
+          .all()
+          .map(toAuditLog);
+      },
+    },
+  };
+}
+
+export class SqliteStorageProvider implements StorageProvider {
+  public readonly kind = 'sqlite';
+  private readonly sqlite: Database.Database;
+  private readonly db: BetterSQLite3Database<typeof schema>;
+  public readonly repos: StorageRepositories;
+
+  constructor(options: SqliteStorageOptions) {
+    if (options.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(options.dbPath), { recursive: true });
+    }
+    this.sqlite = new Database(options.dbPath);
+    configureSqlitePragmas(this.sqlite);
+    this.db = drizzle(this.sqlite, { schema });
+    this.repos = buildRepositories(this.sqlite, this.db);
+  }
+
+  async migrate(): Promise<void> {
+    runSqliteMigrations(this.sqlite);
+  }
+
+  async close(): Promise<void> {
+    this.sqlite.close();
+  }
+
+  async transaction<T>(fn: (repos: StorageRepositories) => Promise<T>): Promise<T> {
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    try {
+      const result = await fn(this.repos);
+      this.sqlite.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  }
+}
+
+export function createSqliteStorageProvider(
+  options: SqliteStorageOptions,
+): StorageProvider {
+  return new SqliteStorageProvider(options);
+}

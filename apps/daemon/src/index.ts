@@ -1,0 +1,48 @@
+import os from 'node:os';
+import path from 'node:path';
+import { createSqliteStorageProvider } from '@singularity/storage';
+import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from './auth.js';
+import { startDaemonServer } from './server.js';
+
+async function main(): Promise<void> {
+  const internalRoot =
+    process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
+  const port = Number(process.env.SINGULARITY_PORT ?? '43010');
+  const dbPath = path.join(internalRoot, 'singularity.db');
+  const tokenPath = path.join(internalRoot, 'daemon.token');
+
+  const storage = createSqliteStorageProvider({ dbPath });
+  await storage.migrate();
+
+  const workspace = await storage.repos.workspaces.getDefault();
+  if (workspace) {
+    const recovered = await storage.repos.messages.markInFlightInterrupted(workspace.id);
+    if (recovered > 0) {
+      console.log(`[daemon] Marked ${recovered} interrupted in-flight turn(s) on boot.`);
+    }
+  }
+
+  const token = ensureLocalDaemonToken(tokenPath);
+  const auth = new LocalTokenAuthStrategy(token, workspace?.id ?? 'default');
+
+  const daemon = await startDaemonServer({
+    host: '127.0.0.1',
+    port,
+    storage,
+    auth,
+  });
+
+  console.log(`[daemon] Singularity control plane listening at ${daemon.url}`);
+
+  const shutdown = async (signal: string) => {
+    console.log(`[daemon] Received ${signal}, shutting down cleanly...`);
+    await daemon.close();
+    await storage.close();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+void main();
