@@ -3,12 +3,18 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer } from 'ws';
-import {
-  WsClientFrameSchema,
-  type SystemHealth,
-} from '@singularity/contracts';
+import { createDefaultDriverRegistry, type ExecutionIsolator } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
-import { extractBearerToken, type AuthStrategy, type RequestContext } from './auth.js';
+import { ApprovalGate } from './approval-gate.js';
+import { extractBearerToken, type AuthStrategy } from './auth.js';
+import { TurnOrchestrator } from './orchestrator.js';
+import { createApprovalRoutes } from './routes/approvals.js';
+import { createBotRoutes } from './routes/bots.js';
+import { createConversationRoutes } from './routes/conversations.js';
+import type { DaemonAppEnv } from './routes/helpers.js';
+import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
+import { createSystemRoutes } from './routes/system.js';
+import { WsHub } from './ws-hub.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -16,22 +22,64 @@ export interface DaemonServerOptions {
   version?: string;
   storage: StorageProvider;
   auth: AuthStrategy;
+  runtime?: ProviderRuntimeAdapter;
+  isolator?: ExecutionIsolator;
+  appInternalRoot?: string;
+  wsBufferSize?: number;
 }
 
 export interface RunningDaemon {
   readonly url: string;
   readonly port: number;
+  readonly wsHub: WsHub;
+  readonly approvalGate: ApprovalGate;
+  readonly orchestrator: TurnOrchestrator;
   close(): Promise<void>;
 }
 
-type AppVariables = {
-  requestContext: RequestContext;
-};
+export interface DaemonRuntimeContext {
+  app: Hono<DaemonAppEnv>;
+  wsHub: WsHub;
+  approvalGate: ApprovalGate;
+  orchestrator: TurnOrchestrator;
+}
 
-export function createDaemonApp(options: DaemonServerOptions): Hono<{ Variables: AppVariables }> {
+function createDefaultRuntimeAdapter(): ProviderRuntimeAdapter {
+  const registry = createDefaultDriverRegistry();
+  return {
+    listDrivers: () => registry.list(),
+    getDriver: (driverId) => registry.get(driverId),
+  };
+}
+
+export function createDaemonContext(options: DaemonServerOptions): DaemonRuntimeContext {
   const startedAt = Date.now();
   const version = options.version ?? '0.1.0';
-  const app = new Hono<{ Variables: AppVariables }>();
+  const runtime = options.runtime ?? createDefaultRuntimeAdapter();
+  const wsHub = new WsHub({ bufferSize: options.wsBufferSize });
+  const approvalGate = new ApprovalGate(options.storage, wsHub);
+  const orchestrator = new TurnOrchestrator({
+    storage: options.storage,
+    wsHub,
+    approvalGate,
+    runtime,
+    isolator: options.isolator,
+    appInternalRoot: options.appInternalRoot,
+  });
+
+  const app = new Hono<DaemonAppEnv>();
+
+  app.onError((err, c) => {
+    const maybeStatus = (err as unknown as { status?: unknown }).status;
+    const status =
+      typeof maybeStatus === 'number'
+        ? (maybeStatus as 400 | 401 | 403 | 404 | 409 | 500)
+        : 500;
+    const message = err instanceof Error ? err.message : 'Internal Server Error';
+    return c.json({ error: message }, status);
+  });
+
+  app.notFound((c) => c.json({ error: 'Not found' }, 404));
 
   app.use(
     '/api/*',
@@ -63,27 +111,61 @@ export function createDaemonApp(options: DaemonServerOptions): Hono<{ Variables:
     return undefined;
   });
 
-  app.get('/api/v1/system/health', async (c) => {
-    const ws = await options.storage.repos.workspaces.getDefault();
-    const health: SystemHealth = {
-      ok: true,
+  app.route(
+    '/api/v1/system',
+    createSystemRoutes({
+      storage: options.storage,
       version,
-      uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-      initialized: Boolean(ws?.initialized),
-      workspaceId: ws?.id ?? null,
-      storageAdapter: options.storage.kind,
-    };
-    return c.json(health);
-  });
+      startedAt,
+      onStopAll: () => orchestrator.stopAll(),
+    }),
+  );
 
-  return app;
+  app.route(
+    '/api/v1/providers',
+    createProviderRoutes({
+      storage: options.storage,
+      runtime,
+    }),
+  );
+
+  app.route(
+    '/api/v1/bots',
+    createBotRoutes({
+      storage: options.storage,
+      onBotDeleted: (botId) => orchestrator.closeSessionsForBot(botId),
+    }),
+  );
+
+  app.route(
+    '/api/v1/conversations',
+    createConversationRoutes({
+      storage: options.storage,
+      runtime,
+      orchestrator,
+    }),
+  );
+
+  app.route(
+    '/api/v1/approvals',
+    createApprovalRoutes({
+      storage: options.storage,
+      approvalGate,
+    }),
+  );
+
+  return { app, wsHub, approvalGate, orchestrator };
+}
+
+export function createDaemonApp(options: DaemonServerOptions): Hono<DaemonAppEnv> {
+  return createDaemonContext(options).app;
 }
 
 export async function startDaemonServer(
   options: DaemonServerOptions,
 ): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
-  const app = createDaemonApp(options);
+  const { app, wsHub, approvalGate, orchestrator } = createDaemonContext(options);
 
   const server = await new Promise<http.Server>((resolve) => {
     const srv = serve(
@@ -98,35 +180,45 @@ export async function startDaemonServer(
 
   const wss = new WebSocketServer({ noServer: true });
 
-  server.on('upgrade', async (req, socket, head) => {
-    const url = new URL(req.url ?? '/', `http://${host}`);
-    if (url.pathname !== '/api/v1/ws') {
-      socket.destroy();
-      return;
-    }
-
-    const token =
-      extractBearerToken(req.headers.authorization) ?? url.searchParams.get('token');
-    const ctx = await options.auth.authenticate(token);
-    if (!ctx) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.on('message', (raw) => {
-        try {
-          const parsed = WsClientFrameSchema.safeParse(JSON.parse(raw.toString('utf8')));
-          if (!parsed.success) return;
-          if (parsed.data.type === 'ping') {
-            ws.send(JSON.stringify({ type: 'pong', ts: new Date().toISOString() }));
-          }
-        } catch {
-          // Ignore malformed client frames
+  server.on('upgrade', (req, socket, head) => {
+    void (async () => {
+      try {
+        const url = new URL(req.url ?? '/', `http://${host}`);
+        if (url.pathname !== '/api/v1/ws') {
+          socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+          socket.destroy();
+          return;
         }
-      });
-    });
+
+        const token =
+          extractBearerToken(req.headers.authorization) ??
+          url.searchParams.get('token');
+        const ctx = await options.auth.authenticate(token);
+        if (!ctx) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+
+        const wsRecord = await options.storage.repos.workspaces.getDefault();
+        const workspaceId = wsRecord?.id ?? ctx.workspaceId;
+
+        const afterSeqParam = url.searchParams.get('afterSeq');
+        let afterSeq: number | undefined;
+        if (afterSeqParam !== null && afterSeqParam !== '') {
+          const parsed = Number(afterSeqParam);
+          if (Number.isInteger(parsed) && parsed >= 0) {
+            afterSeq = parsed;
+          }
+        }
+
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wsHub.handleConnection(ws, workspaceId, afterSeq);
+        });
+      } catch {
+        socket.destroy();
+      }
+    })();
   });
 
   const address = server.address();
@@ -135,7 +227,12 @@ export async function startDaemonServer(
   return {
     url: `http://${host}:${actualPort}`,
     port: actualPort,
+    wsHub,
+    approvalGate,
+    orchestrator,
     async close() {
+      await orchestrator.closeAllSessions();
+      wsHub.closeAll();
       wss.close();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

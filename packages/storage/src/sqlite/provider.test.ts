@@ -125,4 +125,467 @@ describe('SqliteStorageProvider', () => {
     const updated = await storage.repos.messages.getById('msg_1');
     expect(updated?.status).toBe('interrupted');
   });
+
+  it('supports direct chat lookup, chronological pagination, sessions, approvals, and audit logs', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'Default Workspace',
+      rootPath: '/tmp/singularity',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_1',
+      workspaceId: 'ws_1',
+      driverId: 'agy',
+      name: 'Antigravity',
+      commandOverride: null,
+      args: ['acp', '--stdio'],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.bots.upsert({
+      id: 'bot_1',
+      workspaceId: 'ws_1',
+      slug: 'generalist',
+      name: 'Generalist',
+      description: 'Helpful teammate',
+      avatar: { kind: 'icon', value: 'bot' },
+      defaultProviderProfileId: 'prof_1',
+      defaultModel: null,
+      instructions: 'Be helpful.',
+      overrideBasePrompt: false,
+      autonomyPolicy: { mode: 'workspace_auto', rules: [] },
+      isolationEnabled: true,
+      mcpOverrides: {},
+      skillOverrides: {},
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.conversations.upsert({
+      id: 'dc_1',
+      workspaceId: 'ws_1',
+      kind: 'direct_chat',
+      title: 'Generalist',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: 'bot_1',
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const foundDc = await storage.repos.conversations.findDirectChat('ws_1', 'bot_1');
+    expect(foundDc?.id).toBe('dc_1');
+
+    // Insert 3 messages and verify limit returns latest 2 in chronological order
+    for (let i = 1; i <= 3; i++) {
+      const ts = `2026-12-13T12:00:0${i}.000Z`;
+      await storage.repos.messages.upsert({
+        id: `m_${i}`,
+        workspaceId: 'ws_1',
+        conversationId: 'dc_1',
+        actor: { kind: 'human', id: 'local-owner' },
+        turnId: null,
+        providerProfileId: null,
+        status: 'completed',
+        contentMd: `Message ${i}`,
+        blocks: [],
+        traceId: null,
+        hopCount: 0,
+        parentDelegationId: null,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+
+    const latestTwo = await storage.repos.messages.listByConversation('dc_1', { limit: 2 });
+    expect(latestTwo.map((m) => m.id)).toEqual(['m_2', 'm_3']);
+
+    const older = await storage.repos.messages.listByConversation('dc_1', {
+      limit: 2,
+      beforeCreatedAt: '2026-12-13T12:00:02.000Z',
+    });
+    expect(older.map((m) => m.id)).toEqual(['m_1']);
+
+    await storage.repos.sessions.upsert({
+      id: 'sess_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      contextType: 'direct_chat',
+      contextId: 'dc_1',
+      providerProfileId: 'prof_1',
+      acpSessionId: 'acp_123',
+      state: 'warm',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    const session = await storage.repos.sessions.getByKey('ws_1', 'bot_1', 'direct_chat', 'dc_1');
+    expect(session?.acpSessionId).toBe('acp_123');
+
+    await storage.repos.approvals.upsert({
+      id: 'appr_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      conversationId: 'dc_1',
+      messageId: 'm_3',
+      routineRunId: null,
+      category: 'shell',
+      title: 'Run npm test',
+      payload: { command: 'npm test' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+
+    const pending = await storage.repos.approvals.list('ws_1', { status: 'pending' });
+    expect(pending).toHaveLength(1);
+
+    await storage.repos.approvals.upsert({
+      ...pending[0]!,
+      status: 'approved',
+      resolvedByActorId: 'local-owner',
+      resolvedAt: now,
+    });
+    expect(await storage.repos.approvals.list('ws_1', { status: 'pending' })).toHaveLength(0);
+
+    await storage.repos.auditLogs.append({
+      id: 'aud_1',
+      workspaceId: 'ws_1',
+      actor: { kind: 'human', id: 'local-owner' },
+      action: 'approval.approved',
+      targetType: 'approval',
+      targetId: 'appr_1',
+      detail: { decision: 'approve_once' },
+      createdAt: now,
+    });
+    const logs = await storage.repos.auditLogs.listRecent('ws_1');
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.action).toBe('approval.approved');
+  });
+
+  it('handles idempotent migrations, same-ms beforeId pagination, getByTurnId, and safe FTS5 search', async () => {
+    // Calling migrate() again must be a safe no-op
+    await storage.migrate();
+
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'WS',
+      rootPath: '/tmp/ws',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.conversations.upsert({
+      id: 'c_1',
+      workspaceId: 'ws_1',
+      kind: 'direct_chat',
+      title: 'Bot',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: 'bot_1',
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Insert 4 messages with the EXACT same createdAt timestamp
+    for (let i = 1; i <= 4; i++) {
+      await storage.repos.messages.upsert({
+        id: `same_ms_${i}`,
+        workspaceId: 'ws_1',
+        conversationId: 'c_1',
+        actor: i % 2 === 1 ? { kind: 'human', id: 'u1' } : { kind: 'bot', id: 'bot_1' },
+        turnId: i === 2 ? 'turn_alpha' : i === 4 ? 'turn_beta' : null,
+        providerProfileId: null,
+        status: 'completed',
+        contentMd: i === 2 ? 'Initial hello-world draft' : `Msg ${i}`,
+        blocks: [],
+        traceId: null,
+        hopCount: 0,
+        parentDelegationId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    // Latest 2 preserve exact insertion order
+    const page1 = await storage.repos.messages.listByConversation('c_1', { limit: 2 });
+    expect(page1.map((m) => m.id)).toEqual(['same_ms_3', 'same_ms_4']);
+
+    // beforeId paginates cleanly across identical timestamps without skipping
+    const page2 = await storage.repos.messages.listByConversation('c_1', {
+      limit: 2,
+      beforeId: 'same_ms_3',
+    });
+    expect(page2.map((m) => m.id)).toEqual(['same_ms_1', 'same_ms_2']);
+
+    // Unknown beforeId returns empty list
+    expect(
+      await storage.repos.messages.listByConversation('c_1', { beforeId: 'nonexistent' }),
+    ).toEqual([]);
+
+    // getByTurnId retrieves exact turn message
+    const byTurn = await storage.repos.messages.getByTurnId('c_1', 'turn_alpha');
+    expect(byTurn?.id).toBe('same_ms_2');
+    expect(await storage.repos.messages.getByTurnId('c_1', 'missing')).toBeNull();
+
+    // FTS5 search handles punctuation, quotes, operators, and blank input safely
+    expect(await storage.repos.messages.search('ws_1', 'hello-world')).toHaveLength(1);
+    expect(await storage.repos.messages.search('ws_1', '   ')).toEqual([]);
+    expect(await storage.repos.messages.search('ws_1', 'foo:bar (baz) "qux" AND')).toEqual([]);
+
+    // Updating contentMd refreshes FTS5 index via trigger
+    await storage.repos.messages.upsert({
+      ...byTurn!,
+      contentMd: 'Updated singularity-protocol summary',
+      updatedAt: '2026-12-13T12:01:00.000Z',
+    });
+    expect(await storage.repos.messages.search('ws_1', 'hello-world')).toEqual([]);
+    expect(await storage.repos.messages.search('ws_1', 'singularity-protocol')).toHaveLength(1);
+  });
+
+  it('handles session handoff upsert by context key, approval filters, and concurrent/nested transactions', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'WS',
+      rootPath: '/tmp/ws',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.bots.upsert({
+      id: 'bot_1',
+      workspaceId: 'ws_1',
+      slug: 'builder',
+      name: 'Builder',
+      description: '',
+      avatar: { kind: 'icon', value: 'hammer' },
+      defaultProviderProfileId: 'prof_1',
+      defaultModel: null,
+      instructions: '',
+      overrideBasePrompt: false,
+      autonomyPolicy: { mode: 'workspace_auto', rules: [] },
+      isolationEnabled: true,
+      mcpOverrides: {},
+      skillOverrides: {},
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Initial session on prof_1
+    const s1 = await storage.repos.sessions.upsert({
+      id: 'sess_original',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      contextType: 'direct_chat',
+      contextId: 'dc_1',
+      providerProfileId: 'prof_1',
+      acpSessionId: 'acp_old',
+      state: 'warm',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    expect(s1.id).toBe('sess_original');
+
+    // Session handoff with a NEW id for the SAME context key must update cleanly
+    const s2 = await storage.repos.sessions.upsert({
+      id: 'sess_new_id',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      contextType: 'direct_chat',
+      contextId: 'dc_1',
+      providerProfileId: 'prof_2',
+      acpSessionId: 'acp_new',
+      state: 'warm',
+      lastActiveAt: '2026-12-13T12:05:00.000Z',
+      createdAt: '2026-12-13T12:05:00.000Z',
+    });
+    expect(s2.id).toBe('sess_original');
+    expect(s2.providerProfileId).toBe('prof_2');
+    expect(s2.acpSessionId).toBe('acp_new');
+
+    // Approval filtering by conversationId and botId
+    await storage.repos.approvals.upsert({
+      id: 'ap_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      conversationId: 'dc_1',
+      messageId: null,
+      routineRunId: null,
+      category: 'shell',
+      title: 'Cmd 1',
+      payload: {},
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+    await storage.repos.approvals.upsert({
+      id: 'ap_2',
+      workspaceId: 'ws_1',
+      botId: 'bot_2',
+      conversationId: 'dc_2',
+      messageId: null,
+      routineRunId: null,
+      category: 'file_write',
+      title: 'Cmd 2',
+      payload: {},
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+    expect(
+      await storage.repos.approvals.list('ws_1', { status: 'pending', conversationId: 'dc_1' }),
+    ).toHaveLength(1);
+    expect(await storage.repos.approvals.list('ws_1', { botId: 'bot_2' })).toHaveLength(1);
+
+    // Direct chat lookup fallback via conversation_members
+    await storage.repos.conversations.upsert({
+      id: 'dc_member_only',
+      workspaceId: 'ws_1',
+      kind: 'direct_chat',
+      title: 'Builder DC',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.addMember({
+      conversationId: 'dc_member_only',
+      actorKind: 'bot',
+      actorId: 'bot_1',
+      role: 'member',
+      joinedAt: now,
+    });
+    expect((await storage.repos.conversations.findDirectChat('ws_1', 'bot_1'))?.id).toBe(
+      'dc_member_only',
+    );
+
+    // Nested transaction SAVEPOINT rollback preserves outer transaction
+    await storage.transaction(async (repos) => {
+      await repos.auditLogs.append({
+        id: 'aud_outer',
+        workspaceId: 'ws_1',
+        actor: { kind: 'human', id: 'u1' },
+        action: 'outer.ok',
+        targetType: 'workspace',
+        targetId: 'ws_1',
+        detail: {},
+        createdAt: now,
+      });
+
+      await expect(
+        storage.transaction(async (innerRepos) => {
+          await innerRepos.auditLogs.append({
+            id: 'aud_inner_fail',
+            workspaceId: 'ws_1',
+            actor: { kind: 'human', id: 'u1' },
+            action: 'inner.fail',
+            targetType: 'workspace',
+            targetId: 'ws_1',
+            detail: {},
+            createdAt: now,
+          });
+          throw new Error('inner boom');
+        }),
+      ).rejects.toThrow('inner boom');
+    });
+
+    const afterNested = await storage.repos.auditLogs.listRecent('ws_1');
+    expect(afterNested.map((a) => a.id)).toEqual(['aud_outer']);
+
+    // Concurrent async transactions serialize cleanly without SQLite transaction collision
+    await Promise.all([
+      storage.transaction(async (repos) => {
+        await new Promise((r) => setTimeout(r, 10));
+        await repos.auditLogs.append({
+          id: 'aud_conc_1',
+          workspaceId: 'ws_1',
+          actor: { kind: 'human', id: 'u1' },
+          action: 'conc.1',
+          targetType: 'workspace',
+          targetId: 'ws_1',
+          detail: {},
+          createdAt: now,
+        });
+      }),
+      storage.transaction(async (repos) => {
+        await new Promise((r) => setTimeout(r, 5));
+        await repos.auditLogs.append({
+          id: 'aud_conc_2',
+          workspaceId: 'ws_1',
+          actor: { kind: 'human', id: 'u1' },
+          action: 'conc.2',
+          targetType: 'workspace',
+          targetId: 'ws_1',
+          detail: {},
+          createdAt: now,
+        });
+      }),
+    ]);
+
+    const afterConc = await storage.repos.auditLogs.listRecent('ws_1');
+    expect(afterConc.map((a) => a.id).sort()).toEqual(['aud_conc_1', 'aud_conc_2', 'aud_outer']);
+  });
 });

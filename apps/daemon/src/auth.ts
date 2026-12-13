@@ -17,6 +17,11 @@ export function ensureLocalDaemonToken(tokenPath: string): string {
   if (fs.existsSync(tokenPath)) {
     const existing = fs.readFileSync(tokenPath, 'utf8').trim();
     if (existing.length >= 32) {
+      try {
+        fs.chmodSync(tokenPath, 0o600);
+      } catch {
+        // Best-effort permission tightening
+      }
       return existing;
     }
   }
@@ -25,13 +30,15 @@ export function ensureLocalDaemonToken(tokenPath: string): string {
   return generated;
 }
 
+export type WorkspaceIdResolver = string | (() => Promise<string | null> | string | null);
+
 export class LocalTokenAuthStrategy implements AuthStrategy {
   private readonly expectedBuffer: Buffer;
-  private readonly defaultWorkspaceId: string;
+  private readonly workspaceIdResolver: WorkspaceIdResolver;
 
-  constructor(token: string, defaultWorkspaceId = 'default') {
+  constructor(token: string, defaultWorkspaceId: WorkspaceIdResolver = 'default') {
     this.expectedBuffer = Buffer.from(token, 'utf8');
-    this.defaultWorkspaceId = defaultWorkspaceId;
+    this.workspaceIdResolver = defaultWorkspaceId;
   }
 
   async authenticate(token: string | null): Promise<RequestContext | null> {
@@ -40,8 +47,13 @@ export class LocalTokenAuthStrategy implements AuthStrategy {
     if (provided.length !== this.expectedBuffer.length) return null;
     if (!crypto.timingSafeEqual(provided, this.expectedBuffer)) return null;
 
+    const resolvedWorkspaceId =
+      typeof this.workspaceIdResolver === 'function'
+        ? (await this.workspaceIdResolver()) ?? 'default'
+        : this.workspaceIdResolver;
+
     return {
-      workspaceId: this.defaultWorkspaceId,
+      workspaceId: resolvedWorkspaceId,
       actor: { kind: 'human', id: 'local-owner' },
       scopes: ['*'],
     };
@@ -50,6 +62,6 @@ export class LocalTokenAuthStrategy implements AuthStrategy {
 
 export function extractBearerToken(authorizationHeader: string | undefined): string | null {
   if (!authorizationHeader) return null;
-  const match = /^Bearer\s+(.+)$/i.exec(authorizationHeader.trim());
+  const match = /^Bearer\s+(\S+)$/i.exec(authorizationHeader.trim());
   return match?.[1] ?? null;
 }

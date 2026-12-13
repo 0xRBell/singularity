@@ -1,0 +1,176 @@
+import crypto from 'node:crypto';
+import { Hono } from 'hono';
+import {
+  AutonomyPolicySchema,
+  CreateBotInputSchema,
+  UpdateBotInputSchema,
+  type Bot,
+} from '@singularity/contracts';
+import { initBotHomeDirectory, type StorageProvider } from '@singularity/storage';
+import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
+
+export interface BotRoutesOptions {
+  storage: StorageProvider;
+  onBotDeleted?: (botId: string) => Promise<void>;
+}
+
+export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
+  const router = new Hono<DaemonAppEnv>();
+
+  const resolveWorkspace = async (ctxWorkspaceId: string) => {
+    const ws = await options.storage.repos.workspaces.getDefault();
+    return { ws, workspaceId: ws?.id ?? ctxWorkspaceId };
+  };
+
+  router.get('/', async (c) => {
+    const { workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const includeArchived = c.req.query('includeArchived') === 'true';
+    const bots = await options.storage.repos.bots.list(workspaceId, { includeArchived });
+    return c.json({ bots });
+  });
+
+  router.get('/:id', async (c) => {
+    const { workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const bot = await options.storage.repos.bots.getById(c.req.param('id'));
+    if (!bot || bot.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+    return c.json(bot);
+  });
+
+  router.post('/', async (c) => {
+    const body = await parseJsonBody(c, CreateBotInputSchema);
+    if (!body.ok) return body.response;
+
+    const { ws, workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+
+    const existingSlug = await options.storage.repos.bots.getBySlug(
+      workspaceId,
+      body.data.slug,
+    );
+    if (existingSlug) {
+      return c.json({ error: `Bot with slug "@${body.data.slug}" already exists` }, 409);
+    }
+
+    const profile = await options.storage.repos.providerProfiles.getById(
+      body.data.defaultProviderProfileId,
+    );
+    if (!profile || profile.workspaceId !== workspaceId) {
+      return c.json({ error: 'Default provider profile not found' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const bot: Bot = {
+      id: `bot_${crypto.randomUUID()}`,
+      workspaceId,
+      slug: body.data.slug,
+      name: body.data.name,
+      description: body.data.description ?? '',
+      avatar: body.data.avatar,
+      defaultProviderProfileId: body.data.defaultProviderProfileId,
+      defaultModel: body.data.defaultModel ?? null,
+      instructions: body.data.instructions ?? '',
+      overrideBasePrompt: body.data.overrideBasePrompt ?? false,
+      autonomyPolicy: body.data.autonomyPolicy ?? AutonomyPolicySchema.parse({}),
+      isolationEnabled: body.data.isolationEnabled ?? true,
+      mcpOverrides: body.data.mcpOverrides ?? {},
+      skillOverrides: body.data.skillOverrides ?? {},
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (ws?.rootPath) {
+      await initBotHomeDirectory(ws.rootPath, bot.slug);
+    }
+
+    const saved = await options.storage.repos.bots.upsert(bot);
+    return c.json(saved, 201);
+  });
+
+  router.patch('/:id', async (c) => {
+    const { ws, workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const existing = await options.storage.repos.bots.getById(c.req.param('id'));
+    if (!existing || existing.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+
+    const body = await parseJsonBody(c, UpdateBotInputSchema);
+    if (!body.ok) return body.response;
+
+    if (body.data.slug && body.data.slug !== existing.slug) {
+      const conflict = await options.storage.repos.bots.getBySlug(
+        existing.workspaceId,
+        body.data.slug,
+      );
+      if (conflict && conflict.id !== existing.id) {
+        return c.json({ error: `Bot with slug "@${body.data.slug}" already exists` }, 409);
+      }
+    }
+
+    if (body.data.defaultProviderProfileId) {
+      const profile = await options.storage.repos.providerProfiles.getById(
+        body.data.defaultProviderProfileId,
+      );
+      if (!profile || profile.workspaceId !== existing.workspaceId) {
+        return c.json({ error: 'Default provider profile not found' }, 400);
+      }
+    }
+
+    const updated: Bot = {
+      ...existing,
+      slug: body.data.slug ?? existing.slug,
+      name: body.data.name ?? existing.name,
+      description: body.data.description ?? existing.description,
+      avatar: body.data.avatar ?? existing.avatar,
+      defaultProviderProfileId:
+        body.data.defaultProviderProfileId ?? existing.defaultProviderProfileId,
+      defaultModel:
+        body.data.defaultModel !== undefined
+          ? body.data.defaultModel
+          : existing.defaultModel,
+      instructions: body.data.instructions ?? existing.instructions,
+      overrideBasePrompt: body.data.overrideBasePrompt ?? existing.overrideBasePrompt,
+      autonomyPolicy: body.data.autonomyPolicy ?? existing.autonomyPolicy,
+      isolationEnabled: body.data.isolationEnabled ?? existing.isolationEnabled,
+      mcpOverrides: body.data.mcpOverrides ?? existing.mcpOverrides,
+      skillOverrides: body.data.skillOverrides ?? existing.skillOverrides,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (ws?.rootPath && updated.slug !== existing.slug) {
+      await initBotHomeDirectory(ws.rootPath, updated.slug);
+    }
+
+    const saved = await options.storage.repos.bots.upsert(updated);
+    return c.json(saved);
+  });
+
+  router.delete('/:id', async (c) => {
+    const { workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const id = c.req.param('id');
+    const existing = await options.storage.repos.bots.getById(id);
+    if (!existing || existing.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+
+    if (options.onBotDeleted) {
+      await options.onBotDeleted(id);
+    }
+
+    if (c.req.query('archive') === 'true') {
+      const now = new Date().toISOString();
+      const archived = await options.storage.repos.bots.upsert({
+        ...existing,
+        archivedAt: now,
+        updatedAt: now,
+      });
+      return c.json({ ok: true, id, bot: archived });
+    }
+
+    await options.storage.repos.bots.delete(id);
+    return c.json({ ok: true, id });
+  });
+
+  return router;
+}

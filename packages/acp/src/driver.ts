@@ -1,10 +1,31 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type {
   AuthStatus,
   DriverCapabilities,
   McpServerConfig,
   ProviderProfile,
 } from '@singularity/contracts';
-import type { ExecutionIsolator } from './isolator.js';
+import { extractVersion, findBinary, runProbeCommand } from './discovery.js';
+import type { AcpTurnEvent, PermissionRequestHandler } from './events.js';
+import {
+  detectSeatbeltDenial,
+  type ExecutionIsolator,
+  type IsolationPolicy,
+} from './isolator.js';
+import { JsonRpcRemoteError, JsonRpcStdioTransport } from './jsonrpc.js';
+import {
+  ACP_PROTOCOL_VERSION,
+  JSON_RPC_ERROR_CODES,
+  type AcpAuthenticateResult,
+  type AcpAuthMethod,
+  type AcpInitializeResult,
+  type AcpMcpServerParam,
+  type AcpNewSessionParams,
+  type AcpNewSessionResult,
+} from './protocol.js';
+import { AcpSessionRuntime } from './session.js';
 
 export interface DetectionResult {
   driverId: string;
@@ -18,6 +39,7 @@ export interface AuthFlowSpec {
   kind: 'acp-authenticate' | 'pty-command';
   command?: string;
   args?: string[];
+  methodId?: string;
 }
 
 export interface SpawnSessionParams {
@@ -30,7 +52,11 @@ export interface SpawnSessionParams {
     text: string;
   };
   isolator: ExecutionIsolator;
+  isolationPolicy?: IsolationPolicy;
   env: Record<string, string>;
+  onEvent?: (event: AcpTurnEvent) => void;
+  onPermissionRequest?: PermissionRequestHandler;
+  initializeTimeoutMs?: number;
 }
 
 export interface ResumeSessionParams extends SpawnSessionParams {
@@ -40,19 +66,1014 @@ export interface ResumeSessionParams extends SpawnSessionParams {
 export interface AcpSessionHandle {
   readonly acpSessionId: string;
   readonly capabilities: DriverCapabilities;
-  prompt(text: string): Promise<void>;
+  readonly stderrLog?: string[];
+  isAlive?(): boolean;
+  onEvent?(listener: (event: AcpTurnEvent) => void): () => void;
+  prompt(text: string, turnId?: string): Promise<void>;
   cancel(): Promise<void>;
   close(): Promise<void>;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  capabilities: DriverCapabilities;
+  authStatus: AuthStatus;
+  authMethods: AcpAuthMethod[];
+  models: string[];
+  latencyMs: number;
+  agentInfo?: { name?: string; version?: string };
+  error?: string;
+}
+
+export interface AuthenticateResult {
+  authenticated: boolean;
+  authUrl?: string;
+  error?: string;
 }
 
 export interface ProviderDriver {
   readonly id: string;
   readonly displayName: string;
   readonly transport: 'acp-stdio' | 'custom';
+  readonly defaultCommand?: string;
+  readonly defaultArgs?: string[];
 
   detectInstallation(): Promise<DetectionResult>;
   checkAuth(profile: ProviderProfile): Promise<AuthStatus>;
   buildAuthFlow(profile: ProviderProfile): AuthFlowSpec;
+  testConnection?(
+    profile: ProviderProfile,
+    options?: {
+      env?: Record<string, string>;
+      cwd?: string;
+      timeoutMs?: number;
+      dryProbeSession?: boolean;
+    },
+  ): Promise<ConnectionTestResult>;
+  authenticate?(
+    profile: ProviderProfile,
+    methodId: string,
+    options?: { env?: Record<string, string>; cwd?: string; timeoutMs?: number },
+  ): Promise<AuthenticateResult>;
   spawnSession(params: SpawnSessionParams): Promise<AcpSessionHandle>;
   resumeSession(params: ResumeSessionParams): Promise<AcpSessionHandle>;
+}
+
+export class SessionLoadUnsupportedError extends Error {
+  constructor(driverId: string, reason?: string) {
+    super(
+      reason
+        ? `Driver ${driverId} cannot load session: ${reason}`
+        : `Driver ${driverId} does not support session/load`,
+    );
+    this.name = 'SessionLoadUnsupportedError';
+  }
+}
+
+export class AuthRequiredError extends Error {
+  public readonly authMethods: AcpAuthMethod[];
+
+  constructor(driverId: string, authMethods: AcpAuthMethod[], detail?: string) {
+    super(
+      detail
+        ? `Authentication required for driver ${driverId}: ${detail}`
+        : `Authentication required for driver ${driverId}`,
+    );
+    this.name = 'AuthRequiredError';
+    this.authMethods = authMethods;
+  }
+}
+
+function isAuthRequiredError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcRemoteError)) return false;
+  if (err.code === JSON_RPC_ERROR_CODES.AUTH_REQUIRED) return true;
+  const msg = err.message.toLowerCase();
+  return (
+    msg.includes('auth_required') ||
+    msg.includes('authentication required') ||
+    msg.includes('unauthenticated') ||
+    msg.includes('not logged in')
+  );
+}
+
+function extractModels(sessionResult: AcpNewSessionResult | undefined): string[] {
+  const list = sessionResult?.models?.availableModels;
+  if (!Array.isArray(list)) return [];
+  const ids: string[] = [];
+  for (const item of list) {
+    const id = item?.modelId ?? item?.id ?? item?.name;
+    if (typeof id === 'string' && id.length > 0) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+export function normalizeAgentCapabilities(
+  result: AcpInitializeResult | undefined,
+): DriverCapabilities {
+  const ac = result?.agentCapabilities;
+  const sp = ac?.sessionCapabilities?.systemPrompt;
+  let supportsSystemPrompt: 'none' | 'append' | 'override' = 'none';
+  if (sp === 'override' || (typeof sp === 'object' && sp?.override)) {
+    supportsSystemPrompt = 'override';
+  } else if (sp === 'append' || sp === true || (typeof sp === 'object' && sp?.append)) {
+    supportsSystemPrompt = 'append';
+  }
+
+  return {
+    supportsLoadSession: Boolean(ac?.loadSession),
+    supportsSystemPrompt,
+    supportsMcpStdio: true,
+    supportsMcpHttp: Boolean(ac?.mcpCapabilities?.http),
+    supportsMultimodal: Boolean(ac?.promptCapabilities?.image),
+    supportsModelSelection: Boolean(ac?.sessionCapabilities?.models),
+    supportsPermissionRequests: true,
+  };
+}
+
+export function toAcpMcpServers(configs: McpServerConfig[]): AcpMcpServerParam[] {
+  return configs.map((cfg) => {
+    const name = cfg.name ?? cfg.id;
+    if (cfg.transport === 'stdio') {
+      return {
+        name,
+        type: 'stdio',
+        command: cfg.command,
+        args: cfg.args,
+        env: Object.entries(cfg.env).map(([k, v]) => ({ name: k, value: v })),
+      };
+    }
+    return {
+      name,
+      type: 'http',
+      url: cfg.url,
+      headers: Object.entries(cfg.headers).map(([k, v]) => ({ name: k, value: v })),
+    };
+  });
+}
+
+export interface BaseAcpDriverConfig {
+  id: string;
+  displayName: string;
+  transport?: 'acp-stdio' | 'custom';
+  defaultCommand: string;
+  defaultArgs: string[];
+  binaryCandidates?: string[];
+  versionArgs?: string[];
+  authFlow: AuthFlowSpec;
+}
+
+export class BaseAcpDriver implements ProviderDriver {
+  public readonly id: string;
+  public readonly displayName: string;
+  public readonly transport: 'acp-stdio' | 'custom';
+  public readonly defaultCommand: string;
+  public readonly defaultArgs: string[];
+
+  protected readonly binaryCandidates: string[];
+  protected readonly versionArgs: string[];
+  protected readonly authFlow: AuthFlowSpec;
+
+  constructor(config: BaseAcpDriverConfig) {
+    this.id = config.id;
+    this.displayName = config.displayName;
+    this.transport = config.transport ?? 'acp-stdio';
+    this.defaultCommand = config.defaultCommand;
+    this.defaultArgs = config.defaultArgs;
+    this.binaryCandidates = config.binaryCandidates ?? [config.defaultCommand];
+    this.versionArgs = config.versionArgs ?? ['--version'];
+    this.authFlow = config.authFlow;
+  }
+
+  async detectInstallation(): Promise<DetectionResult> {
+    for (const bin of this.binaryCandidates) {
+      const resolved = findBinary(bin);
+      if (resolved) {
+        const probe = await runProbeCommand(resolved, this.versionArgs, { timeoutMs: 3000 });
+        const version = extractVersion(`${probe.stdout}\n${probe.stderr}`);
+        return {
+          driverId: this.id,
+          installed: true,
+          binaryPath: resolved,
+          version,
+        };
+      }
+    }
+
+    return {
+      driverId: this.id,
+      installed: false,
+    };
+  }
+
+  async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
+    const resolved = this.resolveCommand(profile);
+    if (!findBinary(resolved.command)) {
+      return 'error';
+    }
+    return profile.authStatus ?? 'unknown';
+  }
+
+  buildAuthFlow(_profile: ProviderProfile): AuthFlowSpec {
+    return this.authFlow;
+  }
+
+  async testConnection(
+    profile: ProviderProfile,
+    options?: {
+      env?: Record<string, string>;
+      cwd?: string;
+      timeoutMs?: number;
+      dryProbeSession?: boolean;
+    },
+  ): Promise<ConnectionTestResult> {
+    const startedAt = Date.now();
+    const { command, args } = this.resolveCommand(profile);
+    const cwd = options?.cwd ?? process.cwd();
+    const timeoutMs = options?.timeoutMs ?? 8000;
+    const dryProbeSession = options?.dryProbeSession ?? true;
+
+    let spawned: SpawnedProcess | null = null;
+    try {
+      spawned = this.spawnProcess(command, args, cwd, options?.env ?? {});
+      const initResult = await spawned.transport.request<AcpInitializeResult>(
+        'initialize',
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientInfo: { name: 'singularity', version: '0.1.0' },
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: true },
+            terminal: false,
+          },
+        },
+        { timeoutMs },
+      );
+
+      const capabilities = normalizeAgentCapabilities(initResult);
+      const authMethods = initResult?.authMethods ?? [];
+      let models: string[] = [];
+
+      if (dryProbeSession) {
+        try {
+          const probeSession = await spawned.transport.request<AcpNewSessionResult>(
+            'session/new',
+            {
+              cwd,
+              mcpServers: [],
+            },
+            { timeoutMs },
+          );
+          models = extractModels(probeSession);
+          if (models.length > 0) {
+            capabilities.supportsModelSelection = true;
+          }
+        } catch (probeErr) {
+          if (isAuthRequiredError(probeErr)) {
+            return {
+              ok: false,
+              capabilities,
+              authStatus: 'needs_login',
+              authMethods,
+              models: [],
+              latencyMs: Date.now() - startedAt,
+              agentInfo: initResult?.agentInfo,
+              error: probeErr instanceof Error ? probeErr.message : String(probeErr),
+            };
+          }
+          // Tolerate minimal stubs that do not implement session/new during health probe
+          if (
+            !(
+              probeErr instanceof JsonRpcRemoteError &&
+              probeErr.code === JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND
+            )
+          ) {
+            throw probeErr;
+          }
+        }
+      }
+
+      return {
+        ok: true,
+        capabilities,
+        authStatus: 'authenticated',
+        authMethods,
+        models,
+        latencyMs: Date.now() - startedAt,
+        agentInfo: initResult?.agentInfo,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const needsLogin = isAuthRequiredError(err);
+
+      return {
+        ok: false,
+        capabilities: normalizeAgentCapabilities(undefined),
+        authStatus: needsLogin ? 'needs_login' : 'error',
+        authMethods: [],
+        models: [],
+        latencyMs: Date.now() - startedAt,
+        error: message,
+      };
+    } finally {
+      if (spawned) {
+        await spawned.close();
+      }
+    }
+  }
+
+  async authenticate(
+    profile: ProviderProfile,
+    methodId: string,
+    options?: { env?: Record<string, string>; cwd?: string; timeoutMs?: number },
+  ): Promise<AuthenticateResult> {
+    const { command, args } = this.resolveCommand(profile);
+    const cwd = options?.cwd ?? process.cwd();
+    const timeoutMs = options?.timeoutMs ?? 15_000;
+
+    let spawned: SpawnedProcess | null = null;
+    try {
+      spawned = this.spawnProcess(command, args, cwd, options?.env ?? {});
+      await spawned.transport.request<AcpInitializeResult>(
+        'initialize',
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientInfo: { name: 'singularity', version: '0.1.0' },
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: true },
+            terminal: false,
+          },
+        },
+        { timeoutMs },
+      );
+
+      const authRes = await spawned.transport.request<AcpAuthenticateResult>(
+        'authenticate',
+        { methodId },
+        { timeoutMs },
+      );
+
+      return {
+        authenticated: authRes?.authenticated ?? !authRes?.authUrl,
+        ...(authRes?.authUrl ? { authUrl: authRes.authUrl } : {}),
+      };
+    } catch (err) {
+      return {
+        authenticated: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (spawned) {
+        await spawned.close();
+      }
+    }
+  }
+
+  async spawnSession(params: SpawnSessionParams): Promise<AcpSessionHandle> {
+    const { command, args } = this.resolveCommand(params.profile);
+    const spawned = this.spawnProcess(
+      command,
+      args,
+      params.cwd,
+      params.env,
+      params.isolator,
+      params.isolationPolicy,
+    );
+
+    let authMethods: AcpAuthMethod[] = [];
+    try {
+      const initResult = await spawned.transport.request<AcpInitializeResult>(
+        'initialize',
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientInfo: { name: 'singularity', version: '0.1.0' },
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: true },
+            terminal: false,
+          },
+        },
+        { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
+      );
+
+      authMethods = initResult?.authMethods ?? [];
+      const capabilities = normalizeAgentCapabilities(initResult);
+      const newSessionParams: AcpNewSessionParams = {
+        cwd: params.cwd,
+        mcpServers: toAcpMcpServers(params.mcpServers),
+        ...(params.profile.defaultModel ? { model: params.profile.defaultModel } : {}),
+      };
+
+      let fallbackSystemPrompt: string | undefined;
+      if (params.systemPrompt) {
+        if (capabilities.supportsSystemPrompt !== 'none') {
+          newSessionParams.systemPrompt = {
+            mode:
+              capabilities.supportsSystemPrompt === 'override'
+                ? params.systemPrompt.mode
+                : 'append',
+            content: [{ type: 'text', text: params.systemPrompt.text }],
+          };
+        } else {
+          await this.materializeFallbackInstructions(
+            params.cwd,
+            params.systemPrompt.text,
+          );
+          fallbackSystemPrompt = params.systemPrompt.text;
+        }
+      }
+
+      const sessionResult = await spawned.transport.request<AcpNewSessionResult>(
+        'session/new',
+        newSessionParams,
+        { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
+      );
+
+      if (!sessionResult?.sessionId) {
+        throw new Error(`ACP agent ${this.id} did not return a sessionId from session/new`);
+      }
+
+      if (extractModels(sessionResult).length > 0) {
+        capabilities.supportsModelSelection = true;
+      }
+
+      spawned.detachStartupListeners();
+      return new AcpSessionRuntime({
+        acpSessionId: sessionResult.sessionId,
+        capabilities,
+        transport: spawned.transport,
+        child: spawned.child,
+        cwd: params.cwd,
+        stderrLog: spawned.stderrLog,
+        isolationPolicy: params.isolationPolicy,
+        fallbackSystemPrompt,
+        onPermissionRequest: params.onPermissionRequest,
+        onEvent: params.onEvent,
+        cleanup: spawned.cleanup,
+      });
+    } catch (err) {
+      await spawned.close();
+      if (isAuthRequiredError(err)) {
+        params.onEvent?.({ type: 'auth.required', methods: authMethods });
+        throw new AuthRequiredError(
+          this.id,
+          authMethods,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      throw err;
+    }
+  }
+
+  async resumeSession(params: ResumeSessionParams): Promise<AcpSessionHandle> {
+    const { command, args } = this.resolveCommand(params.profile);
+    const spawned = this.spawnProcess(
+      command,
+      args,
+      params.cwd,
+      params.env,
+      params.isolator,
+      params.isolationPolicy,
+    );
+
+    let authMethods: AcpAuthMethod[] = [];
+    try {
+      const initResult = await spawned.transport.request<AcpInitializeResult>(
+        'initialize',
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientInfo: { name: 'singularity', version: '0.1.0' },
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: true },
+            terminal: false,
+          },
+        },
+        { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
+      );
+
+      authMethods = initResult?.authMethods ?? [];
+      const capabilities = normalizeAgentCapabilities(initResult);
+      if (!capabilities.supportsLoadSession) {
+        throw new SessionLoadUnsupportedError(this.id);
+      }
+
+      await spawned.transport.request(
+        'session/load',
+        {
+          sessionId: params.acpSessionId,
+          cwd: params.cwd,
+          mcpServers: toAcpMcpServers(params.mcpServers),
+        },
+        { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
+      );
+
+      spawned.detachStartupListeners();
+      return new AcpSessionRuntime({
+        acpSessionId: params.acpSessionId,
+        capabilities,
+        transport: spawned.transport,
+        child: spawned.child,
+        cwd: params.cwd,
+        stderrLog: spawned.stderrLog,
+        isolationPolicy: params.isolationPolicy,
+        onPermissionRequest: params.onPermissionRequest,
+        onEvent: params.onEvent,
+        cleanup: spawned.cleanup,
+      });
+    } catch (err) {
+      await spawned.close();
+      if (isAuthRequiredError(err)) {
+        params.onEvent?.({ type: 'auth.required', methods: authMethods });
+        throw new AuthRequiredError(
+          this.id,
+          authMethods,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      if (err instanceof SessionLoadUnsupportedError) {
+        throw err;
+      }
+      throw new SessionLoadUnsupportedError(
+        this.id,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  protected resolveCommand(profile: ProviderProfile): {
+    command: string;
+    args: string[];
+  } {
+    const command = profile.commandOverride?.trim() || this.defaultCommand;
+    const args = profile.args.length > 0 ? profile.args : this.defaultArgs;
+    return { command, args };
+  }
+
+  protected async materializeFallbackInstructions(
+    cwd: string,
+    text: string,
+  ): Promise<void> {
+    const target = path.join(cwd, '.singularity-instructions.md');
+    await fs.mkdir(cwd, { recursive: true });
+    await fs.writeFile(target, `${text}\n`, 'utf8');
+  }
+
+  private spawnProcess(
+    command: string,
+    args: string[],
+    cwd: string,
+    env: Record<string, string>,
+    isolator?: ExecutionIsolator,
+    isolationPolicy?: IsolationPolicy,
+  ): SpawnedProcess {
+    const wrapped =
+      isolator && isolationPolicy
+        ? isolator.wrapSpawn(command, args, isolationPolicy)
+        : { command, args };
+
+    let cleanedUp = false;
+    const runCleanupOnce = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      try {
+        wrapped.cleanup?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
+    const resolvedBin = findBinary(wrapped.command) ?? wrapped.command;
+    let child: ChildProcess;
+    try {
+      child = spawn(resolvedBin, wrapped.args, {
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          ...env,
+        },
+      });
+    } catch (err) {
+      runCleanupOnce();
+      throw err;
+    }
+
+    const stderrLog: string[] = [];
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const lines = chunk.toString().split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        stderrLog.push(line);
+        if (stderrLog.length > 200) {
+          stderrLog.shift();
+        }
+      }
+    });
+
+    if (!child.stdin || !child.stdout) {
+      child.kill('SIGKILL');
+      runCleanupOnce();
+      throw new Error(`Failed to open stdio pipes for ${resolvedBin}`);
+    }
+
+    let childClosed = false;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let spawnErrorMessage: string | undefined;
+
+    const formatExitReason = (): string | undefined => {
+      if (spawnErrorMessage) {
+        return `spawn failed for ${resolvedBin}: ${spawnErrorMessage}`;
+      }
+      if (!childClosed && child.exitCode === null && child.signalCode === null) {
+        return undefined;
+      }
+      const code = exitCode ?? child.exitCode;
+      const signal = exitSignal ?? child.signalCode;
+      const seatbeltHint = detectSeatbeltDenial(stderrLog);
+      const tail = stderrLog.slice(-5).join(' | ');
+      const base = `ACP process exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+      if (seatbeltHint) {
+        return `${base}: ${seatbeltHint}`;
+      }
+      return tail ? `${base}: ${tail}` : base;
+    };
+
+    const transport = new JsonRpcStdioTransport({
+      stdin: child.stdin,
+      stdout: child.stdout,
+      onDiagnostic: (line) => {
+        stderrLog.push(`[stdout] ${line}`);
+        if (stderrLog.length > 200) stderrLog.shift();
+      },
+      resolveCloseReason: async () => {
+        if (!childClosed && !spawnErrorMessage) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 250);
+            timer.unref?.();
+            child.once('close', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+        return formatExitReason();
+      },
+    });
+
+    const onSpawnError = (err: Error) => {
+      spawnErrorMessage = err.message;
+      stderrLog.push(`[spawn-error] ${err.message}`);
+      transport.close(formatExitReason());
+      runCleanupOnce();
+    };
+
+    child.once('close', (code, signal) => {
+      childClosed = true;
+      exitCode = code;
+      exitSignal = signal;
+    });
+
+    const onStartupClose = () => {
+      transport.close(formatExitReason());
+      runCleanupOnce();
+    };
+
+    child.on('error', onSpawnError);
+    child.once('close', onStartupClose);
+
+    return {
+      child,
+      transport,
+      stderrLog,
+      cleanup: runCleanupOnce,
+      detachStartupListeners: () => {
+        child.off('close', onStartupClose);
+      },
+      close: async () => {
+        child.off('close', onStartupClose);
+        transport.close('driver closing process');
+        try {
+          if (child.exitCode === null && child.signalCode === null && !child.killed) {
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => {
+                if (child.exitCode === null && child.signalCode === null) {
+                  child.kill('SIGKILL');
+                }
+                resolve();
+              }, 1000);
+              timer.unref?.();
+              child.once('close', () => {
+                clearTimeout(timer);
+                resolve();
+              });
+            });
+          }
+        } finally {
+          runCleanupOnce();
+        }
+      },
+    };
+  }
+}
+
+interface SpawnedProcess {
+  child: ChildProcess;
+  transport: JsonRpcStdioTransport;
+  stderrLog: string[];
+  cleanup: () => void;
+  detachStartupListeners(): void;
+  close(): Promise<void>;
+}
+
+export class AgyDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'agy',
+      displayName: 'Antigravity (agy)',
+      defaultCommand: 'agy',
+      defaultArgs: ['acp', '--stdio'],
+      binaryCandidates: ['agy'],
+      authFlow: {
+        kind: 'pty-command',
+        command: 'agy',
+        args: ['auth', 'login'],
+      },
+    });
+  }
+
+  override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
+    const resolved = findBinary(this.resolveCommand(profile).command);
+    if (!resolved) return 'error';
+    const probe = await runProbeCommand(resolved, ['auth', 'status'], { timeoutMs: 4000 });
+    if (probe.timedOut || probe.error) return 'unknown';
+    if (probe.exitCode === 0) return 'authenticated';
+    const combined = `${probe.stdout}\n${probe.stderr}`.toLowerCase();
+    if (
+      combined.includes('not logged in') ||
+      combined.includes('login') ||
+      combined.includes('unauthenticated')
+    ) {
+      return 'needs_login';
+    }
+    return profile.authStatus ?? 'unknown';
+  }
+}
+
+export class ClaudeAcpDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'claude-acp',
+      displayName: 'Claude Code',
+      defaultCommand: 'npx',
+      defaultArgs: ['-y', '@agentclientprotocol/claude-agent-acp'],
+      binaryCandidates: ['claude-agent-acp', 'claude'],
+      authFlow: {
+        kind: 'pty-command',
+        command: 'claude',
+        args: ['login'],
+      },
+    });
+  }
+
+  override async detectInstallation(): Promise<DetectionResult> {
+    const adapterBin = findBinary('claude-agent-acp');
+    if (adapterBin) {
+      const probe = await runProbeCommand(adapterBin, ['--version'], { timeoutMs: 3000 });
+      return {
+        driverId: this.id,
+        installed: true,
+        binaryPath: adapterBin,
+        version: extractVersion(`${probe.stdout}\n${probe.stderr}`),
+        adapterAvailable: true,
+      };
+    }
+
+    const claudeBin = findBinary('claude');
+    const npxBin = findBinary('npx');
+    if (claudeBin) {
+      const probe = await runProbeCommand(claudeBin, ['--version'], { timeoutMs: 3000 });
+      return {
+        driverId: this.id,
+        installed: true,
+        binaryPath: claudeBin,
+        version: extractVersion(`${probe.stdout}\n${probe.stderr}`),
+        adapterAvailable: Boolean(npxBin),
+      };
+    }
+
+    return {
+      driverId: this.id,
+      installed: false,
+      adapterAvailable: Boolean(npxBin),
+    };
+  }
+
+  protected override resolveCommand(profile: ProviderProfile): {
+    command: string;
+    args: string[];
+  } {
+    if (profile.commandOverride?.trim()) {
+      return super.resolveCommand(profile);
+    }
+    const adapterBin = findBinary('claude-agent-acp');
+    if (adapterBin) {
+      return {
+        command: adapterBin,
+        args: profile.args.length > 0 ? profile.args : [],
+      };
+    }
+    return super.resolveCommand(profile);
+  }
+
+  override async checkAuth(_profile: ProviderProfile): Promise<AuthStatus> {
+    if (process.env.ANTHROPIC_API_KEY) {
+      return 'authenticated';
+    }
+    const claudeBin = findBinary('claude');
+    if (!claudeBin) return 'unknown';
+    const probe = await runProbeCommand(claudeBin, ['auth', 'status'], { timeoutMs: 4000 });
+    if (probe.timedOut || probe.error) return 'unknown';
+    if (probe.exitCode === 0) return 'authenticated';
+    return 'needs_login';
+  }
+}
+
+export class CodexAcpDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'codex-acp',
+      displayName: 'OpenAI Codex',
+      defaultCommand: 'npx',
+      defaultArgs: ['-y', '@agentclientprotocol/codex-acp'],
+      binaryCandidates: ['codex-acp', 'codex'],
+      authFlow: {
+        kind: 'pty-command',
+        command: 'codex',
+        args: ['login'],
+      },
+    });
+  }
+
+  override async detectInstallation(): Promise<DetectionResult> {
+    const adapterBin = findBinary('codex-acp');
+    if (adapterBin) {
+      const probe = await runProbeCommand(adapterBin, ['--version'], { timeoutMs: 3000 });
+      return {
+        driverId: this.id,
+        installed: true,
+        binaryPath: adapterBin,
+        version: extractVersion(`${probe.stdout}\n${probe.stderr}`),
+        adapterAvailable: true,
+      };
+    }
+
+    const codexBin = findBinary('codex');
+    const npxBin = findBinary('npx');
+    if (codexBin) {
+      const probe = await runProbeCommand(codexBin, ['--version'], { timeoutMs: 3000 });
+      return {
+        driverId: this.id,
+        installed: true,
+        binaryPath: codexBin,
+        version: extractVersion(`${probe.stdout}\n${probe.stderr}`),
+        adapterAvailable: Boolean(npxBin),
+      };
+    }
+
+    return {
+      driverId: this.id,
+      installed: false,
+      adapterAvailable: Boolean(npxBin),
+    };
+  }
+
+  protected override resolveCommand(profile: ProviderProfile): {
+    command: string;
+    args: string[];
+  } {
+    if (profile.commandOverride?.trim()) {
+      return super.resolveCommand(profile);
+    }
+    const adapterBin = findBinary('codex-acp');
+    if (adapterBin) {
+      return {
+        command: adapterBin,
+        args: profile.args.length > 0 ? profile.args : [],
+      };
+    }
+    return super.resolveCommand(profile);
+  }
+
+  override async checkAuth(_profile: ProviderProfile): Promise<AuthStatus> {
+    if (process.env.OPENAI_API_KEY) {
+      return 'authenticated';
+    }
+    const codexBin = findBinary('codex');
+    if (!codexBin) return 'unknown';
+    const probe = await runProbeCommand(codexBin, ['login', 'status'], { timeoutMs: 4000 });
+    if (probe.timedOut || probe.error) return 'unknown';
+    if (probe.exitCode === 0) return 'authenticated';
+    return 'needs_login';
+  }
+}
+
+export class OpencodeDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'opencode',
+      displayName: 'OpenCode',
+      defaultCommand: 'opencode',
+      defaultArgs: ['acp'],
+      binaryCandidates: ['opencode'],
+      authFlow: {
+        kind: 'pty-command',
+        command: 'opencode',
+        args: ['auth', 'login'],
+      },
+    });
+  }
+}
+
+export class CustomAcpDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'custom-acp',
+      displayName: 'Custom ACP Provider',
+      transport: 'custom',
+      defaultCommand: '',
+      defaultArgs: [],
+      binaryCandidates: [],
+      authFlow: {
+        kind: 'acp-authenticate',
+      },
+    });
+  }
+
+  override async detectInstallation(): Promise<DetectionResult> {
+    return {
+      driverId: this.id,
+      installed: true,
+      adapterAvailable: true,
+    };
+  }
+
+  protected override resolveCommand(profile: ProviderProfile): {
+    command: string;
+    args: string[];
+  } {
+    const command = profile.commandOverride?.trim();
+    if (!command) {
+      throw new Error(`Custom ACP profile "${profile.name}" requires commandOverride`);
+    }
+    return { command, args: profile.args };
+  }
+}
+
+export class DriverRegistry {
+  private readonly drivers = new Map<string, ProviderDriver>();
+
+  public register(driver: ProviderDriver): void {
+    this.drivers.set(driver.id, driver);
+  }
+
+  public get(driverId: string): ProviderDriver | undefined {
+    return this.drivers.get(driverId);
+  }
+
+  public list(): ProviderDriver[] {
+    return Array.from(this.drivers.values());
+  }
+
+  public async detectAll(): Promise<
+    Array<{
+      id: string;
+      displayName: string;
+      transport: 'acp-stdio' | 'custom';
+      detection: DetectionResult;
+      defaultCommand?: string;
+      defaultArgs: string[];
+    }>
+  > {
+    const all = this.list();
+    return Promise.all(
+      all.map(async (driver) => ({
+        id: driver.id,
+        displayName: driver.displayName,
+        transport: driver.transport,
+        detection: await driver.detectInstallation(),
+        ...(driver.defaultCommand ? { defaultCommand: driver.defaultCommand } : {}),
+        defaultArgs: driver.defaultArgs ?? [],
+      })),
+    );
+  }
+}
+
+export function createDefaultDriverRegistry(): DriverRegistry {
+  const registry = new DriverRegistry();
+  registry.register(new AgyDriver());
+  registry.register(new ClaudeAcpDriver());
+  registry.register(new CodexAcpDriver());
+  registry.register(new OpencodeDriver());
+  registry.register(new CustomAcpDriver());
+  return registry;
 }

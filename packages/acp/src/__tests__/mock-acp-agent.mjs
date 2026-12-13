@@ -1,0 +1,346 @@
+import readline from 'node:readline';
+
+const supportsLoadSession = process.env.MOCK_SUPPORTS_LOAD !== 'false';
+const supportsSystemPrompt = process.env.MOCK_SUPPORTS_SYSTEM_PROMPT ?? 'append';
+const requireAuth = process.env.MOCK_REQUIRE_AUTH === 'true';
+const crashOnStartup = process.env.MOCK_CRASH_ON_STARTUP === 'true';
+
+if (crashOnStartup) {
+  process.stderr.write('fatal: mock startup crash\n');
+  process.exit(42);
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+function send(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+let nextReqId = 1000;
+const pendingClientRequests = new Map();
+let activeCancel = false;
+
+function requestClient(method, params) {
+  const id = nextReqId++;
+  return new Promise((resolve, reject) => {
+    pendingClientRequests.set(id, { resolve, reject });
+    send({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+
+  // Response from client
+  if ('id' in msg && !('method' in msg)) {
+    const pending = pendingClientRequests.get(msg.id);
+    if (pending) {
+      pendingClientRequests.delete(msg.id);
+      if (msg.error) {
+        const err = new Error(msg.error.message);
+        err.code = msg.error.code;
+        pending.reject(err);
+      } else {
+        pending.resolve(msg.result);
+      }
+    }
+    return;
+  }
+
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'mock-acp-agent', version: '1.0.0' },
+        agentCapabilities: {
+          loadSession: supportsLoadSession,
+          sessionCapabilities: {
+            systemPrompt: supportsSystemPrompt === 'none' ? false : supportsSystemPrompt,
+            models: true,
+          },
+          mcpCapabilities: { http: true },
+        },
+        authMethods: [{ id: 'oauth', name: 'OAuth' }],
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'authenticate') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        authenticated: false,
+        authUrl: `https://auth.example.test/start?method=${msg.params?.methodId ?? 'oauth'}`,
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/new') {
+    if (requireAuth) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32001, message: 'auth_required: please log in' },
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'mock-session-1',
+        models: {
+          currentModelId: 'mock-pro',
+          availableModels: [{ modelId: 'mock-pro' }, { modelId: 'mock-flash' }],
+        },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/load') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { sessionId: msg.params.sessionId },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/cancel') {
+    activeCancel = true;
+    return;
+  }
+
+  if (msg.method === 'session/prompt') {
+    activeCancel = false;
+    const sessionId = msg.params.sessionId;
+    const text = msg.params.prompt?.[0]?.text ?? '';
+
+    if (text.includes('trigger-crash')) {
+      process.stderr.write('boom: unexpected agent failure\n');
+      process.exit(17);
+      return;
+    }
+
+    if (text.includes('echo-prompt')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
+    if (text === 'trigger-cancel') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Starting...' },
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: activeCancel ? 'cancelled' : 'end_turn' },
+      });
+      return;
+    }
+
+    if (text === 'trigger-fs-acl') {
+      let deniedError = '';
+      try {
+        await requestClient('fs/read_text_file', {
+          sessionId,
+          path: process.env.MOCK_FORBIDDEN_PATH,
+        });
+      } catch (err) {
+        deniedError = err.message;
+      }
+
+      let invalidParamsCode = 0;
+      try {
+        await requestClient('fs/read_text_file', {
+          sessionId,
+          path: '',
+        });
+      } catch (err) {
+        invalidParamsCode = err.code;
+      }
+
+      let methodNotFoundCode = 0;
+      try {
+        await requestClient('unknown/method', {});
+      } catch (err) {
+        methodNotFoundCode = err.code;
+      }
+
+      await requestClient('fs/write_text_file', {
+        sessionId,
+        path: 'allowed.txt',
+        content: 'line1\nline2\nline3\nline4',
+      });
+
+      const readRes = await requestClient('fs/read_text_file', {
+        sessionId,
+        path: 'allowed.txt',
+        line: 2,
+        limit: 2,
+      });
+
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: `read=${readRes.content};denied=${deniedError};invalid=${invalidParamsCode};notfound=${methodNotFoundCode}`,
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
+    // Standard streaming + tool call + approval flow
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: 'Thinking...' },
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'plan',
+          entries: [
+            { content: 'Inspect files', status: 'completed' },
+            { content: 'Run command', status: 'in_progress' },
+          ],
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-1',
+          title: 'Run echo',
+          kind: 'execute',
+          rawInput: { cmd: 'echo hi' },
+        },
+      },
+    });
+
+    const perm = await requestClient('session/request_permission', {
+      sessionId,
+      toolCall: {
+        toolCallId: 'tc-1',
+        title: 'Run echo',
+        kind: 'execute',
+        rawInput: { cmd: 'echo hi' },
+      },
+      options: [
+        { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'allow-all', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'deny-1', name: 'Deny', kind: 'reject_once' },
+      ],
+    });
+
+    const outcome = perm?.outcome?.outcome;
+    const optionId = perm?.outcome?.optionId;
+    const approved = optionId === 'allow-1' || optionId === 'allow-all';
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-1',
+          status: approved ? 'completed' : 'denied',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: approved ? 'hi\n' : `denied:${outcome}` },
+            },
+            {
+              type: 'diff',
+              path: 'README.md',
+              unifiedDiff: '@@ -1 +1 @@\n-old\n+new',
+            },
+          ],
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: approved
+              ? `Done(${optionId}): ${text}`
+              : `Action was denied (${outcome}).`,
+          },
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { stopReason: 'end_turn' },
+    });
+  }
+});

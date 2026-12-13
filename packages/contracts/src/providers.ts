@@ -36,14 +36,139 @@ export const ProviderProfileSchema = z.object({
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
 
 export const CreateProviderProfileInputSchema = z.object({
-  driverId: z.string().min(1),
-  name: z.string().min(1),
-  commandOverride: z.string().nullable().optional(),
+  driverId: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(120),
+  commandOverride: z.string().trim().min(1).nullable().optional(),
   args: z.array(z.string()).optional(),
-  defaultModel: z.string().nullable().optional(),
+  defaultModel: z.string().trim().min(1).nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).optional(),
 });
 export type CreateProviderProfileInput = z.infer<typeof CreateProviderProfileInputSchema>;
+
+export const ListProviderProfilesResponseSchema = z.object({
+  profiles: z.array(ProviderProfileSchema),
+});
+export type ListProviderProfilesResponse = z.infer<typeof ListProviderProfilesResponseSchema>;
+
+export const UpdateProviderProfileInputSchema = CreateProviderProfileInputSchema.partial().extend({
+  capabilities: DriverCapabilitiesSchema.optional(),
+  authStatus: AuthStatusSchema.optional(),
+});
+export type UpdateProviderProfileInput = z.infer<typeof UpdateProviderProfileInputSchema>;
+
+export const DriverDetectionResultSchema = z.object({
+  driverId: z.string().min(1),
+  installed: z.boolean(),
+  binaryPath: z.string().optional(),
+  version: z.string().optional(),
+  adapterAvailable: z.boolean().optional(),
+});
+export type DriverDetectionResult = z.infer<typeof DriverDetectionResultSchema>;
+
+export const DetectedDriverInfoSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  transport: z.enum(['acp-stdio', 'custom']),
+  detection: DriverDetectionResultSchema,
+  authStatus: AuthStatusSchema.default('unknown'),
+  defaultCommand: z.string().optional(),
+  defaultArgs: z.array(z.string()).default([]),
+});
+export type DetectedDriverInfo = z.infer<typeof DetectedDriverInfoSchema>;
+
+export const ListDriversResponseSchema = z.object({
+  drivers: z.array(DetectedDriverInfoSchema),
+});
+export type ListDriversResponse = z.infer<typeof ListDriversResponseSchema>;
+
+export const TestProviderProfileResponseSchema = z.object({
+  ok: z.boolean(),
+  profile: ProviderProfileSchema,
+  models: z.array(z.string()).default([]),
+  error: z.string().optional(),
+  latencyMs: z.number().optional(),
+});
+export type TestProviderProfileResponse = z.infer<typeof TestProviderProfileResponseSchema>;
+
+export const AuthFlowSpecSchema = z.object({
+  kind: z.enum(['acp-authenticate', 'pty-command', 'already_authenticated']),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  authUrl: z.string().optional(),
+});
+export type AuthFlowSpecContract = z.infer<typeof AuthFlowSpecSchema>;
+
+export const StartProviderAuthResponseSchema = z.object({
+  profileId: z.string().min(1).optional(),
+  authFlow: AuthFlowSpecSchema.optional(),
+  kind: z.enum(['acp-authenticate', 'pty-command', 'already_authenticated']).optional(),
+  authUrl: z.string().optional(),
+  ptySessionId: z.string().optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+});
+export type StartProviderAuthResponse = z.infer<typeof StartProviderAuthResponseSchema>;
+
+export const TurnEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('turn.started') }),
+  z.object({ type: z.literal('turn.completed') }),
+  z.object({ type: z.literal('turn.interrupted'), reason: z.string().optional() }),
+  z.object({ type: z.literal('turn.failed'), error: z.string(), code: z.string().optional() }),
+  z.object({ type: z.literal('message.delta'), delta: z.string() }),
+  z.object({ type: z.literal('thought.delta'), delta: z.string() }),
+  z.object({
+    type: z.literal('plan.updated'),
+    steps: z.array(
+      z.object({
+        title: z.string(),
+        status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
+      }),
+    ),
+  }),
+  z.object({
+    type: z.literal('tool.started'),
+    callId: z.string(),
+    name: z.string(),
+    input: z.unknown().optional(),
+  }),
+  z.object({
+    type: z.literal('tool.output'),
+    callId: z.string(),
+    output: z.string(),
+  }),
+  z.object({
+    type: z.literal('tool.completed'),
+    callId: z.string(),
+    status: z.enum(['completed', 'failed', 'denied']),
+    output: z.string().optional(),
+    durationMs: z.number().optional(),
+  }),
+  z.object({
+    type: z.literal('diff.proposed'),
+    path: z.string(),
+    unifiedDiff: z.string(),
+  }),
+  z.object({
+    type: z.literal('approval.requested'),
+    requestId: z.string(),
+    category: z.enum([
+      'shell',
+      'file_write',
+      'mcp_tool',
+      'service_lifecycle',
+      'connector_outbound',
+      'plugin_install',
+    ]),
+    title: z.string(),
+    payload: z.record(z.string(), z.unknown()).default({}),
+  }),
+  z.object({
+    type: z.literal('approval.resolved'),
+    requestId: z.string(),
+    decision: z.enum(['approve_once', 'approve_always', 'deny']),
+  }),
+]);
+export type TurnEvent = z.infer<typeof TurnEventSchema>;
 
 export const SessionContextTypeSchema = z.enum([
   'direct_chat',

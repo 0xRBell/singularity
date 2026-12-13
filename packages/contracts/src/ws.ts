@@ -1,5 +1,8 @@
 import { z } from 'zod';
+import { ApprovalDecisionSchema, ApprovalSchema } from './approvals.js';
+import { BotRuntimeStatusSchema } from './bots.js';
 import { ActorRefSchema } from './common.js';
+import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
 
 export const WsEventTypeSchema = z.enum([
   'turn.started',
@@ -68,3 +71,131 @@ export const AuditLogSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type AuditLog = z.infer<typeof AuditLogSchema>;
+
+export const TurnStartedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  botId: z.string().min(1),
+  providerProfileId: z.string().min(1),
+});
+export type TurnStartedPayload = z.infer<typeof TurnStartedPayloadSchema>;
+
+export const TurnDeltaPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  delta: z.string(),
+  channel: z.enum(['content', 'thought']).optional(),
+});
+export type TurnDeltaPayload = z.infer<typeof TurnDeltaPayloadSchema>;
+
+export const TurnBlockPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  block: MessageBlockSchema,
+});
+export type TurnBlockPayload = z.infer<typeof TurnBlockPayloadSchema>;
+
+export const TurnCompletedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  status: MessageStatusSchema.optional(),
+  message: MessageSchema.optional(),
+});
+export type TurnCompletedPayload = z.infer<typeof TurnCompletedPayloadSchema>;
+
+export const TurnInterruptedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  reason: z.string().optional(),
+});
+export type TurnInterruptedPayload = z.infer<typeof TurnInterruptedPayloadSchema>;
+
+export const TurnFailedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  error: z.string(),
+});
+export type TurnFailedPayload = z.infer<typeof TurnFailedPayloadSchema>;
+
+export const SessionHandoffPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  fromProviderProfileId: z.string().nullable(),
+  toProviderProfileId: z.string().min(1),
+  toProviderProfileName: z.string().min(1),
+});
+export type SessionHandoffPayload = z.infer<typeof SessionHandoffPayloadSchema>;
+
+export const BotStatusChangedPayloadSchema = z.object({
+  botId: z.string().min(1),
+  conversationId: z.string().nullable().optional(),
+  status: BotRuntimeStatusSchema,
+  error: z.string().nullable().optional(),
+});
+export type BotStatusChangedPayload = z.infer<typeof BotStatusChangedPayloadSchema>;
+
+export const ApprovalCreatedPayloadSchema = z.object({
+  approval: ApprovalSchema,
+});
+export type ApprovalCreatedPayload = z.infer<typeof ApprovalCreatedPayloadSchema>;
+
+export const ApprovalResolvedPayloadSchema = z.object({
+  approval: ApprovalSchema,
+  decision: ApprovalDecisionSchema.optional(),
+});
+export type ApprovalResolvedPayload = z.infer<typeof ApprovalResolvedPayloadSchema>;
+
+export const PtyOutputPayloadSchema = z.object({
+  sessionId: z.string().min(1),
+  data: z.string(),
+});
+export type PtyOutputPayload = z.infer<typeof PtyOutputPayloadSchema>;
+
+export const PtyExitPayloadSchema = z.object({
+  sessionId: z.string().min(1),
+  exitCode: z.number().int(),
+});
+export type PtyExitPayload = z.infer<typeof PtyExitPayloadSchema>;
+
+export const WsPongFrameSchema = z.object({
+  type: z.literal('pong'),
+  ts: z.string().datetime(),
+});
+export type WsPongFrame = z.infer<typeof WsPongFrameSchema>;
+
+export const WsResyncRequiredFrameSchema = z.object({
+  type: z.literal('resync_required'),
+  reason: z.string().min(1),
+  latestSeq: z.number().int().min(0),
+});
+export type WsResyncRequiredFrame = z.infer<typeof WsResyncRequiredFrameSchema>;
+
+export const WsServerControlFrameSchema = z.discriminatedUnion('type', [
+  WsPongFrameSchema,
+  WsResyncRequiredFrameSchema,
+]);
+export type WsServerControlFrame = z.infer<typeof WsServerControlFrameSchema>;
+
+export interface WsEventPayloadMap {
+  'turn.started': TurnStartedPayload;
+  'turn.delta': TurnDeltaPayload;
+  'turn.block': TurnBlockPayload;
+  'turn.completed': TurnCompletedPayload;
+  'turn.interrupted': TurnInterruptedPayload;
+  'turn.failed': TurnFailedPayload;
+  'session.handoff': SessionHandoffPayload;
+  'bot.status_changed': BotStatusChangedPayload;
+  'approval.created': ApprovalCreatedPayload;
+  'approval.resolved': ApprovalResolvedPayload;
+  'pty.output': PtyOutputPayload;
+  'pty.exit': PtyExitPayload;
+}
+
+export type TypedWsEventEnvelope<K extends keyof WsEventPayloadMap = keyof WsEventPayloadMap> =
+  WsEventEnvelope<WsEventPayloadMap[K]> & { type: K };

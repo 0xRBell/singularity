@@ -37,7 +37,7 @@ export type Bot = z.infer<typeof BotSchema>;
 
 export const CreateBotInputSchema = z.object({
   slug: BotSlugSchema,
-  name: z.string().min(1).max(80),
+  name: z.string().trim().min(1).max(80),
   description: z.string().optional(),
   avatar: BotAvatarSchema,
   defaultProviderProfileId: z.string().min(1),
@@ -53,3 +53,16 @@ export type CreateBotInput = z.infer<typeof CreateBotInputSchema>;
 
 export const UpdateBotInputSchema = CreateBotInputSchema.partial();
 export type UpdateBotInput = z.infer<typeof UpdateBotInputSchema>;
+
+export const ListBotsResponseSchema = z.object({
+  bots: z.array(BotSchema),
+});
+export type ListBotsResponse = z.infer<typeof ListBotsResponseSchema>;
+
+export const BotRuntimeStatusSchema = z.enum([
+  'idle',
+  'thinking',
+  'waiting_approval',
+  'error',
+]);
+export type BotRuntimeStatus = z.infer<typeof BotRuntimeStatusSchema>;

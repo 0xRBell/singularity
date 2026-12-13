@@ -48,3 +48,13 @@ export const ResolveApprovalInputSchema = z.object({
   note: z.string().optional(),
 });
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
+
+export const ListApprovalsResponseSchema = z.object({
+  approvals: z.array(ApprovalSchema),
+});
+export type ListApprovalsResponse = z.infer<typeof ListApprovalsResponseSchema>;
+
+export const ResolveApprovalResponseSchema = z.object({
+  approval: ApprovalSchema,
+});
+export type ResolveApprovalResponse = z.infer<typeof ResolveApprovalResponseSchema>;

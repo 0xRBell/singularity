@@ -100,9 +100,63 @@ export const MessageSchema = z.object({
 });
 export type Message = z.infer<typeof MessageSchema>;
 
+export const CreateConversationInputSchema = z.object({
+  kind: ConversationKindSchema,
+  title: z.string().trim().min(1).max(160).optional(),
+  topic: z.string().optional(),
+  botId: z.string().min(1).optional(),
+  memberBotIds: z.array(z.string().min(1)).optional(),
+  parentConversationId: z.string().min(1).optional(),
+  parentMessageId: z.string().min(1).optional(),
+});
+export type CreateConversationInput = z.infer<typeof CreateConversationInputSchema>;
+
+export const UpdateConversationInputSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  topic: z.string().optional(),
+  defaultResponderBotId: z.string().nullable().optional(),
+  archivedAt: z.string().datetime().nullable().optional(),
+});
+export type UpdateConversationInput = z.infer<typeof UpdateConversationInputSchema>;
+
+export const ListConversationsResponseSchema = z.object({
+  conversations: z.array(ConversationSchema),
+});
+export type ListConversationsResponse = z.infer<typeof ListConversationsResponseSchema>;
+
 export const SendMessageInputSchema = z.object({
-  contentMd: z.string().min(1),
+  contentMd: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0, 'Message cannot be empty'),
   providerProfileId: z.string().optional(),
   mode: z.enum(['queue', 'steer']).default('queue'),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
+
+export const SendMessageResponseSchema = z.object({
+  userMessage: MessageSchema,
+  assistantMessage: MessageSchema.optional(),
+  turnId: z.string().nullable().optional(),
+  queued: z.boolean().default(false),
+});
+export type SendMessageResponse = z.infer<typeof SendMessageResponseSchema>;
+
+export const CancelTurnResponseSchema = z.object({
+  ok: z.boolean(),
+  turnId: z.string().min(1),
+});
+export type CancelTurnResponse = z.infer<typeof CancelTurnResponseSchema>;
+
+export const ResumeTurnResponseSchema = z.object({
+  ok: z.boolean(),
+  assistantMessage: MessageSchema,
+  turnId: z.string().min(1),
+});
+export type ResumeTurnResponse = z.infer<typeof ResumeTurnResponseSchema>;
+
+export const PaginatedMessagesResponseSchema = z.object({
+  messages: z.array(MessageSchema),
+  nextCursor: z.string().nullable().optional(),
+});
+export type PaginatedMessagesResponse = z.infer<typeof PaginatedMessagesResponseSchema>;

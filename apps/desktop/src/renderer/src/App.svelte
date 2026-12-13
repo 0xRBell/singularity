@@ -1,144 +1,268 @@
 <script lang="ts">
-  import type { SystemHealth } from '@singularity/contracts';
+  import { Moon, OctagonX, PanelLeft, PanelRight, RefreshCw, Sun } from 'lucide-svelte';
+  import { daemonClient } from '$lib/api/client';
+  import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
+  import DirectChatView from '$lib/components/chat/DirectChatView.svelte';
+  import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
+  import Button from '$lib/components/ui/Button.svelte';
+  import LeftRail from '$lib/components/workbench/LeftRail.svelte';
+  import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
+  import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
+  import RightInspector from '$lib/components/workbench/RightInspector.svelte';
+  import SettingsView from '$lib/components/workbench/SettingsView.svelte';
 
-  let health = $state<SystemHealth | null>(null);
-  let connectionState = $state<'connecting' | 'online' | 'offline'>('connecting');
-  let inspectorOpen = $state(true);
+  let theme = $state<'singularity-dark' | 'singularity-light'>('singularity-dark');
 
-  let statusLabel = $derived(
-    connectionState === 'online'
-      ? `Daemon online · ${health?.storageAdapter ?? 'sqlite'}`
-      : connectionState === 'connecting'
-        ? 'Connecting to local daemon...'
-        : 'Daemon offline',
+  let selectedBot = $derived(
+    workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId) ??
+      workspaceStore.bots[0] ??
+      null,
+  );
+  let selectedConversation = $derived(
+    uiStore.selectedConversationId
+      ? (conversationsStore.conversations.find((c) => c.id === uiStore.selectedConversationId) ??
+          null)
+      : selectedBot
+        ? (conversationsStore.findDirectChatForBot(selectedBot.id) ?? null)
+        : null,
   );
 
-  $effect(() => {
-    let cancelled = false;
+  let statusLabel = $derived(
+    uiStore.connectionState === 'online'
+      ? uiStore.wsState === 'connected'
+        ? `Online · ${workspaceStore.health?.storageAdapter ?? 'sqlite'}`
+        : `WS ${uiStore.wsState}`
+      : uiStore.connectionState === 'connecting'
+        ? 'Connecting...'
+        : 'Offline',
+  );
 
-    async function probeDaemon() {
-      try {
-        const config = (await window.singularity?.getDaemonConfig()) ?? {
-          url: 'http://127.0.0.1:43010',
-          token: null,
-        };
-        const res = await fetch(`${config.url}/api/v1/system/health`, {
-          headers: config.token ? { Authorization: `Bearer ${config.token}` } : {},
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as SystemHealth;
-        if (!cancelled) {
-          health = data;
-          connectionState = 'online';
-        }
-      } catch {
-        if (!cancelled) {
-          connectionState = 'offline';
-        }
+  let statusDotClass = $derived(
+    uiStore.connectionState === 'online'
+      ? uiStore.wsState === 'connected'
+        ? 'bg-success'
+        : 'bg-warning'
+      : uiStore.connectionState === 'connecting'
+        ? 'bg-warning animate-pulse'
+        : 'bg-error',
+  );
+
+  let needsOnboarding = $derived(
+    uiStore.connectionState === 'online' &&
+      workspaceStore.hydratedOnce &&
+      (!workspaceStore.initialized || workspaceStore.bots.length === 0),
+  );
+
+  function toggleTheme(): void {
+    theme = theme === 'singularity-dark' ? 'singularity-light' : 'singularity-dark';
+    document.documentElement.dataset.theme = theme;
+  }
+
+  async function resyncActiveState(): Promise<void> {
+    await workspaceStore.hydrate();
+    if (!workspaceStore.initialized) return;
+    await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
+    const activeConvId = uiStore.selectedConversationId ?? selectedConversation?.id;
+    if (activeConvId) {
+      await conversationsStore.loadMessages(activeConvId).catch(() => {});
+    }
+  }
+
+  async function bootstrap(): Promise<void> {
+    uiStore.connectionState = 'connecting';
+    daemonClient.refreshConfig();
+    await workspaceStore.hydrate();
+
+    if (!workspaceStore.health) {
+      uiStore.connectionState = 'offline';
+      return;
+    }
+
+    uiStore.connectionState = 'online';
+
+    if (workspaceStore.initialized) {
+      await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
+
+      const firstBot = workspaceStore.bots[0];
+      if (firstBot && !uiStore.selectedBotId) {
+        const conv = await conversationsStore.openDirectChatForBot(firstBot);
+        uiStore.selectBotChat(firstBot.id, conv.id);
       }
     }
 
-    void probeDaemon();
+    void daemonClient.connectWs();
+  }
+
+  $effect(() => {
+    const offEvents = daemonClient.onEvent((event) => {
+      conversationsStore.applyWsEvent(event);
+      approvalsStore.applyWsEvent(event);
+    });
+    const offState = daemonClient.onStateChange((state) => {
+      uiStore.wsState = state;
+    });
+    const offResync = daemonClient.onResyncRequired(() => {
+      void resyncActiveState();
+    });
+
+    void bootstrap();
+
     return () => {
-      cancelled = true;
+      offEvents();
+      offState();
+      offResync();
+      daemonClient.disconnectWs();
     };
   });
+
+  function handleWindowKeydown(e: KeyboardEvent): void {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      uiStore.toggleLeftRail();
+    } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+      e.preventDefault();
+      uiStore.toggleInspector();
+    } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.') {
+      e.preventDefault();
+      void workspaceStore.stopAll();
+    }
+  }
 </script>
 
-<div class="flex h-full flex-col select-none">
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<div class="flex h-full flex-col bg-base-100 text-base-content select-none">
   <header
-    class="titlebar-drag flex h-11 shrink-0 items-center justify-between border-b px-4 pl-20 text-[13px]"
-    style="background: var(--surface-chrome); border-color: var(--border-hairline);"
+    class="titlebar-drag flex h-12 shrink-0 items-center justify-between bg-base-200/80 px-4 pl-20 text-[13px]"
   >
-    <div class="flex items-center gap-2 font-medium tracking-tight">
+    <div class="flex items-center gap-2 font-semibold tracking-tight">
       <span>Singularity</span>
-      <span class="font-mono-tabular text-[11px]" style="color: var(--text-muted);">
-        v0.1.0
-      </span>
+      <span class="font-mono-tabular text-[11px] font-normal text-base-content/40">v0.1.0</span>
     </div>
 
-    <div class="titlebar-no-drag flex items-center gap-3 text-[12px]">
-      <span class="flex items-center gap-1.5" style="color: var(--text-muted);">
-        <span
-          class="inline-block h-2 w-2 rounded-full"
-          style="background: {connectionState === 'online'
-            ? 'var(--status-ok)'
-            : connectionState === 'connecting'
-              ? 'var(--status-warn)'
-              : 'var(--status-err)'};"
-        ></span>
+    <div class="titlebar-no-drag flex items-center gap-2 text-[12px]">
+      <span
+        class="inline-flex items-center gap-1.5 rounded-full bg-base-300/55 px-2.5 py-1 text-[11px] text-base-content/70"
+      >
+        <span class="inline-block h-1.5 w-1.5 rounded-full {statusDotClass}"></span>
         <span class="font-mono-tabular">{statusLabel}</span>
       </span>
 
+      {#if uiStore.connectionState === 'online' && !needsOnboarding}
+        <button
+          type="button"
+          onclick={() => workspaceStore.stopAll()}
+          class="btn btn-soft btn-error btn-xs rounded-full gap-1 px-2.5 font-medium"
+          title="Stop All Active Turns (Cmd+Shift+.)"
+        >
+          <OctagonX class="h-3 w-3" />
+          <span>Stop All</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => uiStore.toggleLeftRail()}
+          class="btn btn-ghost btn-sm btn-circle {uiStore.leftRailOpen
+            ? 'text-base-content'
+            : 'text-base-content/45'}"
+          title="Toggle Left Rail (Cmd+B)"
+          aria-label="Toggle Left Rail"
+        >
+          <PanelLeft class="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onclick={() => uiStore.toggleInspector()}
+          class="btn btn-ghost btn-sm btn-circle {uiStore.inspectorOpen
+            ? 'text-base-content'
+            : 'text-base-content/45'}"
+          title="Toggle Inspector (Cmd+\)"
+          aria-label="Toggle Inspector"
+        >
+          <PanelRight class="h-4 w-4" />
+        </button>
+      {/if}
+
       <button
         type="button"
-        onclick={() => (inspectorOpen = !inspectorOpen)}
-        class="rounded border px-2 py-0.5 text-[12px] transition-colors"
-        style="border-color: var(--border-hairline); background: var(--surface-elevated);"
+        onclick={toggleTheme}
+        class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-base-content"
+        title="Switch Theme"
+        aria-label="Switch Theme"
       >
-        {inspectorOpen ? 'Hide Inspector' : 'Show Inspector'}
+        {#if theme === 'singularity-dark'}
+          <Sun class="h-4 w-4" />
+        {:else}
+          <Moon class="h-4 w-4" />
+        {/if}
       </button>
     </div>
   </header>
 
   <div class="flex min-h-0 flex-1">
-    <aside
-      class="flex w-60 shrink-0 flex-col border-r p-3 text-[13px]"
-      style="background: var(--surface-chrome); border-color: var(--border-hairline);"
-    >
-      <div class="mb-4 space-y-1">
-        <div
-          class="px-2 py-1 text-[11px] font-medium tracking-wider uppercase"
-          style="color: var(--text-muted);"
-        >
-          Workspace
+    {#if uiStore.connectionState === 'offline'}
+      <main class="flex min-w-0 flex-1 items-center justify-center bg-base-100 p-8">
+        <div class="w-full max-w-md rounded-3xl bg-base-200/80 p-7 shadow-lg ring-1 ring-base-content/8">
+          <h1 class="text-[16px] font-semibold tracking-tight">Local Daemon Offline</h1>
+          <p class="mt-2 text-[13px] leading-relaxed text-base-content/65">
+            Could not connect to <span class="font-mono-tabular">apps/daemon</span> on
+            <span class="font-mono-tabular">127.0.0.1:43010</span>. Start the daemon and retry.
+          </p>
+          {#if workspaceStore.error}
+            <p class="font-mono-tabular mt-2.5 text-[11px] text-error">
+              {workspaceStore.error}
+            </p>
+          {/if}
+          <div class="mt-5">
+            <Button variant="primary" size="md" onclick={bootstrap}>
+              <RefreshCw class="h-3.5 w-3.5" />
+              Retry Connection
+            </Button>
+          </div>
         </div>
-        <div class="rounded px-2 py-1.5 font-medium" style="background: var(--surface-elevated);">
-          Approvals Inbox
-        </div>
-        <div class="px-2 py-1.5" style="color: var(--text-muted);">Channels</div>
-        <div class="px-2 py-1.5" style="color: var(--text-muted);">Bots</div>
-      </div>
+      </main>
+    {:else if uiStore.connectionState === 'connecting' && !workspaceStore.health}
+      <main class="flex min-w-0 flex-1 items-center justify-center bg-base-100 p-8 text-[13px] text-base-content/55">
+        <span class="loading loading-spinner loading-sm mr-2.5 text-primary"></span>
+        Connecting to Singularity daemon...
+      </main>
+    {:else if needsOnboarding}
+      <main class="min-w-0 flex-1 overflow-y-auto bg-base-100">
+        <OnboardingWizard />
+      </main>
+    {:else}
+      {#if uiStore.leftRailOpen}
+        <LeftRail />
+      {/if}
 
-      <div class="mt-auto space-y-1 border-t pt-3" style="border-color: var(--border-hairline);">
-        <div class="px-2 py-1" style="color: var(--text-muted);">Routines</div>
-        <div class="px-2 py-1" style="color: var(--text-muted);">Services</div>
-        <div class="px-2 py-1" style="color: var(--text-muted);">Plugins &amp; MCP</div>
-        <div class="px-2 py-1" style="color: var(--text-muted);">Providers</div>
-      </div>
-    </aside>
+      <main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-base-100">
+        {#if uiStore.activeView === 'approvals'}
+          <ApprovalsInbox />
+        {:else if uiStore.activeView === 'providers'}
+          <ProvidersView />
+        {:else if uiStore.activeView === 'settings'}
+          <SettingsView />
+        {:else if selectedBot}
+          <DirectChatView bot={selectedBot} conversation={selectedConversation} />
+        {:else}
+          <div class="flex flex-1 items-center justify-center text-[13px] text-base-content/50">
+            Select a Bot from the left rail to start a Direct Chat.
+          </div>
+        {/if}
+      </main>
 
-    <main
-      class="flex min-w-0 flex-1 flex-col items-center justify-center p-8"
-      style="background: var(--surface-canvas);"
-    >
-      <div
-        class="w-full max-w-md rounded-lg border p-6"
-        style="background: var(--surface-elevated); border-color: var(--border-hairline);"
-      >
-        <h1 class="text-[16px] font-semibold tracking-tight">Singularity Workbench</h1>
-        <p class="mt-2 text-[13px] leading-relaxed" style="color: var(--text-muted);">
-          Phase 0 foundation is ready. Start the local daemon and continue to Phase 1 to wire ACP
-          Provider Profiles, first-run onboarding, and your first Bot.
-        </p>
-      </div>
-    </main>
-
-    {#if inspectorOpen}
-      <aside
-        class="flex w-80 shrink-0 flex-col border-l p-4 text-[13px]"
-        style="background: var(--surface-chrome); border-color: var(--border-hairline);"
-      >
-        <div
-          class="text-[11px] font-medium tracking-wider uppercase"
-          style="color: var(--text-muted);"
-        >
-          Inspector
-        </div>
-        <p class="mt-3 text-[12px] leading-relaxed" style="color: var(--text-muted);">
-          Contextual Threads, Workspace Files, and live Service logs will render here.
-        </p>
-      </aside>
+      {#if uiStore.inspectorOpen}
+        <RightInspector />
+      {/if}
     {/if}
   </div>
+
+  {#if uiStore.newBotModalOpen}
+    <NewBotModal />
+  {/if}
 </div>

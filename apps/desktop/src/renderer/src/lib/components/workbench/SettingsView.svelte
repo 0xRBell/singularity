@@ -1,0 +1,174 @@
+<script lang="ts">
+  import { Check } from 'lucide-svelte';
+  import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import Badge from '$lib/components/ui/Badge.svelte';
+  import Button from '$lib/components/ui/Button.svelte';
+
+  let name = $state('');
+  let baseSystemPrompt = $state('');
+  let isolationGlobalEnabled = $state(true);
+  let keepDaemonOnQuit = $state(true);
+  let launchAtLogin = $state(false);
+  let syncedWorkspaceId = $state<string | null>(null);
+
+  let saving = $state(false);
+  let savedFlash = $state(false);
+  let errorMsg = $state<string | null>(null);
+
+  $effect(() => {
+    const ws = workspaceStore.workspace;
+    if (ws && ws.id !== syncedWorkspaceId) {
+      syncedWorkspaceId = ws.id;
+      name = ws.name;
+      baseSystemPrompt = ws.baseSystemPrompt;
+      isolationGlobalEnabled = ws.isolationGlobalEnabled;
+      keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
+      launchAtLogin = ws.settings.launchAtLogin;
+    }
+  });
+
+  async function handleSave(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    saving = true;
+    errorMsg = null;
+    savedFlash = false;
+    try {
+      await workspaceStore.updateWorkspace({
+        name: name.trim() || undefined,
+        baseSystemPrompt,
+        isolationGlobalEnabled,
+        settings: {
+          keepDaemonOnQuit,
+          launchAtLogin,
+        },
+      });
+      savedFlash = true;
+      setTimeout(() => {
+        savedFlash = false;
+      }, 2000);
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed to save Workspace settings';
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<div class="flex h-full min-h-0 flex-col bg-base-100">
+  <header class="flex h-13 shrink-0 items-center justify-between px-6">
+    <h2 class="text-[15px] font-semibold tracking-tight">Workspace Settings</h2>
+    {#if savedFlash}
+      <Badge tone="ok">
+        <Check class="h-3 w-3" />
+        Saved
+      </Badge>
+    {/if}
+  </header>
+
+  <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+    <form class="mx-auto max-w-2xl space-y-5" onsubmit={handleSave}>
+      {#if errorMsg}
+        <div class="alert alert-error alert-soft rounded-2xl py-2.5 text-[12px]">
+          <span>{errorMsg}</span>
+        </div>
+      {/if}
+
+      <div class="space-y-4 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+        <div>
+          <label class="block text-[12px] font-medium text-base-content/80" for="settings-ws-name">
+            Workspace Name
+          </label>
+          <input
+            id="settings-ws-name"
+            type="text"
+            bind:value={name}
+            class="input input-sm mt-1.5 h-10 w-full rounded-xl bg-base-100 text-[13px]"
+          />
+        </div>
+
+        {#if workspaceStore.workspace}
+          <div>
+            <span class="block text-[12px] font-medium text-base-content/80">Workspace Root</span>
+            <div
+              class="font-mono-tabular mt-1.5 rounded-xl bg-base-100/60 px-3.5 py-2.5 text-[12px] text-base-content/55"
+            >
+              {workspaceStore.workspace.rootPath}
+            </div>
+          </div>
+        {/if}
+
+        <div>
+          <label
+            class="block text-[12px] font-medium text-base-content/80"
+            for="settings-base-prompt"
+          >
+            App Base Prompt
+          </label>
+          <p class="mt-0.5 text-[11px] text-base-content/50">
+            Shared baseline instructions layered beneath every Bot's individual instructions.
+          </p>
+          <textarea
+            id="settings-base-prompt"
+            rows="5"
+            bind:value={baseSystemPrompt}
+            class="textarea mt-2 w-full resize-y rounded-2xl bg-base-100 text-[12px] leading-relaxed"
+          ></textarea>
+        </div>
+      </div>
+
+      <div class="space-y-3 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+        <label class="flex cursor-pointer items-center justify-between gap-4 text-[13px]">
+          <span>
+            <span class="block font-medium text-base-content">OS Execution Isolation</span>
+            <span class="block text-[11px] text-base-content/55">
+              Wrap Bot subprocesses with macOS Seatbelt sandbox by default.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-sm"
+            bind:checked={isolationGlobalEnabled}
+          />
+        </label>
+
+        <div class="h-px bg-base-content/6"></div>
+
+        <label class="flex cursor-pointer items-center justify-between gap-4 text-[13px]">
+          <span>
+            <span class="block font-medium text-base-content">Keep daemon running on quit</span>
+            <span class="block text-[11px] text-base-content/55">
+              Leave background Sessions and Approvals active when closing the window.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-sm"
+            bind:checked={keepDaemonOnQuit}
+          />
+        </label>
+
+        <div class="h-px bg-base-content/6"></div>
+
+        <label class="flex cursor-pointer items-center justify-between gap-4 text-[13px]">
+          <span>
+            <span class="block font-medium text-base-content">Start daemon at login</span>
+            <span class="block text-[11px] text-base-content/55">
+              Launch Singularity local control plane automatically on macOS login.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-sm"
+            bind:checked={launchAtLogin}
+          />
+        </label>
+      </div>
+
+      <div class="flex justify-end">
+        <Button type="submit" variant="primary" size="md" disabled={saving}>
+          {saving ? 'Saving...' : 'Save Settings'}
+        </Button>
+      </div>
+    </form>
+  </div>
+</div>

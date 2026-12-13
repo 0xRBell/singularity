@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { extractVersion, findBinary } from '../discovery.js';
+import { createDefaultDriverRegistry } from '../driver.js';
+
+describe('DriverRegistry & Discovery', () => {
+  it('registers all built-in Phase 1 drivers with default commands', () => {
+    const registry = createDefaultDriverRegistry();
+    const ids = registry.list().map((d) => d.id);
+    expect(ids).toEqual(['agy', 'claude-acp', 'codex-acp', 'opencode', 'custom-acp']);
+    expect(registry.get('agy')?.defaultCommand).toBe('agy');
+    expect(registry.get('agy')?.defaultArgs).toEqual(['acp', '--stdio']);
+  });
+
+  it('detectAll returns structured detection results for every driver', async () => {
+    const registry = createDefaultDriverRegistry();
+    const results = await registry.detectAll();
+    expect(results).toHaveLength(5);
+    for (const item of results) {
+      expect(item.id).toBeTruthy();
+      expect(item.displayName).toBeTruthy();
+      expect(typeof item.detection.installed).toBe('boolean');
+      expect(item.detection.driverId).toBe(item.id);
+      expect(Array.isArray(item.defaultArgs)).toBe(true);
+    }
+  });
+
+  it('buildAuthFlow returns expected auth flow specs', () => {
+    const registry = createDefaultDriverRegistry();
+    const dummyProfile = {
+      id: 'p1',
+      workspaceId: 'w1',
+      driverId: 'agy',
+      name: 'Test',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: false,
+        supportsSystemPrompt: 'none' as const,
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'unknown' as const,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    expect(registry.get('agy')?.buildAuthFlow(dummyProfile)).toEqual({
+      kind: 'pty-command',
+      command: 'agy',
+      args: ['auth', 'login'],
+    });
+    expect(registry.get('claude-acp')?.buildAuthFlow(dummyProfile)).toEqual({
+      kind: 'pty-command',
+      command: 'claude',
+      args: ['login'],
+    });
+    expect(registry.get('codex-acp')?.buildAuthFlow(dummyProfile)).toEqual({
+      kind: 'pty-command',
+      command: 'codex',
+      args: ['login'],
+    });
+    expect(registry.get('custom-acp')?.buildAuthFlow(dummyProfile)).toEqual({
+      kind: 'acp-authenticate',
+    });
+  });
+
+  it('findBinary resolves executable paths and extractVersion parses semver', () => {
+    expect(findBinary(process.execPath)).toBe(process.execPath);
+    expect(findBinary('/nonexistent/binary-that-does-not-exist')).toBeUndefined();
+    expect(extractVersion('agy version 1.2.3-beta.4 (macOS)')).toBe('1.2.3-beta.4');
+    expect(extractVersion('no version here')).toBeUndefined();
+  });
+});

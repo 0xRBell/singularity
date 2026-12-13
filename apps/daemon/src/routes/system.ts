@@ -1,0 +1,134 @@
+import os from 'node:os';
+import path from 'node:path';
+import { Hono } from 'hono';
+import {
+  DEFAULT_APP_BASE_PROMPT,
+  InitializeWorkspaceInputSchema,
+  UpdateWorkspaceSettingsInputSchema,
+  WorkspaceSettingsSchema,
+  type SystemHealth,
+  type Workspace,
+} from '@singularity/contracts';
+import {
+  expandHomePath,
+  initWorkspaceFilesystem,
+  type StorageProvider,
+} from '@singularity/storage';
+import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
+
+export interface SystemRoutesOptions {
+  storage: StorageProvider;
+  version: string;
+  startedAt: number;
+  onStopAll?: () => Promise<number>;
+}
+
+export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonAppEnv> {
+  const router = new Hono<DaemonAppEnv>();
+
+  router.get('/health', async (c) => {
+    const ws = await options.storage.repos.workspaces.getDefault();
+    const health: SystemHealth = {
+      ok: true,
+      version: options.version,
+      uptimeSec: Math.floor((Date.now() - options.startedAt) / 1000),
+      initialized: Boolean(ws?.initialized),
+      workspaceId: ws?.id ?? null,
+      storageAdapter: options.storage.kind,
+    };
+    return c.json(health);
+  });
+
+  router.post('/initialize', async (c) => {
+    const body = await parseJsonBody(c, InitializeWorkspaceInputSchema);
+    if (!body.ok) return body.response;
+
+    const ctx = c.get('requestContext');
+    const existing = await options.storage.repos.workspaces.getDefault();
+    const now = new Date().toISOString();
+
+    const rawRootPath =
+      body.data.rootPath ?? existing?.rootPath ?? path.join(os.homedir(), 'Singularity');
+    const resolvedRootPath = path.resolve(expandHomePath(rawRootPath));
+    await initWorkspaceFilesystem(resolvedRootPath);
+
+    const baseSettings = existing?.settings ?? WorkspaceSettingsSchema.parse({});
+    const mergedSettings = WorkspaceSettingsSchema.parse({
+      ...baseSettings,
+      ...(body.data.keepDaemonOnQuit !== undefined
+        ? { keepDaemonOnQuit: body.data.keepDaemonOnQuit }
+        : {}),
+      ...(body.data.launchAtLogin !== undefined
+        ? { launchAtLogin: body.data.launchAtLogin }
+        : {}),
+    });
+
+    const workspace: Workspace = {
+      id: existing?.id ?? ctx.workspaceId,
+      name: body.data.name ?? existing?.name ?? 'Singularity',
+      rootPath: resolvedRootPath,
+      baseSystemPrompt:
+        body.data.baseSystemPrompt ??
+        existing?.baseSystemPrompt ??
+        DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: existing?.maxAutonomousHops ?? 6,
+      isolationGlobalEnabled: existing?.isolationGlobalEnabled ?? true,
+      settings: mergedSettings,
+      initialized: true,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    const saved = await options.storage.repos.workspaces.upsert(workspace);
+    return c.json(saved);
+  });
+
+  router.get('/workspace', async (c) => {
+    const ws = await options.storage.repos.workspaces.getDefault();
+    if (!ws) {
+      return c.json({ error: 'Workspace not initialized' }, 404);
+    }
+    return c.json(ws);
+  });
+
+  router.get('/settings', async (c) => {
+    const ws = await options.storage.repos.workspaces.getDefault();
+    if (!ws) {
+      return c.json({ error: 'Workspace not initialized' }, 404);
+    }
+    return c.json(ws);
+  });
+
+  router.patch('/settings', async (c) => {
+    const body = await parseJsonBody(c, UpdateWorkspaceSettingsInputSchema);
+    if (!body.ok) return body.response;
+
+    const ws = await options.storage.repos.workspaces.getDefault();
+    if (!ws) {
+      return c.json({ error: 'Workspace not initialized' }, 404);
+    }
+
+    const updated: Workspace = {
+      ...ws,
+      name: body.data.name ?? ws.name,
+      baseSystemPrompt: body.data.baseSystemPrompt ?? ws.baseSystemPrompt,
+      maxAutonomousHops: body.data.maxAutonomousHops ?? ws.maxAutonomousHops,
+      isolationGlobalEnabled:
+        body.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
+      settings: body.data.settings
+        ? WorkspaceSettingsSchema.parse({ ...ws.settings, ...body.data.settings })
+        : ws.settings,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saved = await options.storage.repos.workspaces.upsert(updated);
+    return c.json(saved);
+  });
+
+  router.post('/stop-all', async (c) => {
+    const cancelledCount = options.onStopAll ? await options.onStopAll() : 0;
+    return c.json({ ok: true, cancelledCount });
+  });
+
+  return router;
+}

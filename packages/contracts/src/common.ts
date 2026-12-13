@@ -63,3 +63,51 @@ export const WorkspaceSchema = z.object({
   updatedAt: z.string().datetime(),
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;
+
+const SafePathStringSchema = z
+  .string()
+  .trim()
+  .min(1, 'Path cannot be empty')
+  .refine((value) => !value.includes('\0'), 'Path must not contain null bytes');
+
+export const InitializeWorkspaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  rootPath: SafePathStringSchema.optional(),
+  baseSystemPrompt: z.string().optional(),
+  keepDaemonOnQuit: z.boolean().optional(),
+  launchAtLogin: z.boolean().optional(),
+});
+export type InitializeWorkspaceInput = z.infer<typeof InitializeWorkspaceInputSchema>;
+
+export const UpdateWorkspaceSettingsInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  baseSystemPrompt: z.string().optional(),
+  maxAutonomousHops: z.number().int().min(1).max(50).optional(),
+  isolationGlobalEnabled: z.boolean().optional(),
+  settings: WorkspaceSettingsSchema.partial().optional(),
+});
+export type UpdateWorkspaceSettingsInput = z.infer<typeof UpdateWorkspaceSettingsInputSchema>;
+
+export const StopAllResponseSchema = z.object({
+  ok: z.boolean(),
+  cancelledCount: z.number().int().min(0),
+});
+export type StopAllResponse = z.infer<typeof StopAllResponseSchema>;
+
+export const StorageConfigSchema = z.object({
+  adapter: z.string().min(1).default('sqlite'),
+  sqlite: z
+    .object({
+      path: SafePathStringSchema.default('~/.singularity/singularity.db'),
+    })
+    .default({}),
+});
+export type StorageConfig = z.infer<typeof StorageConfigSchema>;
+
+export const DaemonConfigSchema = z.object({
+  host: z.string().min(1).default('127.0.0.1'),
+  port: z.number().int().min(1024).max(65535).default(43010),
+  workspaceRoot: SafePathStringSchema.optional(),
+  storage: StorageConfigSchema.default({}),
+});
+export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;

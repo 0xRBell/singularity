@@ -268,6 +268,18 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON audit_logs(workspace_id, created_at);
     `,
   },
+  {
+    version: 2,
+    name: '0002_phase1_indexes',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_messages_conv_turn
+        ON messages(conversation_id, turn_id);
+      CREATE INDEX IF NOT EXISTS idx_approvals_conversation
+        ON approvals(conversation_id);
+      CREATE INDEX IF NOT EXISTS idx_conversations_direct_bot
+        ON conversations(workspace_id, kind, default_responder_bot_id);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

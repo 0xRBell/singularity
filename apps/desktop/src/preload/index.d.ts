@@ -1,6 +1,14 @@
+export interface DaemonConfig {
+  url: string;
+  token: string | null;
+  defaultWorkspacePath: string;
+}
+
 export interface SingularityBridge {
   readonly platform: string;
-  getDaemonConfig(): Promise<{ url: string; token: string | null }>;
+  getDaemonConfig(): Promise<DaemonConfig>;
+  selectDirectory(): Promise<string | null>;
+  openExternal(url: string): Promise<boolean>;
 }
 
 declare global {

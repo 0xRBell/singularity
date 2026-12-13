@@ -47,6 +47,7 @@ export interface ConversationRepository {
     opts?: { kind?: ConversationKind; includeArchived?: boolean },
   ): Promise<Conversation[]>;
   getById(id: string): Promise<Conversation | null>;
+  findDirectChat(workspaceId: string, botId: string): Promise<Conversation | null>;
   upsert(conversation: Conversation): Promise<Conversation>;
   listMembers(conversationId: string): Promise<ConversationMember[]>;
   addMember(member: ConversationMember): Promise<void>;
@@ -63,9 +64,10 @@ export interface MessageSearchHit {
 export interface MessageRepository {
   listByConversation(
     conversationId: string,
-    opts?: { limit?: number; beforeCreatedAt?: string },
+    opts?: { limit?: number; beforeCreatedAt?: string; beforeId?: string },
   ): Promise<Message[]>;
   getById(id: string): Promise<Message | null>;
+  getByTurnId(conversationId: string, turnId: string): Promise<Message | null>;
   upsert(message: Message): Promise<Message>;
   markInFlightInterrupted(workspaceId: string): Promise<number>;
   updateStatus(id: string, status: MessageStatus): Promise<void>;
@@ -111,7 +113,10 @@ export interface ServiceRepository {
 }
 
 export interface ApprovalRepository {
-  list(workspaceId: string, opts?: { status?: ApprovalStatus }): Promise<Approval[]>;
+  list(
+    workspaceId: string,
+    opts?: { status?: ApprovalStatus; conversationId?: string; botId?: string },
+  ): Promise<Approval[]>;
   getById(id: string): Promise<Approval | null>;
   upsert(approval: Approval): Promise<Approval>;
 }

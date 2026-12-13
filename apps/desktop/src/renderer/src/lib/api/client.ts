@@ -1,0 +1,638 @@
+import type {
+  Approval,
+  Bot,
+  Conversation,
+  CreateBotInput,
+  CreateProviderProfileInput,
+  Message,
+  ProviderProfile,
+  ResolveApprovalInput,
+  SendMessageInput,
+  SystemHealth,
+  UpdateBotInput,
+  Workspace,
+  WorkspaceSettings,
+  WsClientFrame,
+  WsEventEnvelope,
+} from '@singularity/contracts';
+import type {
+  CreateConversationInput,
+  DetectedDriver,
+  InitializeWorkspaceInput,
+  ListMessagesResult,
+  ResumeTurnResult,
+  SendMessageResponse,
+  StartProviderAuthResult,
+  TestProviderProfileResult,
+  UpdateWorkspaceSettingsInput,
+} from './types';
+
+export class DaemonApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message);
+    this.name = 'DaemonApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export type WsConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface DaemonConnectionConfig {
+  url: string;
+  token: string | null;
+  defaultWorkspacePath: string;
+}
+
+export interface WsResyncNotice {
+  reason: string;
+  latestSeq?: number;
+}
+
+export interface WebSocketLike {
+  readonly readyState: number;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  send(data: string): void;
+  close(): void;
+}
+
+export interface DaemonClientOptions {
+  fetchImpl?: typeof fetch;
+  webSocketFactory?: (url: string) => WebSocketLike;
+  configProvider?: () => Promise<DaemonConnectionConfig>;
+  heartbeatIntervalMs?: number;
+}
+
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+
+function normalizeList<T>(raw: unknown, key?: string): T[] {
+  if (Array.isArray(raw)) return raw as T[];
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    key &&
+    Array.isArray((raw as Record<string, unknown>)[key])
+  ) {
+    return (raw as Record<string, unknown>)[key] as T[];
+  }
+  return [];
+}
+
+const SESSION_TOKEN_KEY = 'singularity.daemonToken';
+const SESSION_URL_KEY = 'singularity.daemonUrl';
+const DEFAULT_DAEMON_URL = 'http://127.0.0.1:43010';
+
+export interface BrowserLocationLike {
+  pathname: string;
+  search: string;
+  hash: string;
+}
+
+export interface BrowserStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface BrowserHistoryLike {
+  replaceState(data: unknown, unused: string, url?: string | URL | null): void;
+}
+
+export function resolveBrowserDaemonConfig(
+  loc?: BrowserLocationLike,
+  storage?: BrowserStorageLike | null,
+  historyObj?: BrowserHistoryLike | null,
+  env?: { VITE_DAEMON_TOKEN?: string; VITE_DAEMON_URL?: string },
+): DaemonConnectionConfig {
+  let queryToken: string | null = null;
+  let queryUrl: string | null = null;
+
+  if (loc) {
+    const params = new URLSearchParams(loc.search);
+    const rawToken = params.get('token')?.trim();
+    const rawUrl = params.get('daemonUrl')?.trim();
+    if (rawToken) {
+      queryToken = rawToken;
+      try {
+        storage?.setItem(SESSION_TOKEN_KEY, rawToken);
+      } catch {
+        // Ignore storage restrictions
+      }
+      params.delete('token');
+      const nextSearch = params.toString();
+      const nextUrl = `${loc.pathname}${nextSearch ? `?${nextSearch}` : ''}${loc.hash}`;
+      try {
+        historyObj?.replaceState({}, '', nextUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+    if (rawUrl) {
+      queryUrl = rawUrl;
+      try {
+        storage?.setItem(SESSION_URL_KEY, rawUrl);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }
+
+  let storedToken: string | null = null;
+  let storedUrl: string | null = null;
+  try {
+    storedToken = storage?.getItem(SESSION_TOKEN_KEY)?.trim() || null;
+    storedUrl = storage?.getItem(SESSION_URL_KEY)?.trim() || null;
+  } catch {
+    // Ignore storage restrictions
+  }
+
+  const envToken = env?.VITE_DAEMON_TOKEN?.trim() || null;
+  const envUrl = env?.VITE_DAEMON_URL?.trim() || null;
+
+  return {
+    url: queryUrl ?? storedUrl ?? envUrl ?? DEFAULT_DAEMON_URL,
+    token: queryToken ?? storedToken ?? envToken ?? null,
+    defaultWorkspacePath: '~/Singularity',
+  };
+}
+
+function defaultConfigProvider(): Promise<DaemonConnectionConfig> {
+  if (typeof window !== 'undefined' && window.singularity?.getDaemonConfig) {
+    return window.singularity.getDaemonConfig();
+  }
+
+  const env = (
+    import.meta as unknown as {
+      env?: { VITE_DAEMON_TOKEN?: string; VITE_DAEMON_URL?: string };
+    }
+  ).env;
+
+  if (typeof window === 'undefined') {
+    return Promise.resolve(resolveBrowserDaemonConfig(undefined, null, null, env));
+  }
+
+  return Promise.resolve(
+    resolveBrowserDaemonConfig(window.location, window.sessionStorage, window.history, env),
+  );
+}
+
+export class DaemonClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly webSocketFactory: (url: string) => WebSocketLike;
+  private readonly configProvider: () => Promise<DaemonConnectionConfig>;
+  private readonly heartbeatIntervalMs: number;
+
+  private config: DaemonConnectionConfig | null = null;
+  private ws: WebSocketLike | null = null;
+  private wsState: WsConnectionState = 'disconnected';
+  private lastSeq = 0;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private intentionalClose = false;
+
+  private eventListeners = new Set<(event: WsEventEnvelope) => void>();
+  private stateListeners = new Set<(state: WsConnectionState) => void>();
+  private resyncListeners = new Set<(notice: WsResyncNotice) => void>();
+
+  constructor(options: DaemonClientOptions = {}) {
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.webSocketFactory =
+      options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+    this.configProvider = options.configProvider ?? defaultConfigProvider;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
+  }
+
+  async getConfig(forceRefresh = false): Promise<DaemonConnectionConfig> {
+    if (this.config && !forceRefresh) return this.config;
+    this.config = await this.configProvider();
+    return this.config;
+  }
+
+  refreshConfig(): void {
+    this.config = null;
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const config = await this.getConfig();
+    const headers = new Headers(init?.headers);
+    if (config.token) {
+      headers.set('Authorization', `Bearer ${config.token}`);
+    }
+    if (init?.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const res = await this.fetchImpl(`${config.url}/api/v1${path}`, {
+      ...init,
+      headers,
+    });
+
+    if (!res.ok) {
+      let message = `HTTP ${res.status}`;
+      let code: string | undefined;
+      let details: unknown;
+      try {
+        const body = (await res.json()) as Record<string, unknown>;
+        if (typeof body.error === 'string') message = body.error;
+        else if (typeof body.message === 'string') message = body.message;
+        if (typeof body.code === 'string') code = body.code;
+        details = body.details;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new DaemonApiError(message, res.status, code, details);
+    }
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    return (await res.json()) as T;
+  }
+
+  // ---- System & Onboarding ----
+  getHealth(): Promise<SystemHealth> {
+    return this.request<SystemHealth>('/system/health');
+  }
+
+  async initializeWorkspace(input: InitializeWorkspaceInput): Promise<Workspace> {
+    const raw = await this.request<Workspace | { workspace: Workspace }>('/system/initialize', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return 'workspace' in raw ? raw.workspace : raw;
+  }
+
+  getWorkspace(): Promise<Workspace> {
+    return this.request<Workspace>('/system/workspace');
+  }
+
+  async getSettings(): Promise<WorkspaceSettings> {
+    const ws = await this.request<Workspace>('/system/settings');
+    return ws.settings;
+  }
+
+  updateWorkspace(patch: UpdateWorkspaceSettingsInput): Promise<Workspace> {
+    return this.request<Workspace>('/system/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async updateSettings(patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> {
+    const ws = await this.updateWorkspace({ settings: patch });
+    return ws.settings;
+  }
+
+  stopAll(): Promise<{ ok: boolean; cancelledCount?: number }> {
+    return this.request<{ ok: boolean; cancelledCount?: number }>('/system/stop-all', {
+      method: 'POST',
+    });
+  }
+
+  // ---- Providers & Drivers ----
+  async listDrivers(): Promise<DetectedDriver[]> {
+    const raw = await this.request<unknown>('/providers/drivers');
+    return normalizeList<DetectedDriver>(raw, 'drivers');
+  }
+
+  async listProviderProfiles(): Promise<ProviderProfile[]> {
+    const raw = await this.request<unknown>('/providers/profiles');
+    return normalizeList<ProviderProfile>(raw, 'profiles');
+  }
+
+  createProviderProfile(input: CreateProviderProfileInput): Promise<ProviderProfile> {
+    return this.request<ProviderProfile>('/providers/profiles', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateProviderProfile(
+    id: string,
+    patch: Partial<CreateProviderProfileInput>,
+  ): Promise<ProviderProfile> {
+    return this.request<ProviderProfile>(`/providers/profiles/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteProviderProfile(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(
+      `/providers/profiles/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  testProviderProfile(id: string): Promise<TestProviderProfileResult> {
+    return this.request<TestProviderProfileResult>(
+      `/providers/profiles/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    );
+  }
+
+  startProviderAuth(id: string): Promise<StartProviderAuthResult> {
+    return this.request<StartProviderAuthResult>(
+      `/providers/profiles/${encodeURIComponent(id)}/auth/start`,
+      { method: 'POST' },
+    );
+  }
+
+  // ---- Bots ----
+  async listBots(): Promise<Bot[]> {
+    const raw = await this.request<unknown>('/bots');
+    return normalizeList<Bot>(raw, 'bots');
+  }
+
+  createBot(input: CreateBotInput): Promise<Bot> {
+    return this.request<Bot>('/bots', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateBot(id: string, patch: UpdateBotInput): Promise<Bot> {
+    return this.request<Bot>(`/bots/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteBot(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(`/bots/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ---- Conversations & Turns ----
+  async listConversations(): Promise<Conversation[]> {
+    const raw = await this.request<unknown>('/conversations');
+    return normalizeList<Conversation>(raw, 'conversations');
+  }
+
+  createConversation(input: CreateConversationInput): Promise<Conversation> {
+    return this.request<Conversation>('/conversations', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listMessages(
+    conversationId: string,
+    opts?: { cursor?: string; limit?: number },
+  ): Promise<ListMessagesResult> {
+    const params = new URLSearchParams();
+    if (opts?.cursor) params.set('cursor', opts.cursor);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ''}`,
+    );
+    if (Array.isArray(raw)) {
+      return { messages: raw as Message[], nextCursor: null };
+    }
+    const obj = raw as { messages?: Message[]; nextCursor?: string | null };
+    return {
+      messages: obj.messages ?? [],
+      nextCursor: obj.nextCursor ?? null,
+    };
+  }
+
+  sendMessage(conversationId: string, input: SendMessageInput): Promise<SendMessageResponse> {
+    return this.request<SendMessageResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  cancelTurn(conversationId: string, turnId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/cancel`,
+      { method: 'POST' },
+    );
+  }
+
+  resumeTurn(conversationId: string, turnId: string): Promise<ResumeTurnResult> {
+    return this.request<ResumeTurnResult>(
+      `/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/resume`,
+      { method: 'POST' },
+    );
+  }
+
+  // ---- Approvals ----
+  async listApprovals(status?: 'pending' | 'approved' | 'denied' | 'expired'): Promise<Approval[]> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const raw = await this.request<unknown>(`/approvals${qs}`);
+    return normalizeList<Approval>(raw, 'approvals');
+  }
+
+  async resolveApproval(id: string, input: ResolveApprovalInput): Promise<Approval> {
+    const raw = await this.request<Approval | { approval: Approval }>(
+      `/approvals/${encodeURIComponent(id)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'approval' in raw ? raw.approval : raw;
+  }
+
+  // ---- WebSocket ----
+  getLastSeq(): number {
+    return this.lastSeq;
+  }
+
+  onEvent(listener: (event: WsEventEnvelope) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  onStateChange(listener: (state: WsConnectionState) => void): () => void {
+    this.stateListeners.add(listener);
+    listener(this.wsState);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  onResyncRequired(listener: (notice: WsResyncNotice) => void): () => void {
+    this.resyncListeners.add(listener);
+    return () => this.resyncListeners.delete(listener);
+  }
+
+  private setWsState(next: WsConnectionState): void {
+    if (this.wsState === next) return;
+    this.wsState = next;
+    for (const listener of this.stateListeners) {
+      listener(next);
+    }
+  }
+
+  private emitResync(notice: WsResyncNotice): void {
+    for (const listener of this.resyncListeners) {
+      listener(notice);
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    if (this.heartbeatIntervalMs <= 0) return;
+    this.heartbeatTimer = setInterval(() => {
+      this.sendWsFrame({ type: 'ping' });
+    }, this.heartbeatIntervalMs);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  async connectWs(): Promise<void> {
+    if (this.ws && (this.ws.readyState === WS_OPEN || this.ws.readyState === WS_CONNECTING)) {
+      return;
+    }
+
+    this.intentionalClose = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    const isReconnect = this.reconnectAttempts > 0;
+    this.setWsState(isReconnect ? 'reconnecting' : 'connecting');
+
+    // Refresh config on reconnect in case the daemon restarted and rotated daemon.token
+    const config = await this.getConfig(isReconnect);
+    const wsBase = config.url.replace(/^http/i, 'ws');
+    const params = new URLSearchParams();
+    if (this.lastSeq > 0) {
+      params.set('afterSeq', String(this.lastSeq));
+    }
+    if (config.token) {
+      params.set('token', config.token);
+    }
+
+    const wsUrl = `${wsBase}/api/v1/ws${params.toString() ? `?${params.toString()}` : ''}`;
+    const socket = this.webSocketFactory(wsUrl);
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.reconnectAttempts = 0;
+      this.setWsState('connected');
+      this.startHeartbeat();
+    };
+
+    socket.onmessage = (msg) => {
+      if (typeof msg.data !== 'string') return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(msg.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (parsed.type === 'pong') {
+        return;
+      }
+
+      if (parsed.type === 'resync_required') {
+        const latestSeq =
+          typeof parsed.latestSeq === 'number' ? parsed.latestSeq : undefined;
+        if (latestSeq !== undefined) {
+          this.lastSeq = latestSeq;
+        }
+        this.emitResync({
+          reason: typeof parsed.reason === 'string' ? parsed.reason : 'resync_required',
+          latestSeq,
+        });
+        return;
+      }
+
+      if (typeof parsed.seq !== 'number' || typeof parsed.type !== 'string') {
+        return;
+      }
+
+      const envelope = parsed as unknown as WsEventEnvelope;
+
+      // Detect daemon restart (sequence numbers reset below lastSeq)
+      if (envelope.seq < this.lastSeq) {
+        this.lastSeq = envelope.seq;
+        this.emitResync({ reason: 'daemon_restarted', latestSeq: envelope.seq });
+      } else if (envelope.seq === this.lastSeq) {
+        // Already processed this sequence number
+        return;
+      } else {
+        this.lastSeq = envelope.seq;
+      }
+
+      for (const listener of this.eventListeners) {
+        listener(envelope);
+      }
+    };
+
+    socket.onclose = () => {
+      if (this.ws === socket) {
+        this.ws = null;
+      }
+      this.stopHeartbeat();
+      if (this.intentionalClose) {
+        this.setWsState('disconnected');
+        return;
+      }
+      this.scheduleReconnect();
+    };
+
+    socket.onerror = () => {
+      // onclose handles reconnect
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.intentionalClose || this.reconnectTimer) return;
+    this.setWsState('reconnecting');
+    const delayMs = Math.min(500 * 2 ** this.reconnectAttempts, 5000);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectWs();
+    }, delayMs);
+  }
+
+  sendWsFrame(frame: WsClientFrame): boolean {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify(frame));
+    return true;
+  }
+
+  disconnectWs(): void {
+    this.intentionalClose = true;
+    this.stopHeartbeat();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.setWsState('disconnected');
+  }
+}
+
+export const daemonClient = new DaemonClient();

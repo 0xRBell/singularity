@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, isNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type {
   ActorKind,
@@ -58,6 +59,22 @@ function parseJson<T>(raw: string): T {
 
 function parseNullableJson<T>(raw: string | null): T | null {
   return raw === null ? null : (JSON.parse(raw) as T);
+}
+
+/**
+ * Escapes raw user search input into safe FTS5 quoted literal terms so punctuation
+ * (hyphens, colons, quotes, parentheses, operators) cannot trigger FTS5 syntax errors.
+ */
+export function sanitizeFts5Query(raw: string): string | null {
+  const tokens = raw
+    .trim()
+    .split(/\s+/)
+    .map((token) => token.replace(/"/g, '""'))
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) {
+    return null;
+  }
+  return tokens.map((token) => `"${token}"`).join(' ');
 }
 
 function toWorkspace(row: typeof schema.workspacesTable.$inferSelect): Workspace {
@@ -515,6 +532,46 @@ function buildRepositories(
           .get();
         return row ? toConversation(row) : null;
       },
+      async findDirectChat(workspaceId, botId) {
+        const directRow = db
+          .select()
+          .from(schema.conversationsTable)
+          .where(
+            and(
+              eq(schema.conversationsTable.workspaceId, workspaceId),
+              eq(schema.conversationsTable.kind, 'direct_chat'),
+              eq(schema.conversationsTable.defaultResponderBotId, botId),
+              isNull(schema.conversationsTable.archivedAt),
+            ),
+          )
+          .orderBy(asc(schema.conversationsTable.createdAt))
+          .limit(1)
+          .get();
+        if (directRow) {
+          return toConversation(directRow);
+        }
+
+        const memberRow = db
+          .select({ conversation: schema.conversationsTable })
+          .from(schema.conversationsTable)
+          .innerJoin(
+            schema.conversationMembersTable,
+            eq(schema.conversationMembersTable.conversationId, schema.conversationsTable.id),
+          )
+          .where(
+            and(
+              eq(schema.conversationsTable.workspaceId, workspaceId),
+              eq(schema.conversationsTable.kind, 'direct_chat'),
+              isNull(schema.conversationsTable.archivedAt),
+              eq(schema.conversationMembersTable.actorKind, 'bot'),
+              eq(schema.conversationMembersTable.actorId, botId),
+            ),
+          )
+          .orderBy(asc(schema.conversationsTable.createdAt))
+          .limit(1)
+          .get();
+        return memberRow ? toConversation(memberRow.conversation) : null;
+      },
       async upsert(conversation) {
         const values = {
           id: conversation.id,
@@ -581,17 +638,39 @@ function buildRepositories(
 
     messages: {
       async listByConversation(conversationId, opts) {
+        const limit = opts?.limit ?? 100;
+        if (limit <= 0) {
+          return [];
+        }
+
         const conds = [eq(schema.messagesTable.conversationId, conversationId)];
-        if (opts?.beforeCreatedAt) {
+
+        if (opts?.beforeId) {
+          const anchor = sqlite
+            .prepare(
+              'SELECT created_at AS createdAt, rowid FROM messages WHERE id = ? AND conversation_id = ?',
+            )
+            .get(opts.beforeId, conversationId) as
+            | { createdAt: string; rowid: number }
+            | undefined;
+          if (!anchor) {
+            return [];
+          }
+          conds.push(
+            sql`(${schema.messagesTable.createdAt} < ${anchor.createdAt} OR (${schema.messagesTable.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`,
+          );
+        } else if (opts?.beforeCreatedAt) {
           conds.push(lt(schema.messagesTable.createdAt, opts.beforeCreatedAt));
         }
+
         const rows = db
           .select()
           .from(schema.messagesTable)
           .where(and(...conds))
-          .orderBy(asc(schema.messagesTable.createdAt))
-          .limit(opts?.limit ?? 100)
-          .all();
+          .orderBy(desc(schema.messagesTable.createdAt), sql`rowid DESC`)
+          .limit(limit)
+          .all()
+          .reverse();
         return rows.map(toMessage);
       },
       async getById(id) {
@@ -599,6 +678,21 @@ function buildRepositories(
           .select()
           .from(schema.messagesTable)
           .where(eq(schema.messagesTable.id, id))
+          .get();
+        return row ? toMessage(row) : null;
+      },
+      async getByTurnId(conversationId, turnId) {
+        const row = db
+          .select()
+          .from(schema.messagesTable)
+          .where(
+            and(
+              eq(schema.messagesTable.conversationId, conversationId),
+              eq(schema.messagesTable.turnId, turnId),
+            ),
+          )
+          .orderBy(desc(schema.messagesTable.createdAt), sql`rowid DESC`)
+          .limit(1)
           .get();
         return row ? toMessage(row) : null;
       },
@@ -656,6 +750,10 @@ function buildRepositories(
           .run();
       },
       async search(workspaceId, query, limit = 25) {
+        const ftsQuery = sanitizeFts5Query(query);
+        if (!ftsQuery || limit <= 0) {
+          return [];
+        }
         const rows = sqlite
           .prepare(
             `
@@ -671,7 +769,7 @@ function buildRepositories(
             LIMIT ?
           `,
           )
-          .all(workspaceId, query, limit) as MessageSearchHit[];
+          .all(workspaceId, ftsQuery, limit) as MessageSearchHit[];
         return rows;
       },
     },
@@ -702,6 +800,36 @@ function buildRepositories(
           .map(toSession);
       },
       async upsert(session) {
+        const existingByContext = db
+          .select()
+          .from(schema.sessionsTable)
+          .where(
+            and(
+              eq(schema.sessionsTable.workspaceId, session.workspaceId),
+              eq(schema.sessionsTable.botId, session.botId),
+              eq(schema.sessionsTable.contextType, session.contextType),
+              eq(schema.sessionsTable.contextId, session.contextId),
+            ),
+          )
+          .get();
+
+        if (existingByContext && existingByContext.id !== session.id) {
+          db.update(schema.sessionsTable)
+            .set({
+              providerProfileId: session.providerProfileId,
+              acpSessionId: session.acpSessionId,
+              state: session.state,
+              lastActiveAt: session.lastActiveAt,
+            })
+            .where(eq(schema.sessionsTable.id, existingByContext.id))
+            .run();
+          return {
+            ...session,
+            id: existingByContext.id,
+            createdAt: existingByContext.createdAt,
+          };
+        }
+
         db.insert(schema.sessionsTable)
           .values(session)
           .onConflictDoUpdate({
@@ -982,11 +1110,17 @@ function buildRepositories(
         if (opts?.status) {
           conds.push(eq(schema.approvalsTable.status, opts.status));
         }
+        if (opts?.conversationId) {
+          conds.push(eq(schema.approvalsTable.conversationId, opts.conversationId));
+        }
+        if (opts?.botId) {
+          conds.push(eq(schema.approvalsTable.botId, opts.botId));
+        }
         return db
           .select()
           .from(schema.approvalsTable)
           .where(and(...conds))
-          .orderBy(desc(schema.approvalsTable.createdAt))
+          .orderBy(desc(schema.approvalsTable.createdAt), sql`rowid DESC`)
           .all()
           .map(toApproval);
       },
@@ -1066,6 +1200,9 @@ export class SqliteStorageProvider implements StorageProvider {
   private readonly sqlite: Database.Database;
   private readonly db: BetterSQLite3Database<typeof schema>;
   public readonly repos: StorageRepositories;
+  private readonly txContext = new AsyncLocalStorage<{ depth: number }>();
+  private txQueue: Promise<void> = Promise.resolve();
+  private savepointSeq = 0;
 
   constructor(options: SqliteStorageOptions) {
     if (options.dbPath !== ':memory:') {
@@ -1086,14 +1223,42 @@ export class SqliteStorageProvider implements StorageProvider {
   }
 
   async transaction<T>(fn: (repos: StorageRepositories) => Promise<T>): Promise<T> {
-    this.sqlite.exec('BEGIN IMMEDIATE');
+    const active = this.txContext.getStore();
+    if (active) {
+      const spName = `sp_${++this.savepointSeq}`;
+      this.sqlite.exec(`SAVEPOINT ${spName}`);
+      try {
+        const result = await this.txContext.run({ depth: active.depth + 1 }, () =>
+          fn(this.repos),
+        );
+        this.sqlite.exec(`RELEASE SAVEPOINT ${spName}`);
+        return result;
+      } catch (error) {
+        this.sqlite.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+        this.sqlite.exec(`RELEASE SAVEPOINT ${spName}`);
+        throw error;
+      }
+    }
+
+    const previous = this.txQueue;
+    let release!: () => void;
+    this.txQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
     try {
-      const result = await fn(this.repos);
-      this.sqlite.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.sqlite.exec('ROLLBACK');
-      throw error;
+      this.sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await this.txContext.run({ depth: 1 }, () => fn(this.repos));
+        this.sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        this.sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      release();
     }
   }
 }

@@ -1,0 +1,509 @@
+import crypto from 'node:crypto';
+import type {
+  Approval,
+  ApprovalCategory,
+  ApprovalDecision,
+  Bot,
+  PolicyRule,
+} from '@singularity/contracts';
+import type { StorageProvider } from '@singularity/storage';
+import type { WsHub } from './ws-hub.js';
+
+export interface ApprovalRequestInput {
+  workspaceId: string;
+  bot: Bot;
+  conversationId: string;
+  messageId: string;
+  turnId?: string;
+  category: ApprovalCategory;
+  title: string;
+  payload: Record<string, unknown>;
+}
+
+interface PendingApprovalEntry {
+  approvalId: string;
+  workspaceId: string;
+  conversationId: string;
+  turnId?: string;
+  botId: string;
+  resolve: (decision: ApprovalDecision) => void;
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const regexStr = escaped
+    .replace(/\*\*/g, '__DOUBLE_STAR__')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/__DOUBLE_STAR__/g, '.*');
+  return new RegExp(`^${regexStr}$`);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+function extractFirstLocationPath(locations: unknown): string | undefined {
+  if (!Array.isArray(locations)) return undefined;
+  for (const loc of locations) {
+    const rec = asRecord(loc);
+    const p = firstNonEmptyString(rec?.path, rec?.uri);
+    if (p) return p;
+  }
+  return undefined;
+}
+
+export function extractApprovalFields(
+  category: ApprovalCategory,
+  payload: Record<string, unknown>,
+  title = '',
+): {
+  command?: string;
+  path?: string;
+  toolName?: string;
+  targetText: string;
+} {
+  const rawInput = asRecord(payload.rawInput);
+  const command = firstNonEmptyString(
+    payload.command,
+    rawInput?.command,
+    rawInput?.cmd,
+    rawInput?.script,
+  );
+  const filePath = firstNonEmptyString(
+    payload.path,
+    extractFirstLocationPath(payload.locations),
+    rawInput?.path,
+    rawInput?.file_path,
+    rawInput?.filePath,
+    rawInput?.targetPath,
+  );
+  const toolName = firstNonEmptyString(
+    payload.toolName,
+    rawInput?.toolName,
+    rawInput?.tool,
+    rawInput?.name,
+  );
+
+  let targetText = '';
+  if (category === 'shell') {
+    targetText = command ?? '';
+  } else if (category === 'file_write') {
+    targetText = filePath ?? '';
+  } else if (category === 'mcp_tool') {
+    targetText = toolName ?? firstNonEmptyString(payload.kind, title) ?? '';
+  } else if (category === 'service_lifecycle') {
+    targetText = firstNonEmptyString(payload.action, payload.service, title) ?? '';
+  } else {
+    targetText = command ?? filePath ?? toolName ?? '';
+  }
+
+  return { command, path: filePath, toolName, targetText };
+}
+
+function normalizeApprovalPayload(
+  category: ApprovalCategory,
+  payload: Record<string, unknown>,
+  title: string,
+): Record<string, unknown> {
+  const extracted = extractApprovalFields(category, payload, title);
+  return {
+    ...payload,
+    ...(extracted.command && typeof payload.command !== 'string'
+      ? { command: extracted.command }
+      : {}),
+    ...(extracted.path && typeof payload.path !== 'string'
+      ? { path: extracted.path }
+      : {}),
+    ...(extracted.toolName && typeof payload.toolName !== 'string'
+      ? { toolName: extracted.toolName }
+      : {}),
+  };
+}
+
+/**
+ * Evaluates Bot AutonomyPolicy and manages pending human Approvals,
+ * pausing ACP runtime permission requests until resolved via REST/WS.
+ */
+export class ApprovalGate {
+  private readonly pending = new Map<string, PendingApprovalEntry>();
+  private readonly resolving = new Set<string>();
+
+  constructor(
+    private readonly storage: StorageProvider,
+    private readonly wsHub: WsHub,
+  ) {}
+
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  evaluatePolicy(
+    bot: Bot,
+    category: ApprovalCategory,
+    payload: Record<string, unknown>,
+    title = '',
+  ): 'allow' | 'deny' | 'ask' {
+    const policy = bot.autonomyPolicy;
+    const { targetText } = extractApprovalFields(category, payload, title);
+
+    for (const rule of policy.rules) {
+      if (this.ruleMatches(rule, category, targetText)) {
+        return rule.effect;
+      }
+    }
+
+    if (policy.mode === 'full_auto') {
+      return 'allow';
+    }
+    if (policy.mode === 'workspace_auto' && category === 'file_write') {
+      // Fail CLOSED: only auto-allow file_write when explicitly verified inside workspace.
+      return payload.outsideWorkspace === false ? 'allow' : 'ask';
+    }
+    return 'ask';
+  }
+
+  async requestPermission(input: ApprovalRequestInput): Promise<ApprovalDecision> {
+    // Re-read the latest bot state so `approve_always` rules persisted earlier
+    // in the same turn take effect immediately.
+    const latestBot = (await this.storage.repos.bots.getById(input.bot.id)) ?? input.bot;
+    const normalizedPayload = normalizeApprovalPayload(
+      input.category,
+      input.payload,
+      input.title,
+    );
+    const policyOutcome = this.evaluatePolicy(
+      latestBot,
+      input.category,
+      normalizedPayload,
+      input.title,
+    );
+
+    if (policyOutcome === 'allow') {
+      await this.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: input.workspaceId,
+        actor: { kind: 'bot', id: latestBot.id, displayName: latestBot.name },
+        action: 'approval.auto_approved',
+        targetType: 'approval',
+        targetId: input.messageId,
+        detail: { category: input.category, title: input.title },
+        createdAt: new Date().toISOString(),
+      });
+      return 'approve_once';
+    }
+
+    if (policyOutcome === 'deny') {
+      await this.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: input.workspaceId,
+        actor: { kind: 'bot', id: latestBot.id, displayName: latestBot.name },
+        action: 'approval.auto_denied',
+        targetType: 'approval',
+        targetId: input.messageId,
+        detail: { category: input.category, title: input.title },
+        createdAt: new Date().toISOString(),
+      });
+      return 'deny';
+    }
+
+    const now = new Date().toISOString();
+    const approval: Approval = {
+      id: `appr_${crypto.randomUUID()}`,
+      workspaceId: input.workspaceId,
+      botId: latestBot.id,
+      conversationId: input.conversationId,
+      messageId: input.messageId,
+      routineRunId: null,
+      category: input.category,
+      title: input.title,
+      payload: normalizedPayload,
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    };
+
+    const saved = await this.storage.repos.approvals.upsert(approval);
+
+    this.wsHub.broadcast(input.workspaceId, 'bot.status_changed', {
+      botId: latestBot.id,
+      conversationId: input.conversationId,
+      status: 'waiting_approval',
+    });
+    this.wsHub.broadcast(input.workspaceId, 'approval.created', {
+      approval: saved,
+    });
+
+    return new Promise<ApprovalDecision>((resolve) => {
+      this.pending.set(saved.id, {
+        approvalId: saved.id,
+        workspaceId: input.workspaceId,
+        conversationId: input.conversationId,
+        turnId: input.turnId,
+        botId: latestBot.id,
+        resolve,
+      });
+    });
+  }
+
+  async resolveApproval(
+    approvalId: string,
+    decision: ApprovalDecision,
+    actorId: string,
+    note?: string,
+    expectedWorkspaceId?: string,
+  ): Promise<
+    | { status: 'ok'; approval: Approval }
+    | { status: 'not_found' }
+    | { status: 'already_resolved'; approval: Approval }
+  > {
+    if (this.resolving.has(approvalId)) {
+      const existing = await this.storage.repos.approvals.getById(approvalId);
+      if (existing) {
+        return { status: 'already_resolved', approval: existing };
+      }
+      return { status: 'not_found' };
+    }
+
+    this.resolving.add(approvalId);
+    try {
+      const existing = await this.storage.repos.approvals.getById(approvalId);
+      if (!existing) {
+        return { status: 'not_found' };
+      }
+      if (expectedWorkspaceId && existing.workspaceId !== expectedWorkspaceId) {
+        return { status: 'not_found' };
+      }
+      if (existing.status !== 'pending') {
+        return { status: 'already_resolved', approval: existing };
+      }
+
+      const updated: Approval = {
+        ...existing,
+        status: decision === 'deny' ? 'denied' : 'approved',
+        resolvedByActorId: actorId,
+        resolutionNote: note ?? null,
+        resolvedAt: new Date().toISOString(),
+      };
+
+      const saved = await this.storage.repos.approvals.upsert(updated);
+
+      if (decision === 'approve_always') {
+        await this.persistAlwaysAllowRule(saved);
+      }
+
+      await this.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: saved.workspaceId,
+        actor: { kind: 'human', id: actorId },
+        action: `approval.${decision}`,
+        targetType: 'approval',
+        targetId: saved.id,
+        detail: {
+          botId: saved.botId,
+          category: saved.category,
+          title: saved.title,
+          note: note ?? null,
+        },
+        createdAt: new Date().toISOString(),
+      });
+
+      this.wsHub.broadcast(saved.workspaceId, 'approval.resolved', {
+        approval: saved,
+      });
+
+      const waiter = this.pending.get(saved.id);
+      if (waiter) {
+        this.pending.delete(saved.id);
+        // Control returns to the ACP agent to continue/finish its turn
+        if (saved.conversationId) {
+          this.wsHub.broadcast(saved.workspaceId, 'bot.status_changed', {
+            botId: saved.botId,
+            conversationId: saved.conversationId,
+            status: 'thinking',
+          });
+        }
+        waiter.resolve(decision);
+      }
+
+      return { status: 'ok', approval: saved };
+    } finally {
+      this.resolving.delete(approvalId);
+    }
+  }
+
+  async cancelForTurn(turnId: string, reason = 'Turn cancelled'): Promise<number> {
+    const matches: PendingApprovalEntry[] = [];
+    for (const entry of this.pending.values()) {
+      if (entry.turnId === turnId) {
+        matches.push(entry);
+      }
+    }
+    return this.expireEntries(matches, reason);
+  }
+
+  async cancelForConversation(
+    conversationId: string,
+    reason = 'Turn cancelled',
+  ): Promise<number> {
+    const matches: PendingApprovalEntry[] = [];
+    for (const entry of this.pending.values()) {
+      if (entry.conversationId === conversationId) {
+        matches.push(entry);
+      }
+    }
+    return this.expireEntries(matches, reason);
+  }
+
+  async cancelAll(reason = 'Daemon stopped active turns'): Promise<number> {
+    const entries = Array.from(this.pending.values());
+    return this.expireEntries(entries, reason);
+  }
+
+  /**
+   * Marks any pending approvals left over in storage from a prior daemon process
+   * as `expired` during startup recovery.
+   */
+  async expireOrphanedPending(workspaceId: string): Promise<number> {
+    const pendingList = await this.storage.repos.approvals.list(workspaceId, {
+      status: 'pending',
+    });
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const approval of pendingList) {
+      if (this.pending.has(approval.id)) continue;
+      await this.storage.repos.approvals.upsert({
+        ...approval,
+        status: 'expired',
+        resolutionNote: 'Expired on daemon restart',
+        resolvedAt: now,
+      });
+      count += 1;
+    }
+    return count;
+  }
+
+  private async expireEntries(
+    entries: PendingApprovalEntry[],
+    reason: string,
+  ): Promise<number> {
+    let count = 0;
+    for (const entry of entries) {
+      if (!this.pending.has(entry.approvalId)) continue;
+      this.pending.delete(entry.approvalId);
+
+      const existing = await this.storage.repos.approvals.getById(entry.approvalId);
+      if (existing && existing.status === 'pending') {
+        const expired: Approval = {
+          ...existing,
+          status: 'expired',
+          resolutionNote: reason,
+          resolvedAt: new Date().toISOString(),
+        };
+        const saved = await this.storage.repos.approvals.upsert(expired);
+        this.wsHub.broadcast(saved.workspaceId, 'approval.resolved', {
+          approval: saved,
+        });
+      }
+
+      entry.resolve('deny');
+      count += 1;
+    }
+    return count;
+  }
+
+  private ruleMatches(
+    rule: PolicyRule,
+    category: ApprovalCategory,
+    targetText: string,
+  ): boolean {
+    if (!targetText) return false;
+    if (rule.category === 'shell_prefix' && category === 'shell') {
+      const pattern = rule.pattern.trim();
+      if (!pattern) return false;
+      return targetText === pattern || targetText.startsWith(`${pattern} `);
+    }
+    if (rule.category === 'mcp_tool' && category === 'mcp_tool') {
+      return (
+        targetText === rule.pattern ||
+        globToRegExp(rule.pattern).test(targetText)
+      );
+    }
+    if (rule.category === 'path_glob' && category === 'file_write') {
+      return globToRegExp(rule.pattern).test(targetText);
+    }
+    if (rule.category === 'service_action' && category === 'service_lifecycle') {
+      return targetText === rule.pattern;
+    }
+    return false;
+  }
+
+  private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
+    const bot = await this.storage.repos.bots.getById(approval.botId);
+    if (!bot) return;
+
+    const extracted = extractApprovalFields(
+      approval.category,
+      approval.payload,
+      approval.title,
+    );
+
+    let ruleCategory: PolicyRule['category'] | null = null;
+    let pattern = '';
+
+    if (approval.category === 'shell' && extracted.command) {
+      ruleCategory = 'shell_prefix';
+      pattern = extracted.command.split(/\s+/)[0] ?? extracted.command;
+    } else if (approval.category === 'mcp_tool' && extracted.toolName) {
+      ruleCategory = 'mcp_tool';
+      pattern = extracted.toolName;
+    } else if (approval.category === 'file_write' && extracted.path) {
+      ruleCategory = 'path_glob';
+      pattern = extracted.path;
+    } else if (approval.category === 'service_lifecycle') {
+      ruleCategory = 'service_action';
+      pattern = extracted.targetText || approval.title;
+    }
+
+    if (!ruleCategory || !pattern) return;
+
+    const alreadyExists = bot.autonomyPolicy.rules.some(
+      (r) =>
+        r.effect === 'allow' &&
+        r.category === ruleCategory &&
+        r.pattern === pattern,
+    );
+    if (alreadyExists) return;
+
+    const newRule: PolicyRule = {
+      id: `rule_${crypto.randomUUID()}`,
+      effect: 'allow',
+      category: ruleCategory,
+      pattern,
+      note: `Auto-added from approval ${approval.id}`,
+    };
+
+    await this.storage.repos.bots.upsert({
+      ...bot,
+      autonomyPolicy: {
+        ...bot.autonomyPolicy,
+        rules: [...bot.autonomyPolicy.rules, newRule],
+      },
+      updatedAt: new Date().toISOString(),
+    });
+  }
+}

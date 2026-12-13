@@ -1,12 +1,17 @@
 import os from 'node:os';
 import path from 'node:path';
-import { createSqliteStorageProvider } from '@singularity/storage';
+import {
+  createSqliteStorageProvider,
+  initAppInternalDirectory,
+} from '@singularity/storage';
 import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from './auth.js';
 import { startDaemonServer } from './server.js';
 
 async function main(): Promise<void> {
   const internalRoot =
     process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
+  await initAppInternalDirectory(internalRoot);
+
   const port = Number(process.env.SINGULARITY_PORT ?? '43010');
   const dbPath = path.join(internalRoot, 'singularity.db');
   const tokenPath = path.join(internalRoot, 'daemon.token');
@@ -23,18 +28,34 @@ async function main(): Promise<void> {
   }
 
   const token = ensureLocalDaemonToken(tokenPath);
-  const auth = new LocalTokenAuthStrategy(token, workspace?.id ?? 'default');
+  const auth = new LocalTokenAuthStrategy(token, async () => {
+    const ws = await storage.repos.workspaces.getDefault();
+    return ws?.id ?? 'default';
+  });
 
   const daemon = await startDaemonServer({
     host: '127.0.0.1',
     port,
     storage,
     auth,
+    appInternalRoot: internalRoot,
   });
+
+  if (workspace) {
+    const expiredApprovals = await daemon.approvalGate.expireOrphanedPending(workspace.id);
+    if (expiredApprovals > 0) {
+      console.log(
+        `[daemon] Expired ${expiredApprovals} orphaned pending approval(s) on boot.`,
+      );
+    }
+  }
 
   console.log(`[daemon] Singularity control plane listening at ${daemon.url}`);
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[daemon] Received ${signal}, shutting down cleanly...`);
     await daemon.close();
     await storage.close();

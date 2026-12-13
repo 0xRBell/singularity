@@ -1,6 +1,6 @@
-# Desktop UI/UX Design (Electron + Svelte 5 + shadcn-svelte)
+# Desktop UI/UX Design (Electron + Svelte 5 + daisyUI v5)
 
-Singularity's desktop client (`apps/desktop`) is designed to feel like a refined, native macOS engineering workbench—inspired by the calm precision of Linear, Raycast, and thoughtful Slack ergonomics—explicitly rejecting generic "AI wrapper" visual slop.
+Singularity's desktop client (`apps/desktop`) is designed to feel like a calm, spacious, native macOS engineering workbench—inspired by the airy 3-pane Antigravity layout, Linear's restraint, and Raycast's crisp ergonomics—explicitly rejecting boxy wireframes and generic "AI wrapper" visual slop.
 
 ---
 
@@ -10,9 +10,9 @@ Singularity's desktop client (`apps/desktop`) is designed to feel like a refined
 | --- | --- | --- |
 | **Desktop Shell** | `electron-vite` (Electron) | Strict security: `contextIsolation: true`, `nodeIntegration: false`, typed preload bridge |
 | **UI Framework** | **Svelte 5** (Runes mode) | Pure runes (`$state`, `$derived`, `$effect`, `$props`) + Snippets (`{@render}`); zero Svelte 4 legacy syntax |
-| **Component System** | `shadcn-svelte` (Svelte 5 / `bits-ui`) + Tailwind CSS | Open-code local components in `src/renderer/src/lib/components/ui/` |
+| **Component System** | **daisyUI v5** (Tailwind CSS v4 plugin) + optional headless `bits-ui` later | Semantic daisyUI theme tokens (`singularity-dark`, `singularity-light`), soft pill buttons/badges/inputs, plus lightweight local Svelte 5 wrappers in `src/renderer/src/lib/components/ui/` |
 | **Embedded PTY** | `xterm.js` (minimal theme) | Used strictly inside onboarding/provider login drawers and Service terminal inspection |
-| **Markdown & Diffs** | Shiki (syntax highlighting) + unified diff renderer | Clean monospace code & diff drawers matching light/dark surface tokens |
+| **Markdown & Diffs** | Safe deterministic Markdown + Shiki/unified diff renderer | Clean monospace code & diff drawers matching light/dark surface tokens |
 | **Icons** | `lucide-svelte` (1.5px stroke) | Crisp, consistent iconography for navigation and Bot avatars |
 
 ### Vendored Svelte 5 Reference (`llms.txt`)
@@ -22,7 +22,7 @@ During Phase 0 scaffolding, fetch and commit Svelte 5's official LLM documentati
 .agents/references/svelte-5-llms.txt
 ```
 
-This ensures every human and coding agent working on `apps/desktop` has offline ground truth for Svelte 5 runes, snippet syntax, and `shadcn-svelte` v1 idioms.
+This ensures every human and coding agent working on `apps/desktop` has offline ground truth for Svelte 5 runes and snippet syntax.
 
 ---
 
@@ -30,21 +30,20 @@ This ensures every human and coding agent working on `apps/desktop` has offline 
 
 ### Explicit Anti-Patterns (Never Ship These)
 - No purple/cyan/indigo neon gradients, glowing orbs, animated aurora backgrounds, or sparkle-emoji chrome.
-- No fake heavy glassmorphism blurs over busy content.
-- No cramped rounded iMessage chat bubbles for long technical outputs.
+- No boxy 1px grid borders framing every pane, card, and icon button.
+- No cramped iMessage chat bubbles for long technical assistant outputs.
 - No unrequested modal popups or giant decorative empty-state illustrations.
 
-### Surface Hierarchy & Color System
-Built strictly on restrained neutral tokens (mapped to `shadcn-svelte` CSS variables) supporting crisp **Light** and **Dark** themes synchronized to macOS appearance:
+### Surface Hierarchy, Radii & Color System (daisyUI v5 Themes)
+Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-light`) using smooth charcoal/slate OKLCH tonal contrast to separate panes instead of heavy hairline boxes, paired with generous soft radii (`--radius-box: 1rem`, `--radius-field: 0.75rem`, `--radius-selector: 9999px`) and a refined indigo/periwinkle `--color-primary` accent:
 
-| Token Role | Light Mode Intent | Dark Mode Intent |
+| Token Role | `singularity-light` Intent | `singularity-dark` Intent |
 | --- | --- | --- |
-| `--surface-chrome` (Left Rail / Titlebar) | `#F7F7F8` cool off-white | `#111113` deep charcoal |
-| `--surface-canvas` (Center Stream) | `#FFFFFF` pure paper | `#161618` quiet slate |
-| `--surface-elevated` (Cards / Drawers / Popovers) | `#FAFAFB` / `#FFFFFF` | `#1C1C1F` |
-| `--border-hairline` | `1px solid rgba(0,0,0,0.08)` | `1px solid rgba(255,255,255,0.08)` |
-| `--text-primary` / `--text-muted` | High-contrast ink `#141416` / `#66666E` | Crisp `#EDEDEF` / `#8A8A94` |
-| **Semantic Status Accents** *(used sparingly)* | Emerald (healthy/running), Amber (pending **Approval** / needs login), Rose (failed / **Stop All**), Slate-Blue (focus ring / active selection) | Same restrained semantic palette adjusted for dark contrast |
+| `bg-base-200` (Left Rail / Titlebar / Right Inspector) | Cool soft mist (`oklch(96.4% 0.004 265)`) | Deep quiet charcoal (`oklch(15.2% 0.006 265)`) |
+| `bg-base-100` (Center Canvas) | Pure paper (`oklch(99.5% 0.002 265)`) | Calm elevated slate (`oklch(18.5% 0.007 265)`) |
+| `bg-base-300` (Active pills / Hover fills / Nested chips) | Soft slate tint (`oklch(92.4% 0.007 265)`) | Soft charcoal lift (`oklch(23.8% 0.009 265)`) |
+| `text-base-content` / muted opacity scales | High-contrast ink (`base-content`, `/70`, `/50`) | Crisp off-white (`base-content`, `/70`, `/50`) |
+| `primary` & Semantic Accents | Refined indigo/periwinkle primary, emerald (`success`), amber (`warning`), rose (`error`) used via `btn-soft` / `badge-soft` | Same restrained semantic palette tuned for dark contrast |
 
 ### Typography & Motion
 - **UI & Prose**: Inter / Geist Sans (or `-apple-system` SF Pro on macOS) with disciplined hierarchy (`13px` sidebar/meta, `14px` body prose, tight tracking on headers).
@@ -103,15 +102,14 @@ Built strictly on restrained neutral tokens (mapped to `shadcn-svelte` CSS varia
 ## 4. Key Views & Interaction Flows
 
 ### 4.1 Conversation Canvas (Direct Chats, Channels & Threads)
-- **Editorial Timeline**: Full-width structured entries (Avatar + `@handle` + subtle muted **Provider Profile** pill + timestamp), avoiding cramped chat bubbles so tables, markdown, and code diffs breathe naturally.
-- **Session Handoff Marker**: Whenever a turn switches **Provider Profiles** mid-conversation, a subtle hairline divider reads `Handoff → Claude Work (context synced)` so interleaving is always transparent without clutter.
-- **Collapsible Execution Drawers**: Tool calls, reasoning traces, ACP plan checklists, and file diffs collapse cleanly into a single scannable summary bar (`▸ 4 tool calls · 2 files edited · 3.2s`) that expands on click into structured inputs/outputs and Shiki unified diffs.
+- **Editorial Timeline**: User messages sit in clean, soft `rounded-2xl` tonal bubbles, while **Bot** replies render as airy, unboxed full-width prose (Avatar + `@handle` + subtle muted **Provider Profile** pill + timestamp) so tables, markdown, and code diffs breathe naturally.
+- **Session Handoff Marker**: Whenever a turn switches **Provider Profiles** mid-conversation, a subtle hairline divider with a soft pill reads `Handoff → Claude Work` so interleaving is always transparent without clutter.
+- **Collapsible Execution Drawers**: Tool calls, reasoning traces, ACP plan checklists, and file diffs collapse cleanly into a single scannable pill (`▸ 4 tool calls · 2 file diffs`) that expands on click into soft `rounded-2xl` cards with structured inputs/outputs and unified diffs.
 - **Direct Chat Inline Delegation Cards**: When `@Architect` delegates to `@Researcher` inside a 1:1 **Direct Chat**, a clean nested surface card displays `@Researcher`'s live status, collapsible tool trace, and returned answer right inside the timeline.
-- **Smart Composer**:
-  - `@` opens instant **Bot** autocomplete (showing avatar, role, and active **Provider Profile**).
-  - `/` opens enabled **Skills** autocomplete.
-  - Compact **Provider Profile switcher pill** right inside the composer lets you override the provider for the next turn (triggering automatic **Session Handoff**).
-  - If the target **Bot** is mid-turn, a slim bar above the composer shows queued messages with **Send Queued** and **Steer / Interrupt** buttons.
+- **Floating Antigravity-Style Composer**:
+  - Sleek floating `rounded-3xl` elevated surface (`bg-base-200/90 shadow-lg ring-1 ring-base-content/10 focus-within:ring-primary/50`) hovering cleanly above the bottom of the canvas with breathing room rather than a docked flat bottom bar.
+  - Compact rounded-pill **Provider Profile switcher** on the left (truncating gracefully on narrow widths), crisp circular primary **Send** and soft-error **Stop** buttons on the right, plus an explicit **Steer** pill when interrupting a running turn.
+  - `@` opens instant **Bot** autocomplete (Phase 2); `/` opens enabled **Skills** autocomplete (Phase 3).
 - **Interrupted & Loop-Guard Banners**:
   - Crashed turn → inline banner with **Resume** and **Retry Turn**.
   - Autonomous hop budget reached → inline banner showing which **Bot** wants to ping whom, with **Continue (+6 hops)** and **Stop**.
@@ -169,8 +167,8 @@ apps/desktop/src/
     │   │   ├── services.svelte.ts
     │   │   └── ui.svelte.ts    # Active pane, inspector mode, Cmd+K palette
     │   └── components/
-    │       ├── ui/             # shadcn-svelte primitives
-    │       ├── chat/           # Timeline, Composer, ToolDrawer, ApprovalCard, DelegationCard
+    │       ├── ui/             # daisyUI v5 Svelte 5 wrappers (Button, Badge)
+    │       ├── chat/           # DirectChatView, TimelineEntry, MarkdownContent, ToolDrawer
     │       ├── workbench/      # LeftRail, RightInspector, CommandPalette, FileBrowser
     │       ├── automation/     # RoutineEditor, ServiceLogs, TunnelConfig
     │       └── onboarding/     # 3-step setup wizard + EmbeddedTerminal
