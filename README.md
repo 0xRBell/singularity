@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.jpg" alt="Singularity" width="100%" />
+<img src="docs/assets/banner.jpg" alt="Singularity — featuring Horizon" width="100%" />
 
 # Singularity
 
