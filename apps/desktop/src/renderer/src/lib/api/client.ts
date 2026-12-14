@@ -24,6 +24,8 @@ import type {
   ConversationMember,
   CreateConversationInput,
   CreateMcpServerInput,
+  CreateRoutineInput,
+  CreateServiceInput,
   DetectedDriver,
   DiscoveredSkill,
   FetchPluginCatalogInput,
@@ -43,18 +45,27 @@ import type {
   QueuedTurnSummary,
   ReadFileResponse,
   ResumeTurnResult,
+  Routine,
+  RoutineRun,
   RulesDocument,
   SecretMetadata,
   SendMessageResponse,
+  ServiceDetailResponse,
+  ServiceLogsResponse,
+  ServiceRecord,
   StartProviderAuthResult,
   SteerTurnResponse,
   TestMcpServerResult,
   TestProviderProfileResult,
+  TriggerRoutineInput,
   UpdateConversationInput,
   UpdateMcpServerInput,
   UpdatePluginInput,
+  UpdateRoutineInput,
   UpdateRulesDocumentInput,
+  UpdateServiceInput,
   UpdateWorkspaceSettingsInput,
+  WebhookIngressStatus,
   WriteFileInput,
   WriteFileResponse,
 } from './types';
@@ -785,6 +796,119 @@ export class DaemonClient {
     return this.request<{ ok: boolean }>(`/secrets/${encodeURIComponent(ref)}`, {
       method: 'DELETE',
     });
+  }
+
+  // ---- Routines ----
+  async listRoutines(): Promise<Routine[]> {
+    const raw = await this.request<unknown>('/routines');
+    return normalizeList<Routine>(raw, 'routines');
+  }
+
+  getRoutine(id: string): Promise<Routine> {
+    return this.request<Routine>(`/routines/${encodeURIComponent(id)}`);
+  }
+
+  createRoutine(input: CreateRoutineInput): Promise<Routine> {
+    return this.request<Routine>('/routines', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateRoutine(id: string, patch: UpdateRoutineInput): Promise<Routine> {
+    return this.request<Routine>(`/routines/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteRoutine(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(`/routines/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async triggerRoutine(id: string, input?: TriggerRoutineInput): Promise<RoutineRun> {
+    const raw = await this.request<RoutineRun | { run: RoutineRun }>(
+      `/routines/${encodeURIComponent(id)}/trigger`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input ?? {}),
+      },
+    );
+    return 'run' in raw ? raw.run : raw;
+  }
+
+  async listRoutineRuns(id: string, limit = 50): Promise<RoutineRun[]> {
+    const qs = `?limit=${encodeURIComponent(String(limit))}`;
+    const raw = await this.request<unknown>(`/routines/${encodeURIComponent(id)}/runs${qs}`);
+    return normalizeList<RoutineRun>(raw, 'runs');
+  }
+
+  getWebhookIngressStatus(): Promise<WebhookIngressStatus> {
+    return this.request<WebhookIngressStatus>('/routines/webhook-status');
+  }
+
+  // ---- Services ----
+  async listServices(): Promise<ServiceRecord[]> {
+    const raw = await this.request<unknown>('/services');
+    return normalizeList<ServiceRecord>(raw, 'services');
+  }
+
+  getServiceDetail(id: string): Promise<ServiceDetailResponse> {
+    return this.request<ServiceDetailResponse>(`/services/${encodeURIComponent(id)}`);
+  }
+
+  createService(input: CreateServiceInput): Promise<ServiceDetailResponse> {
+    return this.request<ServiceDetailResponse>('/services', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  updateService(id: string, patch: UpdateServiceInput): Promise<ServiceDetailResponse> {
+    return this.request<ServiceDetailResponse>(`/services/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteService(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(`/services/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  startService(id: string): Promise<ServiceRecord> {
+    return this.request<ServiceRecord>(`/services/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+    });
+  }
+
+  stopService(id: string): Promise<ServiceRecord> {
+    return this.request<ServiceRecord>(`/services/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    });
+  }
+
+  restartService(id: string): Promise<ServiceRecord> {
+    return this.request<ServiceRecord>(`/services/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+    });
+  }
+
+  getServiceLogs(id: string, tail = 200): Promise<ServiceLogsResponse> {
+    return this.request<ServiceLogsResponse>(
+      `/services/${encodeURIComponent(id)}/logs?tail=${encodeURIComponent(String(tail))}`,
+    );
+  }
+
+  subscribeServiceLogs(serviceId: string): boolean {
+    return this.sendWsFrame({ type: 'subscribe_service_logs', serviceId });
+  }
+
+  unsubscribeServiceLogs(serviceId: string): boolean {
+    return this.sendWsFrame({ type: 'unsubscribe_service_logs', serviceId });
   }
 
   // ---- WebSocket ----

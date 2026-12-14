@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type {
   ActorKind,
@@ -25,14 +25,19 @@ import type {
   MessageStatus,
   PluginManifest,
   PluginRecord,
+  PolicyRule,
   ProviderProfile,
   Routine,
+  RoutineOverlapPolicy,
   RoutinePreCheck,
+  RoutinePreCheckOutput,
+  RoutineRetryPolicy,
   RoutineRun,
   RoutineRunStatus,
   RoutineTarget,
   RoutineTrigger,
   ServiceRecord,
+  ServiceRuntime,
   ServiceRuntimeStatus,
   SessionContextType,
   SessionPointer,
@@ -225,9 +230,12 @@ function toRoutine(row: typeof schema.routinesTable.$inferSelect): Routine {
     trigger: parseJson<RoutineTrigger>(row.triggerJson),
     preCheck: parseNullableJson<RoutinePreCheck>(row.precheckJson),
     target: parseJson<RoutineTarget>(row.targetJson),
+    overlapPolicy: (row.overlapPolicy as RoutineOverlapPolicy) ?? 'skip',
+    retryPolicy: parseJson<RoutineRetryPolicy>(row.retryPolicyJson),
     unattendedApprovalMode:
       row.unattendedApprovalMode as Routine['unattendedApprovalMode'],
     approvalTimeoutMs: row.approvalTimeoutMs,
+    scopedAllowlist: parseJson<PolicyRule[]>(row.scopedAllowlistJson),
     lastRunAt: row.lastRunAt,
     nextRunAt: row.nextRunAt,
     createdAt: row.createdAt,
@@ -242,9 +250,12 @@ function toRoutineRun(row: typeof schema.routineRunsTable.$inferSelect): Routine
     routineId: row.routineId,
     status: row.status as RoutineRunStatus,
     triggerPayload: parseNullableJson<unknown>(row.triggerPayloadJson) ?? undefined,
-    preCheckOutput: parseNullableJson<unknown>(row.precheckOutputJson) ?? undefined,
+    preCheckOutput: parseNullableJson<RoutinePreCheckOutput>(row.precheckOutputJson) ?? undefined,
     resultConversationId: row.resultConversationId,
     resultMessageId: row.resultMessageId,
+    error: row.error,
+    attempt: row.attempt,
+    durationMs: row.durationMs,
     startedAt: row.startedAt,
     finishedAt: row.finishedAt,
   };
@@ -257,6 +268,7 @@ function toService(row: typeof schema.servicesTable.$inferSelect): ServiceRecord
     slug: row.slug,
     name: row.name,
     description: row.description,
+    runtime: (row.runtime as ServiceRuntime) ?? 'node',
     manifestPath: row.manifestPath,
     autostart: row.autostart,
     assignedPort: row.assignedPort,
@@ -264,6 +276,8 @@ function toService(row: typeof schema.servicesTable.$inferSelect): ServiceRecord
     runtimeStatus: row.runtimeStatus as ServiceRuntimeStatus,
     pid: row.pid,
     lastHealthAt: row.lastHealthAt,
+    restartCount: row.restartCount,
+    lastError: row.lastError,
     createdBy: {
       kind: row.createdByActorKind as ActorKind,
       id: row.createdByActorId,
@@ -1047,8 +1061,11 @@ function buildRepositories(
           triggerJson: JSON.stringify(routine.trigger),
           precheckJson: routine.preCheck ? JSON.stringify(routine.preCheck) : null,
           targetJson: JSON.stringify(routine.target),
+          overlapPolicy: routine.overlapPolicy,
+          retryPolicyJson: JSON.stringify(routine.retryPolicy),
           unattendedApprovalMode: routine.unattendedApprovalMode,
           approvalTimeoutMs: routine.approvalTimeoutMs,
+          scopedAllowlistJson: JSON.stringify(routine.scopedAllowlist),
           lastRunAt: routine.lastRunAt,
           nextRunAt: routine.nextRunAt,
           createdAt: routine.createdAt,
@@ -1064,8 +1081,11 @@ function buildRepositories(
               triggerJson: values.triggerJson,
               precheckJson: values.precheckJson,
               targetJson: values.targetJson,
+              overlapPolicy: values.overlapPolicy,
+              retryPolicyJson: values.retryPolicyJson,
               unattendedApprovalMode: values.unattendedApprovalMode,
               approvalTimeoutMs: values.approvalTimeoutMs,
+              scopedAllowlistJson: values.scopedAllowlistJson,
               lastRunAt: values.lastRunAt,
               nextRunAt: values.nextRunAt,
               updatedAt: values.updatedAt,
@@ -1082,10 +1102,18 @@ function buildRepositories(
           .select()
           .from(schema.routineRunsTable)
           .where(eq(schema.routineRunsTable.routineId, routineId))
-          .orderBy(desc(schema.routineRunsTable.startedAt))
+          .orderBy(desc(schema.routineRunsTable.startedAt), sql`rowid DESC`)
           .limit(limit)
           .all()
           .map(toRoutineRun);
+      },
+      async getRunById(id) {
+        const row = db
+          .select()
+          .from(schema.routineRunsTable)
+          .where(eq(schema.routineRunsTable.id, id))
+          .get();
+        return row ? toRoutineRun(row) : null;
       },
       async upsertRun(run) {
         const values = {
@@ -1096,9 +1124,14 @@ function buildRepositories(
           triggerPayloadJson:
             run.triggerPayload !== undefined ? JSON.stringify(run.triggerPayload) : null,
           precheckOutputJson:
-            run.preCheckOutput !== undefined ? JSON.stringify(run.preCheckOutput) : null,
+            run.preCheckOutput !== undefined && run.preCheckOutput !== null
+              ? JSON.stringify(run.preCheckOutput)
+              : null,
           resultConversationId: run.resultConversationId,
           resultMessageId: run.resultMessageId,
+          error: run.error,
+          attempt: run.attempt,
+          durationMs: run.durationMs,
           startedAt: run.startedAt,
           finishedAt: run.finishedAt,
         };
@@ -1111,11 +1144,32 @@ function buildRepositories(
               precheckOutputJson: values.precheckOutputJson,
               resultConversationId: values.resultConversationId,
               resultMessageId: values.resultMessageId,
+              error: values.error,
+              attempt: values.attempt,
+              durationMs: values.durationMs,
               finishedAt: values.finishedAt,
             },
           })
           .run();
         return run;
+      },
+      async markRunningRunsInterrupted(workspaceId) {
+        const now = new Date().toISOString();
+        const res = db
+          .update(schema.routineRunsTable)
+          .set({
+            status: 'interrupted',
+            error: 'Interrupted by daemon restart',
+            finishedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.routineRunsTable.workspaceId, workspaceId),
+              inArray(schema.routineRunsTable.status, ['running', 'waiting_approval']),
+            ),
+          )
+          .run();
+        return res.changes;
       },
     },
 
@@ -1157,6 +1211,7 @@ function buildRepositories(
           slug: service.slug,
           name: service.name,
           description: service.description,
+          runtime: service.runtime,
           manifestPath: service.manifestPath,
           autostart: service.autostart,
           assignedPort: service.assignedPort,
@@ -1164,6 +1219,8 @@ function buildRepositories(
           runtimeStatus: service.runtimeStatus,
           pid: service.pid,
           lastHealthAt: service.lastHealthAt,
+          restartCount: service.restartCount,
+          lastError: service.lastError,
           createdByActorKind: service.createdBy.kind,
           createdByActorId: service.createdBy.id,
           createdAt: service.createdAt,
@@ -1176,6 +1233,7 @@ function buildRepositories(
             set: {
               name: values.name,
               description: values.description,
+              runtime: values.runtime,
               manifestPath: values.manifestPath,
               autostart: values.autostart,
               assignedPort: values.assignedPort,
@@ -1183,6 +1241,8 @@ function buildRepositories(
               runtimeStatus: values.runtimeStatus,
               pid: values.pid,
               lastHealthAt: values.lastHealthAt,
+              restartCount: values.restartCount,
+              lastError: values.lastError,
               updatedAt: values.updatedAt,
             },
           })
@@ -1191,6 +1251,24 @@ function buildRepositories(
       },
       async delete(id) {
         db.delete(schema.servicesTable).where(eq(schema.servicesTable.id, id)).run();
+      },
+      async resetRuntimeStatusesOnBoot(workspaceId) {
+        const now = new Date().toISOString();
+        const res = db
+          .update(schema.servicesTable)
+          .set({
+            runtimeStatus: 'stopped',
+            pid: null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.servicesTable.workspaceId, workspaceId),
+              inArray(schema.servicesTable.runtimeStatus, ['running', 'starting']),
+            ),
+          )
+          .run();
+        return res.changes;
       },
     },
 

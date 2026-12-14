@@ -11,6 +11,8 @@ import {
   CreateConversationInputSchema,
   CreateMcpServerInputSchema,
   CreateProviderProfileInputSchema,
+  CreateRoutineInputSchema,
+  CreateServiceInputSchema,
   DaemonConfigSchema,
   DEFAULT_APP_BASE_PROMPT,
   DiscoveredSkillSchema,
@@ -28,13 +30,28 @@ import {
   ProviderProfileSchema,
   PutSecretInputSchema,
   ResolveApprovalInputSchema,
+  RoutinePreCheckOutputSchema,
+  RoutineRunSchema,
+  RoutineRunUpdatedPayloadSchema,
+  RoutineSchema,
   RulesDocumentSchema,
   SecretMetadataSchema,
   SendMessageInputSchema,
+  ServiceDetailResponseSchema,
+  ServiceLogChunkPayloadSchema,
+  ServiceLogEntrySchema,
+  ServiceLogsResponseSchema,
+  ServiceManifestSchema,
+  ServiceRecordSchema,
+  ServiceStatusChangedPayloadSchema,
+  TriggerRoutineInputSchema,
   TurnEventSchema,
   UpdateMcpServerInputSchema,
   UpdatePluginInputSchema,
+  UpdateRoutineInputSchema,
   UpdateRulesDocumentInputSchema,
+  UpdateServiceInputSchema,
+  WebhookIngressStatusSchema,
   WorkspaceSchema,
   WsClientFrameSchema,
   WsEventEnvelopeSchema,
@@ -372,5 +389,134 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         patch: { note: 'Be careful' },
       }).action,
     ).toBe('modify');
+  });
+
+  it('validates Phase 4 Routine, RoutineRun, ServiceManifest, ServiceRecord, and WS automation payloads', () => {
+    const createRoutine = CreateRoutineInputSchema.parse({
+      name: '  Daily Digest  ',
+      trigger: { kind: 'cron', expression: '0 9 * * *', overlapPolicy: 'cancel_previous' },
+      preCheck: { runtime: 'node', scriptPath: 'shared/check.mjs' },
+      target: {
+        kind: 'bot',
+        botId: 'bot_1',
+        destination: { kind: 'channel', id: 'conv_1' },
+        promptTemplate: 'Summarize {{payload}}',
+      },
+      retryPolicy: { maxRetries: 2, backoffBaseMs: 500, maxBackoffMs: 5000 },
+    });
+    expect(createRoutine.name).toBe('Daily Digest');
+    expect(createRoutine.preCheck?.timeoutMs).toBe(15_000);
+    expect(createRoutine.trigger.kind).toBe('cron');
+
+    const intervalRoutine = CreateRoutineInputSchema.parse({
+      name: 'Interval Poller',
+      trigger: { kind: 'interval', intervalMs: 30_000, overlapPolicy: 'queue' },
+      target: { kind: 'service', serviceId: 'svc_1', endpoint: '/sync', method: 'POST' },
+    });
+    expect(intervalRoutine.trigger.kind).toBe('interval');
+
+    const routine = RoutineSchema.parse({
+      id: 'rtn_1',
+      workspaceId: 'ws_1',
+      name: 'Daily Digest',
+      trigger: createRoutine.trigger,
+      target: createRoutine.target,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(routine.overlapPolicy).toBe('skip');
+    expect(routine.retryPolicy.maxRetries).toBe(0);
+    expect(routine.scopedAllowlist).toEqual([]);
+
+    const preCheckOut = RoutinePreCheckOutputSchema.parse({
+      wake: false,
+      exitCode: 0,
+      stdout: '{"wake":false}',
+      stderr: '',
+      durationMs: 24,
+    });
+    expect(preCheckOut.timedOut).toBe(false);
+
+    const run = RoutineRunSchema.parse({
+      id: 'run_1',
+      workspaceId: 'ws_1',
+      routineId: 'rtn_1',
+      status: 'skipped',
+      preCheckOutput: preCheckOut,
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 25,
+    });
+    expect(run.attempt).toBe(1);
+    expect(RoutineRunUpdatedPayloadSchema.parse({ routineId: 'rtn_1', run }).run.status).toBe(
+      'skipped',
+    );
+    expect(TriggerRoutineInputSchema.parse({ payload: { manual: true } }).payload).toEqual({
+      manual: true,
+    });
+    expect(UpdateRoutineInputSchema.parse({ enabled: false }).enabled).toBe(false);
+
+    const manifest = ServiceManifestSchema.parse({
+      id: 'rss-watcher',
+      name: 'RSS Feed Watcher',
+      runtime: 'node',
+      command: 'node',
+      args: ['index.js'],
+      autostart: true,
+    });
+    expect(manifest.portMode).toBe('auto');
+    expect(manifest.restartPolicy.maxRestarts).toBe(5);
+
+    expect(CreateServiceInputSchema.safeParse({}).success).toBe(false);
+    expect(CreateServiceInputSchema.parse({ manifest }).manifest?.id).toBe('rss-watcher');
+    expect(UpdateServiceInputSchema.parse({ autostart: false }).autostart).toBe(false);
+
+    const service = ServiceRecordSchema.parse({
+      id: 'svc_1',
+      workspaceId: 'ws_1',
+      slug: 'rss-watcher',
+      name: 'RSS Feed Watcher',
+      runtime: 'node',
+      manifestPath: 'services/rss-watcher/service.json',
+      createdBy: { kind: 'human', id: 'user_1' },
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(service.runtimeStatus).toBe('stopped');
+    expect(service.restartCount).toBe(0);
+    expect(ServiceDetailResponseSchema.parse({ service, manifest }).manifest?.id).toBe(
+      'rss-watcher',
+    );
+
+    const logEntry = ServiceLogEntrySchema.parse({
+      seq: 1,
+      ts: now,
+      stream: 'stdout',
+      line: 'listening on 43100',
+    });
+    expect(
+      ServiceLogsResponseSchema.parse({
+        serviceId: 'svc_1',
+        entries: [logEntry],
+        totalBuffered: 1,
+      }).entries,
+    ).toHaveLength(1);
+    expect(
+      ServiceStatusChangedPayloadSchema.parse({ serviceId: 'svc_1', service }).service.slug,
+    ).toBe('rss-watcher');
+    expect(
+      ServiceLogChunkPayloadSchema.parse({ serviceId: 'svc_1', entry: logEntry }).entry.seq,
+    ).toBe(1);
+    expect(
+      WebhookIngressStatusSchema.parse({
+        port: 43020,
+        listening: true,
+        localBaseUrl: 'http://127.0.0.1:43020',
+        tunnelProvider: 'none',
+        tunnelStatus: 'stopped',
+        publicBaseUrl: null,
+        lastError: null,
+      }).listening,
+    ).toBe(true);
   });
 });

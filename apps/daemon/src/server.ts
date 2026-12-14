@@ -10,6 +10,10 @@ import type { GitCommandRunner, SecretStore } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken, type AuthStrategy } from './auth.js';
+import { RoutineEngine } from './automation/routine-engine.js';
+import { RoutineScheduler } from './automation/scheduler.js';
+import { ServiceManager } from './automation/service-manager.js';
+import { WebhookReceiverServer } from './automation/webhook-server.js';
 import { HarnessMcpServer } from './harness-mcp.js';
 import { TurnOrchestrator } from './orchestrator.js';
 import { PluginManager } from './plugin-manager.js';
@@ -26,12 +30,16 @@ import {
   createSkillRoutes,
 } from './routes/plugins.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
+import { createRoutineRoutes } from './routes/routines.js';
+import { createServiceRoutes } from './routes/services.js';
 import { createSystemRoutes } from './routes/system.js';
 import { WsHub } from './ws-hub.js';
 
 export interface DaemonServerOptions {
   host?: string;
   port: number;
+  webhookPort?: number;
+  startWebhookListener?: boolean;
   version?: string;
   storage: StorageProvider;
   auth: AuthStrategy;
@@ -50,11 +58,17 @@ export interface DaemonServerOptions {
 export interface RunningDaemon {
   readonly url: string;
   readonly port: number;
+  readonly webhookUrl: string | null;
+  readonly webhookPort: number | null;
   readonly wsHub: WsHub;
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
   readonly harnessMcp: HarnessMcpServer;
   readonly pluginManager: PluginManager;
+  readonly routineEngine: RoutineEngine;
+  readonly routineScheduler: RoutineScheduler;
+  readonly serviceManager: ServiceManager;
+  readonly webhookServer: WebhookReceiverServer;
   close(): Promise<void>;
 }
 
@@ -65,6 +79,10 @@ export interface DaemonRuntimeContext {
   orchestrator: TurnOrchestrator;
   harnessMcp: HarnessMcpServer;
   pluginManager: PluginManager;
+  routineEngine: RoutineEngine;
+  routineScheduler: RoutineScheduler;
+  serviceManager: ServiceManager;
+  webhookServer: WebhookReceiverServer;
 }
 
 function createDefaultRuntimeAdapter(): ProviderRuntimeAdapter {
@@ -131,6 +149,55 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   });
   orchestratorRef = orchestrator;
 
+  let schedulerRef: RoutineScheduler | null = null;
+  const serviceManager = new ServiceManager({
+    storage: options.storage,
+    wsHub,
+    pluginManager,
+    appInternalRoot,
+    fetchImpl: options.fetchImpl,
+    onServiceEvent: async ({ workspaceId, serviceId, serviceSlug, eventType, payload }) => {
+      if (!schedulerRef) return [];
+      return schedulerRef.emitServiceEvent(
+        workspaceId,
+        serviceId,
+        serviceSlug,
+        eventType,
+        payload,
+      );
+    },
+  });
+
+  harnessMcp.setServiceDependencies({ approvalGate, serviceManager });
+
+  const routineEngine = new RoutineEngine({
+    storage: options.storage,
+    wsHub,
+    orchestrator,
+    pluginManager,
+    serviceLookup: serviceManager,
+    isolator: options.isolator,
+    appInternalRoot,
+    fetchImpl: options.fetchImpl,
+  });
+
+  const routineScheduler = new RoutineScheduler({
+    storage: options.storage,
+    engine: routineEngine,
+  });
+  schedulerRef = routineScheduler;
+
+  const resolvedWebhookPort =
+    options.webhookPort ?? (options.port === 0 ? 0 : 43020);
+  const webhookServer = new WebhookReceiverServer({
+    host: options.host ?? '127.0.0.1',
+    port: resolvedWebhookPort,
+    storage: options.storage,
+    scheduler: routineScheduler,
+    engine: routineEngine,
+    pluginManager,
+  });
+
   const app = new Hono<DaemonAppEnv>();
 
   app.onError((err, c) => {
@@ -183,6 +250,11 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       startedAt,
       onStopAll: () => orchestrator.stopAll(),
       onSettingsUpdated: () => orchestrator.invalidateWarmSessions(),
+      onWorkspaceInitialized: async (workspaceId) => {
+        await pluginManager.initialize(workspaceId);
+        await serviceManager.discoverWorkspaceManifests(workspaceId);
+        await routineScheduler.initialize(workspaceId);
+      },
     }),
   );
 
@@ -271,9 +343,39 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     }),
   );
 
-  app.route('/internal/mcp/harness', harnessMcp.createRoutes());
+  app.route(
+    '/api/v1/routines',
+    createRoutineRoutes({
+      storage: options.storage,
+      engine: routineEngine,
+      scheduler: routineScheduler,
+      webhookServer,
+    }),
+  );
 
-  return { app, wsHub, approvalGate, orchestrator, harnessMcp, pluginManager };
+  app.route(
+    '/api/v1/services',
+    createServiceRoutes({
+      storage: options.storage,
+      serviceManager,
+    }),
+  );
+
+  app.route('/internal/mcp/harness', harnessMcp.createRoutes());
+  app.route('/internal/services', serviceManager.createInternalEventRoutes());
+
+  return {
+    app,
+    wsHub,
+    approvalGate,
+    orchestrator,
+    harnessMcp,
+    pluginManager,
+    routineEngine,
+    routineScheduler,
+    serviceManager,
+    webhookServer,
+  };
 }
 
 export function createDaemonApp(options: DaemonServerOptions): Hono<DaemonAppEnv> {
@@ -284,8 +386,18 @@ export async function startDaemonServer(
   options: DaemonServerOptions,
 ): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
-  const { app, wsHub, approvalGate, orchestrator, harnessMcp, pluginManager } =
-    createDaemonContext(options);
+  const {
+    app,
+    wsHub,
+    approvalGate,
+    orchestrator,
+    harnessMcp,
+    pluginManager,
+    routineEngine,
+    routineScheduler,
+    serviceManager,
+    webhookServer,
+  } = createDaemonContext(options);
 
   const server = await new Promise<http.Server>((resolve) => {
     const srv = serve(
@@ -345,16 +457,32 @@ export async function startDaemonServer(
   const actualPort = typeof address === 'object' && address ? address.port : options.port;
   const baseUrl = `http://${host}:${actualPort}`;
   orchestrator.setDaemonBaseUrl(baseUrl);
+  serviceManager.setDaemonBaseUrl(baseUrl);
+
+  const shouldStartWebhook = options.startWebhookListener ?? true;
+  if (shouldStartWebhook) {
+    await webhookServer.start();
+  }
 
   return {
     url: baseUrl,
     port: actualPort,
+    webhookUrl: shouldStartWebhook ? webhookServer.url : null,
+    webhookPort: shouldStartWebhook ? webhookServer.port : null,
     wsHub,
     approvalGate,
     orchestrator,
     harnessMcp,
     pluginManager,
+    routineEngine,
+    routineScheduler,
+    serviceManager,
+    webhookServer,
     async close() {
+      await webhookServer.close();
+      routineScheduler.close();
+      await routineEngine.close();
+      await serviceManager.close();
       pluginManager.close();
       await orchestrator.closeAllSessions();
       wsHub.closeAll();

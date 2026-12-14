@@ -1,6 +1,13 @@
 import type { WsConnectionState } from '../api/client';
 
-export type MainView = 'chat' | 'approvals' | 'plugins' | 'providers' | 'settings';
+export type MainView =
+  | 'chat'
+  | 'approvals'
+  | 'routines'
+  | 'services'
+  | 'plugins'
+  | 'providers'
+  | 'settings';
 export type InspectorTab = 'details' | 'thread' | 'files';
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
 
@@ -11,6 +18,8 @@ class UiStore {
   inspectorTab = $state<InspectorTab>('details');
   selectedBotId = $state<string | null>(null);
   selectedConversationId = $state<string | null>(null);
+  selectedRoutineId = $state<string | null>(null);
+  selectedServiceId = $state<string | null>(null);
   activeThreadId = $state<string | null>(null);
   connectionState = $state<DaemonConnectionState>('connecting');
   wsState = $state<WsConnectionState>('disconnected');
@@ -55,6 +64,16 @@ class UiStore {
 
   setView(view: MainView): void {
     this.activeView = view;
+  }
+
+  openRoutine(routineId?: string): void {
+    if (routineId) this.selectedRoutineId = routineId;
+    this.activeView = 'routines';
+  }
+
+  openService(serviceId?: string): void {
+    if (serviceId) this.selectedServiceId = serviceId;
+    this.activeView = 'services';
   }
 
   toggleLeftRail(): void {

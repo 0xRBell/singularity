@@ -13,6 +13,9 @@ async function main(): Promise<void> {
   await initAppInternalDirectory(internalRoot);
 
   const port = Number(process.env.SINGULARITY_PORT ?? '43010');
+  const envWebhookPort = process.env.SINGULARITY_WEBHOOK_PORT
+    ? Number(process.env.SINGULARITY_WEBHOOK_PORT)
+    : undefined;
   const dbPath = path.join(internalRoot, 'singularity.db');
   const tokenPath = path.join(internalRoot, 'daemon.token');
 
@@ -29,6 +32,12 @@ async function main(): Promise<void> {
     if (parkedSessions > 0) {
       console.log(`[daemon] Parked ${parkedSessions} prior warm session(s) on boot.`);
     }
+    const interruptedRuns = await storage.repos.routines.markRunningRunsInterrupted(
+      workspace.id,
+    );
+    if (interruptedRuns > 0) {
+      console.log(`[daemon] Marked ${interruptedRuns} interrupted routine run(s) on boot.`);
+    }
   }
 
   const token = ensureLocalDaemonToken(tokenPath);
@@ -40,6 +49,7 @@ async function main(): Promise<void> {
   const daemon = await startDaemonServer({
     host: '127.0.0.1',
     port,
+    webhookPort: envWebhookPort ?? workspace?.settings.webhookPort ?? 43020,
     storage,
     auth,
     appInternalRoot: internalRoot,
@@ -53,9 +63,14 @@ async function main(): Promise<void> {
         `[daemon] Expired ${expiredApprovals} orphaned pending approval(s) on boot.`,
       );
     }
+    await daemon.serviceManager.initialize(workspace.id);
+    await daemon.routineScheduler.initialize(workspace.id);
   }
 
   console.log(`[daemon] Singularity control plane listening at ${daemon.url}`);
+  if (daemon.webhookUrl) {
+    console.log(`[daemon] Singularity isolated webhook receiver listening at ${daemon.webhookUrl}`);
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

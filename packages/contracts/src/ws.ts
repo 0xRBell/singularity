@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { ApprovalDecisionSchema, ApprovalSchema } from './approvals.js';
+import {
+  RoutineRunSchema,
+  RoutineSchema,
+  ServiceLogEntrySchema,
+  ServiceRecordSchema,
+} from './automation.js';
 import { BotRuntimeStatusSchema } from './bots.js';
 import { ActorRefSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
@@ -190,6 +196,25 @@ export const ApprovalResolvedPayloadSchema = z.object({
 });
 export type ApprovalResolvedPayload = z.infer<typeof ApprovalResolvedPayloadSchema>;
 
+export const RoutineRunUpdatedPayloadSchema = z.object({
+  routineId: z.string().min(1),
+  run: RoutineRunSchema,
+  routine: RoutineSchema.optional(),
+});
+export type RoutineRunUpdatedPayload = z.infer<typeof RoutineRunUpdatedPayloadSchema>;
+
+export const ServiceStatusChangedPayloadSchema = z.object({
+  serviceId: z.string().min(1),
+  service: ServiceRecordSchema,
+});
+export type ServiceStatusChangedPayload = z.infer<typeof ServiceStatusChangedPayloadSchema>;
+
+export const ServiceLogChunkPayloadSchema = z.object({
+  serviceId: z.string().min(1),
+  entry: ServiceLogEntrySchema,
+});
+export type ServiceLogChunkPayload = z.infer<typeof ServiceLogChunkPayloadSchema>;
+
 export const PtyOutputPayloadSchema = z.object({
   sessionId: z.string().min(1),
   data: z.string(),
@@ -236,6 +261,9 @@ export interface WsEventPayloadMap {
   'approval.resolved': ApprovalResolvedPayload;
   'trace.hop_limit_reached': TraceHopLimitReachedPayload;
   'trace.continued': TraceContinuedPayload;
+  'routine.run_updated': RoutineRunUpdatedPayload;
+  'service.status_changed': ServiceStatusChangedPayload;
+  'service.log_chunk': ServiceLogChunkPayload;
   'pty.output': PtyOutputPayload;
   'pty.exit': PtyExitPayload;
 }

@@ -280,6 +280,21 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON conversations(workspace_id, kind, default_responder_bot_id);
     `,
   },
+  {
+    version: 3,
+    name: '0003_phase4_automation_columns',
+    sql: `
+      ALTER TABLE routines ADD COLUMN overlap_policy TEXT NOT NULL DEFAULT 'skip';
+      ALTER TABLE routines ADD COLUMN retry_policy_json TEXT NOT NULL DEFAULT '{"maxRetries":0,"backoffBaseMs":1000,"maxBackoffMs":60000}';
+      ALTER TABLE routines ADD COLUMN scoped_allowlist_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE routine_runs ADD COLUMN error TEXT;
+      ALTER TABLE routine_runs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE routine_runs ADD COLUMN duration_ms INTEGER;
+      ALTER TABLE services ADD COLUMN runtime TEXT NOT NULL DEFAULT 'node';
+      ALTER TABLE services ADD COLUMN restart_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE services ADD COLUMN last_error TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

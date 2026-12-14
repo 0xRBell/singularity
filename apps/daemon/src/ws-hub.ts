@@ -1,6 +1,7 @@
 import type { WebSocket } from 'ws';
 import {
   WsClientFrameSchema,
+  type ServiceLogEntry,
   type WsClientFrame,
   type WsEventEnvelope,
   type WsEventType,
@@ -16,6 +17,7 @@ export interface WsHubOptions {
 interface ConnectedClient {
   ws: WebSocket;
   workspaceId: string;
+  serviceLogSubscriptions: Set<string>;
 }
 
 interface BufferedEvent {
@@ -77,8 +79,41 @@ export class WsHub {
     return envelope;
   }
 
+  /**
+   * Streams a service log entry to clients in the workspace that subscribed to
+   * `serviceId` via `subscribe_service_logs`. Intentionally bypasses the global
+   * replay ring buffer so high-volume service stdout never evicts turn/approval events.
+   */
+  broadcastServiceLog(
+    workspaceId: string,
+    serviceId: string,
+    entry: ServiceLogEntry,
+  ): WsEventEnvelope<{ serviceId: string; entry: ServiceLogEntry }> {
+    this.seq += 1;
+    const envelope: WsEventEnvelope<{ serviceId: string; entry: ServiceLogEntry }> = {
+      seq: this.seq,
+      ts: new Date().toISOString(),
+      workspaceId,
+      type: 'service.log_chunk',
+      payload: { serviceId, entry },
+    };
+
+    const encoded = JSON.stringify(envelope);
+    for (const client of this.clients) {
+      if (client.workspaceId !== workspaceId) continue;
+      if (!client.serviceLogSubscriptions.has(serviceId)) continue;
+      this.safeSend(client, encoded);
+    }
+
+    return envelope;
+  }
+
   handleConnection(ws: WebSocket, workspaceId: string, afterSeq?: number): void {
-    const client: ConnectedClient = { ws, workspaceId };
+    const client: ConnectedClient = {
+      ws,
+      workspaceId,
+      serviceLogSubscriptions: new Set(),
+    };
     this.clients.add(client);
 
     ws.on('error', () => {
@@ -103,6 +138,11 @@ export class WsHub {
             JSON.stringify({ type: 'pong', ts: new Date().toISOString() }),
           );
           return;
+        }
+        if (parsed.data.type === 'subscribe_service_logs') {
+          client.serviceLogSubscriptions.add(parsed.data.serviceId);
+        } else if (parsed.data.type === 'unsubscribe_service_logs') {
+          client.serviceLogSubscriptions.delete(parsed.data.serviceId);
         }
         this.onClientFrame?.(parsed.data, ws);
       } catch {

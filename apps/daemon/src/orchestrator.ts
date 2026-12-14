@@ -8,11 +8,13 @@ import type {
   McpServerConfig,
   Message,
   MessageBlock,
+  PolicyRule,
   ProviderProfile,
   QueuedTurnSummary,
   SessionContextType,
   SessionPointer,
   TriggeredTurnSummary,
+  UnattendedApprovalMode,
   Workspace,
 } from '@singularity/contracts';
 import {
@@ -80,6 +82,15 @@ interface ActiveTurn {
   applyLiveBlock?: (block: MessageBlock) => void;
 }
 
+export interface RoutineTurnContext {
+  routineRunId: string;
+  routineTriggerPayload?: unknown;
+  unattendedApprovalMode: UnattendedApprovalMode;
+  approvalTimeoutMs: number | null;
+  scopedAllowlist: PolicyRule[];
+  onApprovalWaitChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+}
+
 interface QueuedTurnJob {
   activeTurn: ActiveTurn;
   workspaceId: string;
@@ -92,6 +103,7 @@ interface QueuedTurnJob {
   triggeringUserMessageId?: string;
   handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
   suppressAutoMentions?: boolean;
+  routineContext?: RoutineTurnContext;
 }
 
 interface PausedTraceTrigger {
@@ -549,6 +561,127 @@ export class TurnOrchestrator {
       assistantMessage: dispatched.assistantMessage,
       turnId: dispatched.turnId,
       queued: dispatched.queued,
+    };
+  }
+
+  /**
+   * Triggers a Bot turn on behalf of a Routine, recording a canonical Routine-authored
+   * trigger message, passing unattended approval posture, and returning handles to await
+   * completion or cancel (e.g. for `cancel_previous` overlap policy).
+   */
+  public async triggerRoutineBotTurn(params: {
+    workspaceId: string;
+    routineId: string;
+    routineName: string;
+    routineRunId: string;
+    conversation: Conversation;
+    bot: Bot;
+    providerProfileId?: string;
+    promptText: string;
+    routineTriggerPayload?: unknown;
+    unattendedApprovalMode: UnattendedApprovalMode;
+    approvalTimeoutMs: number | null;
+    scopedAllowlist: PolicyRule[];
+    onApprovalWaitChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+  }): Promise<{
+    conversationId: string;
+    triggerMessageId: string;
+    assistantMessageId: string;
+    turnId: string;
+    settledPromise: Promise<void>;
+    cancel: () => Promise<boolean>;
+    getOutcome: () => Promise<{ status: 'completed' | 'interrupted' | 'failed'; error?: string }>;
+  }> {
+    const profileId = params.providerProfileId ?? params.bot.defaultProviderProfileId;
+    const profile = await this.options.storage.repos.providerProfiles.getById(profileId);
+    if (!profile || profile.workspaceId !== params.workspaceId) {
+      throw new Error(`Provider profile not found: ${profileId}`);
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new Error(`Driver not found: ${profile.driverId}`);
+    }
+
+    const traceId = `trace_${crypto.randomUUID()}`;
+    const nowMs = Date.now();
+    const triggerMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId,
+      conversationId: params.conversation.id,
+      actor: { kind: 'routine', id: params.routineId, displayName: params.routineName },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd: params.promptText,
+      blocks: [],
+      traceId,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+
+    await this.options.storage.repos.messages.upsert(triggerMessage);
+    this.options.wsHub.broadcast(params.workspaceId, 'message.created', {
+      conversationId: params.conversation.id,
+      message: triggerMessage,
+    });
+
+    const ws = await this.resolveWorkspace(params.workspaceId);
+    this.ensureTraceBudget(
+      traceId,
+      params.workspaceId,
+      params.conversation.id,
+      ws?.maxAutonomousHops ?? 6,
+    );
+
+    const dispatched = await this.dispatchBotTurn({
+      workspaceId: params.workspaceId,
+      conversation: params.conversation,
+      bot: params.bot,
+      profile,
+      driver,
+      promptText: params.promptText,
+      traceId,
+      hopCount: 0,
+      mode: 'queue',
+      triggeringUserMessageId: triggerMessage.id,
+      createdAtMs: nowMs + 1,
+      routineContext: {
+        routineRunId: params.routineRunId,
+        routineTriggerPayload: params.routineTriggerPayload,
+        unattendedApprovalMode: params.unattendedApprovalMode,
+        approvalTimeoutMs: params.approvalTimeoutMs,
+        scopedAllowlist: params.scopedAllowlist,
+        onApprovalWaitChange: params.onApprovalWaitChange,
+      },
+    });
+
+    const activeTurn = this.activeTurns.get(dispatched.turnId);
+    const settledPromise = activeTurn ? activeTurn.settledPromise : Promise.resolve();
+
+    return {
+      conversationId: params.conversation.id,
+      triggerMessageId: triggerMessage.id,
+      assistantMessageId: dispatched.assistantMessage.id,
+      turnId: dispatched.turnId,
+      settledPromise,
+      cancel: () => this.cancelTurn(dispatched.turnId, params.conversation.id),
+      getOutcome: async () => {
+        const finalMsg = await this.options.storage.repos.messages.getById(
+          dispatched.assistantMessage.id,
+        );
+        if (!finalMsg || finalMsg.status === 'completed') {
+          return { status: 'completed' };
+        }
+        if (finalMsg.status === 'interrupted') {
+          return { status: 'interrupted' };
+        }
+        return {
+          status: 'failed',
+          error: finalMsg.contentMd || 'Bot turn failed',
+        };
+      },
     };
   }
 
@@ -1068,6 +1201,7 @@ export class TurnOrchestrator {
     mode: 'queue' | 'steer';
     triggeringUserMessageId?: string;
     createdAtMs?: number;
+    routineContext?: RoutineTurnContext;
   }): Promise<{ assistantMessage: Message; turnId: string; queued: boolean }> {
     const sessionKey = makeSessionKey(
       params.workspaceId,
@@ -1120,6 +1254,7 @@ export class TurnOrchestrator {
       promptText: params.promptText,
       assistantMessage,
       triggeringUserMessageId: params.triggeringUserMessageId,
+      routineContext: params.routineContext,
     };
 
     const existingActive = this.activeTurnBySession.get(sessionKey);
@@ -1995,6 +2130,7 @@ export class TurnOrchestrator {
             ...(triggeringUserMessageId ? [triggeringUserMessageId] : []),
           ],
           handoffReason,
+          routineTriggerPayload: job.routineContext?.routineTriggerPayload,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
             const payload: Record<string, unknown> = { ...request.payload };
@@ -2033,11 +2169,16 @@ export class TurnOrchestrator {
               bot,
               conversationId: conversation.id,
               messageId: mutableMessage.id,
+              routineRunId: job.routineContext?.routineRunId ?? null,
               turnId: activeTurn.turnId,
               category: request.category,
               title: request.title,
               payload,
               forceAsk: hookGate.action === 'escalate',
+              unattendedApprovalMode: job.routineContext?.unattendedApprovalMode,
+              approvalTimeoutMs: job.routineContext?.approvalTimeoutMs,
+              scopedAllowlist: job.routineContext?.scopedAllowlist,
+              onWaitStateChange: job.routineContext?.onApprovalWaitChange,
             });
             return { decision };
           },
@@ -2293,6 +2434,7 @@ export class TurnOrchestrator {
     hopCount: number;
     excludeMessageIds: string[];
     handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
+    routineTriggerPayload?: unknown;
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
       request: PermissionRequest,
@@ -2346,6 +2488,7 @@ export class TurnOrchestrator {
       enabledSkills: promptCtx.enabledSkills,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
+      routineTriggerPayload: params.routineTriggerPayload,
     });
 
     const acquireResult = await this.sessionPool.acquire({

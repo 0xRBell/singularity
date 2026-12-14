@@ -2,9 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Hono } from 'hono';
+import { ServiceManifestSchema, ServiceSlugSchema } from '@singularity/contracts';
 import { checkPathAccess, resolveRealPathSafe, type IsolationPolicy } from '@singularity/acp';
-import type { StorageProvider } from '@singularity/storage';
+import { assertPathWithin, type StorageProvider } from '@singularity/storage';
+import type { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken } from './auth.js';
+import type { ServiceManager } from './automation/service-manager.js';
 
 export interface HarnessSessionContext {
   workspaceId: string;
@@ -59,6 +62,8 @@ export interface HarnessMcpServerOptions {
   storage: StorageProvider;
   appInternalRoot: string;
   callbacks?: HarnessOrchestratorCallbacks;
+  approvalGate?: ApprovalGate;
+  serviceManager?: ServiceManager;
 }
 
 interface JsonRpcIncoming {
@@ -149,18 +154,89 @@ const HARNESS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'list_services',
+    description:
+      'List supervised deterministic Services registered in the Workspace, including their runtime status and localhost port.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'call_service',
+    description:
+      'Invoke a running deterministic Service over its localhost HTTP endpoint without spawning a shell.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        service: {
+          type: 'string',
+          description: 'Service slug or ID.',
+        },
+        endpoint: {
+          type: 'string',
+          description: 'HTTP path on the Service (e.g. "/items" or "/health").',
+        },
+        method: {
+          type: 'string',
+          enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+          description: 'HTTP method (default: "GET").',
+        },
+        body: {
+          description: 'Optional JSON request body for non-GET methods.',
+        },
+      },
+      required: ['service', 'endpoint'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'propose_service',
+    description:
+      'Propose registering, updating, or starting a Bot-authored Service under services/<slug>/service.json (approval-gated).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: {
+          type: 'string',
+          description: 'Service directory slug under services/<slug>/service.json.',
+        },
+        action: {
+          type: 'string',
+          enum: ['register', 'update', 'start'],
+          description: 'Lifecycle action to perform once approved.',
+        },
+      },
+      required: ['slug', 'action'],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export class HarnessMcpServer {
   private readonly sessions = new Map<string, HarnessSessionContext>();
   private callbacks?: HarnessOrchestratorCallbacks;
+  private approvalGate?: ApprovalGate;
+  private serviceManager?: ServiceManager;
 
   constructor(private readonly options: HarnessMcpServerOptions) {
     this.callbacks = options.callbacks;
+    this.approvalGate = options.approvalGate;
+    this.serviceManager = options.serviceManager;
   }
 
   public setCallbacks(callbacks: HarnessOrchestratorCallbacks): void {
     this.callbacks = callbacks;
+  }
+
+  public setServiceDependencies(deps: {
+    approvalGate: ApprovalGate;
+    serviceManager: ServiceManager;
+  }): void {
+    this.approvalGate = deps.approvalGate;
+    this.serviceManager = deps.serviceManager;
   }
 
   public issueToken(context: HarnessSessionContext): string {
@@ -215,6 +291,15 @@ export class HarnessMcpServer {
           break;
         case 'workspace_browse':
           data = await this.execWorkspaceBrowse(session, args);
+          break;
+        case 'list_services':
+          data = await this.execListServices(session);
+          break;
+        case 'call_service':
+          data = await this.execCallService(session, args);
+          break;
+        case 'propose_service':
+          data = await this.execProposeService(session, args);
           break;
         default:
           return {
@@ -555,5 +640,188 @@ export class HarnessMcpServer {
       scope,
       entries,
     };
+  }
+
+  private async execListServices(session: HarnessSessionContext) {
+    const services = await this.options.storage.repos.services.list(session.workspaceId);
+    return {
+      services: services.map((s) => ({
+        id: s.id,
+        slug: s.slug,
+        name: s.name,
+        description: s.description,
+        runtime: s.runtime,
+        runtimeStatus: s.runtimeStatus,
+        assignedPort: s.assignedPort,
+        autostart: s.autostart,
+      })),
+    };
+  }
+
+  private async execCallService(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    if (!this.serviceManager) {
+      throw new Error('ServiceManager is not attached to harness MCP server');
+    }
+    const service = typeof args.service === 'string' ? args.service.trim() : '';
+    const endpoint = typeof args.endpoint === 'string' ? args.endpoint.trim() : '';
+    const method =
+      args.method === 'GET' ||
+      args.method === 'POST' ||
+      args.method === 'PUT' ||
+      args.method === 'PATCH' ||
+      args.method === 'DELETE'
+        ? args.method
+        : 'GET';
+    if (!service || !endpoint) {
+      throw new Error('call_service requires non-empty service and endpoint');
+    }
+    return this.serviceManager.callServiceHttp(
+      session.workspaceId,
+      service,
+      endpoint,
+      method,
+      args.body,
+    );
+  }
+
+  private async execProposeService(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    if (!this.serviceManager || !this.approvalGate) {
+      throw new Error('Service lifecycle approval dependencies are not attached');
+    }
+    const rawSlug = typeof args.slug === 'string' ? args.slug.trim() : '';
+    const slugParsed = ServiceSlugSchema.safeParse(rawSlug);
+    if (!slugParsed.success) {
+      throw new Error(`Invalid service slug: "${rawSlug}"`);
+    }
+    const action =
+      args.action === 'register' || args.action === 'update' || args.action === 'start'
+        ? args.action
+        : null;
+    if (!action) {
+      throw new Error('propose_service requires action: "register" | "update" | "start"');
+    }
+
+    const ws = await this.options.storage.repos.workspaces.getById(session.workspaceId);
+    if (!ws?.rootPath) {
+      throw new Error('Workspace root path is not initialized');
+    }
+    const bot = await this.options.storage.repos.bots.getById(session.botId);
+    if (!bot) {
+      throw new Error('Requesting Bot not found');
+    }
+
+    const realWsRoot = resolveRealPathSafe(ws.rootPath);
+    const servicesRoot = path.join(realWsRoot, 'services');
+    const manifestAbsPath = assertPathWithin(
+      servicesRoot,
+      path.join(servicesRoot, slugParsed.data, 'service.json'),
+    );
+    let rawManifest: string;
+    try {
+      rawManifest = await fs.readFile(manifestAbsPath, 'utf8');
+    } catch {
+      throw new Error(`Service manifest not found at services/${slugParsed.data}/service.json`);
+    }
+    const parsedManifest = ServiceManifestSchema.safeParse(JSON.parse(rawManifest));
+    if (!parsedManifest.success) {
+      throw new Error(
+        `Invalid service.json manifest: ${parsedManifest.error.issues.map((i) => i.message).join('; ')}`,
+      );
+    }
+    const manifest = parsedManifest.data;
+    if (manifest.id !== slugParsed.data) {
+      throw new Error(
+        `Manifest id "${manifest.id}" does not match directory slug "${slugParsed.data}"`,
+      );
+    }
+
+    const decision = await this.approvalGate.requestPermission({
+      workspaceId: session.workspaceId,
+      bot,
+      conversationId: session.conversationId,
+      messageId: session.messageId,
+      category: 'service_lifecycle',
+      title: `Service ${action}: ${manifest.name} (${manifest.id})`,
+      payload: {
+        action: `${action}:${manifest.id}`,
+        service: manifest.id,
+        command: `${manifest.command} ${manifest.args.join(' ')}`.trim(),
+        manifest,
+        requestedSecrets: manifest.secrets,
+      },
+    });
+
+    if (decision === 'deny') {
+      return {
+        status: 'denied',
+        slug: manifest.id,
+        action,
+      };
+    }
+
+    const actor = { kind: 'bot' as const, id: bot.id, displayName: bot.name };
+    const existing = await this.options.storage.repos.services.getBySlug(
+      session.workspaceId,
+      manifest.id,
+    );
+
+    if (action === 'register') {
+      if (existing) {
+        const updated = await this.serviceManager.updateService(
+          session.workspaceId,
+          existing.id,
+          { manifest },
+          actor,
+        );
+        return { status: 'approved', action, service: updated?.service ?? existing };
+      }
+      const created = await this.serviceManager.createService(
+        session.workspaceId,
+        { manifest },
+        actor,
+      );
+      return { status: 'approved', action, service: created.service };
+    }
+
+    if (action === 'update') {
+      if (!existing) {
+        const created = await this.serviceManager.createService(
+          session.workspaceId,
+          { manifest },
+          actor,
+        );
+        return { status: 'approved', action, service: created.service };
+      }
+      const updated = await this.serviceManager.updateService(
+        session.workspaceId,
+        existing.id,
+        { manifest },
+        actor,
+      );
+      return { status: 'approved', action, service: updated?.service ?? existing };
+    }
+
+    // action === 'start'
+    const targetService = existing
+      ? existing
+      : (
+          await this.serviceManager.createService(
+            session.workspaceId,
+            { manifest },
+            actor,
+          )
+        ).service;
+    const started = await this.serviceManager.startService(
+      session.workspaceId,
+      targetService.id,
+      actor,
+    );
+    return { status: 'approved', action, service: started };
   }
 }

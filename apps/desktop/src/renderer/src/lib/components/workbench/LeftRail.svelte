@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Bot, Conversation } from '@singularity/contracts';
-  import { Bell, Blocks, Cpu, FolderOpen, Hash, Plus, Settings } from 'lucide-svelte';
+  import { Bell, Blocks, Clock, Cpu, FolderOpen, Hash, Plus, Server, Settings } from 'lucide-svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { routinesStore } from '$lib/stores/routines.svelte';
+  import { servicesStore } from '$lib/stores/services.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -141,6 +143,40 @@
 
   <div class="mt-auto space-y-1 pt-4">
     <div class="mx-2 mb-3 h-px bg-base-content/6"></div>
+    <button
+      type="button"
+      onclick={() => uiStore.setView('routines')}
+      class="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition-colors {uiStore.activeView ===
+      'routines'
+        ? 'bg-base-300/90 text-base-content font-medium'
+        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <span class="flex items-center gap-2.5">
+        <Clock class="h-4 w-4 opacity-80" />
+        <span>Routines</span>
+      </span>
+      {#if routinesStore.enabledCount > 0}
+        <Badge tone="neutral">{routinesStore.enabledCount}</Badge>
+      {/if}
+    </button>
+    <button
+      type="button"
+      onclick={() => uiStore.setView('services')}
+      class="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition-colors {uiStore.activeView ===
+      'services'
+        ? 'bg-base-300/90 text-base-content font-medium'
+        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <span class="flex items-center gap-2.5">
+        <Server class="h-4 w-4 opacity-80" />
+        <span>Services</span>
+      </span>
+      {#if servicesStore.crashedCount > 0}
+        <Badge tone="err">{servicesStore.crashedCount}!</Badge>
+      {:else if servicesStore.runningCount > 0}
+        <Badge tone="ok">{servicesStore.runningCount}</Badge>
+      {/if}
+    </button>
     <button
       type="button"
       onclick={() => uiStore.openFilesInspector()}

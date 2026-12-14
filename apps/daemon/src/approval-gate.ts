@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   Bot,
   PolicyRule,
+  UnattendedApprovalMode,
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { WsHub } from './ws-hub.js';
@@ -14,12 +15,21 @@ export interface ApprovalRequestInput {
   bot: Bot;
   conversationId: string;
   messageId?: string | null;
+  routineRunId?: string | null;
   turnId?: string;
   category: ApprovalCategory;
   title: string;
   payload: Record<string, unknown>;
   /** Forces human approval even if Bot AutonomyPolicy would otherwise auto-allow (e.g. before_tool escalate hook). */
   forceAsk?: boolean;
+  /** Unattended approval posture for Routine-initiated turns. */
+  unattendedApprovalMode?: UnattendedApprovalMode;
+  /** Timeout in ms when unattendedApprovalMode === 'deny_on_timeout'. */
+  approvalTimeoutMs?: number | null;
+  /** Temporary scoped allowlist rules when unattendedApprovalMode === 'scoped_allowlist'. */
+  scopedAllowlist?: PolicyRule[];
+  /** Optional lifecycle callback notified when an approval starts/ends waiting. */
+  onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
 }
 
 interface PendingApprovalEntry {
@@ -28,6 +38,8 @@ interface PendingApprovalEntry {
   conversationId: string;
   turnId?: string;
   botId: string;
+  timer?: ReturnType<typeof setTimeout>;
+  onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
   resolve: (decision: ApprovalDecision) => void;
 }
 
@@ -200,7 +212,28 @@ export class ApprovalGate {
           input.title,
         );
 
-    if (policyOutcome === 'allow') {
+    let effectiveOutcome = policyOutcome;
+    if (
+      !input.forceAsk &&
+      effectiveOutcome === 'ask' &&
+      input.unattendedApprovalMode === 'scoped_allowlist' &&
+      input.scopedAllowlist &&
+      input.scopedAllowlist.length > 0
+    ) {
+      const { targetText } = extractApprovalFields(
+        input.category,
+        normalizedPayload,
+        input.title,
+      );
+      for (const rule of input.scopedAllowlist) {
+        if (this.ruleMatches(rule, input.category, targetText)) {
+          effectiveOutcome = rule.effect;
+          break;
+        }
+      }
+    }
+
+    if (effectiveOutcome === 'allow') {
       await this.storage.repos.auditLogs.append({
         id: `audit_${crypto.randomUUID()}`,
         workspaceId: input.workspaceId,
@@ -208,13 +241,17 @@ export class ApprovalGate {
         action: 'approval.auto_approved',
         targetType: 'approval',
         targetId: input.messageId ?? input.conversationId,
-        detail: { category: input.category, title: input.title },
+        detail: {
+          category: input.category,
+          title: input.title,
+          ...(input.routineRunId ? { routineRunId: input.routineRunId } : {}),
+        },
         createdAt: new Date().toISOString(),
       });
       return 'approve_once';
     }
 
-    if (policyOutcome === 'deny') {
+    if (effectiveOutcome === 'deny') {
       await this.storage.repos.auditLogs.append({
         id: `audit_${crypto.randomUUID()}`,
         workspaceId: input.workspaceId,
@@ -222,7 +259,11 @@ export class ApprovalGate {
         action: 'approval.auto_denied',
         targetType: 'approval',
         targetId: input.messageId ?? input.conversationId,
-        detail: { category: input.category, title: input.title },
+        detail: {
+          category: input.category,
+          title: input.title,
+          ...(input.routineRunId ? { routineRunId: input.routineRunId } : {}),
+        },
         createdAt: new Date().toISOString(),
       });
       return 'deny';
@@ -235,7 +276,7 @@ export class ApprovalGate {
       botId: latestBot.id,
       conversationId: input.conversationId,
       messageId: input.messageId ?? null,
-      routineRunId: null,
+      routineRunId: input.routineRunId ?? null,
       category: input.category,
       title: input.title,
       payload: normalizedPayload,
@@ -247,6 +288,10 @@ export class ApprovalGate {
     };
 
     const saved = await this.storage.repos.approvals.upsert(approval);
+
+    if (input.onWaitStateChange) {
+      await Promise.resolve(input.onWaitStateChange('waiting_approval')).catch(() => undefined);
+    }
 
     this.wsHub.broadcast(input.workspaceId, 'bot.status_changed', {
       botId: latestBot.id,
@@ -264,14 +309,26 @@ export class ApprovalGate {
     }
 
     return new Promise<ApprovalDecision>((resolve) => {
-      this.pending.set(saved.id, {
+      const entry: PendingApprovalEntry = {
         approvalId: saved.id,
         workspaceId: input.workspaceId,
         conversationId: input.conversationId,
         turnId: input.turnId,
         botId: latestBot.id,
+        onWaitStateChange: input.onWaitStateChange,
         resolve,
-      });
+      };
+      if (
+        input.unattendedApprovalMode === 'deny_on_timeout' &&
+        typeof input.approvalTimeoutMs === 'number' &&
+        input.approvalTimeoutMs > 0
+      ) {
+        entry.timer = setTimeout(() => {
+          void this.expireEntries([entry], 'Denied automatically on unattended approval timeout');
+        }, input.approvalTimeoutMs);
+        entry.timer.unref?.();
+      }
+      this.pending.set(saved.id, entry);
     });
   }
 
@@ -343,7 +400,11 @@ export class ApprovalGate {
 
       const waiter = this.pending.get(saved.id);
       if (waiter) {
+        if (waiter.timer) clearTimeout(waiter.timer);
         this.pending.delete(saved.id);
+        if (waiter.onWaitStateChange) {
+          await Promise.resolve(waiter.onWaitStateChange('running')).catch(() => undefined);
+        }
         // Control returns to the ACP agent to continue/finish its turn
         if (saved.conversationId) {
           this.wsHub.broadcast(saved.workspaceId, 'bot.status_changed', {
@@ -419,7 +480,11 @@ export class ApprovalGate {
     let count = 0;
     for (const entry of entries) {
       if (!this.pending.has(entry.approvalId)) continue;
+      if (entry.timer) clearTimeout(entry.timer);
       this.pending.delete(entry.approvalId);
+      if (entry.onWaitStateChange) {
+        await Promise.resolve(entry.onWaitStateChange('running')).catch(() => undefined);
+      }
 
       const existing = await this.storage.repos.approvals.getById(entry.approvalId);
       if (existing && existing.status === 'pending') {

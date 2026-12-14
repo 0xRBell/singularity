@@ -111,7 +111,9 @@ export interface RoutineRepository {
   upsert(routine: Routine): Promise<Routine>;
   delete(id: string): Promise<void>;
   listRuns(routineId: string, limit?: number): Promise<RoutineRun[]>;
+  getRunById(id: string): Promise<RoutineRun | null>;
   upsertRun(run: RoutineRun): Promise<RoutineRun>;
+  markRunningRunsInterrupted(workspaceId: string): Promise<number>;
 }
 
 export interface ServiceRepository {
@@ -120,6 +122,7 @@ export interface ServiceRepository {
   getBySlug(workspaceId: string, slug: string): Promise<ServiceRecord | null>;
   upsert(service: ServiceRecord): Promise<ServiceRecord>;
   delete(id: string): Promise<void>;
+  resetRuntimeStatusesOnBoot(workspaceId: string): Promise<number>;
 }
 
 export interface ApprovalRepository {

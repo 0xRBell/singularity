@@ -4,9 +4,13 @@
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
+  import { routinesStore } from '$lib/stores/routines.svelte';
+  import { servicesStore } from '$lib/stores/services.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
+  import RoutinesView from '$lib/components/automation/RoutinesView.svelte';
+  import ServicesView from '$lib/components/automation/ServicesView.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import PluginsView from '$lib/components/plugins/PluginsView.svelte';
@@ -84,6 +88,8 @@
       conversationsStore.hydrate(),
       approvalsStore.hydrate(),
       pluginsStore.hydrate(),
+      routinesStore.hydrate(),
+      servicesStore.hydrate(),
     ]);
     const activeConvId = uiStore.selectedConversationId ?? selectedConversation?.id;
     if (activeConvId) {
@@ -108,10 +114,12 @@
 
     if (workspaceStore.initialized) {
       await Promise.all([
-      conversationsStore.hydrate(),
-      approvalsStore.hydrate(),
-      pluginsStore.hydrate(),
-    ]);
+        conversationsStore.hydrate(),
+        approvalsStore.hydrate(),
+        pluginsStore.hydrate(),
+        routinesStore.hydrate(),
+        servicesStore.hydrate(),
+      ]);
 
       const firstChannel = conversationsStore.channels[0];
       const firstBot = workspaceStore.bots[0];
@@ -133,12 +141,24 @@
     const offEvents = daemonClient.onEvent((event) => {
       conversationsStore.applyWsEvent(event);
       approvalsStore.applyWsEvent(event);
+      routinesStore.applyWsEvent(event);
+      servicesStore.applyWsEvent(event);
     });
     const offState = daemonClient.onStateChange((state) => {
       uiStore.wsState = state;
+      if (state === 'connected') {
+        servicesStore.resubscribeActiveLogs();
+      }
     });
     const offResync = daemonClient.onResyncRequired(() => {
       void resyncActiveState();
+    });
+    const offTrayAction = window.singularity?.onTrayAction?.((action) => {
+      if (action.type === 'navigate') {
+        uiStore.setView(action.view);
+      } else if (action.type === 'stop_all') {
+        void handleStopAll();
+      }
     });
 
     void bootstrap();
@@ -147,8 +167,31 @@
       offEvents();
       offState();
       offResync();
+      offTrayAction?.();
       daemonClient.disconnectWs();
     };
+  });
+
+  // Keep Electron system tray icon & dynamic menu synchronized with live daemon state
+  $effect(() => {
+    const bridge = window.singularity;
+    if (!bridge?.updateTrayState) return;
+    void bridge.updateTrayState({
+      daemonOnline: uiStore.connectionState === 'online',
+      pendingApprovals: approvalsStore.pendingCount,
+      enabledRoutines: routinesStore.enabledCount,
+      totalRoutines: routinesStore.routines.length,
+      runningServices: servicesStore.runningCount,
+      crashedServices: servicesStore.crashedCount,
+      totalServices: servicesStore.services.length,
+      keepDaemonOnQuit: workspaceStore.settings?.keepDaemonOnQuit ?? true,
+      services: servicesStore.services.slice(0, 8).map((s) => ({
+        id: s.id,
+        name: s.name,
+        runtimeStatus: s.runtimeStatus,
+        assignedPort: s.assignedPort,
+      })),
+    });
   });
 
   function handleWindowKeydown(e: KeyboardEvent): void {
@@ -189,6 +232,28 @@
       </span>
 
       {#if uiStore.connectionState === 'online' && !needsOnboarding}
+        <button
+          type="button"
+          onclick={() => uiStore.setView('services')}
+          class="inline-flex items-center gap-1.5 rounded-full bg-base-300/55 px-2.5 py-1 text-[11px] text-base-content/75 transition-colors hover:bg-base-300 hover:text-base-content"
+          title="Open Services Workbench"
+        >
+          <span
+            class="inline-block h-1.5 w-1.5 rounded-full {servicesStore.crashedCount > 0
+              ? 'bg-error'
+              : servicesStore.runningCount > 0
+                ? 'bg-success'
+                : 'bg-base-content/35'}"
+          ></span>
+          <span class="font-mono-tabular">
+            {#if servicesStore.crashedCount > 0}
+              {servicesStore.crashedCount} Crashed
+            {:else}
+              {servicesStore.runningCount} Service{servicesStore.runningCount === 1 ? '' : 's'}
+            {/if}
+          </span>
+        </button>
+
         <button
           type="button"
           onclick={handleStopAll}
@@ -279,6 +344,10 @@
       <main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-base-100">
         {#if uiStore.activeView === 'approvals'}
           <ApprovalsInbox />
+        {:else if uiStore.activeView === 'routines'}
+          <RoutinesView />
+        {:else if uiStore.activeView === 'services'}
+          <ServicesView />
         {:else if uiStore.activeView === 'plugins'}
           <PluginsView />
         {:else if uiStore.activeView === 'providers'}

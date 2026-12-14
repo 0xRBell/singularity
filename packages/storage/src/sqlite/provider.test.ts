@@ -674,4 +674,151 @@ describe('SqliteStorageProvider', () => {
     const remaining = await storage.repos.plugins.listMcpServers('ws_1');
     expect(remaining.map((s) => s.id)).toEqual(['mcp_standalone_1']);
   });
+
+  it('persists Routines, RoutineRuns, Services, and boot recovery helpers', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'Default',
+      rootPath: '/tmp/ws',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const routine = await storage.repos.routines.upsert({
+      id: 'rtn_1',
+      workspaceId: 'ws_1',
+      name: 'RSS Digest',
+      enabled: true,
+      trigger: {
+        kind: 'cron',
+        expression: '*/5 * * * *',
+        timezone: 'UTC',
+        overlapPolicy: 'cancel_previous',
+      },
+      preCheck: {
+        runtime: 'node',
+        scriptPath: 'shared/check.mjs',
+        timeoutMs: 10_000,
+      },
+      target: {
+        kind: 'bot',
+        botId: 'bot_1',
+        destination: { kind: 'channel', id: 'conv_1' },
+        promptTemplate: 'Summarize {{payload}}',
+      },
+      overlapPolicy: 'cancel_previous',
+      retryPolicy: { maxRetries: 2, backoffBaseMs: 500, maxBackoffMs: 5_000 },
+      unattendedApprovalMode: 'scoped_allowlist',
+      approvalTimeoutMs: 30_000,
+      scopedAllowlist: [
+        {
+          id: 'rule_1',
+          effect: 'allow',
+          category: 'path_glob',
+          pattern: 'shared/digests/*',
+        },
+      ],
+      lastRunAt: null,
+      nextRunAt: '2026-12-13T12:05:00.000Z',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const loadedRoutine = await storage.repos.routines.getById(routine.id);
+    expect(loadedRoutine?.overlapPolicy).toBe('cancel_previous');
+    expect(loadedRoutine?.retryPolicy.maxRetries).toBe(2);
+    expect(loadedRoutine?.scopedAllowlist).toHaveLength(1);
+
+    await storage.repos.routines.upsertRun({
+      id: 'run_1',
+      workspaceId: 'ws_1',
+      routineId: routine.id,
+      status: 'skipped',
+      triggerPayload: { source: 'cron' },
+      preCheckOutput: {
+        wake: false,
+        exitCode: 0,
+        stdout: '{"wake":false}',
+        stderr: '',
+        durationMs: 15,
+        timedOut: false,
+      },
+      resultConversationId: null,
+      resultMessageId: null,
+      error: null,
+      attempt: 1,
+      durationMs: 15,
+      startedAt: now,
+      finishedAt: now,
+    });
+
+    await storage.repos.routines.upsertRun({
+      id: 'run_2',
+      workspaceId: 'ws_1',
+      routineId: routine.id,
+      status: 'running',
+      resultConversationId: null,
+      resultMessageId: null,
+      error: null,
+      attempt: 1,
+      durationMs: null,
+      startedAt: now,
+      finishedAt: null,
+    });
+
+    const runs = await storage.repos.routines.listRuns(routine.id);
+    expect(runs.map((r) => r.id)).toEqual(['run_2', 'run_1']);
+    expect((await storage.repos.routines.getRunById('run_1'))?.preCheckOutput?.wake).toBe(false);
+
+    const interrupted = await storage.repos.routines.markRunningRunsInterrupted('ws_1');
+    expect(interrupted).toBe(1);
+    expect((await storage.repos.routines.getRunById('run_2'))?.status).toBe('interrupted');
+
+    await storage.repos.routines.delete(routine.id);
+    expect(await storage.repos.routines.getById(routine.id)).toBeNull();
+    expect(await storage.repos.routines.listRuns(routine.id)).toEqual([]);
+
+    const svc = await storage.repos.services.upsert({
+      id: 'svc_1',
+      workspaceId: 'ws_1',
+      slug: 'rss-watcher',
+      name: 'RSS Watcher',
+      description: 'Polls feeds',
+      runtime: 'python',
+      manifestPath: 'services/rss-watcher/service.json',
+      autostart: true,
+      assignedPort: 43100,
+      desiredState: 'running',
+      runtimeStatus: 'running',
+      pid: 12345,
+      lastHealthAt: now,
+      restartCount: 2,
+      lastError: null,
+      createdBy: { kind: 'human', id: 'user_1' },
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const bySlug = await storage.repos.services.getBySlug('ws_1', 'rss-watcher');
+    expect(bySlug?.id).toBe(svc.id);
+    expect(bySlug?.runtime).toBe('python');
+    expect(bySlug?.restartCount).toBe(2);
+
+    const resetCount = await storage.repos.services.resetRuntimeStatusesOnBoot('ws_1');
+    expect(resetCount).toBe(1);
+    const afterBoot = await storage.repos.services.getById(svc.id);
+    expect(afterBoot?.runtimeStatus).toBe('stopped');
+    expect(afterBoot?.pid).toBeNull();
+  });
 });

@@ -2,14 +2,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import {
+  DaemonLifecycleManager,
+  defaultDaemonEntryCandidates,
+  resolveDaemonPort,
+} from './daemon-lifecycle';
+import { SingularityTray } from './tray';
+import type { TrayAction, TrayStateSnapshot } from './tray-model';
 
-function resolveDaemonPort(): number {
-  const parsed = Number(process.env.SINGULARITY_PORT ?? '43010');
-  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-    return 43010;
-  }
-  return parsed;
-}
+let mainWindow: BrowserWindow | null = null;
+let tray: SingularityTray | null = null;
+let daemonManager: DaemonLifecycleManager | null = null;
+let isQuitting = false;
+let healthPollTimer: ReturnType<typeof setInterval> | null = null;
 
 function readLocalDaemonConfig(): {
   url: string;
@@ -58,9 +63,66 @@ function isAllowedRendererNavigation(targetUrl: string): boolean {
   return targetUrl.startsWith('file://');
 }
 
-function createWindow(): void {
+function showMainWindow(): BrowserWindow {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return createWindow();
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+  tray?.update({ windowVisible: true });
+  return mainWindow;
+}
+
+function hideMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+    tray?.update({ windowVisible: false });
+  }
+}
+
+function dispatchTrayAction(action: TrayAction): void {
+  switch (action.type) {
+    case 'show_window':
+      showMainWindow();
+      break;
+    case 'hide_window':
+      hideMainWindow();
+      break;
+    case 'navigate': {
+      const win = showMainWindow();
+      win.webContents.send('singularity:tray-action', action);
+      break;
+    }
+    case 'stop_all': {
+      const win = showMainWindow();
+      win.webContents.send('singularity:tray-action', action);
+      break;
+    }
+    case 'restart_daemon': {
+      if (daemonManager) {
+        tray?.update({ daemonOnline: false, daemonMode: 'starting' });
+        void daemonManager.restart().then((status) => {
+          tray?.update({
+            daemonOnline: status.online,
+            daemonMode: status.mode,
+          });
+        });
+      }
+      break;
+    }
+    case 'quit':
+      isQuitting = true;
+      app.quit();
+      break;
+  }
+}
+
+function createWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin';
-  const mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 960,
@@ -82,14 +144,16 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow = win;
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedRendererNavigation(url)) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) {
@@ -98,19 +162,149 @@ function createWindow(): void {
     }
   });
 
-  mainWindow.on('ready-to-show', () => {
-    mainWindow.show();
+  win.on('ready-to-show', () => {
+    win.show();
+    tray?.update({ windowVisible: true });
+  });
+
+  win.on('show', () => {
+    tray?.update({ windowVisible: true });
+  });
+
+  win.on('hide', () => {
+    tray?.update({ windowVisible: false });
+  });
+
+  // Close-to-tray: keep Routines & Services running in the headless daemon
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+      tray?.update({ windowVisible: false });
+    }
+  });
+
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
   }
+
+  return win;
 }
 
-app.whenReady().then(() => {
+function sanitizeTrayPatch(raw: unknown): Partial<TrayStateSnapshot> {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const patch: Partial<TrayStateSnapshot> = {};
+
+  if (typeof obj.daemonOnline === 'boolean') patch.daemonOnline = obj.daemonOnline;
+  if (typeof obj.pendingApprovals === 'number') {
+    patch.pendingApprovals = Math.max(0, Math.floor(obj.pendingApprovals));
+  }
+  if (typeof obj.enabledRoutines === 'number') {
+    patch.enabledRoutines = Math.max(0, Math.floor(obj.enabledRoutines));
+  }
+  if (typeof obj.totalRoutines === 'number') {
+    patch.totalRoutines = Math.max(0, Math.floor(obj.totalRoutines));
+  }
+  if (typeof obj.runningServices === 'number') {
+    patch.runningServices = Math.max(0, Math.floor(obj.runningServices));
+  }
+  if (typeof obj.crashedServices === 'number') {
+    patch.crashedServices = Math.max(0, Math.floor(obj.crashedServices));
+  }
+  if (typeof obj.totalServices === 'number') {
+    patch.totalServices = Math.max(0, Math.floor(obj.totalServices));
+  }
+  if (typeof obj.keepDaemonOnQuit === 'boolean') {
+    patch.keepDaemonOnQuit = obj.keepDaemonOnQuit;
+    daemonManager?.setKeepDaemonOnQuit(obj.keepDaemonOnQuit);
+  }
+  if (Array.isArray(obj.services)) {
+    patch.services = obj.services
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .slice(0, 12)
+      .map((s) => ({
+        id: String(s.id ?? ''),
+        name: String(s.name ?? 'Service'),
+        runtimeStatus:
+          s.runtimeStatus === 'running' ||
+          s.runtimeStatus === 'starting' ||
+          s.runtimeStatus === 'crashed'
+            ? s.runtimeStatus
+            : 'stopped',
+        assignedPort: typeof s.assignedPort === 'number' ? s.assignedPort : null,
+      }));
+  }
+
+  return patch;
+}
+
+app.whenReady().then(async () => {
+  const port = resolveDaemonPort();
+  daemonManager = new DaemonLifecycleManager({
+    port,
+    daemonEntryCandidates: defaultDaemonEntryCandidates(__dirname),
+  });
+
+  tray = new SingularityTray(port, dispatchTrayAction);
+  tray.init();
+
   ipcMain.handle('singularity:get-daemon-config', () => readLocalDaemonConfig());
+  ipcMain.handle('singularity:get-daemon-status', async () => {
+    if (!daemonManager) {
+      return {
+        online: false,
+        mode: 'offline',
+        port,
+        url: `http://127.0.0.1:${port}`,
+        pid: null,
+        keepDaemonOnQuit: true,
+        lastError: null,
+      };
+    }
+    await daemonManager.checkHealth();
+    const status = daemonManager.getStatus();
+    tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
+    return status;
+  });
+  ipcMain.handle('singularity:restart-daemon', async () => {
+    if (!daemonManager) {
+      throw new Error('Daemon manager not initialized');
+    }
+    tray?.update({ daemonOnline: false, daemonMode: 'starting' });
+    const status = await daemonManager.restart();
+    tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
+    return status;
+  });
+  ipcMain.handle('singularity:update-tray-state', (_event, rawPatch: unknown) => {
+    const patch = sanitizeTrayPatch(rawPatch);
+    tray?.update(patch);
+  });
+  ipcMain.handle('singularity:set-launch-at-login', (_event, enabled: unknown) => {
+    const next = Boolean(enabled);
+    try {
+      app.setLoginItemSettings({ openAtLogin: next });
+      return next;
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.handle('singularity:quit-app', (_event, opts?: { keepDaemonOnQuit?: boolean }) => {
+    if (typeof opts?.keepDaemonOnQuit === 'boolean') {
+      daemonManager?.setKeepDaemonOnQuit(opts.keepDaemonOnQuit);
+      tray?.update({ keepDaemonOnQuit: opts.keepDaemonOnQuit });
+    }
+    isQuitting = true;
+    app.quit();
+  });
   ipcMain.handle('singularity:select-directory', async () => {
     const focused = BrowserWindow.getFocusedWindow();
     const options: Electron.OpenDialogOptions = {
@@ -133,17 +327,44 @@ app.whenReady().then(() => {
     return true;
   });
 
+  // Start or attach to local daemon before showing window
+  const initialStatus = await daemonManager.ensureRunning();
+  tray.update({
+    daemonOnline: initialStatus.online,
+    daemonMode: initialStatus.mode,
+  });
+
   createWindow();
 
+  // Periodic lightweight health sync for tray even while window is hidden
+  healthPollTimer = setInterval(() => {
+    if (!daemonManager) return;
+    void daemonManager.checkHealth().then(() => {
+      const st = daemonManager?.getStatus();
+      if (st) {
+        tray?.update({ daemonOnline: st.online, daemonMode: st.mode });
+      }
+    });
+  }, 15_000);
+
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    showMainWindow();
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (healthPollTimer) {
+    clearInterval(healthPollTimer);
+    healthPollTimer = null;
+  }
+  daemonManager?.handleAppQuit();
+  tray?.destroy();
+});
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  // Keep running in system tray unless explicit Quit was triggered
+  if (isQuitting) {
     app.quit();
   }
 });

@@ -22,6 +22,7 @@ export interface SystemRoutesOptions {
   startedAt: number;
   onStopAll?: () => Promise<number>;
   onSettingsUpdated?: () => Promise<void>;
+  onWorkspaceInitialized?: (workspaceId: string) => Promise<void>;
 }
 
 export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonAppEnv> {
@@ -81,6 +82,9 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
     };
 
     const saved = await options.storage.repos.workspaces.upsert(workspace);
+    if (options.onWorkspaceInitialized) {
+      await options.onWorkspaceInitialized(saved.id);
+    }
     return c.json(saved);
   });
 

@@ -291,6 +291,112 @@ describe('DaemonClient REST', () => {
     expect(savedSecret.hasValue).toBe(true);
     expect((await client.deleteSecret('GITHUB_TOKEN')).ok).toBe(true);
   });
+
+  it('handles Phase 4 Routines and Services REST endpoints', async () => {
+    const routine = {
+      id: 'rtn_1',
+      workspaceId: 'ws_1',
+      name: 'Morning Check',
+      enabled: true,
+      trigger: { kind: 'cron' as const, expression: '*/15 * * * *', timezone: 'UTC', overlapPolicy: 'skip' as const },
+      preCheck: null,
+      target: {
+        kind: 'bot' as const,
+        botId: 'bot_1',
+        destination: { kind: 'run_log' as const },
+        promptTemplate: 'Check status',
+      },
+      overlapPolicy: 'skip' as const,
+      retryPolicy: { maxRetries: 0, backoffBaseMs: 1000, maxBackoffMs: 60_000 },
+      unattendedApprovalMode: 'pause_and_notify' as const,
+      approvalTimeoutMs: null,
+      scopedAllowlist: [],
+      lastRunAt: null,
+      nextRunAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const run = {
+      id: 'run_1',
+      workspaceId: 'ws_1',
+      routineId: 'rtn_1',
+      status: 'succeeded' as const,
+      resultConversationId: null,
+      resultMessageId: null,
+      error: null,
+      attempt: 1,
+      durationMs: 120,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T00:00:00.120Z',
+    };
+    const service = {
+      id: 'svc_1',
+      workspaceId: 'ws_1',
+      slug: 'rss-watcher',
+      name: 'RSS Watcher',
+      description: 'Watches feeds',
+      runtime: 'node' as const,
+      manifestPath: 'services/rss-watcher/service.json',
+      autostart: false,
+      assignedPort: 43100,
+      desiredState: 'stopped' as const,
+      runtimeStatus: 'stopped' as const,
+      pid: null,
+      lastHealthAt: null,
+      restartCount: 0,
+      lastError: null,
+      createdBy: { kind: 'human' as const, id: 'human_local' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const manifest = {
+      id: 'rss-watcher',
+      name: 'RSS Watcher',
+      description: 'Watches feeds',
+      runtime: 'node' as const,
+      command: 'node',
+      args: ['index.js'],
+      autostart: false,
+      portMode: 'auto' as const,
+      restartPolicy: { maxRestarts: 5, windowMs: 60_000, backoffBaseMs: 1000 },
+      secrets: [],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ routines: [routine] }))
+      .mockResolvedValueOnce(jsonResponse({ run }))
+      .mockResolvedValueOnce(jsonResponse({ runs: [run] }))
+      .mockResolvedValueOnce(jsonResponse({ services: [service] }))
+      .mockResolvedValueOnce(jsonResponse({ service, manifest }))
+      .mockResolvedValueOnce(jsonResponse({ ...service, runtimeStatus: 'running' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          serviceId: 'svc_1',
+          entries: [{ seq: 1, ts: '2026-01-01T00:00:00.000Z', stream: 'stdout', line: 'ready' }],
+          totalBuffered: 1,
+        }),
+      );
+
+    const client = new DaemonClient({
+      fetchImpl: fetchMock,
+      configProvider: async () => ({
+        url: 'http://127.0.0.1:43010',
+        token: 'tok',
+        defaultWorkspacePath: '/tmp/ws',
+      }),
+    });
+
+    expect(await client.listRoutines()).toHaveLength(1);
+    expect((await client.triggerRoutine('rtn_1')).id).toBe('run_1');
+    expect(await client.listRoutineRuns('rtn_1', 25)).toHaveLength(1);
+    expect(await client.listServices()).toHaveLength(1);
+    expect((await client.getServiceDetail('svc_1')).manifest?.id).toBe('rss-watcher');
+    expect((await client.startService('svc_1')).runtimeStatus).toBe('running');
+    const logs = await client.getServiceLogs('svc_1', 100);
+    expect(logs.entries).toHaveLength(1);
+    expect(logs.entries[0]!.line).toBe('ready');
+  });
 });
 
 describe('DaemonClient WebSocket', () => {

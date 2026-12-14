@@ -1,8 +1,17 @@
 <script lang="ts">
-  import { Check } from 'lucide-svelte';
+  import { Check, Power, RotateCw } from 'lucide-svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+
+  let daemonStatus = $state<{
+    online: boolean;
+    mode: string;
+    port: number;
+    pid: number | null;
+    lastError: string | null;
+  } | null>(null);
+  let restartingDaemon = $state(false);
 
   let name = $state('');
   let baseSystemPrompt = $state('');
@@ -28,6 +37,14 @@
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
     }
+    if (window.singularity?.getDaemonStatus) {
+      void window.singularity
+        .getDaemonStatus()
+        .then((st) => {
+          daemonStatus = st;
+        })
+        .catch(() => {});
+    }
     return () => {
       if (savedFlashTimer) {
         clearTimeout(savedFlashTimer);
@@ -52,6 +69,12 @@
           launchAtLogin,
         },
       });
+      if (window.singularity?.setLaunchAtLogin) {
+        await window.singularity.setLaunchAtLogin(launchAtLogin).catch(() => {});
+      }
+      if (window.singularity?.updateTrayState) {
+        await window.singularity.updateTrayState({ keepDaemonOnQuit }).catch(() => {});
+      }
       savedFlash = true;
       if (savedFlashTimer) clearTimeout(savedFlashTimer);
       savedFlashTimer = setTimeout(() => {
@@ -62,6 +85,19 @@
       errorMsg = err instanceof Error ? err.message : 'Failed to save Workspace settings';
     } finally {
       saving = false;
+    }
+  }
+
+  async function handleRestartDaemon(): Promise<void> {
+    if (!window.singularity?.restartDaemon) return;
+    restartingDaemon = true;
+    errorMsg = null;
+    try {
+      daemonStatus = await window.singularity.restartDaemon();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed to restart daemon';
+    } finally {
+      restartingDaemon = false;
     }
   }
 </script>
@@ -201,6 +237,46 @@
           {saving ? 'Saving...' : 'Save Settings'}
         </Button>
       </div>
+
+      {#if daemonStatus}
+        <div class="space-y-3 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2 text-[13px] font-semibold text-base-content">
+                <span>Local Daemon Lifecycle</span>
+                <Badge tone={daemonStatus.online ? 'ok' : 'err'}>
+                  {daemonStatus.online ? daemonStatus.mode : 'offline'}
+                </Badge>
+              </div>
+              <p class="font-mono-tabular mt-0.5 text-[11px] text-base-content/55">
+                127.0.0.1:{daemonStatus.port}{daemonStatus.pid ? ` · PID ${daemonStatus.pid}` : ''}
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={restartingDaemon}
+                onclick={handleRestartDaemon}
+              >
+                <RotateCw class="h-3 w-3 {restartingDaemon ? 'animate-spin' : ''}" />
+                Restart Daemon
+              </Button>
+              <Button
+                variant="danger"
+                size="xs"
+                onclick={() => window.singularity?.quitApp({ keepDaemonOnQuit })}
+              >
+                <Power class="h-3 w-3" />
+                Quit Singularity
+              </Button>
+            </div>
+          </div>
+          {#if daemonStatus.lastError}
+            <p class="font-mono-tabular text-[11px] text-error">{daemonStatus.lastError}</p>
+          {/if}
+        </div>
+      {/if}
     </form>
   </div>
 </div>
