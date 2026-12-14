@@ -35,6 +35,8 @@ export interface HarnessDelegationResult {
   delegationId: string;
   targetBotId: string;
   targetBotSlug: string;
+  targetConversationId?: string;
+  targetMessageId?: string;
   summary?: string;
   error?: string;
   traceId: string;
@@ -76,7 +78,8 @@ interface JsonRpcIncoming {
 const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'list_bots',
-    description: 'Discover peer Bots in the Workspace, including their @handles and role descriptions.',
+    description:
+      'Discover peer Bots in the Workspace, including their @slug handles and role descriptions.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -85,7 +88,8 @@ const HARNESS_TOOL_DEFINITIONS = [
   },
   {
     name: 'ping_bot',
-    description: 'Explicitly hand off a task or message to a peer Bot inside a Channel or Thread.',
+    description:
+      'Explicitly hand off a task or message visibly to a peer Bot inside a Channel or Thread. Do not ping a peer already @-mentioned for the same request or when a task is complete.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -113,7 +117,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'delegate_to_bot',
     description:
-      'Invoke a peer Bot in an isolated subtask session and await its structured summary response.',
+      'Delegate a focused subtask to a peer Bot in its Direct Chat and await its structured summary response. Primarily for Direct Chat coordination; in Channels or Threads, do NOT call this unless the human explicitly asks you to delegate to or consult that peer, and never delegate work already assigned to a peer @-mentioned in the same message.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -137,7 +141,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'workspace_browse',
     description:
-      'List accessible paths in shared/ and Bot homes while strictly respecting private/ exclusions.',
+      'List accessible paths in shared/, your Bot home (memory/, artifacts/, skills/, private/), and peer Bot homes while strictly respecting private/ exclusions.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Bot, Conversation } from '@singularity/contracts';
-  import { Bell, Blocks, Clock, Cpu, FolderOpen, Hash, Plus, Server, Settings } from 'lucide-svelte';
+  import { Bell, Blocks, Clock, Cpu, FolderOpen, Hash, Pencil, Plus, Server, Settings } from 'lucide-svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -8,6 +8,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   async function selectBot(bot: Bot): Promise<void> {
     const existing = conversationsStore.findDirectChatForBot(bot.id);
@@ -19,14 +20,6 @@
   async function selectChannel(channel: Conversation): Promise<void> {
     uiStore.selectChannel(channel.id);
     await conversationsStore.openConversation(channel.id);
-  }
-
-  function statusDotClass(botId: string): string {
-    const status = conversationsStore.botStatuses[botId] ?? 'idle';
-    if (status === 'thinking') return 'bg-primary animate-pulse';
-    if (status === 'waiting_approval') return 'bg-warning';
-    if (status === 'error') return 'bg-error';
-    return 'bg-success';
   }
 </script>
 
@@ -107,7 +100,7 @@
         </span>
         <button
           type="button"
-          onclick={() => (uiStore.newBotModalOpen = true)}
+          onclick={() => uiStore.openNewBotModal()}
           class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-base-content"
           title="New Bot"
           aria-label="New Bot"
@@ -121,21 +114,38 @@
       {:else}
         {#each workspaceStore.bots as bot (bot.id)}
           {@const active = uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id}
-          <button
-            type="button"
-            onclick={() => selectBot(bot)}
-            class="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition-colors {active
+          {@const status = conversationsStore.botStatuses[bot.id] ?? 'idle'}
+          <div
+            class="group flex items-center gap-1 rounded-xl transition-colors {active
               ? 'bg-base-300/90 text-base-content font-medium'
               : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
           >
-            <span class="flex min-w-0 items-center gap-2.5">
-              <span class="inline-block h-2 w-2 shrink-0 rounded-full {statusDotClass(bot.id)}"></span>
-              <span class="truncate">{bot.name}</span>
-            </span>
-            <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/40">
-              @{bot.slug}
-            </span>
-          </button>
+            <button
+              type="button"
+              onclick={() => selectBot(bot)}
+              class="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left"
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="sm" />
+                <span class="truncate">{bot.name}</span>
+              </span>
+              <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/40 group-hover:hidden">
+                @{bot.slug}
+              </span>
+            </button>
+            <button
+              type="button"
+              onclick={(e) => {
+                e.stopPropagation();
+                uiStore.openEditBotModal(bot.id);
+              }}
+              class="btn btn-ghost btn-xs btn-circle mr-1 hidden shrink-0 text-base-content/50 hover:text-base-content group-hover:inline-flex"
+              title="Edit @{bot.slug}"
+              aria-label="Edit @{bot.slug}"
+            >
+              <Pencil class="h-3 w-3" />
+            </button>
+          </div>
         {/each}
       {/if}
     </div>

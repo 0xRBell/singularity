@@ -6,6 +6,7 @@
     Hash,
     Info,
     MessageSquare,
+    Pencil,
     Shield,
     Users,
   } from 'lucide-svelte';
@@ -15,6 +16,8 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import ThreadView from './ThreadView.svelte';
 
@@ -183,7 +186,13 @@
               )}
               <div class="flex items-center justify-between gap-2 text-[12px]">
                 <span class="flex min-w-0 items-center gap-2">
-                  <span>{member.avatar.kind === 'emoji' ? member.avatar.value : '🤖'}</span>
+                  <BotAvatar
+                    avatar={member.avatar}
+                    name={member.name}
+                    seed={member.id}
+                    status={conversationsStore.botStatuses[member.id] ?? 'idle'}
+                    size="xs"
+                  />
                   <span class="font-mono-tabular truncate text-base-content">@{member.slug}</span>
                 </span>
                 {#if memberProfile}
@@ -198,12 +207,15 @@
   {:else if selectedBot && uiStore.activeView === 'chat'}
     <div class="space-y-4 overflow-y-auto">
       <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
-        <div class="flex items-center gap-3">
-          <div
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-base-200 text-[18px]"
-          >
-            {selectedBot.avatar.kind === 'emoji' ? selectedBot.avatar.value : '🤖'}
-          </div>
+        <div class="flex min-w-0 items-center gap-3">
+          <BotAvatar
+            avatar={selectedBot.avatar}
+            name={selectedBot.name}
+            seed={selectedBot.id}
+            status={conversationsStore.botStatuses[selectedBot.id] ?? 'idle'}
+            size="lg"
+            framed={true}
+          />
           <div class="min-w-0">
             <div class="truncate text-[14px] font-semibold text-base-content">
               {selectedBot.name}
@@ -214,6 +226,12 @@
           </div>
         </div>
 
+        {#if selectedBot.description}
+          <p class="mt-2.5 text-[12px] leading-relaxed text-base-content/65">
+            {selectedBot.description}
+          </p>
+        {/if}
+
         <div class="mt-4 space-y-2.5 border-t border-base-content/6 pt-3.5 text-[12px]">
           <div class="flex items-center justify-between gap-2">
             <span class="text-base-content/55">Autonomy</span>
@@ -223,6 +241,38 @@
             <span class="text-base-content/55">Provider</span>
             <Badge tone="neutral">
               {selectedBotProfile?.name ?? selectedBot.defaultProviderProfileId}
+            </Badge>
+          </div>
+          {#if selectedBot.defaultModel}
+            {@const botModelObj = selectedBotProfile?.modelCatalog?.models.find(
+              (m) => m.id === selectedBot.defaultModel,
+            )}
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-base-content/55">Default Model</span>
+              <span class="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-base-content/75">
+                <ModelIcon
+                  modelId={selectedBot.defaultModel}
+                  modelName={botModelObj?.name}
+                  driverId={selectedBotProfile?.driverId}
+                  profileName={selectedBotProfile?.name}
+                  class="h-3.5 w-3.5"
+                />
+                <span class="font-mono-tabular truncate">
+                  {botModelObj?.name ?? selectedBot.defaultModel}
+                </span>
+              </span>
+            </div>
+          {/if}
+          {#if selectedBot.defaultReasoningLevel}
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-base-content/55">Reasoning</span>
+              <Badge tone="neutral">{selectedBot.defaultReasoningLevel}</Badge>
+            </div>
+          {/if}
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-base-content/55">Base Prompt</span>
+            <Badge tone={selectedBot.overrideBasePrompt ? 'warn' : 'neutral'}>
+              {selectedBot.overrideBasePrompt ? 'Overridden' : 'Inherited'}
             </Badge>
           </div>
           <div class="flex items-center justify-between gap-2">
@@ -246,11 +296,19 @@
           </div>
         </div>
 
-        <div class="mt-3 border-t border-base-content/6 pt-2.5">
+        <div class="mt-3 space-y-1.5 border-t border-base-content/6 pt-2.5">
+          <button
+            type="button"
+            onclick={() => uiStore.openEditBotModal(selectedBot.id)}
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          >
+            <Pencil class="h-3.5 w-3.5" />
+            <span>Edit Bot Settings</span>
+          </button>
           <button
             type="button"
             onclick={() => uiStore.setView('plugins')}
-            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/75 transition-colors hover:bg-base-300/70 hover:text-base-content"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/60 px-3 py-1.5 text-[11px] font-medium text-base-content/70 transition-colors hover:bg-base-300/70 hover:text-base-content"
           >
             <Blocks class="h-3.5 w-3.5" />
             <span>Manage Plugins &amp; MCP</span>

@@ -37,7 +37,11 @@ import type {
   PluginPreviewInput,
   PluginRecord,
   PluginSourceKind,
+  ProviderModelCatalog,
+  ProviderModelOption,
   ProviderProfile,
+  ProviderReasoningOption,
+  ProviderUpdatedPayload,
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
@@ -141,6 +145,10 @@ export type {
   PluginPreviewInput,
   PluginRecord,
   PluginSourceKind,
+  ProviderModelCatalog,
+  ProviderModelOption,
+  ProviderReasoningOption,
+  ProviderUpdatedPayload,
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
@@ -223,6 +231,9 @@ export interface DetectedDriver {
 export interface TestProviderProfileResult {
   ok: boolean;
   profile: ProviderProfile;
+  models?: string[];
+  modelCatalog?: ProviderModelCatalog;
+  latencyMs?: number;
   error?: string;
 }
 

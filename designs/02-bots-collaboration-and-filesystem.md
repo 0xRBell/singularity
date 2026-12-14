@@ -71,8 +71,8 @@ Singularity models three conversation surfaces, all sharing one canonical messag
 ### 3.2 Direct Chat Inline Delegation
 
 When you are in a 1:1 **Direct Chat** with `@Architect` and `@Architect` calls `delegate_to_bot({ botSlug: 'researcher', task: '...' })`:
-- Singularity spawns `@Researcher` in an isolated delegation **Session** linked to that parent message.
-- Instead of silently creating hidden chats, the UI renders a **collapsible inline Delegation Card** inside your **Direct Chat** showing `@Researcher`'s live status, tool calls, and returned summary, keeping you completely in the loop.
+- Singularity records the delegated task and executes `@Researcher`'s turn inside `@Researcher`'s **Direct Chat** (reusing `@Researcher`'s **Direct Chat** **Session** and linking both messages with `parentDelegationId`), so `@Researcher`'s chat shows the full exchange, tool calls, and maintains conversational continuity for follow-ups.
+- In parallel, the originating conversation renders a **collapsible inline Delegation Card** showing `@Researcher`'s live status, tool calls, returned summary, and a quick link to jump into `@Researcher`'s **Direct Chat**.
 
 ### 3.3 Concurrency, Queueing & Mid-Turn Steering
 

@@ -29,6 +29,21 @@ describe('parseMarkdownBlocks', () => {
     expect(blocks).toEqual([{ kind: 'code', lang: 'bash', code: 'pnpm test' }]);
   });
 
+  it.each(['```typescript title=example', '````', '## title\u2028suffix'])(
+    'consumes an unsupported block marker as text: %j',
+    (line) => {
+      expect(parseMarkdownBlocks(line)).toEqual([
+        { kind: 'paragraph', spans: [{ kind: 'text', text: line }] },
+      ]);
+      const paragraph = `Intro\n${line}\nMore text`;
+      expect(parseMarkdownBlocks(`${paragraph}\n## Next\n\`\`\`ts\ncode\n\`\`\``)).toEqual([
+        { kind: 'paragraph', spans: [{ kind: 'text', text: paragraph }] },
+        { kind: 'heading', level: 2, spans: [{ kind: 'text', text: 'Next' }] },
+        { kind: 'code', lang: 'ts', code: 'code' },
+      ]);
+    },
+  );
+
   it('only creates links for http/https URLs and ignores javascript: URIs', () => {
     const safe = parseInlineSpans('[Docs](https://example.com/docs)');
     expect(safe).toEqual([

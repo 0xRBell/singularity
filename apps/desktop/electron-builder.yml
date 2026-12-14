@@ -12,24 +12,29 @@ files:
 extraResources:
   - from: build/daemon
     to: daemon
+  - from: build/icon.png
+    to: icon.png
 
 asar: true
 npmRebuild: false
 publish: null
 
 mac:
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   target:
     - dmg
     - zip
 
 linux:
+  icon: build/icon.png
   category: Development
   target:
     - AppImage
     - tar.gz
 
 win:
+  icon: build/icon.ico
   target:
     - nsis
     - zip

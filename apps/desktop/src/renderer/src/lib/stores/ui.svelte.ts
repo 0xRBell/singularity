@@ -12,6 +12,12 @@ export type InspectorTab = 'details' | 'thread' | 'files';
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
 
+export interface ConversationModelSelection {
+  providerProfileId: string;
+  modelId: string | null;
+  reasoningLevel: string | null;
+}
+
 const THEME_STORAGE_KEY = 'singularity.theme';
 
 function loadInitialTheme(): AppTheme {
@@ -42,9 +48,11 @@ class UiStore {
   highlightedMessageId = $state<string | null>(null);
   commandPaletteOpen = $state(false);
   providerOverrideByConversation = $state<Record<string, string>>({});
+  modelSelectionByConversation = $state<Record<string, ConversationModelSelection>>({});
   connectionState = $state<DaemonConnectionState>('connecting');
   wsState = $state<WsConnectionState>('disconnected');
   newBotModalOpen = $state(false);
+  editingBotId = $state<string | null>(null);
   newChannelModalOpen = $state(false);
   globalError = $state<string | null>(null);
 
@@ -87,6 +95,45 @@ class UiStore {
       ...this.providerOverrideByConversation,
       [conversationId]: providerProfileId,
     };
+    const prev = this.modelSelectionByConversation[conversationId];
+    this.modelSelectionByConversation = {
+      ...this.modelSelectionByConversation,
+      [conversationId]: {
+        providerProfileId,
+        modelId: prev?.providerProfileId === providerProfileId ? prev.modelId : null,
+        reasoningLevel:
+          prev?.providerProfileId === providerProfileId ? prev.reasoningLevel : null,
+      },
+    };
+  }
+
+  setConversationModelSelection(
+    conversationId: string,
+    selection: ConversationModelSelection,
+  ): void {
+    this.providerOverrideByConversation = {
+      ...this.providerOverrideByConversation,
+      [conversationId]: selection.providerProfileId,
+    };
+    this.modelSelectionByConversation = {
+      ...this.modelSelectionByConversation,
+      [conversationId]: selection,
+    };
+  }
+
+  openNewBotModal(): void {
+    this.editingBotId = null;
+    this.newBotModalOpen = true;
+  }
+
+  openEditBotModal(botId: string): void {
+    this.editingBotId = botId;
+    this.newBotModalOpen = true;
+  }
+
+  closeBotModal(): void {
+    this.newBotModalOpen = false;
+    this.editingBotId = null;
   }
 
   highlightMessage(messageId: string): void {

@@ -1,16 +1,27 @@
 <script lang="ts">
-  import { Check, Copy, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-svelte';
+  import { Check, Copy, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
 
   let scanning = $state(false);
+  let connectingDriverId = $state<string | null>(null);
   let testingIds = $state<Record<string, boolean>>({});
   let testErrors = $state<Record<string, string>>({});
   let authHints = $state<Record<string, AuthFlowInfo>>({});
   let copiedId = $state<string | null>(null);
   let actionError = $state<string | null>(null);
+
+  let configuredDriverIds = $derived(
+    new Set(workspaceStore.profiles.map((p) => p.driverId)),
+  );
+  let availableDrivers = $derived(
+    workspaceStore.drivers.filter(
+      (d) => d.id !== 'custom-acp' && !configuredDriverIds.has(d.id),
+    ),
+  );
 
   let showCustomForm = $state(false);
   let customName = $state('Custom ACP');
@@ -31,6 +42,8 @@
   }
 
   async function connectDriver(driver: DetectedDriver): Promise<void> {
+    if (connectingDriverId || configuredDriverIds.has(driver.id)) return;
+    connectingDriverId = driver.id;
     actionError = null;
     try {
       const profile = await workspaceStore.createProfile({
@@ -40,6 +53,17 @@
       await testProfile(profile.id);
     } catch (err) {
       actionError = err instanceof Error ? err.message : 'Failed to add Provider Profile';
+    } finally {
+      connectingDriverId = null;
+    }
+  }
+
+  async function refreshAllModels(): Promise<void> {
+    actionError = null;
+    try {
+      await workspaceStore.refreshProviderModels();
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Failed to refresh models';
     }
   }
 
@@ -140,6 +164,17 @@
       Providers &amp; Drivers
     </h2>
     <div class="flex shrink-0 flex-wrap items-center gap-2">
+      {#if workspaceStore.profiles.length > 0}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={workspaceStore.refreshingModels}
+          onclick={refreshAllModels}
+        >
+          <RefreshCw class="h-3.5 w-3.5 {workspaceStore.refreshingModels ? 'animate-spin' : ''}" />
+          {workspaceStore.refreshingModels ? 'Refreshing Models...' : 'Refresh Models'}
+        </Button>
+      {/if}
       <Button variant="outline" size="sm" onclick={() => (showCustomForm = !showCustomForm)}>
         <Plus class="h-3.5 w-3.5" />
         Custom ACP
@@ -153,9 +188,9 @@
 
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
     <div class="mx-auto max-w-3xl space-y-6">
-      {#if actionError}
+      {#if actionError || workspaceStore.modelRefreshError}
         <div class="alert alert-error alert-soft rounded-2xl py-2.5 text-[12px]">
-          <span>{actionError}</span>
+          <span>{actionError ?? workspaceStore.modelRefreshError}</span>
         </div>
       {/if}
 
@@ -227,6 +262,11 @@
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
+                    <ModelIcon
+                      driverId={profile.driverId}
+                      profileName={profile.name}
+                      class="h-4 w-4"
+                    />
                     <span class="text-[14px] font-semibold text-base-content">{profile.name}</span>
                     <span class="font-mono-tabular text-[11px] text-base-content/45">
                       {profile.driverId}
@@ -284,7 +324,44 @@
                 {#if profile.capabilities.supportsMcpStdio}
                   <Badge tone="neutral">MCP stdio</Badge>
                 {/if}
+                {#if (profile.modelCatalog?.models.length ?? 0) > 0}
+                  <Badge tone="accent">
+                    {profile.modelCatalog!.models.length}
+                    {profile.modelCatalog!.models.length === 1 ? 'model' : 'models'}
+                  </Badge>
+                {/if}
+                {#if (profile.modelCatalog?.reasoningLevels.length ?? 0) > 0}
+                  <Badge tone="accent">
+                    {profile.modelCatalog?.reasoningLabel || 'Reasoning'}:
+                    {profile.modelCatalog!.reasoningLevels.map((r) => r.name).join(' / ')}
+                  </Badge>
+                {/if}
               </div>
+
+              {#if (profile.modelCatalog?.models.length ?? 0) > 0}
+                <div class="mt-2.5 flex flex-wrap gap-1">
+                  {#each profile.modelCatalog!.models.slice(0, 8) as m (m.id)}
+                    <span
+                      class="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg bg-base-100/80 px-2 py-0.5 text-[10px] text-base-content/65 ring-1 ring-base-content/6"
+                      title={m.description ?? m.id}
+                    >
+                      <ModelIcon
+                        modelId={m.id}
+                        modelName={m.name}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3 w-3"
+                      />
+                      <span>{m.name}</span>
+                    </span>
+                  {/each}
+                  {#if profile.modelCatalog!.models.length > 8}
+                    <span class="px-1.5 py-0.5 text-[10px] text-base-content/45">
+                      +{profile.modelCatalog!.models.length - 8} more
+                    </span>
+                  {/if}
+                </div>
+              {/if}
 
               {#if authFlow}
                 {@const cmdText = formatAuthCommand(authFlow)}
@@ -323,45 +400,57 @@
           Available Drivers
         </div>
 
-        {#each workspaceStore.drivers.filter((d) => d.id !== 'custom-acp') as driver (driver.id)}
-          {@const connectable = Boolean(
-            driver.detection.installed || driver.detection.adapterAvailable,
-          )}
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-base-200/60 p-4 ring-1 ring-base-content/6">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <Terminal class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
-                <span class="text-[13px] font-semibold text-base-content">{driver.displayName}</span>
-                <span class="font-mono-tabular text-[11px] text-base-content/45">
-                  {driver.id}
-                </span>
-                {#if driver.detection.installed}
-                  <Badge tone="ok">Installed</Badge>
-                {:else if driver.detection.adapterAvailable}
-                  <Badge tone="accent">Adapter Available</Badge>
-                {:else}
-                  <Badge tone="neutral">Not found</Badge>
+        {#if availableDrivers.length === 0}
+          <div class="rounded-2xl bg-base-200/50 p-4 text-[12px] text-base-content/55">
+            All detected built-in ACP Drivers are already configured above. Use
+            <span class="font-medium text-base-content/75">Custom ACP</span> to add another custom CLI.
+          </div>
+        {:else}
+          {#each availableDrivers as driver (driver.id)}
+            {@const connectable = Boolean(
+              driver.detection.installed || driver.detection.adapterAvailable,
+            )}
+            {@const isAdding = connectingDriverId === driver.id}
+            <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-base-200/60 p-4 ring-1 ring-base-content/6">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <ModelIcon
+                    driverId={driver.id}
+                    profileName={driver.displayName}
+                    class="h-4 w-4"
+                  />
+                  <span class="text-[13px] font-semibold text-base-content">{driver.displayName}</span>
+                  <span class="font-mono-tabular text-[11px] text-base-content/45">
+                    {driver.id}
+                  </span>
+                  {#if driver.detection.installed}
+                    <Badge tone="ok">Installed</Badge>
+                  {:else if driver.detection.adapterAvailable}
+                    <Badge tone="accent">Adapter Available</Badge>
+                  {:else}
+                    <Badge tone="neutral">Not found</Badge>
+                  {/if}
+                </div>
+                {#if driver.detection.version || driver.detection.binaryPath}
+                  <div class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/45">
+                    {[driver.detection.version, driver.detection.binaryPath]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
                 {/if}
               </div>
-              {#if driver.detection.version || driver.detection.binaryPath}
-                <div class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/45">
-                  {[driver.detection.version, driver.detection.binaryPath]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </div>
-              {/if}
-            </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!connectable}
-              onclick={() => connectDriver(driver)}
-            >
-              Add Profile
-            </Button>
-          </div>
-        {/each}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!connectable || isAdding}
+                onclick={() => connectDriver(driver)}
+              >
+                {isAdding ? 'Adding...' : 'Add Profile'}
+              </Button>
+            </div>
+          {/each}
+        {/if}
       </section>
     </div>
   </div>

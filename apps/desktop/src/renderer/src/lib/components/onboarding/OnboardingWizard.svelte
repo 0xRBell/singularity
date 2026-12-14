@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { AutonomyMode } from '@singularity/contracts';
-  import { Check, Copy, FolderOpen, Plus, RefreshCw, ShieldCheck, Terminal } from 'lucide-svelte';
+  import type { AutonomyMode, BotAvatar, HorizonAvatarVariant } from '@singularity/contracts';
+  import { Check, Copy, FolderOpen, Plus, RefreshCw, ShieldCheck } from 'lucide-svelte';
   import { daemonClient } from '$lib/api/client';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -8,6 +8,9 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import HorizonMascot from '$lib/components/ui/HorizonMascot.svelte';
+  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
+  import AvatarPicker from '$lib/components/workbench/AvatarPicker.svelte';
 
   let step = $state<1 | 2 | 3>(1);
 
@@ -36,7 +39,7 @@
   let botName = $state('Architect');
   let botSlug = $state('architect');
   let slugEditedManually = $state(false);
-  let botEmoji = $state('🛠️');
+  let botAvatar = $state<BotAvatar>({ kind: 'horizon', value: 'cobalt' });
   let botInstructions = $state(
     'You are my engineering teammate. Be concise, explain trade-offs clearly, and verify changes before finishing.',
   );
@@ -46,26 +49,39 @@
 
   let stepError = $state<string | null>(null);
 
-  const emojiChoices = ['🛠️', '🤖', '🧭', '✍️', '🔬', '⚡'];
+  let availableOnboardingDrivers = $derived(
+    workspaceStore.drivers.filter(
+      (d) =>
+        d.id !== 'custom-acp' &&
+        !workspaceStore.profiles.some((p) => p.driverId === d.id),
+    ),
+  );
 
-  const botPresets = [
+  const botPresets: Array<{
+    label: string;
+    name: string;
+    slug: string;
+    horizonVariant: HorizonAvatarVariant;
+    instructions: string;
+    autonomy: AutonomyMode;
+  }> = [
     {
       label: 'Architect',
       name: 'Architect',
       slug: 'architect',
-      emoji: '🛠️',
+      horizonVariant: 'cobalt',
       instructions:
         'You are my engineering teammate. Be concise, explain trade-offs clearly, and verify changes before finishing.',
-      autonomy: 'workspace_auto' as AutonomyMode,
+      autonomy: 'workspace_auto',
     },
     {
       label: 'Generalist',
       name: 'Generalist',
       slug: 'generalist',
-      emoji: '🧭',
+      horizonVariant: 'classic',
       instructions:
         'You are a thoughtful generalist teammate. Help research, draft docs, organize Workspace files, and break down ambiguous tasks.',
-      autonomy: 'ask' as AutonomyMode,
+      autonomy: 'ask',
     },
   ];
 
@@ -106,7 +122,7 @@
     botName = preset.name;
     botSlug = preset.slug;
     slugEditedManually = false;
-    botEmoji = preset.emoji;
+    botAvatar = { kind: 'horizon', value: preset.horizonVariant };
     botInstructions = preset.instructions;
     autonomyMode = preset.autonomy;
   }
@@ -279,7 +295,7 @@
       const bot = await workspaceStore.createBot({
         name: botName.trim() || 'Architect',
         slug: cleanSlug,
-        avatar: { kind: 'emoji', value: botEmoji },
+        avatar: botAvatar,
         defaultProviderProfileId: selectedProfileId,
         instructions: botInstructions.trim(),
         autonomyPolicy: { mode: autonomyMode, rules: [] },
@@ -553,29 +569,33 @@
               <div class="rounded-2xl bg-base-100/60 p-4 text-[12px] text-base-content/55">
                 No ACP Drivers detected yet. Ensure <span class="font-mono-tabular">agy</span>,
                 <span class="font-mono-tabular">claude</span>,
-                <span class="font-mono-tabular">codex</span>, or
+                <span class="font-mono-tabular">codex</span>,
+                <span class="font-mono-tabular">grok</span>, or
                 <span class="font-mono-tabular">opencode</span> is installed and click Rescan.
               </div>
+            {:else if availableOnboardingDrivers.length === 0}
+              <div class="rounded-2xl bg-base-100/60 p-4 text-[12px] text-base-content/55">
+                All detected built-in Drivers are already configured above.
+              </div>
             {:else}
-              {#each workspaceStore.drivers.filter((d) => d.id !== 'custom-acp') as driver (driver.id)}
-                {@const existingProfile = workspaceStore.profiles.find(
-                  (p) => p.driverId === driver.id,
-                )}
+              {#each availableOnboardingDrivers as driver (driver.id)}
                 {@const isConnecting = connectingDriverId === driver.id}
                 <div class="rounded-2xl bg-base-100/75 p-3.5 ring-1 ring-base-content/6">
                   <div class="flex items-center justify-between gap-3">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
-                        <Terminal class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
+                        <ModelIcon
+                          driverId={driver.id}
+                          profileName={driver.displayName}
+                          class="h-4 w-4"
+                        />
                         <span class="text-[13px] font-medium text-base-content">
                           {driver.displayName}
                         </span>
                         <span class="font-mono-tabular text-[11px] text-base-content/45">
                           {driver.id}
                         </span>
-                        {#if existingProfile}
-                          <Badge tone="ok"><Check class="h-3 w-3" /> Added</Badge>
-                        {:else if driver.detection.installed}
+                        {#if driver.detection.installed}
                           <Badge tone="ok">Installed</Badge>
                         {:else if driver.detection.adapterAvailable}
                           <Badge tone="accent">Adapter Available</Badge>
@@ -592,16 +612,14 @@
                       {/if}
                     </div>
 
-                    {#if !existingProfile}
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={!canConnectDriver(driver) || isConnecting}
-                        onclick={() => handleConnectDriver(driver)}
-                      >
-                        {isConnecting ? 'Connecting...' : 'Connect'}
-                      </Button>
-                    {/if}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!canConnectDriver(driver) || isConnecting}
+                      onclick={() => handleConnectDriver(driver)}
+                    >
+                      {isConnecting ? 'Connecting...' : 'Connect'}
+                    </Button>
                   </div>
                 </div>
               {/each}
@@ -626,9 +644,10 @@
         <div class="flex items-center justify-between">
           <span class="text-[12px] font-medium text-base-content/75">Starter Templates</span>
           <div class="flex gap-1.5">
-            {#each botPresets as preset}
+            {#each botPresets as preset (preset.slug)}
               <Button variant="outline" size="xs" onclick={() => applyPreset(preset)}>
-                {preset.emoji} {preset.label}
+                <HorizonMascot variantId={preset.horizonVariant} class="h-3.5 w-3.5" />
+                <span>{preset.label}</span>
               </Button>
             {/each}
           </div>
@@ -665,23 +684,12 @@
           </div>
         </div>
 
-        <div>
-          <span class="block text-[12px] font-medium text-base-content/80">Avatar</span>
-          <div class="mt-1.5 flex gap-2">
-            {#each emojiChoices as emoji}
-              <button
-                type="button"
-                onclick={() => (botEmoji = emoji)}
-                class="flex h-10 w-10 items-center justify-center rounded-2xl text-[18px] transition-all {botEmoji ===
-                emoji
-                  ? 'bg-primary/15 ring-2 ring-primary'
-                  : 'bg-base-100 hover:bg-base-300/60'}"
-              >
-                {emoji}
-              </button>
-            {/each}
-          </div>
-        </div>
+        <AvatarPicker
+          value={botAvatar}
+          {botName}
+          providerProfileId={selectedProfileId}
+          onChange={(next) => (botAvatar = next)}
+        />
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>

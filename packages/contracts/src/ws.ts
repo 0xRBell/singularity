@@ -9,6 +9,7 @@ import {
 import { BotRuntimeStatusSchema } from './bots.js';
 import { ActorRefSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
+import { ProviderProfileSchema } from './providers.js';
 
 export const WsEventTypeSchema = z.enum([
   'message.created',
@@ -20,6 +21,7 @@ export const WsEventTypeSchema = z.enum([
   'turn.interrupted',
   'turn.failed',
   'session.handoff',
+  'provider.updated',
   'bot.status_changed',
   'approval.created',
   'approval.resolved',
@@ -66,6 +68,7 @@ export const SystemHealthSchema = z.object({
   initialized: z.boolean(),
   workspaceId: z.string().nullable(),
   storageAdapter: z.string(),
+  buildMtimeMs: z.number().optional(),
 });
 export type SystemHealth = z.infer<typeof SystemHealthSchema>;
 
@@ -123,6 +126,9 @@ export const TurnStartedPayloadSchema = z.object({
   turnId: z.string().min(1),
   botId: z.string().min(1),
   providerProfileId: z.string().min(1),
+  model: z.string().nullable().optional(),
+  reasoningLevel: z.string().nullable().optional(),
+  parentDelegationId: z.string().nullable().optional(),
 });
 export type TurnStartedPayload = z.infer<typeof TurnStartedPayloadSchema>;
 
@@ -176,6 +182,11 @@ export const SessionHandoffPayloadSchema = z.object({
   toProviderProfileName: z.string().min(1),
 });
 export type SessionHandoffPayload = z.infer<typeof SessionHandoffPayloadSchema>;
+
+export const ProviderUpdatedPayloadSchema = z.object({
+  profile: ProviderProfileSchema,
+});
+export type ProviderUpdatedPayload = z.infer<typeof ProviderUpdatedPayloadSchema>;
 
 export const BotStatusChangedPayloadSchema = z.object({
   botId: z.string().min(1),
@@ -256,6 +267,7 @@ export interface WsEventPayloadMap {
   'turn.interrupted': TurnInterruptedPayload;
   'turn.failed': TurnFailedPayload;
   'session.handoff': SessionHandoffPayload;
+  'provider.updated': ProviderUpdatedPayload;
   'bot.status_changed': BotStatusChangedPayload;
   'approval.created': ApprovalCreatedPayload;
   'approval.resolved': ApprovalResolvedPayload;

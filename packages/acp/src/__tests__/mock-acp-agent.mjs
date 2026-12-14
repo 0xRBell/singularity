@@ -19,6 +19,37 @@ function send(msg) {
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
 let activeCancel = false;
+let currentModel = 'mock-pro';
+let currentThoughtLevel = 'medium';
+let lastSystemPrompt = null;
+
+function buildConfigOptions() {
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: currentModel,
+      options: [
+        { value: 'mock-pro', name: 'Mock Pro', description: 'Flagship mock model' },
+        { value: 'mock-flash', name: 'Mock Flash', description: 'Fast mock model' },
+      ],
+    },
+    {
+      id: 'thought_level',
+      name: 'Reasoning Effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: currentThoughtLevel,
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ];
+}
 
 function requestClient(method, params) {
   const id = nextReqId++;
@@ -91,16 +122,52 @@ rl.on('line', async (line) => {
       });
       return;
     }
+    if (typeof msg.params?.model === 'string' && msg.params.model) {
+      currentModel = msg.params.model;
+    }
+    lastSystemPrompt = msg.params?.systemPrompt ?? null;
     send({
       jsonrpc: '2.0',
       id: msg.id,
       result: {
         sessionId: 'mock-session-1',
         models: {
-          currentModelId: 'mock-pro',
+          currentModelId: currentModel,
           availableModels: [{ modelId: 'mock-pro' }, { modelId: 'mock-flash' }],
         },
+        configOptions: buildConfigOptions(),
       },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/set_config_option') {
+    const { configId, value } = msg.params ?? {};
+    if (configId === 'model' && (value === 'mock-pro' || value === 'mock-flash')) {
+      currentModel = value;
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { configOptions: buildConfigOptions() },
+      });
+      return;
+    }
+    if (
+      configId === 'thought_level' &&
+      (value === 'low' || value === 'medium' || value === 'high')
+    ) {
+      currentThoughtLevel = value;
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { configOptions: buildConfigOptions() },
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32602, message: `Invalid config option: ${configId}=${value}` },
     });
     return;
   }
@@ -109,7 +176,10 @@ rl.on('line', async (line) => {
     send({
       jsonrpc: '2.0',
       id: msg.id,
-      result: { sessionId: msg.params.sessionId },
+      result: {
+        sessionId: msg.params.sessionId,
+        configOptions: buildConfigOptions(),
+      },
     });
     return;
   }
@@ -127,6 +197,54 @@ rl.on('line', async (line) => {
     if (text.includes('trigger-crash')) {
       process.stderr.write('boom: unexpected agent failure\n');
       process.exit(17);
+      return;
+    }
+
+    if (text.includes('echo-config')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: `model=${currentModel};thought_level=${currentThoughtLevel}`,
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
+    if (text.includes('echo-system-prompt')) {
+      const spMode = lastSystemPrompt?.mode ?? 'none';
+      const spText = lastSystemPrompt?.content?.[0]?.text ?? '';
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: `sp_mode=${spMode};sp_text=${spText}`,
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
       return;
     }
 

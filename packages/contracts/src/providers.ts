@@ -7,9 +7,39 @@ export const DriverCapabilitiesSchema = z.object({
   supportsMcpHttp: z.boolean().default(false),
   supportsMultimodal: z.boolean().default(false),
   supportsModelSelection: z.boolean().default(false),
+  supportsReasoningSelection: z.boolean().optional(),
   supportsPermissionRequests: z.boolean().default(true),
 });
 export type DriverCapabilities = z.infer<typeof DriverCapabilitiesSchema>;
+
+export const ProviderReasoningOptionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+});
+export type ProviderReasoningOption = z.infer<typeof ProviderReasoningOptionSchema>;
+
+export const ProviderModelOptionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  supportsReasoning: z.boolean().optional(),
+  defaultReasoningLevel: z.string().nullable().optional(),
+  reasoningLevels: z.array(ProviderReasoningOptionSchema).optional(),
+});
+export type ProviderModelOption = z.infer<typeof ProviderModelOptionSchema>;
+
+export const ProviderModelCatalogSchema = z.object({
+  modelConfigId: z.string().nullable().default(null),
+  currentModelId: z.string().nullable().default(null),
+  models: z.array(ProviderModelOptionSchema).default([]),
+  reasoningConfigId: z.string().nullable().default(null),
+  reasoningLabel: z.string().nullable().default(null),
+  currentReasoningLevel: z.string().nullable().default(null),
+  reasoningLevels: z.array(ProviderReasoningOptionSchema).default([]),
+  probedAt: z.string().datetime().nullable().default(null),
+});
+export type ProviderModelCatalog = z.infer<typeof ProviderModelCatalogSchema>;
 
 export const AuthStatusSchema = z.enum([
   'unknown',
@@ -27,8 +57,10 @@ export const ProviderProfileSchema = z.object({
   commandOverride: z.string().nullable().default(null),
   args: z.array(z.string()).default([]),
   defaultModel: z.string().nullable().default(null),
+  defaultReasoningLevel: z.string().nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).default({}),
   capabilities: DriverCapabilitiesSchema.default({}),
+  modelCatalog: ProviderModelCatalogSchema.optional(),
   authStatus: AuthStatusSchema.default('unknown'),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -41,6 +73,7 @@ export const CreateProviderProfileInputSchema = z.object({
   commandOverride: z.string().trim().min(1).nullable().optional(),
   args: z.array(z.string()).optional(),
   defaultModel: z.string().trim().min(1).nullable().optional(),
+  defaultReasoningLevel: z.string().trim().min(1).nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).optional(),
 });
 export type CreateProviderProfileInput = z.infer<typeof CreateProviderProfileInputSchema>;
@@ -52,6 +85,7 @@ export type ListProviderProfilesResponse = z.infer<typeof ListProviderProfilesRe
 
 export const UpdateProviderProfileInputSchema = CreateProviderProfileInputSchema.partial().extend({
   capabilities: DriverCapabilitiesSchema.optional(),
+  modelCatalog: ProviderModelCatalogSchema.optional(),
   authStatus: AuthStatusSchema.optional(),
 });
 export type UpdateProviderProfileInput = z.infer<typeof UpdateProviderProfileInputSchema>;
@@ -85,6 +119,7 @@ export const TestProviderProfileResponseSchema = z.object({
   ok: z.boolean(),
   profile: ProviderProfileSchema,
   models: z.array(z.string()).default([]),
+  modelCatalog: ProviderModelCatalogSchema.optional(),
   error: z.string().optional(),
   latencyMs: z.number().optional(),
 });

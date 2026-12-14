@@ -66,6 +66,45 @@ export interface AcpModelInfo {
   id?: string;
   name?: string;
   description?: string;
+  _meta?: Record<string, unknown>;
+}
+
+export interface AcpSelectOption {
+  value: string;
+  name?: string;
+  description?: string;
+}
+
+export interface AcpSelectOptionGroup {
+  group: string;
+  name?: string;
+  options: AcpSelectOption[];
+}
+
+export interface AcpSessionConfigOption {
+  id?: string;
+  configId?: string;
+  name?: string;
+  description?: string;
+  category?: string;
+  type?: 'select' | 'boolean' | string;
+  currentValue?: string | boolean;
+  options?: Array<AcpSelectOption | AcpSelectOptionGroup>;
+}
+
+export interface AcpSetConfigOptionParams {
+  sessionId: string;
+  configId: string;
+  value: string | boolean;
+}
+
+export interface AcpSetConfigOptionResult {
+  configOptions?: AcpSessionConfigOption[];
+}
+
+export interface AcpSetModelParams {
+  sessionId: string;
+  modelId: string;
 }
 
 export interface AcpAgentCapabilities {
@@ -135,12 +174,22 @@ export interface AcpNewSessionResult {
     currentModelId?: string;
     availableModels?: AcpModelInfo[];
   };
+  configOptions?: AcpSessionConfigOption[];
 }
 
 export interface AcpLoadSessionParams {
   sessionId: string;
   cwd: string;
   mcpServers: AcpMcpServerParam[];
+}
+
+export interface AcpLoadSessionResult {
+  sessionId?: string;
+  models?: {
+    currentModelId?: string;
+    availableModels?: AcpModelInfo[];
+  };
+  configOptions?: AcpSessionConfigOption[];
 }
 
 export interface AcpPromptParams {

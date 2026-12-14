@@ -42,6 +42,8 @@ export interface DaemonServerOptions {
   webhookPort?: number;
   startWebhookListener?: boolean;
   version?: string;
+  buildMtimeMs?: number;
+  onShutdown?: () => Promise<void> | void;
   storage: StorageProvider;
   auth: AuthStrategy;
   runtime?: ProviderRuntimeAdapter;
@@ -249,6 +251,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       storage: options.storage,
       version,
       startedAt,
+      buildMtimeMs: options.buildMtimeMs,
       onStopAll: () => orchestrator.stopAll(),
       onSettingsUpdated: () => orchestrator.invalidateWarmSessions(),
       onWorkspaceInitialized: async (workspaceId) => {
@@ -256,6 +259,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
         await serviceManager.discoverWorkspaceManifests(workspaceId);
         await routineScheduler.initialize(workspaceId);
       },
+      onShutdown: options.onShutdown,
     }),
   );
 
@@ -264,6 +268,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     createProviderRoutes({
       storage: options.storage,
       runtime,
+      wsHub,
       resolveProfileEnv: (workspaceId, profile) =>
         pluginManager.resolveProviderProfileEnv(workspaceId, profile),
       redactText: (text) => pluginManager.redactText(text),
@@ -274,6 +279,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     '/api/v1/bots',
     createBotRoutes({
       storage: options.storage,
+      runtime,
+      isolator: options.isolator,
+      appInternalRoot,
+      fetchImpl: options.fetchImpl,
+      getSecretStore: (workspaceId) => pluginManager.getSecretStore(workspaceId),
+      resolveProfileEnv: (workspaceId, profile) =>
+        pluginManager.resolveProviderProfileEnv(workspaceId, profile),
       onBotCreated: () => orchestrator.invalidateWarmSessions(),
       onBotUpdated: (botId) => orchestrator.invalidateWarmSessions(botId),
       onBotDeleted: (botId) => orchestrator.closeSessionsForBot(botId),

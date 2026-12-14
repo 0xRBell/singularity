@@ -1,7 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
-    Bot as BotIcon,
     Clock,
     Cpu,
     FileCode2,
@@ -41,6 +40,7 @@
   import { servicesStore } from '$lib/stores/services.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   interface Props {
     onStopAll: () => void | Promise<void>;
@@ -162,7 +162,7 @@
         subtitle: 'Create a specialized AI colleague in this Workspace',
         iconKind: 'new_bot',
         run: () => {
-          uiStore.newBotModalOpen = true;
+          uiStore.openNewBotModal();
         },
       },
       {
@@ -177,19 +177,55 @@
       },
     ];
 
+    if (uiStore.selectedBotId) {
+      const currentBot = workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId);
+      if (currentBot) {
+        actions.push({
+          id: `action:edit-bot:${currentBot.id}`,
+          section: 'actions',
+          label: `Edit Bot → @${currentBot.slug}`,
+          subtitle: 'Update instructions, model, Autonomy Policy, or Base Prompt override',
+          iconKind: 'settings',
+          run: () => {
+            uiStore.openEditBotModal(currentBot.id);
+          },
+        });
+      }
+    }
+
     if (activeConversationId && workspaceStore.profiles.length > 0) {
       const convId = activeConversationId;
       for (const profile of workspaceStore.profiles) {
-        actions.push({
-          id: `action:switch-provider:${profile.id}`,
-          section: 'actions',
-          label: `Switch Provider → ${profile.name}`,
-          subtitle: `Use ${profile.driverId} for the next turn in this conversation`,
-          iconKind: 'provider',
-          run: () => {
-            uiStore.setConversationProviderOverride(convId, profile.id);
-          },
-        });
+        const models = profile.modelCatalog?.models ?? [];
+        if (models.length > 0) {
+          for (const model of models) {
+            actions.push({
+              id: `action:switch-model:${profile.id}:${model.id}`,
+              section: 'actions',
+              label: `Switch Model → ${model.name}`,
+              subtitle: `Route via ${profile.name} (${profile.driverId}) for this conversation`,
+              iconKind: 'provider',
+              run: () => {
+                uiStore.setConversationModelSelection(convId, {
+                  providerProfileId: profile.id,
+                  modelId: model.id,
+                  reasoningLevel: null,
+                });
+              },
+            });
+          }
+        } else {
+          actions.push({
+            id: `action:switch-provider:${profile.id}`,
+            section: 'actions',
+            label: `Switch Provider → ${profile.name}`,
+            subtitle: `Use ${profile.driverId} for the next turn in this conversation`,
+            iconKind: 'provider',
+            run: () => {
+              uiStore.setConversationProviderOverride(convId, profile.id);
+            },
+          });
+        }
       }
     }
 
@@ -868,15 +904,14 @@
                       {/if}
                     </div>
                   {:else if item.section === 'bots'}
-                    <span
-                      class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-base-100 text-[11px] text-base-content/75"
-                    >
-                      {#if item.hit.avatar.kind === 'emoji'}
-                        {item.hit.avatar.value}
-                      {:else}
-                        <BotIcon class="h-3.5 w-3.5" />
-                      {/if}
-                    </span>
+                    <BotAvatar
+                      avatar={item.hit.avatar}
+                      name={item.hit.name}
+                      seed={item.hit.id}
+                      size="sm"
+                      showStatusBadge={false}
+                      class="mt-0.5"
+                    />
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-2">
                         <span class="truncate text-[13px] font-medium text-base-content">

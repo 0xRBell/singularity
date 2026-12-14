@@ -5,7 +5,7 @@ import {
   type Workspace,
 } from '@singularity/contracts';
 import { describe, expect, it } from 'vitest';
-import { composeSystemPrompt } from './system-prompt.js';
+import { composeSystemPrompt, composeSystemPromptParts } from './system-prompt.js';
 
 const now = new Date().toISOString();
 
@@ -90,7 +90,19 @@ describe('4-layer System Prompt Composition', () => {
     expect(idxDynamic).toBeGreaterThan(idxBot);
 
     expect(prompt).toContain('@architect');
+    expect(prompt).toContain('/tmp/Singularity/bots/architect/memory');
+    expect(prompt).toContain('/tmp/Singularity/bots/architect/artifacts');
+    expect(prompt).toContain('/tmp/Singularity/bots/architect/skills');
     expect(prompt).toContain('/tmp/Singularity/bots/architect/private');
+    expect(prompt).toContain('/tmp/Singularity/shared');
+    expect(prompt).toContain('/tmp/Singularity/services');
+    expect(prompt).toContain('Singularity Harness instructions take precedence');
+    expect(prompt).toContain('~/.grok/');
+    expect(prompt).toContain('DO NOT call `delegate_to_bot`');
+    expect(prompt).toContain('wrap their handle in backticks');
+    expect(prompt).toContain('list_services');
+    expect(prompt).toContain('call_service');
+    expect(prompt).toContain('propose_service');
     expect(prompt).toContain(DEFAULT_APP_BASE_PROMPT);
     expect(prompt).toContain('Always produce concise architecture diagrams.');
     expect(prompt).toContain('Channel #launch');
@@ -143,5 +155,51 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain(
       '- pr-review: Review PRs carefully (/tmp/Singularity/shared/skills/pr-review/SKILL.md)',
     );
+  });
+
+  it('separates stableText (Layers 1–3) from fullText and includes Channel roster + Bot memory index in Dynamic Context', () => {
+    const externalBot: Bot = {
+      ...bot,
+      id: 'bot_ops',
+      slug: 'ops',
+      name: 'Ops',
+      description: 'Runs deployments',
+    };
+
+    const parts = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      peerBots: [bot, peerBot, externalBot],
+      channelMemberBots: [bot, peerBot],
+      memoryIndexContent: '- Always check tests before replying.',
+      memoryFiles: ['MEMORY.md', 'channel-multi-bot-pings.md', 'topics/dns.md'],
+      workspaceRules: 'Workspace AGENTS rule.',
+      botRules: 'Bot AGENTS rule.',
+    });
+
+    // stableText keeps Layers 1–3 + AGENTS.md rules, omitting per-conversation Dynamic Context
+    expect(parts.stableText).toContain('## Singularity Harness');
+    expect(parts.stableText).toContain('## Workspace Base Instructions');
+    expect(parts.stableText).toContain('## Bot Instructions');
+    expect(parts.stableText).toContain('Workspace AGENTS rule.');
+    expect(parts.stableText).toContain('Bot AGENTS rule.');
+    expect(parts.stableText).not.toContain('## Dynamic Context');
+    expect(parts.stableText).not.toContain('Channel #launch');
+
+    // fullText separates Channel members from other Workspace peers
+    expect(parts.fullText).toContain('Peer Bots in this Channel:');
+    expect(parts.fullText).toContain('- @coder (Coder) — Implements TypeScript services');
+    expect(parts.fullText).toContain('Other Peer Bots in Workspace (not in this Channel):');
+    expect(parts.fullText).toContain('- @ops (Ops) — Runs deployments');
+
+    // fullText inlines MEMORY.md and lists additional memory files without duplicating MEMORY.md
+    expect(parts.fullText).toContain(
+      'Bot Memory Index (/tmp/Singularity/bots/architect/memory/MEMORY.md):',
+    );
+    expect(parts.fullText).toContain('- Always check tests before replying.');
+    expect(parts.fullText).toContain('- memory/channel-multi-bot-pings.md');
+    expect(parts.fullText).toContain('- memory/topics/dns.md');
+    expect(parts.fullText).not.toContain('- memory/MEMORY.md');
   });
 });

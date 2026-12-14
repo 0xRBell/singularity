@@ -12,6 +12,7 @@ export interface IsolationPolicy {
   otherBotPrivateDirs: string[];
   sharedDir: string;
   extraReadWritePaths: string[];
+  sandboxRuntimeWritePaths?: string[];
 }
 
 export interface WrappedSpawnCommand {
@@ -93,6 +94,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     policy.botPrivateDir,
     policy.sharedDir,
     ...policy.extraReadWritePaths,
+    ...(policy.sandboxRuntimeWritePaths ?? []),
   ]);
   for (const resolved of allowWriteSubpaths) {
     lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
@@ -168,6 +170,11 @@ export function detectSeatbeltDenial(stderrLines: string[]): string | undefined 
   for (let i = stderrLines.length - 1; i >= 0; i--) {
     const line = stderrLines[i];
     if (!line) continue;
+    const isSandboxExecNotFound =
+      line.includes('sandbox-exec') && /No such file or directory|ENOENT/i.test(line);
+    if (isSandboxExecNotFound) {
+      continue;
+    }
     if (
       line.includes('sandbox-exec') ||
       /deny\(\d+\)\s+file-(?:read|write)/i.test(line) ||

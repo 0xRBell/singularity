@@ -186,4 +186,88 @@ describe('DaemonLifecycleManager', () => {
       }),
     );
   });
+
+  it('automatically restarts a stale external daemon when local daemon entry is newer', async () => {
+    const fakeProc = createFakeProcess(77777);
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // Initial health check reports older buildMtimeMs
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, buildMtimeMs: 1000 }), { status: 200 }),
+      )
+      // Shutdown request succeeds
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      // Poll confirms old daemon went offline
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // Double-check before spawning confirms offline
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // Startup poll confirms new managed daemon is healthy
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, buildMtimeMs: 9000 }), { status: 200 }),
+      );
+
+    const spawnMock = vi.fn().mockReturnValue(fakeProc);
+
+    const manager = new DaemonLifecycleManager({
+      port: 43010,
+      singularityHome: '/fake/home',
+      fetchImpl: fetchMock,
+      spawnImpl: spawnMock,
+      existsSync: (p) => p === '/fake/daemon/index.js' || p === '/fake/home/daemon.token',
+      readFileSync: () => 'tok_local_123\n',
+      statMtimeMs: () => 9000,
+      daemonEntryCandidates: ['/fake/daemon/index.js'],
+      sleepImpl: async () => {},
+      startupPollAttempts: 3,
+    });
+
+    const status = await manager.ensureRunning();
+    expect(status.online).toBe(true);
+    expect(status.mode).toBe('managed');
+    expect(status.pid).toBe(77777);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:43010/api/v1/system/shutdown',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok_local_123' },
+      }),
+    );
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('restart() shuts down a detached external daemon via HTTP before respawning', async () => {
+    const fakeProc = createFakeProcess(88888);
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // shutdown request
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      // poll offline
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // ensureRunning initial health offline
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // ensureRunning post-spawn health online
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, buildMtimeMs: 5000 }), { status: 200 }),
+      );
+    const spawnMock = vi.fn().mockReturnValue(fakeProc);
+
+    const manager = new DaemonLifecycleManager({
+      port: 43010,
+      singularityHome: '/fake/home',
+      fetchImpl: fetchMock,
+      spawnImpl: spawnMock,
+      existsSync: (p) => p === '/fake/daemon/index.js' || p === '/fake/home/daemon.token',
+      readFileSync: () => 'tok_local_123\n',
+      statMtimeMs: () => 5000,
+      daemonEntryCandidates: ['/fake/daemon/index.js'],
+      sleepImpl: async () => {},
+      startupPollAttempts: 3,
+    });
+
+    const status = await manager.restart();
+    expect(status.online).toBe(true);
+    expect(status.mode).toBe('managed');
+    expect(status.pid).toBe(88888);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
 });

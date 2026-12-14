@@ -223,11 +223,39 @@ describe('ExecutionIsolator & Path ACL', () => {
 
   it('detectSeatbeltDenial identifies sandbox denial hints in stderr', () => {
     expect(detectSeatbeltDenial(['normal log line'])).toBeUndefined();
+    expect(
+      detectSeatbeltDenial([
+        "sandbox-exec: execvp() of 'agy' failed: No such file or directory",
+      ]),
+    ).toBeUndefined();
     const hint = detectSeatbeltDenial([
       'starting',
       'sandbox-exec: execvp() of /usr/bin/foo failed: Operation not permitted',
     ]);
     expect(hint).toContain('Sandbox restriction detected');
     expect(hint).toContain('extraReadWritePath');
+  });
+
+  it('includes sandboxRuntimeWritePaths in Seatbelt profile without widening checkPathAccess ACL', () => {
+    const { root, policy } = makeTempWorkspace();
+    const runtimeDir = path.join(root, '.grok');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const policyWithRuntime: IsolationPolicy = {
+      ...policy,
+      sandboxRuntimeWritePaths: [runtimeDir],
+    };
+
+    const profileText = buildSeatbeltProfile(policyWithRuntime);
+    expect(profileText).toContain(
+      `(allow file-write* (subpath "${fs.realpathSync(runtimeDir)}"))`,
+    );
+
+    // Workspace ACL enforced on ACP fs/read & fs/write must still deny driver runtime dirs
+    expect(checkPathAccess(path.join(runtimeDir, 'auth.json'), 'write', policyWithRuntime).allowed).toBe(
+      false,
+    );
+    expect(checkPathAccess(path.join(runtimeDir, 'auth.json'), 'read', policyWithRuntime).allowed).toBe(
+      false,
+    );
   });
 });

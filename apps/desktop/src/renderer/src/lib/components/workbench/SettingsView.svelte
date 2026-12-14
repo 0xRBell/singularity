@@ -97,6 +97,10 @@
     errorMsg = null;
     try {
       daemonStatus = await window.singularity.restartDaemon();
+      if (daemonStatus.online) {
+        await workspaceStore.hydrate();
+        void workspaceStore.ensureModelsProbed();
+      }
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to restart daemon';
     } finally {

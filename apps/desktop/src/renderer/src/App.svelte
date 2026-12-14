@@ -158,6 +158,9 @@
           uiStore.selectBotChat(firstBot.id, conv.id);
         }
       }
+
+      // Lazily populate model & reasoning catalogs for connected providers in the background
+      void workspaceStore.ensureModelsProbed();
     }
 
     void daemonClient.connectWs();
@@ -165,6 +168,7 @@
 
   $effect(() => {
     const offEvents = daemonClient.onEvent((event) => {
+      workspaceStore.applyWsEvent(event);
       conversationsStore.applyWsEvent(event);
       approvalsStore.applyWsEvent(event);
       routinesStore.applyWsEvent(event);

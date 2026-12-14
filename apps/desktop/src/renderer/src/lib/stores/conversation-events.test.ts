@@ -3,6 +3,7 @@ import type { Approval, MessageBlock, WsEventEnvelope } from '@singularity/contr
 import {
   applyApprovalWsEvent,
   applyConversationWsEvent,
+  filterPendingApprovalsForConversation,
   mergeInitialMessageInMap,
   mergeMessageBlock,
   type ConversationEventState,
@@ -289,6 +290,8 @@ describe('applyConversationWsEvent', () => {
           targetBotSlug: 'beta',
           task: 'Check numbers',
           status: 'running',
+          targetConversationId: 'dm_beta',
+          targetMessageId: 'm_beta_reply',
         },
       },
     });
@@ -309,12 +312,39 @@ describe('applyConversationWsEvent', () => {
           task: 'Check numbers',
           status: 'completed',
           summary: 'Verified: 42',
+          targetConversationId: 'dm_beta',
+          targetMessageId: 'm_beta_reply',
         },
       },
     });
     const msgA = state.messagesByConversation.chan_1?.find((m) => m.id === 'm_a');
     expect(msgA?.blocks).toHaveLength(1);
-    expect(msgA?.blocks[0]).toMatchObject({ kind: 'delegation', status: 'completed', summary: 'Verified: 42' });
+    expect(msgA?.blocks[0]).toMatchObject({
+      kind: 'delegation',
+      status: 'completed',
+      summary: 'Verified: 42',
+      targetConversationId: 'dm_beta',
+      targetMessageId: 'm_beta_reply',
+    });
+
+    // Delegated turn.started in target Bot's Direct Chat preserves parentDelegationId on streaming placeholder
+    state = applyConversationWsEvent(state, {
+      seq: 55,
+      ts: '2026-01-01T00:00:00.350Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'dm_beta',
+        messageId: 'm_beta_reply',
+        turnId: 't_beta_del',
+        botId: 'bot_b',
+        providerProfileId: 'p2',
+        parentDelegationId: 'del_1',
+      },
+    });
+    const betaReply = state.messagesByConversation.dm_beta?.find((m) => m.id === 'm_beta_reply');
+    expect(betaReply?.parentDelegationId).toBe('del_1');
+    expect(betaReply?.status).toBe('streaming');
 
     // Completing t_a leaves t_b active; starting t_q removes it from queue
     state = applyConversationWsEvent(state, {
@@ -521,6 +551,7 @@ describe('applyApprovalWsEvent', () => {
     });
     expect(list).toHaveLength(1);
     expect(list[0]?.status).toBe('pending');
+    expect(filterPendingApprovalsForConversation(list, 'conv_1')).toHaveLength(1);
 
     list = applyApprovalWsEvent(list, {
       seq: 2,
@@ -537,5 +568,22 @@ describe('applyApprovalWsEvent', () => {
     });
     expect(list).toHaveLength(1);
     expect(list[0]?.status).toBe('approved');
+    expect(filterPendingApprovalsForConversation(list, 'conv_1')).toHaveLength(0);
+
+    // Newly created approvals append to the bottom of the stack in chronological order
+    const second: Approval = {
+      ...pending,
+      id: 'appr_2',
+      title: 'Run pnpm test',
+      createdAt: '2026-01-01T00:00:10.000Z',
+    };
+    list = applyApprovalWsEvent(list, {
+      seq: 3,
+      ts: '2026-01-01T00:00:10.000Z',
+      workspaceId: 'ws_1',
+      type: 'approval.created',
+      payload: { approval: second },
+    });
+    expect(list.map((a) => a.id)).toEqual(['appr_1', 'appr_2']);
   });
 });

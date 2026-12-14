@@ -226,9 +226,35 @@ class ConversationsStore {
     this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: true };
     try {
       const res = await daemonClient.listMessages(conversationId, { limit: 100 });
+      const existingById = new Map(
+        (this.messagesByConversation[conversationId] ?? []).map((m) => [m.id, m]),
+      );
+      const mergedMessages = res.messages.map((serverMsg) => {
+        const localMsg = existingById.get(serverMsg.id);
+        if (
+          localMsg &&
+          serverMsg.status === 'streaming' &&
+          localMsg.status === 'streaming' &&
+          serverMsg.turnId &&
+          localMsg.turnId === serverMsg.turnId
+        ) {
+          return {
+            ...serverMsg,
+            contentMd:
+              localMsg.contentMd.length >= serverMsg.contentMd.length
+                ? localMsg.contentMd
+                : serverMsg.contentMd,
+            blocks:
+              localMsg.blocks.length >= serverMsg.blocks.length
+                ? localMsg.blocks
+                : serverMsg.blocks,
+          };
+        }
+        return serverMsg;
+      });
       this.messagesByConversation = {
         ...this.messagesByConversation,
-        [conversationId]: res.messages,
+        [conversationId]: mergedMessages,
       };
       this.nextCursorByConversation = {
         ...this.nextCursorByConversation,

@@ -34,8 +34,10 @@ export const providerProfilesTable = sqliteTable(
     commandOverride: text('command_override'),
     argsJson: text('args_json').notNull(),
     defaultModel: text('default_model'),
+    defaultReasoningLevel: text('default_reasoning_level'),
     envSecretRefsJson: text('env_secret_refs_json').notNull(),
     capabilitiesJson: text('capabilities_json').notNull(),
+    modelCatalogJson: text('model_catalog_json').notNull().default('{}'),
     authStatus: text('auth_status').notNull(),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -56,6 +58,7 @@ export const botsTable = sqliteTable(
     avatarJson: text('avatar_json').notNull(),
     defaultProviderProfileId: text('default_provider_profile_id').notNull(),
     defaultModel: text('default_model'),
+    defaultReasoningLevel: text('default_reasoning_level'),
     instructions: text('instructions').notNull(),
     overrideBasePrompt: integer('override_base_prompt', { mode: 'boolean' })
       .notNull()
@@ -124,6 +127,8 @@ export const messagesTable = sqliteTable(
     actorDisplayName: text('actor_display_name'),
     turnId: text('turn_id'),
     providerProfileId: text('provider_profile_id'),
+    model: text('model'),
+    reasoningLevel: text('reasoning_level'),
     status: text('status').notNull(),
     contentMd: text('content_md').notNull(),
     blocksJson: text('blocks_json').notNull(),

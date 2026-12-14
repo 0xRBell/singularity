@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron';
 import {
   DaemonLifecycleManager,
   defaultDaemonEntryCandidates,
@@ -155,8 +155,20 @@ function dispatchTrayAction(action: TrayAction): void {
   }
 }
 
+function resolveAppIconPath(): string | undefined {
+  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
+  const candidates = [
+    ...(resourcesPath ? [path.join(resourcesPath, 'icon.png')] : []),
+    path.resolve(__dirname, '../../build/icon.png'),
+    path.resolve(process.cwd(), 'build/icon.png'),
+    path.resolve(process.cwd(), 'apps/desktop/build/icon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin';
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -164,6 +176,7 @@ function createWindow(): BrowserWindow {
     minHeight: 620,
     show: false,
     title: 'Singularity',
+    ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#161618' : '#ffffff',
     ...(isMac
       ? {
@@ -283,6 +296,14 @@ function sanitizeTrayPatch(raw: unknown): Partial<TrayStateSnapshot> {
 }
 
 app.whenReady().then(async () => {
+  const iconPath = resolveAppIconPath();
+  if (process.platform === 'darwin' && iconPath && app.dock) {
+    const dockIcon = nativeImage.createFromPath(iconPath);
+    if (!dockIcon.isEmpty()) {
+      app.dock.setIcon(dockIcon);
+    }
+  }
+
   const port = resolveDaemonPort();
   daemonManager = new DaemonLifecycleManager({
     port,

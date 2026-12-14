@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   createSqliteStorageProvider,
   expandHomePath,
@@ -38,14 +40,37 @@ async function main(): Promise<void> {
     return ws?.id ?? 'default';
   });
 
+  let buildMtimeMs: number | undefined;
+  try {
+    buildMtimeMs = Math.floor(fs.statSync(fileURLToPath(import.meta.url)).mtimeMs);
+  } catch {
+    buildMtimeMs = undefined;
+  }
+
+  let shuttingDown = false;
+  let daemonRef: Awaited<ReturnType<typeof startDaemonServer>> | null = null;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[daemon] Received ${signal}, shutting down cleanly...`);
+    if (daemonRef) {
+      await daemonRef.close();
+    }
+    await storage.close();
+    process.exit(0);
+  };
+
   const daemon = await startDaemonServer({
     host: daemonConfig.host,
     port,
     webhookPort: envWebhookPort ?? workspace?.settings.webhookPort ?? 43020,
+    buildMtimeMs,
+    onShutdown: () => shutdown('HTTP_SHUTDOWN'),
     storage,
     auth,
     appInternalRoot: internalRoot,
   });
+  daemonRef = daemon;
 
   if (workspace) {
     const recovery = await runBootCrashRecovery({
@@ -83,16 +108,6 @@ async function main(): Promise<void> {
   if (daemon.webhookUrl) {
     console.log(`[daemon] Singularity isolated webhook receiver listening at ${daemon.webhookUrl}`);
   }
-
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`[daemon] Received ${signal}, shutting down cleanly...`);
-    await daemon.close();
-    await storage.close();
-    process.exit(0);
-  };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));

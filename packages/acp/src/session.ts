@@ -6,7 +6,9 @@ import type {
   ApprovalCategory,
   ApprovalDecision,
   DriverCapabilities,
+  ProviderModelCatalog,
 } from '@singularity/contracts';
+import { extractModelCatalog } from './config-options.js';
 import type {
   AcpTurnEvent,
   PermissionRequestHandler,
@@ -17,7 +19,11 @@ import {
   detectSeatbeltDenial,
   type IsolationPolicy,
 } from './isolator.js';
-import { JsonRpcLocalError, type JsonRpcStdioTransport } from './jsonrpc.js';
+import {
+  JsonRpcLocalError,
+  JsonRpcRemoteError,
+  type JsonRpcStdioTransport,
+} from './jsonrpc.js';
 import {
   JSON_RPC_ERROR_CODES,
   type AcpFsReadTextFileParams,
@@ -26,12 +32,17 @@ import {
   type AcpPromptResult,
   type AcpRequestPermissionParams,
   type AcpRequestPermissionResult,
+  type AcpSessionConfigOption,
   type AcpSessionUpdateParams,
+  type AcpSetConfigOptionResult,
 } from './protocol.js';
 
 export interface AcpSessionRuntimeOptions {
   acpSessionId: string;
   capabilities: DriverCapabilities;
+  modelCatalog?: ProviderModelCatalog;
+  activeModel?: string | null;
+  activeReasoningLevel?: string | null;
   transport: JsonRpcStdioTransport;
   child: ChildProcess;
   cwd: string;
@@ -64,6 +75,78 @@ function extractFirstString(
   return undefined;
 }
 
+const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think', 'fetch']);
+const WRITE_TOOL_KINDS = new Set(['edit', 'delete', 'move']);
+const SHELL_TOOL_KINDS = new Set(['execute']);
+
+const READ_ONLY_TOOL_NAMES = new Set([
+  'read',
+  'read_file',
+  'read_text_file',
+  'view_file',
+  'view_file_outline',
+  'view_code_item',
+  'list_dir',
+  'list_files',
+  'ls',
+  'glob',
+  'grep',
+  'grep_search',
+  'find_by_name',
+  'search_files',
+  'list_bots',
+  'workspace_browse',
+  'list_services',
+  'singularity-harness__list_bots',
+  'singularity-harness__workspace_browse',
+  'singularity-harness__list_services',
+]);
+
+const MUTATION_KEYWORDS_RE =
+  /\b(write|edit|delete|remove|patch|create|modify|move|rename|exec|execute|shell|bash|command|terminal|run)\b/i;
+
+export function isReadOnlyToolCall(toolCall?: AcpRequestPermissionParams['toolCall']): boolean {
+  const kind = toolCall?.kind?.trim().toLowerCase();
+  if (kind && READ_ONLY_TOOL_KINDS.has(kind)) {
+    return true;
+  }
+  if (kind && (WRITE_TOOL_KINDS.has(kind) || SHELL_TOOL_KINDS.has(kind))) {
+    return false;
+  }
+
+  const rawInput = toolCall?.rawInput;
+  const inputRecord =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : undefined;
+  const rawName = (
+    (inputRecord ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'name']) : undefined) ??
+    toolCall?.title ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!rawName) return false;
+  if (READ_ONLY_TOOL_NAMES.has(rawName)) return true;
+
+  // Match mcp-prefixed harness read-only tools like "mcp__singularity-harness__list_bots"
+  for (const suffix of ['list_bots', 'workspace_browse', 'list_services']) {
+    if (rawName.endsWith(`__${suffix}`) || rawName.endsWith(`.${suffix}`) || rawName.endsWith(`/${suffix}`)) {
+      return true;
+    }
+  }
+
+  if (
+    !MUTATION_KEYWORDS_RE.test(rawName) &&
+    /^(read|view|list|search|find|glob|grep|inspect)\b/i.test(rawName)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function normalizePermissionPayload(params: {
   category: ApprovalCategory;
   toolCall?: AcpRequestPermissionParams['toolCall'];
@@ -71,6 +154,7 @@ export function normalizePermissionPayload(params: {
   isolationPolicy?: IsolationPolicy;
 }): Record<string, unknown> {
   const { category, toolCall, cwd, isolationPolicy } = params;
+  const readOnly = category !== 'shell' && category !== 'file_write' && isReadOnlyToolCall(toolCall);
   const rawInput = toolCall?.rawInput;
   const inputRecord =
     rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
@@ -100,8 +184,14 @@ export function normalizePermissionPayload(params: {
           'targetPath',
           'target_path',
           'TargetFile',
+          'AbsolutePath',
           'filename',
           'file',
+          'uri',
+          'directory',
+          'dir',
+          'DirectoryPath',
+          'SearchPath',
         ])
       : undefined) ??
     toolCall?.locations?.find(
@@ -109,22 +199,53 @@ export function normalizePermissionPayload(params: {
     )?.path.trim();
 
   const candidatePaths: string[] = [];
-  if (rawPath) candidatePaths.push(rawPath);
-  if (Array.isArray(toolCall?.locations)) {
-    for (const loc of toolCall.locations) {
-      if (typeof loc?.path === 'string' && loc.path.trim().length > 0) {
-        const trimmed = loc.path.trim();
-        if (!candidatePaths.includes(trimmed)) {
-          candidatePaths.push(trimmed);
+  const pushPath = (p: unknown) => {
+    if (typeof p === 'string' && p.trim().length > 0) {
+      const trimmed = p.trim();
+      if (!candidatePaths.includes(trimmed)) {
+        candidatePaths.push(trimmed);
+      }
+    }
+  };
+  if (rawPath) pushPath(rawPath);
+  if (inputRecord) {
+    for (const key of ['files', 'paths']) {
+      const arr = inputRecord[key];
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          pushPath(item);
         }
       }
+    }
+  }
+  if (Array.isArray(toolCall?.locations)) {
+    for (const loc of toolCall.locations) {
+      pushPath(loc?.path);
     }
   }
 
   let normalizedPath = rawPath;
   let outsideWorkspace: boolean | undefined;
 
-  if (candidatePaths.length > 0) {
+  if (readOnly) {
+    if (candidatePaths.length > 0) {
+      if (isolationPolicy) {
+        const checks = candidatePaths.map((p) =>
+          checkPathAccess(p, 'read', isolationPolicy, cwd),
+        );
+        normalizedPath = checks[0]?.resolvedPath ?? rawPath;
+        outsideWorkspace = checks.some((c) => !c.allowed);
+      } else {
+        outsideWorkspace = true;
+      }
+    } else if (toolCall?.kind?.trim().toLowerCase() === 'fetch') {
+      // External network fetches are not local workspace reads; keep outsideWorkspace undefined so policy can decide
+      outsideWorkspace = undefined;
+    } else {
+      // Pathless read-only inspection (e.g., list_bots, list_services, think, cwd search)
+      outsideWorkspace = false;
+    }
+  } else if (candidatePaths.length > 0) {
     if (isolationPolicy) {
       const checks = candidatePaths.map((p) =>
         checkPathAccess(p, 'write', isolationPolicy, cwd),
@@ -152,6 +273,7 @@ export function normalizePermissionPayload(params: {
     ...(command !== undefined ? { command } : {}),
     ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(readOnly ? { readOnly: true } : {}),
     ...(outsideWorkspace !== undefined ? { outsideWorkspace } : {}),
     ...(toolCall?.toolCallId ? { toolCallId: toolCall.toolCallId } : {}),
     ...(toolCall?.kind ? { kind: toolCall.kind } : {}),
@@ -160,10 +282,26 @@ export function normalizePermissionPayload(params: {
   };
 }
 
-function inferApprovalCategory(
+export function inferApprovalCategory(
   kind?: string,
   title?: string,
+  toolCall?: AcpRequestPermissionParams['toolCall'],
 ): ApprovalCategory {
+  const normKind = kind?.trim().toLowerCase() ?? '';
+  if (SHELL_TOOL_KINDS.has(normKind)) {
+    return 'shell';
+  }
+  if (WRITE_TOOL_KINDS.has(normKind)) {
+    return 'file_write';
+  }
+  if (READ_ONLY_TOOL_KINDS.has(normKind)) {
+    return 'mcp_tool';
+  }
+
+  if (isReadOnlyToolCall(toolCall ?? { toolCallId: '', kind, title })) {
+    return 'mcp_tool';
+  }
+
   const normalized = `${kind ?? ''} ${title ?? ''}`.toLowerCase();
   if (
     normalized.includes('exec') ||
@@ -253,6 +391,9 @@ export class AcpSessionRuntime {
   public readonly acpSessionId: string;
   public readonly capabilities: DriverCapabilities;
   public readonly stderrLog: string[];
+  public modelCatalog?: ProviderModelCatalog;
+  public activeModel: string | null = null;
+  public activeReasoningLevel: string | null = null;
 
   private readonly transport: JsonRpcStdioTransport;
   private readonly child: ChildProcess;
@@ -273,6 +414,11 @@ export class AcpSessionRuntime {
   constructor(options: AcpSessionRuntimeOptions) {
     this.acpSessionId = options.acpSessionId;
     this.capabilities = options.capabilities;
+    this.modelCatalog = options.modelCatalog;
+    this.activeModel =
+      options.activeModel ?? options.modelCatalog?.currentModelId ?? null;
+    this.activeReasoningLevel =
+      options.activeReasoningLevel ?? options.modelCatalog?.currentReasoningLevel ?? null;
     this.transport = options.transport;
     this.child = options.child;
     this.cwd = options.cwd;
@@ -378,6 +524,100 @@ export class AcpSessionRuntime {
     this.transport.notify('session/cancel', {
       sessionId: this.acpSessionId,
     });
+  }
+
+  public async setConfigOption(configId: string, value: string): Promise<boolean> {
+    if (this.closed || !this.isAlive()) return false;
+    try {
+      const result = await this.transport.request<AcpSetConfigOptionResult>(
+        'session/set_config_option',
+        {
+          sessionId: this.acpSessionId,
+          configId,
+          value,
+        },
+        { timeoutMs: 10_000 },
+      );
+      if (Array.isArray(result?.configOptions)) {
+        this.applyUpdatedConfigOptions(result.configOptions);
+      }
+      return true;
+    } catch (err) {
+      if (
+        err instanceof JsonRpcRemoteError &&
+        (err.code === JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND ||
+          err.code === JSON_RPC_ERROR_CODES.INVALID_PARAMS)
+      ) {
+        return false;
+      }
+      return false;
+    }
+  }
+
+  public async setModel(modelId: string): Promise<boolean> {
+    if (this.closed || !this.isAlive()) return false;
+    const configId = this.modelCatalog?.modelConfigId;
+    if (configId) {
+      const ok = await this.setConfigOption(configId, modelId);
+      if (ok) {
+        this.activeModel = this.modelCatalog?.currentModelId ?? modelId;
+        return true;
+      }
+    }
+    // Fallback for ACP drivers implementing legacy session/set_model
+    try {
+      await this.transport.request(
+        'session/set_model',
+        {
+          sessionId: this.acpSessionId,
+          modelId,
+        },
+        { timeoutMs: 10_000 },
+      );
+      this.activeModel = modelId;
+      if (this.modelCatalog) {
+        this.modelCatalog = {
+          ...this.modelCatalog,
+          currentModelId: modelId,
+        };
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async setReasoningLevel(level: string): Promise<boolean> {
+    if (this.closed || !this.isAlive()) return false;
+    const configId = this.modelCatalog?.reasoningConfigId;
+    if (!configId) return false;
+    const ok = await this.setConfigOption(configId, level);
+    if (ok) {
+      this.activeReasoningLevel = this.modelCatalog?.currentReasoningLevel ?? level;
+      return true;
+    }
+    return false;
+  }
+
+  private applyUpdatedConfigOptions(configOptions: AcpSessionConfigOption[]): void {
+    const nextCatalog = extractModelCatalog({
+      configOptions,
+      previous: this.modelCatalog,
+    });
+    this.modelCatalog = nextCatalog;
+    if (nextCatalog.currentModelId) {
+      this.activeModel = nextCatalog.currentModelId;
+    }
+    if (nextCatalog.currentReasoningLevel) {
+      this.activeReasoningLevel = nextCatalog.currentReasoningLevel;
+    }
+    if (nextCatalog.models.length > 0) {
+      this.capabilities.supportsModelSelection = true;
+    }
+    if (nextCatalog.reasoningLevels.length > 0) {
+      this.capabilities.supportsReasoningSelection = true;
+    }
+    this.emit({ type: 'config.updated', modelCatalog: nextCatalog });
   }
 
   public async close(): Promise<void> {
@@ -600,6 +840,15 @@ export class AcpSessionRuntime {
         this.emitToolUpdateContent(turnId, callId, update);
         break;
       }
+      case 'config_option_update': {
+        const options = Array.isArray(update.configOptions)
+          ? (update.configOptions as AcpSessionConfigOption[])
+          : null;
+        if (options) {
+          this.applyUpdatedConfigOptions(options);
+        }
+        break;
+      }
       default:
         break;
     }
@@ -631,7 +880,7 @@ export class AcpSessionRuntime {
     const requestId = crypto.randomUUID();
     const options = Array.isArray(params?.options) ? params.options : [];
     const toolCall = params?.toolCall;
-    const category = inferApprovalCategory(toolCall?.kind, toolCall?.title);
+    const category = inferApprovalCategory(toolCall?.kind, toolCall?.title, toolCall);
     const title = toolCall?.title ?? 'Permission requested';
     const payload = normalizePermissionPayload({
       category,

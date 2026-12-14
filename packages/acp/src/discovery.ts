@@ -20,6 +20,8 @@ export function getCandidateSearchPaths(extraPaths: string[] = []): string[] {
     '/usr/bin',
     '/bin',
     path.join(home, '.local', 'bin'),
+    path.join(home, '.grok', 'bin'),
+    path.join(home, '.gemini', 'antigravity', 'bin'),
     path.join(home, '.local', 'share', 'mise', 'shims'),
     path.join(home, 'Library', 'pnpm'),
     path.join(home, '.local', 'share', 'pnpm'),

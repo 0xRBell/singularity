@@ -1,7 +1,13 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Bot, Conversation } from '@singularity/contracts';
   import { AlertTriangle, ArrowUp, Clock, MessageSquare, Square, X, Zap } from 'lucide-svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
+  import {
+    createPromptHistoryState,
+    extractPromptHistory,
+    stepPromptHistory,
+  } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -10,6 +16,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
+  import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import TimelineEntry from '$lib/components/chat/TimelineEntry.svelte';
 
   interface Props {
@@ -20,7 +27,7 @@
 
   let composerText = $state('');
   let cursorPos = $state(0);
-  let providerOverrideId = $state('');
+  let promptHistoryState = $state(createPromptHistoryState());
   let sending = $state(false);
   let sendError = $state<string | null>(null);
   let mentionIndex = $state(0);
@@ -30,11 +37,12 @@
   let lastThreadId = '';
 
   let messages = $derived(conversationsStore.messagesByConversation[thread.id] ?? []);
+  let promptHistory = $derived(extractPromptHistory(messages));
   let activeTurns = $derived(conversationsStore.getActiveTurns(thread.id));
   let activeTurn = $derived(activeTurns[activeTurns.length - 1]);
   let queuedTurns = $derived(conversationsStore.getQueuedTurns(thread.id));
   let pausedTraces = $derived(conversationsStore.getPausedTraces(thread.id));
-  let threadApprovals = $derived(approvalsStore.forConversation(thread.id));
+  let threadApprovals = $derived(approvalsStore.pendingForConversation(thread.id));
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
     threadApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
@@ -74,7 +82,9 @@
     return null;
   });
 
-  let mentionTrigger = $derived(findMentionTrigger(composerText, cursorPos));
+  let mentionTrigger = $derived(
+    promptHistoryState.index !== null ? null : findMentionTrigger(composerText, cursorPos),
+  );
   let mentionCandidates = $derived.by((): MentionCandidate[] => {
     if (!mentionTrigger) return [];
     const q = mentionTrigger.query;
@@ -93,12 +103,18 @@
           handle: b.slug,
           label: b.name,
           description: b.description || `@${b.slug}`,
-          emoji: b.avatar.kind === 'emoji' ? b.avatar.value : undefined,
+          avatar: b.avatar,
+          seed: b.id,
         });
       }
     }
     return list.slice(0, 6);
   });
+
+  let storedSelection = $derived(uiStore.modelSelectionByConversation[thread.id]);
+  let selectedProfileId = $derived(storedSelection?.providerProfileId ?? '');
+  let selectedModelId = $derived(storedSelection?.modelId ?? null);
+  let selectedReasoningLevel = $derived(storedSelection?.reasoningLevel ?? null);
 
   // Reset local state when switching between Threads
   $effect(() => {
@@ -107,7 +123,7 @@
       lastThreadId = id;
       composerText = '';
       cursorPos = 0;
-      providerOverrideId = '';
+      promptHistoryState = createPromptHistoryState();
       sendError = null;
       pinnedToBottom = true;
     }
@@ -157,6 +173,11 @@
     cursorPos = el.selectionStart ?? composerText.length;
   }
 
+  function handleComposerInput(e: Event): void {
+    promptHistoryState = createPromptHistoryState();
+    updateCursor(e);
+  }
+
   function selectMention(candidate: MentionCandidate): void {
     if (!mentionTrigger) return;
     const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
@@ -170,6 +191,10 @@
     });
   }
 
+  function handleModelSelectionChange(next: ModelSelectionValue): void {
+    uiStore.setConversationModelSelection(thread.id, next);
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     if (!content || sending) return;
@@ -179,11 +204,14 @@
     try {
       await conversationsStore.sendMessage(thread.id, {
         contentMd: content,
-        providerProfileId: providerOverrideId || undefined,
+        ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
+        ...(selectedModelId ? { model: selectedModelId } : {}),
+        ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
         mode,
       });
       composerText = '';
       cursorPos = 0;
+      promptHistoryState = createPromptHistoryState();
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send Thread reply';
     } finally {
@@ -253,6 +281,37 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         cursorPos = 0;
+        return;
+      }
+    }
+
+    if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.isComposing
+    ) {
+      const el = e.currentTarget as HTMLTextAreaElement;
+      const result = stepPromptHistory({
+        direction: e.key === 'ArrowUp' ? 'up' : 'down',
+        entries: promptHistory,
+        state: promptHistoryState,
+        currentText: composerText,
+        selectionStart: el.selectionStart ?? composerText.length,
+        selectionEnd: el.selectionEnd ?? composerText.length,
+      });
+      if (result.handled) {
+        e.preventDefault();
+        promptHistoryState = result.nextState;
+        composerText = result.nextText;
+        cursorPos = result.nextCursorPos;
+        void tick().then(() => {
+          if (textareaEl) {
+            textareaEl.setSelectionRange(result.nextCursorPos, result.nextCursorPos);
+          }
+        });
         return;
       }
     }
@@ -398,13 +457,13 @@
     </div>
 
     <div
-      class="overflow-hidden rounded-2xl bg-base-100/95 px-3 pt-2.5 pb-2 shadow-sm ring-1 ring-base-content/10 focus-within:ring-primary/50"
+      class="rounded-2xl bg-base-100/95 px-3 pt-2.5 pb-2 shadow-sm ring-1 ring-base-content/10 focus-within:ring-primary/50"
     >
       <textarea
         bind:this={textareaEl}
         rows="2"
         bind:value={composerText}
-        oninput={updateCursor}
+        oninput={handleComposerInput}
         onclick={updateCursor}
         onkeyup={updateCursor}
         onkeydown={handleKeydown}
@@ -414,16 +473,17 @@
       ></textarea>
 
       <div class="mt-1.5 flex items-center justify-between gap-2">
-        <select
-          bind:value={providerOverrideId}
-          class="select select-ghost select-xs max-w-[155px] truncate rounded-full bg-base-200/80 pr-7 pl-2.5 text-[10px] font-medium text-base-content/70 focus:outline-none"
-          aria-label="Thread Provider Profile"
-        >
-          <option value="">Bot Default</option>
-          {#each workspaceStore.profiles as profile (profile.id)}
-            <option value={profile.id}>{profile.name}</option>
-          {/each}
-        </select>
+        <ModelPicker
+          {selectedProfileId}
+          {selectedModelId}
+          {selectedReasoningLevel}
+          allowBotDefault={true}
+          fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
+          fallbackModelId={expectedResponderBot?.defaultModel ?? null}
+          fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
+          compact={true}
+          onChange={handleModelSelectionChange}
+        />
 
         <div class="flex items-center gap-1">
           {#if activeTurn}

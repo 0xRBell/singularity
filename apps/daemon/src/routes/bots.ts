@@ -1,16 +1,31 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
+import type { ExecutionIsolator } from '@singularity/acp';
 import {
   AutonomyPolicySchema,
   CreateBotInputSchema,
+  GenerateBotAvatarInputSchema,
   UpdateBotInputSchema,
   type Bot,
+  type ProviderProfile,
 } from '@singularity/contracts';
+import type { SecretStore } from '@singularity/plugins';
 import { initBotHomeDirectory, type StorageProvider } from '@singularity/storage';
+import { generateBotAvatar } from '../avatar-generator.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
+import type { ProviderRuntimeAdapter } from './providers.js';
 
 export interface BotRoutesOptions {
   storage: StorageProvider;
+  runtime?: ProviderRuntimeAdapter;
+  isolator?: ExecutionIsolator;
+  appInternalRoot?: string;
+  fetchImpl?: typeof fetch;
+  getSecretStore?: (workspaceId: string) => SecretStore;
+  resolveProfileEnv?: (
+    workspaceId: string,
+    profile: ProviderProfile,
+  ) => Promise<Record<string, string>>;
   onBotCreated?: (botId: string) => Promise<void>;
   onBotUpdated?: (botId: string) => Promise<void>;
   onBotDeleted?: (botId: string) => Promise<void>;
@@ -29,6 +44,23 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     const includeArchived = c.req.query('includeArchived') === 'true';
     const bots = await options.storage.repos.bots.list(workspaceId, { includeArchived });
     return c.json({ bots });
+  });
+
+  router.post('/generate-avatar', async (c) => {
+    const { workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const body = await parseJsonBody(c, GenerateBotAvatarInputSchema);
+    if (!body.ok) return body.response;
+
+    const result = await generateBotAvatar(workspaceId, body.data, {
+      storage: options.storage,
+      runtime: options.runtime,
+      isolator: options.isolator,
+      appInternalRoot: options.appInternalRoot,
+      fetchImpl: options.fetchImpl,
+      getSecretStore: options.getSecretStore,
+      resolveProfileEnv: options.resolveProfileEnv,
+    });
+    return c.json(result);
   });
 
   router.get('/:id', async (c) => {
@@ -71,6 +103,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
       avatar: body.data.avatar,
       defaultProviderProfileId: body.data.defaultProviderProfileId,
       defaultModel: body.data.defaultModel ?? null,
+      defaultReasoningLevel: body.data.defaultReasoningLevel ?? null,
       instructions: body.data.instructions ?? '',
       overrideBasePrompt: body.data.overrideBasePrompt ?? false,
       autonomyPolicy: body.data.autonomyPolicy ?? AutonomyPolicySchema.parse({}),
@@ -134,6 +167,10 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
         body.data.defaultModel !== undefined
           ? body.data.defaultModel
           : existing.defaultModel,
+      defaultReasoningLevel:
+        body.data.defaultReasoningLevel !== undefined
+          ? body.data.defaultReasoningLevel
+          : (existing.defaultReasoningLevel ?? null),
       instructions: body.data.instructions ?? existing.instructions,
       overrideBasePrompt: body.data.overrideBasePrompt ?? existing.overrideBasePrompt,
       autonomyPolicy: body.data.autonomyPolicy ?? existing.autonomyPolicy,
@@ -148,6 +185,19 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     }
 
     const saved = await options.storage.repos.bots.upsert(updated);
+    if (saved.name !== existing.name) {
+      const directChat = await options.storage.repos.conversations.findDirectChat(
+        saved.workspaceId,
+        saved.id,
+      );
+      if (directChat) {
+        await options.storage.repos.conversations.upsert({
+          ...directChat,
+          title: saved.name,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
     if (options.onBotUpdated) {
       await options.onBotUpdated(saved.id);
     }

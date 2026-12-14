@@ -6,15 +6,17 @@ describe('DriverRegistry & Discovery', () => {
   it('registers all built-in Phase 1 drivers with default commands', () => {
     const registry = createDefaultDriverRegistry();
     const ids = registry.list().map((d) => d.id);
-    expect(ids).toEqual(['agy', 'claude-acp', 'codex-acp', 'opencode', 'custom-acp']);
+    expect(ids).toEqual(['agy', 'claude-acp', 'codex-acp', 'grok', 'opencode', 'custom-acp']);
     expect(registry.get('agy')?.defaultCommand).toBe('agy');
     expect(registry.get('agy')?.defaultArgs).toEqual(['acp', '--stdio']);
+    expect(registry.get('grok')?.defaultCommand).toBe('grok');
+    expect(registry.get('grok')?.defaultArgs).toEqual(['agent', 'stdio']);
   });
 
   it('detectAll returns structured detection results for every driver', async () => {
     const registry = createDefaultDriverRegistry();
     const results = await registry.detectAll();
-    expect(results).toHaveLength(5);
+    expect(results).toHaveLength(6);
     for (const item of results) {
       expect(item.id).toBeTruthy();
       expect(item.displayName).toBeTruthy();
@@ -64,6 +66,11 @@ describe('DriverRegistry & Discovery', () => {
       command: 'codex',
       args: ['login'],
     });
+    expect(registry.get('grok')?.buildAuthFlow(dummyProfile)).toEqual({
+      kind: 'pty-command',
+      command: 'grok',
+      args: ['login'],
+    });
     expect(registry.get('custom-acp')?.buildAuthFlow(dummyProfile)).toEqual({
       kind: 'acp-authenticate',
     });
@@ -73,6 +80,7 @@ describe('DriverRegistry & Discovery', () => {
     expect(findBinary(process.execPath)).toBe(process.execPath);
     expect(findBinary('/nonexistent/binary-that-does-not-exist')).toBeUndefined();
     expect(extractVersion('agy version 1.2.3-beta.4 (macOS)')).toBe('1.2.3-beta.4');
+    expect(extractVersion('grok 2.0.21 (87734434fd21, public 1.0.112) [unified]')).toBe('2.0.21');
     expect(extractVersion('no version here')).toBeUndefined();
   });
 });

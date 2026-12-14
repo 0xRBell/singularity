@@ -3,6 +3,7 @@
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
   let title = $state('');
@@ -158,7 +159,13 @@
                   ? 'bg-primary/15 text-primary ring-1 ring-primary/40'
                   : 'bg-base-100 text-base-content/65 ring-1 ring-base-content/8 hover:text-base-content'}"
               >
-                <span>{bot.avatar.kind === 'emoji' ? bot.avatar.value : '🤖'}</span>
+                <BotAvatar
+                  avatar={bot.avatar}
+                  name={bot.name}
+                  seed={bot.id}
+                  size="xs"
+                  showStatusBadge={false}
+                />
                 <span class="font-mono-tabular">@{bot.slug}</span>
               </button>
             {/each}

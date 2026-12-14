@@ -20,9 +20,11 @@ export interface SystemRoutesOptions {
   storage: StorageProvider;
   version: string;
   startedAt: number;
+  buildMtimeMs?: number;
   onStopAll?: () => Promise<number>;
   onSettingsUpdated?: () => Promise<void>;
   onWorkspaceInitialized?: (workspaceId: string) => Promise<void>;
+  onShutdown?: () => Promise<void> | void;
 }
 
 export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonAppEnv> {
@@ -37,6 +39,9 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       initialized: Boolean(ws?.initialized),
       workspaceId: ws?.id ?? null,
       storageAdapter: options.storage.kind,
+      ...(typeof options.buildMtimeMs === 'number'
+        ? { buildMtimeMs: options.buildMtimeMs }
+        : {}),
     };
     return c.json(health);
   });
@@ -136,6 +141,17 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
   router.post('/stop-all', async (c) => {
     const cancelledCount = options.onStopAll ? await options.onStopAll() : 0;
     return c.json({ ok: true, cancelledCount });
+  });
+
+  router.post('/shutdown', (c) => {
+    if (!options.onShutdown) {
+      return c.json({ ok: false, error: 'Shutdown handler not configured' }, 501);
+    }
+    const timer = setTimeout(() => {
+      void options.onShutdown?.();
+    }, 50);
+    timer.unref?.();
+    return c.json({ ok: true });
   });
 
   return router;

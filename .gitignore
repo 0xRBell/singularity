@@ -6,6 +6,9 @@ node_modules/
 dist/
 out/
 build/
+!apps/desktop/build/
+apps/desktop/build/*
+!apps/desktop/build/icon.*
 *.tsbuildinfo
 
 # Local runtime & database artifacts

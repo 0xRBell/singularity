@@ -2,20 +2,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  Bot,
-  Conversation,
-  McpServerConfig,
-  Message,
-  MessageBlock,
-  PolicyRule,
-  ProviderProfile,
-  QueuedTurnSummary,
-  SessionContextType,
-  SessionPointer,
-  TriggeredTurnSummary,
-  UnattendedApprovalMode,
-  Workspace,
+import {
+  ProviderModelCatalogSchema,
+  type Bot,
+  type Conversation,
+  type McpServerConfig,
+  type Message,
+  type MessageBlock,
+  type PolicyRule,
+  type ProviderModelCatalog,
+  type ProviderProfile,
+  type QueuedTurnSummary,
+  type SessionContextType,
+  type SessionPointer,
+  type TriggeredTurnSummary,
+  type UnattendedApprovalMode,
+  type Workspace,
 } from '@singularity/contracts';
 import {
   buildHandoffContextPack,
@@ -47,7 +49,10 @@ import type {
 import { parseBotMentions } from './mentions.js';
 import type { PluginManager } from './plugin-manager.js';
 import type { ProviderRuntimeAdapter } from './routes/providers.js';
-import { composeSystemPrompt, type SkillContextSummary } from './system-prompt.js';
+import {
+  composeSystemPromptParts,
+  type SkillContextSummary,
+} from './system-prompt.js';
 import type { WsHub } from './ws-hub.js';
 
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
@@ -98,6 +103,8 @@ interface QueuedTurnJob {
   bot: Bot;
   profile: ProviderProfile;
   driver: ProviderDriver;
+  model?: string;
+  reasoningLevel?: string;
   promptText: string;
   assistantMessage: Message;
   triggeringUserMessageId?: string;
@@ -105,6 +112,7 @@ interface QueuedTurnJob {
   forceFreshSession?: boolean;
   suppressAutoMentions?: boolean;
   routineContext?: RoutineTurnContext;
+  onTurnEvent?: (event: AcpTurnEvent) => void;
 }
 
 interface PausedTraceTrigger {
@@ -136,6 +144,7 @@ interface ActiveDelegation {
   delegationTurnId: string;
   parentTurnId: string | null;
   targetBotId: string;
+  isDispatchedTurn: boolean;
   handle: AcpSessionHandle | null;
   cancelled: boolean;
   settledPromise: Promise<void>;
@@ -143,6 +152,39 @@ interface ActiveDelegation {
 }
 
 const MAX_TRACKED_TRACES = 200;
+const MAX_MEMORY_INDEX_FILES = 50;
+const MAX_MEMORY_INDEX_CHARS = 4_000;
+const MAX_MEMORY_INDEX_READ_BYTES = 16 * 1024;
+const HANDOFF_ARCHIVE_FILE_RE = /^handoff-.*\.md$/i;
+const PARALLEL_MENTION_NOTE_PREFIX_RE = /^\[Singularity Channel Note:[^\]]*\]\s*/;
+
+function formatParallelMentionPrompt(
+  conversation: Conversation,
+  targetBot: Bot,
+  addressedBots: Bot[],
+  promptText: string,
+): string {
+  if (conversation.kind !== 'channel' && conversation.kind !== 'thread') {
+    return promptText;
+  }
+  const otherPeers = addressedBots
+    .filter((b) => b.id !== targetBot.id)
+    .map((b) => `@${b.slug}`);
+  if (otherPeers.length === 0) {
+    return promptText;
+  }
+  const surface =
+    conversation.kind === 'channel'
+      ? `Channel #${conversation.title}`
+      : `Thread "${conversation.title}"`;
+  const peerList = otherPeers.join(', ');
+  const backtickExample = `\`${otherPeers[0]}\``;
+  return [
+    `[Singularity Channel Note: This message in ${surface} also addressed ${peerList} directly — they are already replying in parallel. Handle only the part addressed to @${targetBot.slug}. Do not call delegate_to_bot, ping_bot, or answer on their behalf unless explicitly asked, and wrap peer handles in backticks (${backtickExample}) if referring to them without triggering another turn.]`,
+    '',
+    promptText,
+  ].join('\n');
+}
 
 type DriverTerminalState =
   | { kind: 'completed' }
@@ -174,7 +216,8 @@ function createActiveTurn(params: {
 }
 
 function summarizePromptPreview(text: string, maxLen = 120): string {
-  const single = text.replace(/\s+/g, ' ').trim();
+  const cleaned = text.replace(PARALLEL_MENTION_NOTE_PREFIX_RE, '');
+  const single = cleaned.replace(/\s+/g, ' ').trim();
   if (single.length <= maxLen) return single;
   return `${single.slice(0, maxLen - 1).trimEnd()}…`;
 }
@@ -189,6 +232,7 @@ export class TurnOrchestrator {
   private readonly harnessTokensBySession = new Map<string, string>();
   private readonly sessionSpawnEpoch = new Map<string, number>();
   private readonly botConfigEpoch = new Map<string, number>();
+  private readonly inFlightDirectChats = new Map<string, Promise<Conversation>>();
   private globalConfigEpoch = 0;
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
@@ -261,6 +305,15 @@ export class TurnOrchestrator {
    * with fresh IsolationPolicy and system prompts on their next turn.
    */
   public async invalidateWarmSessions(botId?: string): Promise<void> {
+    const ws = await this.options.storage.repos.workspaces.getDefault();
+    if (ws) {
+      // Clear persisted ACP session IDs so session/load does not resurrect a session
+      // with stale system prompts, overrideBasePrompt, or isolation settings.
+      await this.options.storage.repos.sessions
+        .clearAcpSessionIds(ws.id, botId)
+        .catch(() => {});
+    }
+
     if (botId) {
       this.botConfigEpoch.set(botId, (this.botConfigEpoch.get(botId) ?? 0) + 1);
       for (const entry of this.sessionPool.listEntries()) {
@@ -353,6 +406,8 @@ export class TurnOrchestrator {
     conversation: Conversation;
     contentMd: string;
     providerProfileId?: string;
+    model?: string;
+    reasoningLevel?: string;
     mode?: 'queue' | 'steer';
   }): Promise<{
     userMessage: Message;
@@ -446,6 +501,7 @@ export class TurnOrchestrator {
     const turns: TriggeredTurnSummary[] = [];
 
     // Trigger all addressed Bots concurrently (different Bots have independent sessionKeys)
+    const addressedBots = resolvedTargets.map((t) => t.bot);
     const dispatched = await Promise.all(
       resolvedTargets.map((target, index) =>
         this.dispatchBotTurn({
@@ -454,7 +510,14 @@ export class TurnOrchestrator {
           bot: target.bot,
           profile: target.profile,
           driver: target.driver,
-          promptText: params.contentMd,
+          model: params.model,
+          reasoningLevel: params.reasoningLevel,
+          promptText: formatParallelMentionPrompt(
+            params.conversation,
+            target.bot,
+            addressedBots,
+            params.contentMd,
+          ),
           traceId,
           hopCount: 0,
           mode,
@@ -658,8 +721,7 @@ export class TurnOrchestrator {
       },
     });
 
-    const activeTurn = this.activeTurns.get(dispatched.turnId);
-    const settledPromise = activeTurn ? activeTurn.settledPromise : Promise.resolve();
+    const settledPromise = dispatched.settledPromise;
 
     return {
       conversationId: params.conversation.id,
@@ -693,9 +755,25 @@ export class TurnOrchestrator {
     profile: ProviderProfile;
     driver: ProviderDriver;
     interruptedMessage: Message;
+    model?: string;
+    reasoningLevel?: string;
     mode?: 'resume' | 'retry';
   }): Promise<{ assistantMessage: Message; turnId: string }> {
     const mode = params.mode ?? 'resume';
+    const effectiveModel =
+      params.model ??
+      (params.profile.id === params.bot.defaultProviderProfileId
+        ? params.bot.defaultModel
+        : null) ??
+      params.profile.defaultModel ??
+      null;
+    const effectiveReasoningLevel =
+      params.reasoningLevel ??
+      (params.profile.id === params.bot.defaultProviderProfileId
+        ? (params.bot.defaultReasoningLevel ?? null)
+        : null) ??
+      params.profile.defaultReasoningLevel ??
+      null;
     const sessionKey = makeSessionKey(
       params.workspaceId,
       params.bot.id,
@@ -718,9 +796,24 @@ export class TurnOrchestrator {
       );
       const targetIdx = recent.findIndex((m) => m.id === params.interruptedMessage.id);
       const preceding = targetIdx >= 0 ? recent.slice(0, targetIdx) : recent;
-      const triggeringMsg = [...preceding]
-        .reverse()
-        .find((m) => m.actor.kind !== 'bot' && m.contentMd.trim().length > 0);
+      const triggeringMsg =
+        (params.interruptedMessage.parentDelegationId
+          ? [...preceding]
+              .reverse()
+              .find(
+                (m) =>
+                  m.parentDelegationId === params.interruptedMessage.parentDelegationId &&
+                  m.id !== params.interruptedMessage.id &&
+                  m.contentMd.trim().length > 0,
+              )
+          : undefined) ??
+        [...preceding]
+          .reverse()
+          .find(
+            (m) =>
+              (m.actor.kind !== 'bot' || m.actor.id !== params.bot.id) &&
+              m.contentMd.trim().length > 0,
+          );
 
       triggeringUserMessageId = triggeringMsg?.id;
       promptText =
@@ -735,6 +828,8 @@ export class TurnOrchestrator {
         ...params.interruptedMessage,
         turnId,
         providerProfileId: params.profile.id,
+        model: effectiveModel,
+        reasoningLevel: effectiveReasoningLevel,
         status: 'streaming',
         contentMd: '',
         blocks: [],
@@ -771,6 +866,8 @@ export class TurnOrchestrator {
         ...params.interruptedMessage,
         turnId,
         providerProfileId: params.profile.id,
+        model: effectiveModel,
+        reasoningLevel: effectiveReasoningLevel,
         status: 'streaming',
         contentMd: preservedContent,
         updatedAt: now,
@@ -799,6 +896,8 @@ export class TurnOrchestrator {
       bot: params.bot,
       profile: params.profile,
       driver: params.driver,
+      model: effectiveModel ?? undefined,
+      reasoningLevel: effectiveReasoningLevel ?? undefined,
       promptText,
       assistantMessage,
       triggeringUserMessageId,
@@ -853,6 +952,9 @@ export class TurnOrchestrator {
     if (expectedConversationId && active.conversationId !== expectedConversationId) {
       return false;
     }
+    if (active.cancelled) {
+      return true;
+    }
 
     active.cancelled = true;
 
@@ -896,6 +998,10 @@ export class TurnOrchestrator {
     const del = this.activeDelegations.get(delegationId);
     if (!del || del.cancelled) return;
     del.cancelled = true;
+    if (del.isDispatchedTurn) {
+      await this.cancelTurn(del.delegationTurnId);
+      return;
+    }
     await this.options.approvalGate.cancelForTurn(
       del.delegationTurnId,
       'Delegation cancelled',
@@ -1027,13 +1133,14 @@ export class TurnOrchestrator {
   public async stopAll(): Promise<number> {
     const turns = Array.from(this.activeTurns.values());
     const delegations = Array.from(this.activeDelegations.values());
+    const standaloneDelegations = delegations.filter((del) => !del.isDispatchedTurn);
     this.traceBudgets.clear();
     await this.options.approvalGate.cancelAll('Stopped all active turns');
     await Promise.all([
       ...turns.map((turn) => this.cancelTurn(turn.turnId)),
       ...delegations.map((del) => this.cancelDelegation(del.delegationId)),
     ]);
-    return turns.length + delegations.length;
+    return turns.length + standaloneDelegations.length;
   }
 
   public async closeSessionsForBot(botId: string): Promise<void> {
@@ -1265,22 +1372,44 @@ export class TurnOrchestrator {
     bot: Bot;
     profile: ProviderProfile;
     driver: ProviderDriver;
+    model?: string;
+    reasoningLevel?: string;
     promptText: string;
     traceId: string;
     hopCount: number;
     mode: 'queue' | 'steer';
+    turnId?: string;
+    parentDelegationId?: string | null;
     triggeringUserMessageId?: string;
     createdAtMs?: number;
+    suppressAutoMentions?: boolean;
     routineContext?: RoutineTurnContext;
-  }): Promise<{ assistantMessage: Message; turnId: string; queued: boolean }> {
+    onTurnEvent?: (event: AcpTurnEvent) => void;
+  }): Promise<{
+    assistantMessage: Message;
+    turnId: string;
+    queued: boolean;
+    settledPromise: Promise<void>;
+  }> {
     const sessionKey = makeSessionKey(
       params.workspaceId,
       params.bot.id,
       params.conversation.kind,
       params.conversation.id,
     );
-    const turnId = `turn_${crypto.randomUUID()}`;
+    const turnId = params.turnId ?? `turn_${crypto.randomUUID()}`;
     const ts = new Date(params.createdAtMs ?? Date.now()).toISOString();
+    const isBotDefaultProfile = params.profile.id === params.bot.defaultProviderProfileId;
+    const effectiveModel =
+      params.model ??
+      (isBotDefaultProfile ? params.bot.defaultModel : null) ??
+      params.profile.defaultModel ??
+      null;
+    const effectiveReasoningLevel =
+      params.reasoningLevel ??
+      (isBotDefaultProfile ? (params.bot.defaultReasoningLevel ?? null) : null) ??
+      params.profile.defaultReasoningLevel ??
+      null;
 
     const assistantMessage: Message = {
       id: `msg_${crypto.randomUUID()}`,
@@ -1289,12 +1418,14 @@ export class TurnOrchestrator {
       actor: { kind: 'bot', id: params.bot.id, displayName: params.bot.name },
       turnId,
       providerProfileId: params.profile.id,
+      model: effectiveModel,
+      reasoningLevel: effectiveReasoningLevel,
       status: 'streaming',
       contentMd: '',
       blocks: [],
       traceId: params.traceId,
       hopCount: params.hopCount,
-      parentDelegationId: null,
+      parentDelegationId: params.parentDelegationId ?? null,
       createdAt: ts,
       updatedAt: ts,
     };
@@ -1321,10 +1452,14 @@ export class TurnOrchestrator {
       bot: params.bot,
       profile: params.profile,
       driver: params.driver,
+      model: effectiveModel ?? undefined,
+      reasoningLevel: effectiveReasoningLevel ?? undefined,
       promptText: params.promptText,
       assistantMessage,
       triggeringUserMessageId: params.triggeringUserMessageId,
+      suppressAutoMentions: params.suppressAutoMentions,
       routineContext: params.routineContext,
+      onTurnEvent: params.onTurnEvent,
     };
 
     const existingActive = this.activeTurnBySession.get(sessionKey);
@@ -1337,13 +1472,23 @@ export class TurnOrchestrator {
         this.queuedTurnsBySession.set(sessionKey, queue);
         await this.cancelTurn(existingActive.turnId);
         await existingActive.settledPromise;
-        return { assistantMessage, turnId, queued: false };
+        return {
+          assistantMessage,
+          turnId,
+          queued: false,
+          settledPromise: activeTurn.settledPromise,
+        };
       }
       const queue = this.queuedTurnsBySession.get(sessionKey) ?? [];
       queue.push(job);
       this.queuedTurnsBySession.set(sessionKey, queue);
       this.broadcastQueuedTurn(job, queue.length);
-      return { assistantMessage, turnId, queued: true };
+      return {
+        assistantMessage,
+        turnId,
+        queued: true,
+        settledPromise: activeTurn.settledPromise,
+      };
     }
 
     if (this.activeTurnBySession.has(sessionKey)) {
@@ -1351,12 +1496,22 @@ export class TurnOrchestrator {
       queue.unshift(job);
       this.queuedTurnsBySession.set(sessionKey, queue);
       this.broadcastQueuedTurn(job, 1);
-      return { assistantMessage, turnId, queued: true };
+      return {
+        assistantMessage,
+        turnId,
+        queued: true,
+        settledPromise: activeTurn.settledPromise,
+      };
     }
 
     this.activeTurnBySession.set(sessionKey, activeTurn);
     void this.executeTurn(job);
-    return { assistantMessage, turnId, queued: false };
+    return {
+      assistantMessage,
+      turnId,
+      queued: false,
+      settledPromise: activeTurn.settledPromise,
+    };
   }
 
   private broadcastQueuedTurn(job: QueuedTurnJob, position: number): void {
@@ -1415,7 +1570,13 @@ export class TurnOrchestrator {
 
     for (const targetBot of targets) {
       const nextHopCount = budget.hopsUsed + 1;
-      const promptText = `Message from @${sourceBot.slug} in ${conversation.kind === 'channel' ? `#${conversation.title}` : conversation.title}:\n\n${completedMessage.contentMd}`;
+      const basePromptText = `Message from @${sourceBot.slug} in ${conversation.kind === 'channel' ? `#${conversation.title}` : conversation.title}:\n\n${completedMessage.contentMd}`;
+      const promptText = formatParallelMentionPrompt(
+        conversation,
+        targetBot,
+        targets,
+        basePromptText,
+      );
 
       if (nextHopCount >= budget.maxHops) {
         budget.pausedTriggers.push({
@@ -1600,6 +1761,83 @@ export class TurnOrchestrator {
     };
   }
 
+  private async ensureDirectChat(workspaceId: string, bot: Bot): Promise<Conversation> {
+    const key = `${workspaceId}:${bot.id}`;
+    const existingFlight = this.inFlightDirectChats.get(key);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const task = (async (): Promise<Conversation> => {
+      const existing = await this.options.storage.repos.conversations.findDirectChat(
+        workspaceId,
+        bot.id,
+      );
+      if (existing) {
+        return existing;
+      }
+
+      const now = new Date().toISOString();
+      const created = await this.options.storage.repos.conversations.upsert({
+        id: `conv_${crypto.randomUUID()}`,
+        workspaceId,
+        kind: 'direct_chat',
+        title: bot.name,
+        topic: '',
+        parentConversationId: null,
+        parentMessageId: null,
+        defaultResponderBotId: bot.id,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.options.storage.repos.conversations.addMember({
+        conversationId: created.id,
+        actorKind: 'bot',
+        actorId: bot.id,
+        role: 'member',
+        joinedAt: now,
+      });
+      return created;
+    })();
+
+    this.inFlightDirectChats.set(key, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlightDirectChats.get(key) === task) {
+        this.inFlightDirectChats.delete(key);
+      }
+    }
+  }
+
+  private isSessionOccupiedByAncestorTurn(
+    targetSessionKey: string,
+    startTurnId: string | null,
+  ): boolean {
+    const occupying = this.activeTurnBySession.get(targetSessionKey);
+    if (!occupying || !startTurnId) {
+      return false;
+    }
+    const visited = new Set<string>();
+    let cursor: string | null = startTurnId;
+    while (cursor && !visited.has(cursor)) {
+      if (cursor === occupying.turnId) {
+        return true;
+      }
+      visited.add(cursor);
+      let parent: string | null = null;
+      for (const del of this.activeDelegations.values()) {
+        if (del.delegationTurnId === cursor) {
+          parent = del.parentTurnId;
+          break;
+        }
+      }
+      cursor = parent;
+    }
+    return false;
+  }
+
   private async handleHarnessDelegateToBot(params: {
     session: HarnessSessionContext;
     targetBotSlug: string;
@@ -1680,12 +1918,59 @@ export class TurnOrchestrator {
       throw new Error(`Driver not found: ${profile.driverId}`);
     }
 
+    const [targetDirectChat, sourceBot] = await Promise.all([
+      this.ensureDirectChat(session.workspaceId, targetBot),
+      this.options.storage.repos.bots.getById(session.botId),
+    ]);
+
+    const nowMs = Date.now();
+    const requestMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId: session.workspaceId,
+      conversationId: targetDirectChat.id,
+      actor: {
+        kind: 'bot',
+        id: session.botId,
+        displayName: sourceBot?.name ?? session.botSlug,
+      },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd: task,
+      blocks: [],
+      traceId,
+      hopCount: nextHopCount,
+      parentDelegationId: delegationId,
+      createdAt: new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await this.options.storage.repos.messages.upsert(requestMessage);
+    this.options.wsHub.broadcast(session.workspaceId, 'message.created', {
+      conversationId: targetDirectChat.id,
+      message: requestMessage,
+    });
+    void this.options.pluginManager
+      ?.runHooks(
+        session.workspaceId,
+        'on_message',
+        {
+          workspaceId: session.workspaceId,
+          conversationId: targetDirectChat.id,
+          messageId: requestMessage.id,
+          actor: requestMessage.actor,
+          contentMd: requestMessage.contentMd,
+        },
+        { target: targetDirectChat.title },
+      )
+      .catch(() => undefined);
+
     const delegationToolCalls: Array<{
       callId: string;
       name: string;
       status: 'running' | 'completed' | 'failed' | 'denied';
       output?: string;
     }> = [];
+    let targetMessageId: string | undefined;
 
     const emitParentDelegationBlock = async (
       status: 'running' | 'completed' | 'failed',
@@ -1698,6 +1983,8 @@ export class TurnOrchestrator {
         targetBotSlug: targetBot.slug,
         task,
         status,
+        targetConversationId: targetDirectChat.id,
+        ...(targetMessageId ? { targetMessageId } : {}),
         ...(summary !== undefined ? { summary } : {}),
         ...(delegationToolCalls.length > 0
           ? { toolCalls: delegationToolCalls.map((tc) => ({ ...tc })) }
@@ -1734,13 +2021,20 @@ export class TurnOrchestrator {
       }
     };
 
-    await emitParentDelegationBlock('running');
-
-    const delegationContextId = `delegation_${delegationId}`;
     const delegationTurnId = `turn_${crypto.randomUUID()}`;
     const parentTurnId = session.messageId
       ? (this.activeTurnByMessage.get(session.messageId)?.turnId ?? null)
       : null;
+    const targetSessionKey = makeSessionKey(
+      session.workspaceId,
+      targetBot.id,
+      targetDirectChat.kind,
+      targetDirectChat.id,
+    );
+    const isCyclicDeadlock = this.isSessionOccupiedByAncestorTurn(
+      targetSessionKey,
+      parentTurnId,
+    );
 
     let resolveDelegationSettled = () => {};
     const settledPromise = new Promise<void>((resolve) => {
@@ -1751,12 +2045,198 @@ export class TurnOrchestrator {
       delegationTurnId,
       parentTurnId,
       targetBotId: targetBot.id,
+      isDispatchedTurn: !isCyclicDeadlock,
       handle: null,
       cancelled: false,
       settledPromise,
       resolveSettled: resolveDelegationSettled,
     };
     this.activeDelegations.set(delegationId, activeDelegation);
+
+    const delegationPrompt = `Delegated task from @${session.botSlug} (id: ${delegationId}):\n\n${task}`;
+
+    // Primary path: run inside the target Bot's Direct Chat session so messages,
+    // streaming blocks, approvals, and cross-turn memory stay unified in that Bot's chat.
+    if (!isCyclicDeadlock) {
+      let capturedFailureError: string | null = null;
+      try {
+        const dispatched = await this.dispatchBotTurn({
+          workspaceId: session.workspaceId,
+          conversation: targetDirectChat,
+          bot: targetBot,
+          profile,
+          driver,
+          promptText: delegationPrompt,
+          traceId,
+          hopCount: nextHopCount,
+          mode: 'queue',
+          turnId: delegationTurnId,
+          parentDelegationId: delegationId,
+          triggeringUserMessageId: requestMessage.id,
+          createdAtMs: nowMs + 1,
+          suppressAutoMentions: true,
+          onTurnEvent: (event) => {
+            if (activeDelegation.cancelled) return;
+            if (event.type === 'tool.started' && event.callId && event.name) {
+              delegationToolCalls.push({
+                callId: event.callId,
+                name: event.name,
+                status: 'running',
+              });
+              void emitParentDelegationBlock('running');
+            } else if (event.type === 'tool.completed' && event.callId && event.status) {
+              const existing = delegationToolCalls.find((t) => t.callId === event.callId);
+              if (existing) {
+                existing.status = event.status;
+                if (event.output !== undefined) {
+                  existing.output = this.redactText(event.output).slice(0, 240);
+                }
+                void emitParentDelegationBlock('running');
+              }
+            } else if (event.type === 'turn.failed' && event.error) {
+              capturedFailureError = this.redactText(event.error);
+            }
+          },
+        });
+
+        targetMessageId = dispatched.assistantMessage.id;
+        await emitParentDelegationBlock('running');
+
+        if (activeDelegation.cancelled) {
+          await this.cancelTurn(dispatched.turnId);
+        }
+
+        await dispatched.settledPromise;
+
+        const finalMsg = await this.options.storage.repos.messages.getById(targetMessageId);
+
+        if (activeDelegation.cancelled || finalMsg?.status === 'interrupted') {
+          const errorMessage = 'Delegation cancelled';
+          await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+          this.activeDelegations.delete(delegationId);
+          this.broadcastBotIdleIfUnbusy(
+            session.workspaceId,
+            targetBot.id,
+            targetDirectChat.id,
+          );
+          return {
+            status: 'failed',
+            delegationId,
+            targetBotId: targetBot.id,
+            targetBotSlug: targetBot.slug,
+            targetConversationId: targetDirectChat.id,
+            targetMessageId,
+            error: errorMessage,
+            traceId,
+            hopCount: nextHopCount,
+          };
+        }
+
+        if (finalMsg?.status === 'failed') {
+          const strippedError = finalMsg.contentMd
+            .match(/(?:^|\n\n)Error: ([^\n]+)$/)?.[1]
+            ?.trim();
+          const errorMessage =
+            capturedFailureError ||
+            strippedError ||
+            finalMsg.contentMd.trim() ||
+            'Delegated Bot turn failed';
+          await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+          this.activeDelegations.delete(delegationId);
+          return {
+            status: 'failed',
+            delegationId,
+            targetBotId: targetBot.id,
+            targetBotSlug: targetBot.slug,
+            targetConversationId: targetDirectChat.id,
+            targetMessageId,
+            error: errorMessage,
+            traceId,
+            hopCount: nextHopCount,
+          };
+        }
+
+        const summary =
+          finalMsg?.contentMd.trim() || '(Delegated Bot returned no text output)';
+        await emitParentDelegationBlock('completed', summary);
+        this.activeDelegations.delete(delegationId);
+        this.broadcastBotIdleIfUnbusy(
+          session.workspaceId,
+          targetBot.id,
+          targetDirectChat.id,
+        );
+
+        return {
+          status: 'completed',
+          delegationId,
+          targetBotId: targetBot.id,
+          targetBotSlug: targetBot.slug,
+          targetConversationId: targetDirectChat.id,
+          targetMessageId,
+          summary,
+          traceId,
+          hopCount: nextHopCount,
+        };
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+        this.activeDelegations.delete(delegationId);
+        this.broadcastBotIdleIfUnbusy(
+          session.workspaceId,
+          targetBot.id,
+          targetDirectChat.id,
+        );
+        return {
+          status: 'failed',
+          delegationId,
+          targetBotId: targetBot.id,
+          targetBotSlug: targetBot.slug,
+          targetConversationId: targetDirectChat.id,
+          targetMessageId,
+          error: errorMessage,
+          traceId,
+          hopCount: nextHopCount,
+        };
+      } finally {
+        this.activeDelegations.delete(delegationId);
+        activeDelegation.resolveSettled();
+      }
+    }
+
+    // Cyclic-delegation fallback: an ancestor turn in this exact delegation chain is
+    // currently holding targetDirectChat's session slot, so queueing on it would deadlock.
+    // Run an isolated ACP handle while still persisting and streaming messages to targetDirectChat.
+    const isTargetDefaultProfile = profile.id === targetBot.defaultProviderProfileId;
+    const effectiveModel =
+      (isTargetDefaultProfile ? targetBot.defaultModel : null) ??
+      profile.defaultModel ??
+      null;
+    const effectiveReasoningLevel =
+      (isTargetDefaultProfile ? (targetBot.defaultReasoningLevel ?? null) : null) ??
+      profile.defaultReasoningLevel ??
+      null;
+    const replyTs = new Date(nowMs + 1).toISOString();
+    let mutableMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId: session.workspaceId,
+      conversationId: targetDirectChat.id,
+      actor: { kind: 'bot', id: targetBot.id, displayName: targetBot.name },
+      turnId: delegationTurnId,
+      providerProfileId: profile.id,
+      model: effectiveModel,
+      reasoningLevel: effectiveReasoningLevel,
+      status: 'streaming',
+      contentMd: '',
+      blocks: [],
+      traceId,
+      hopCount: nextHopCount,
+      parentDelegationId: delegationId,
+      createdAt: replyTs,
+      updatedAt: replyTs,
+    };
+    await this.options.storage.repos.messages.upsert(mutableMessage);
+    targetMessageId = mutableMessage.id;
+    await emitParentDelegationBlock('running');
 
     const allBots = await this.options.storage.repos.bots.list(session.workspaceId);
     const cwd = ws?.rootPath
@@ -1768,12 +2248,15 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(ws?.isolationGlobalEnabled && targetBot.isolationEnabled),
       );
-    const promptCtx = await this.buildPromptContext(session.workspaceId, targetBot);
-    const systemPromptText = composeSystemPrompt({
+    const promptCtx = await this.buildPromptContext(ws, session.workspaceId, targetBot);
+    const systemPromptParts = composeSystemPromptParts({
       workspace: ws,
       bot: targetBot,
+      conversation: targetDirectChat,
       peerBots: allBots,
       enabledSkills: promptCtx.enabledSkills,
+      memoryFiles: promptCtx.memoryFiles,
+      memoryIndexContent: promptCtx.memoryIndexContent,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
     });
@@ -1782,8 +2265,8 @@ export class TurnOrchestrator {
       workspaceId: session.workspaceId,
       botId: targetBot.id,
       botSlug: targetBot.slug,
-      conversationId: session.conversationId,
-      messageId: session.messageId,
+      conversationId: targetDirectChat.id,
+      messageId: mutableMessage.id,
       traceId,
       hopCount: nextHopCount,
     });
@@ -1798,13 +2281,25 @@ export class TurnOrchestrator {
       this.resolveProviderEnv(session.workspaceId, profile),
     ]);
 
-    let outputText = '';
+    let driverTerminal: DriverTerminalState = null;
     let handle: AcpSessionHandle | null = null;
     try {
       this.options.wsHub.broadcast(session.workspaceId, 'bot.status_changed', {
         botId: targetBot.id,
-        conversationId: session.conversationId,
+        conversationId: targetDirectChat.id,
         status: 'thinking',
+      });
+      this.options.wsHub.broadcast(session.workspaceId, 'turn.started', {
+        conversationId: targetDirectChat.id,
+        messageId: mutableMessage.id,
+        turnId: delegationTurnId,
+        botId: targetBot.id,
+        providerProfileId: profile.id,
+        ...(mutableMessage.model ? { model: mutableMessage.model } : {}),
+        ...(mutableMessage.reasoningLevel
+          ? { reasoningLevel: mutableMessage.reasoningLevel }
+          : {}),
+        parentDelegationId: delegationId,
       });
 
       handle = await driver.spawnSession({
@@ -1812,10 +2307,13 @@ export class TurnOrchestrator {
         botId: targetBot.id,
         cwd,
         mcpServers,
-        systemPrompt: systemPromptText
+        model: effectiveModel ?? undefined,
+        reasoningLevel: effectiveReasoningLevel ?? undefined,
+        systemPrompt: systemPromptParts.fullText
           ? {
-              mode: 'append',
-              text: systemPromptText,
+              mode: targetBot.overrideBasePrompt ? 'override' : 'append',
+              text: systemPromptParts.fullText,
+              stableText: systemPromptParts.stableText,
             }
           : undefined,
         isolator,
@@ -1824,8 +2322,36 @@ export class TurnOrchestrator {
         onEvent: (event) => {
           if (activeDelegation.cancelled) return;
           if (event.type === 'message.delta' && event.delta) {
-            outputText += this.redactText(event.delta);
-          } else if (event.type === 'tool.started' && event.callId && event.name) {
+            const safeDelta = this.redactText(event.delta);
+            mutableMessage = {
+              ...mutableMessage,
+              contentMd: mutableMessage.contentMd + safeDelta,
+              updatedAt: new Date().toISOString(),
+            };
+            this.options.wsHub.broadcast(session.workspaceId, 'turn.delta', {
+              conversationId: targetDirectChat.id,
+              messageId: mutableMessage.id,
+              turnId: delegationTurnId,
+              delta: safeDelta,
+            });
+            return;
+          }
+
+          const blockSnapshot = this.applyBlockEvent(mutableMessage.blocks, event);
+          if (blockSnapshot) {
+            mutableMessage = {
+              ...mutableMessage,
+              updatedAt: new Date().toISOString(),
+            };
+            this.options.wsHub.broadcast(session.workspaceId, 'turn.block', {
+              conversationId: targetDirectChat.id,
+              messageId: mutableMessage.id,
+              turnId: delegationTurnId,
+              block: blockSnapshot,
+            });
+          }
+
+          if (event.type === 'tool.started' && event.callId && event.name) {
             delegationToolCalls.push({
               callId: event.callId,
               name: event.name,
@@ -1841,12 +2367,19 @@ export class TurnOrchestrator {
               }
               void emitParentDelegationBlock('running');
             }
+          } else if (event.type === 'turn.completed') {
+            driverTerminal = { kind: 'completed' };
+          } else if (event.type === 'turn.interrupted') {
+            driverTerminal = { kind: 'interrupted', reason: event.reason };
+          } else if (event.type === 'turn.failed') {
+            driverTerminal = { kind: 'failed', error: this.redactText(event.error) };
           }
         },
         onPermissionRequest: async (request) => {
           const payload: Record<string, unknown> = { ...request.payload };
+          const checkMode = payload.readOnly === true ? 'read' : 'write';
           if (
-            request.category === 'file_write' &&
+            (request.category === 'file_write' || payload.readOnly === true) &&
             typeof payload.outsideWorkspace !== 'boolean'
           ) {
             const { path: targetPath } = extractApprovalFields(
@@ -1856,7 +2389,7 @@ export class TurnOrchestrator {
             );
             if (isolationPolicy && targetPath) {
               try {
-                const access = checkPathAccess(targetPath, 'write', isolationPolicy);
+                const access = checkPathAccess(targetPath, checkMode, isolationPolicy, cwd);
                 payload.outsideWorkspace = !access.allowed;
               } catch {
                 payload.outsideWorkspace = true;
@@ -1865,7 +2398,7 @@ export class TurnOrchestrator {
           }
           const hookGate = await this.evaluateBeforeToolHook({
             workspaceId: session.workspaceId,
-            conversationId: session.conversationId,
+            conversationId: targetDirectChat.id,
             bot: targetBot,
             category: request.category,
             title: request.title,
@@ -1877,12 +2410,14 @@ export class TurnOrchestrator {
           const decision = await this.options.approvalGate.requestPermission({
             workspaceId: session.workspaceId,
             bot: targetBot,
-            conversationId: session.conversationId,
-            messageId: session.messageId,
+            conversationId: targetDirectChat.id,
+            messageId: mutableMessage.id,
             turnId: delegationTurnId,
             category: request.category,
             title: request.title,
             payload,
+            isolationPolicy,
+            cwd,
             forceAsk: hookGate.action === 'escalate',
           });
           return { decision };
@@ -1894,22 +2429,36 @@ export class TurnOrchestrator {
         throw new Error('Delegation cancelled');
       }
 
-      await handle.prompt(
-        `Delegated subtask from @${session.botSlug} (id: ${delegationContextId}):\n\n${task}`,
-        delegationTurnId,
-      );
+      await handle.prompt(delegationPrompt, delegationTurnId);
 
-      if (activeDelegation.cancelled) {
+      const terminal = driverTerminal as DriverTerminalState;
+      if (activeDelegation.cancelled || terminal?.kind === 'interrupted') {
         throw new Error('Delegation cancelled');
       }
+      if (terminal?.kind === 'failed') {
+        throw new Error(terminal.error);
+      }
 
-      const summary = outputText.trim() || '(Delegated Bot returned no text output)';
+      const completed: Message = {
+        ...mutableMessage,
+        status: 'completed',
+        updatedAt: new Date().toISOString(),
+      };
+      await this.options.storage.repos.messages.upsert(completed);
+      this.options.wsHub.broadcast(session.workspaceId, 'turn.completed', {
+        conversationId: targetDirectChat.id,
+        messageId: completed.id,
+        turnId: delegationTurnId,
+        message: completed,
+      });
+
+      const summary = completed.contentMd.trim() || '(Delegated Bot returned no text output)';
       await emitParentDelegationBlock('completed', summary);
       this.activeDelegations.delete(delegationId);
       this.broadcastBotIdleIfUnbusy(
         session.workspaceId,
         targetBot.id,
-        session.conversationId,
+        targetDirectChat.id,
       );
 
       return {
@@ -1917,24 +2466,58 @@ export class TurnOrchestrator {
         delegationId,
         targetBotId: targetBot.id,
         targetBotSlug: targetBot.slug,
+        targetConversationId: targetDirectChat.id,
+        targetMessageId: completed.id,
         summary,
         traceId,
         hopCount: nextHopCount,
       };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
+      if (activeDelegation.cancelled) {
+        const interrupted: Message = {
+          ...mutableMessage,
+          status: 'interrupted',
+          updatedAt: new Date().toISOString(),
+        };
+        await this.options.storage.repos.messages.upsert(interrupted);
+        this.options.wsHub.broadcast(session.workspaceId, 'turn.interrupted', {
+          conversationId: targetDirectChat.id,
+          messageId: interrupted.id,
+          turnId: delegationTurnId,
+          reason: 'cancelled',
+        });
+      } else {
+        const safeErr = this.redactText(errorMessage);
+        const suffix = `Error: ${safeErr}`;
+        const failed: Message = {
+          ...mutableMessage,
+          status: 'failed',
+          contentMd: mutableMessage.contentMd
+            ? `${mutableMessage.contentMd}\n\n${suffix}`
+            : suffix,
+          updatedAt: new Date().toISOString(),
+        };
+        await this.options.storage.repos.messages.upsert(failed);
+        this.options.wsHub.broadcast(session.workspaceId, 'turn.failed', {
+          conversationId: targetDirectChat.id,
+          messageId: failed.id,
+          turnId: delegationTurnId,
+          error: safeErr,
+        });
+      }
       await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
       this.activeDelegations.delete(delegationId);
       if (activeDelegation.cancelled) {
         this.broadcastBotIdleIfUnbusy(
           session.workspaceId,
           targetBot.id,
-          session.conversationId,
+          targetDirectChat.id,
         );
       } else {
         this.options.wsHub.broadcast(session.workspaceId, 'bot.status_changed', {
           botId: targetBot.id,
-          conversationId: session.conversationId,
+          conversationId: targetDirectChat.id,
           status: 'error',
         });
       }
@@ -1943,6 +2526,8 @@ export class TurnOrchestrator {
         delegationId,
         targetBotId: targetBot.id,
         targetBotSlug: targetBot.slug,
+        targetConversationId: targetDirectChat.id,
+        targetMessageId: mutableMessage.id,
         error: errorMessage,
         traceId,
         hopCount: nextHopCount,
@@ -2018,6 +2603,13 @@ export class TurnOrchestrator {
       turnId: activeTurn.turnId,
       botId: bot.id,
       providerProfileId: profile.id,
+      ...(assistantMessage.model ? { model: assistantMessage.model } : {}),
+      ...(assistantMessage.reasoningLevel
+        ? { reasoningLevel: assistantMessage.reasoningLevel }
+        : {}),
+      ...(assistantMessage.parentDelegationId
+        ? { parentDelegationId: assistantMessage.parentDelegationId }
+        : {}),
     });
 
     let mutableMessage: Message = {
@@ -2097,6 +2689,7 @@ export class TurnOrchestrator {
 
     const handleEvent = (event: AcpTurnEvent): void => {
       if (activeTurn.cancelled) return;
+      job.onTurnEvent?.(event);
 
       if (event.type === 'message.delta' && event.delta) {
         const safeDelta = this.redactText(event.delta);
@@ -2156,6 +2749,11 @@ export class TurnOrchestrator {
         return;
       }
 
+      if (event.type === 'config.updated') {
+        void this.persistProfileCatalogUpdate(profile, undefined, event.modelCatalog);
+        return;
+      }
+
       if (event.type === 'turn.completed') {
         driverTerminal = { kind: 'completed' };
       } else if (event.type === 'turn.interrupted') {
@@ -2190,6 +2788,8 @@ export class TurnOrchestrator {
           bot,
           profile,
           driver,
+          model: job.model,
+          reasoningLevel: job.reasoningLevel,
           contextType,
           contextId: conversation.id,
           messageId: mutableMessage.id,
@@ -2205,11 +2805,15 @@ export class TurnOrchestrator {
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
             const payload: Record<string, unknown> = { ...request.payload };
+            const cwd = ws?.rootPath
+              ? path.join(ws.rootPath, 'bots', bot.slug)
+              : process.cwd();
+            const policy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+            const checkMode = payload.readOnly === true ? 'read' : 'write';
             if (
-              request.category === 'file_write' &&
+              (request.category === 'file_write' || payload.readOnly === true) &&
               typeof payload.outsideWorkspace !== 'boolean'
             ) {
-              const policy = await this.buildIsolationPolicy(ws, workspaceId, bot);
               const { path: targetPath } = extractApprovalFields(
                 request.category,
                 payload,
@@ -2217,7 +2821,7 @@ export class TurnOrchestrator {
               );
               if (policy && targetPath) {
                 try {
-                  const access = checkPathAccess(targetPath, 'write', policy);
+                  const access = checkPathAccess(targetPath, checkMode, policy, cwd);
                   payload.outsideWorkspace = !access.allowed;
                 } catch {
                   payload.outsideWorkspace = true;
@@ -2245,6 +2849,8 @@ export class TurnOrchestrator {
               category: request.category,
               title: request.title,
               payload,
+              isolationPolicy: policy,
+              cwd,
               forceAsk: hookGate.action === 'escalate',
               unattendedApprovalMode: job.routineContext?.unattendedApprovalMode,
               approvalTimeoutMs: job.routineContext?.approvalTimeoutMs,
@@ -2256,6 +2862,13 @@ export class TurnOrchestrator {
         });
 
       activeTurn.sessionHandle = handle;
+
+      if (!mutableMessage.model && handle.activeModel) {
+        mutableMessage = { ...mutableMessage, model: handle.activeModel };
+      }
+      if (!mutableMessage.reasoningLevel && handle.activeReasoningLevel) {
+        mutableMessage = { ...mutableMessage, reasoningLevel: handle.activeReasoningLevel };
+      }
 
       if (handoffFromProfileId !== undefined) {
         const handoffBlock: MessageBlock = {
@@ -2512,6 +3125,58 @@ export class TurnOrchestrator {
     });
   }
 
+  private async persistProfileCatalogUpdate(
+    profile: ProviderProfile,
+    capabilities?: AcpSessionHandle['capabilities'],
+    modelCatalog?: ProviderModelCatalog,
+  ): Promise<void> {
+    try {
+      const latest =
+        (await this.options.storage.repos.providerProfiles.getById(profile.id)) ?? profile;
+      const mergedCapabilities = capabilities
+        ? { ...latest.capabilities, ...capabilities }
+        : latest.capabilities;
+      const existingCatalog = ProviderModelCatalogSchema.parse(latest.modelCatalog ?? {});
+      const nextCatalog = modelCatalog
+        ? ProviderModelCatalogSchema.parse({
+            ...existingCatalog,
+            ...modelCatalog,
+            models:
+              modelCatalog.models.length > 0 ? modelCatalog.models : existingCatalog.models,
+            reasoningLevels:
+              modelCatalog.reasoningLevels.length > 0
+                ? modelCatalog.reasoningLevels
+                : existingCatalog.reasoningLevels,
+          })
+        : existingCatalog;
+
+      if (nextCatalog.models.length > 0) {
+        mergedCapabilities.supportsModelSelection = true;
+      }
+      if (nextCatalog.reasoningLevels.length > 0) {
+        mergedCapabilities.supportsReasoningSelection = true;
+      }
+
+      const capChanged =
+        JSON.stringify(mergedCapabilities) !== JSON.stringify(latest.capabilities);
+      const catalogChanged =
+        JSON.stringify(nextCatalog) !== JSON.stringify(existingCatalog);
+      if (!capChanged && !catalogChanged) return;
+
+      const saved = await this.options.storage.repos.providerProfiles.upsert({
+        ...latest,
+        capabilities: mergedCapabilities,
+        modelCatalog: nextCatalog,
+        updatedAt: new Date().toISOString(),
+      });
+      this.options.wsHub.broadcast(saved.workspaceId, 'provider.updated', {
+        profile: saved,
+      });
+    } catch {
+      // Best-effort metadata persistence
+    }
+  }
+
   private async acquireSessionForTurn(params: {
     sessionKey: string;
     workspace: Workspace | null;
@@ -2520,6 +3185,8 @@ export class TurnOrchestrator {
     bot: Bot;
     profile: ProviderProfile;
     driver: ProviderDriver;
+    model?: string;
+    reasoningLevel?: string;
     contextType: SessionContextType;
     contextId: string;
     messageId: string;
@@ -2539,11 +3206,11 @@ export class TurnOrchestrator {
     handoffPromptPrefix?: string;
   }> {
     const requiredEpoch = this.getRequiredEpoch(params.bot.id);
-    if (
-      this.sessionPool.get(params.sessionKey) &&
-      (params.forceFreshSession ||
-        this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch)
-    ) {
+    const warmEntry = this.sessionPool.get(params.sessionKey);
+    const warmEpochStale =
+      Boolean(warmEntry) &&
+      this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch;
+    if (warmEntry && (params.forceFreshSession || warmEpochStale)) {
       this.revokeHarnessToken(params.sessionKey);
       this.sessionSpawnEpoch.delete(params.sessionKey);
       await this.sessionPool.evict(params.sessionKey);
@@ -2555,8 +3222,9 @@ export class TurnOrchestrator {
       params.contextType,
       params.contextId,
     );
+    const shouldForceFresh = Boolean(params.forceFreshSession || warmEpochStale);
     const acquirePointer =
-      params.forceFreshSession && existingPointer
+      shouldForceFresh && existingPointer
         ? { ...existingPointer, acpSessionId: null }
         : existingPointer;
 
@@ -2574,23 +3242,74 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(params.workspace?.isolationGlobalEnabled && params.bot.isolationEnabled),
       );
-    const [promptCtx, effectiveMcpServers, providerEnv] = await Promise.all([
-      this.buildPromptContext(params.workspaceId, params.bot),
+    const [promptCtx, effectiveMcpServers, providerEnv, channelMemberBots] = await Promise.all([
+      this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
       this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
       this.resolveProviderEnv(params.workspaceId, params.profile),
+      params.conversation.kind === 'channel'
+        ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
+        : params.conversation.kind === 'thread'
+          ? this.resolveThreadMemberBots(params.workspaceId, params.conversation)
+          : Promise.resolve(undefined),
     ]);
-    const systemPromptText = composeSystemPrompt({
+    const systemPromptParts = composeSystemPromptParts({
       workspace: params.workspace,
       bot: params.bot,
       conversation: params.conversation,
       peerBots: allBots,
+      channelMemberBots,
       enabledSkills: promptCtx.enabledSkills,
+      memoryFiles: promptCtx.memoryFiles,
+      memoryIndexContent: promptCtx.memoryIndexContent,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
       routineTriggerPayload: params.routineTriggerPayload,
     });
 
-    const acquireResult = await this.sessionPool.acquire({
+    const buildSpawnParams = (sinks: {
+      onEvent: (event: AcpTurnEvent) => void;
+      onPermissionRequest: (request: PermissionRequest) => Promise<PermissionResolution>;
+    }): SpawnSessionParams => {
+      this.revokeHarnessToken(params.sessionKey);
+      const token = this.options.harnessMcp?.issueToken({
+        workspaceId: params.workspaceId,
+        botId: params.bot.id,
+        botSlug: params.bot.slug,
+        conversationId: params.conversation.id,
+        messageId: params.messageId,
+        traceId: params.traceId,
+        hopCount: params.hopCount,
+      });
+      if (token) {
+        this.harnessTokensBySession.set(params.sessionKey, token);
+      }
+
+      return {
+        profile: params.profile,
+        botId: params.bot.id,
+        cwd,
+        mcpServers: [
+          ...this.buildHarnessMcpServers(token),
+          ...effectiveMcpServers,
+        ],
+        ...(params.model ? { model: params.model } : {}),
+        ...(params.reasoningLevel ? { reasoningLevel: params.reasoningLevel } : {}),
+        systemPrompt: systemPromptParts.fullText
+          ? {
+              mode: params.bot.overrideBasePrompt ? 'override' : 'append',
+              text: systemPromptParts.fullText,
+              stableText: systemPromptParts.stableText,
+            }
+          : undefined,
+        isolator,
+        isolationPolicy,
+        env: providerEnv,
+        onEvent: sinks.onEvent,
+        onPermissionRequest: sinks.onPermissionRequest,
+      };
+    };
+
+    let acquireResult = await this.sessionPool.acquire({
       workspaceId: params.workspaceId,
       botId: params.bot.id,
       contextType: params.contextType,
@@ -2600,64 +3319,73 @@ export class TurnOrchestrator {
       existingPointer: acquirePointer,
       onEvent: params.onEvent,
       onPermissionRequest: params.onPermissionRequest,
-      buildSpawnParams: (sinks): SpawnSessionParams => {
+      buildSpawnParams,
+    });
+
+    // If reusing a warm session on the same provider profile but the requested model
+    // or reasoning level changed, apply live via ACP configOptions/set_model; if live
+    // switching is unsupported, cleanly re-spawn with deterministic handoff context.
+    if (acquireResult.reused) {
+      let needsRespawn = false;
+      const requestedModel = params.model?.trim() || null;
+      const requestedReasoning = params.reasoningLevel?.trim() || null;
+
+      if (
+        requestedModel &&
+        acquireResult.handle.activeModel &&
+        requestedModel !== acquireResult.handle.activeModel
+      ) {
+        const applied = acquireResult.handle.setModel
+          ? await acquireResult.handle.setModel(requestedModel).catch(() => false)
+          : false;
+        if (!applied) {
+          needsRespawn = true;
+        }
+      }
+
+      if (
+        !needsRespawn &&
+        requestedReasoning &&
+        acquireResult.handle.activeReasoningLevel &&
+        requestedReasoning !== acquireResult.handle.activeReasoningLevel
+      ) {
+        const applied = acquireResult.handle.setReasoningLevel
+          ? await acquireResult.handle
+              .setReasoningLevel(requestedReasoning)
+              .catch(() => false)
+          : false;
+        if (!applied && (acquireResult.handle.modelCatalog?.reasoningLevels.length ?? 0) > 0) {
+          needsRespawn = true;
+        }
+      }
+
+      if (needsRespawn) {
         this.revokeHarnessToken(params.sessionKey);
-        const token = this.options.harnessMcp?.issueToken({
+        this.sessionSpawnEpoch.delete(params.sessionKey);
+        await this.sessionPool.evict(params.sessionKey);
+        acquireResult = await this.sessionPool.acquire({
           workspaceId: params.workspaceId,
           botId: params.bot.id,
-          botSlug: params.bot.slug,
-          conversationId: params.conversation.id,
-          messageId: params.messageId,
-          traceId: params.traceId,
-          hopCount: params.hopCount,
-        });
-        if (token) {
-          this.harnessTokensBySession.set(params.sessionKey, token);
-        }
-
-        return {
+          contextType: params.contextType,
+          contextId: params.contextId,
           profile: params.profile,
-          botId: params.bot.id,
-          cwd,
-          mcpServers: [
-            ...this.buildHarnessMcpServers(token),
-            ...effectiveMcpServers,
-          ],
-          systemPrompt: systemPromptText
-            ? {
-                mode: 'append',
-                text: systemPromptText,
-              }
-            : undefined,
-          isolator,
-          isolationPolicy,
-          env: providerEnv,
-          onEvent: sinks.onEvent,
-          onPermissionRequest: sinks.onPermissionRequest,
-        };
-      },
-    });
+          driver: params.driver,
+          existingPointer: existingPointer ? { ...existingPointer, acpSessionId: null } : null,
+          onEvent: params.onEvent,
+          onPermissionRequest: params.onPermissionRequest,
+          buildSpawnParams,
+        });
+      }
+    }
 
     this.sessionPool.markBusy(params.sessionKey);
     if (!acquireResult.reused) {
       this.sessionSpawnEpoch.set(params.sessionKey, requiredEpoch);
-      // Persist newly negotiated driver capabilities (e.g. supportsLoadSession)
-      if (
-        acquireResult.handle.capabilities &&
-        acquireResult.handle.capabilities.supportsLoadSession !==
-          params.profile.capabilities.supportsLoadSession
-      ) {
-        void this.options.storage.repos.providerProfiles
-          .upsert({
-            ...params.profile,
-            capabilities: {
-              ...params.profile.capabilities,
-              ...acquireResult.handle.capabilities,
-            },
-            updatedAt: new Date().toISOString(),
-          })
-          .catch(() => {});
-      }
+      void this.persistProfileCatalogUpdate(
+        params.profile,
+        acquireResult.handle.capabilities,
+        acquireResult.handle.modelCatalog,
+      );
     }
 
     // Update live harness turn context for warm reused sessions too
@@ -2831,21 +3559,141 @@ export class TurnOrchestrator {
     return this.options.pluginManager ? this.options.pluginManager.redactUnknown(value) : value;
   }
 
+  private async buildBotMemoryContext(
+    workspace: Workspace | null,
+    bot: Bot,
+  ): Promise<{ memoryFiles: string[]; memoryIndexContent: string | null }> {
+    if (!workspace?.rootPath) {
+      return { memoryFiles: [], memoryIndexContent: null };
+    }
+    const rawBotHome = path.join(workspace.rootPath, 'bots', bot.slug);
+    const rawMemoryDir = path.join(rawBotHome, 'memory');
+    let realMemoryDir: string;
+    try {
+      const [realBotHome, resolvedMemDir] = await Promise.all([
+        fs.realpath(rawBotHome),
+        fs.realpath(rawMemoryDir),
+      ]);
+      const botHomePrefix = realBotHome.endsWith(path.sep)
+        ? realBotHome
+        : `${realBotHome}${path.sep}`;
+      if (!resolvedMemDir.startsWith(botHomePrefix)) {
+        return { memoryFiles: [], memoryIndexContent: null };
+      }
+      const stat = await fs.stat(resolvedMemDir);
+      if (!stat.isDirectory()) {
+        return { memoryFiles: [], memoryIndexContent: null };
+      }
+      realMemoryDir = resolvedMemDir;
+    } catch {
+      return { memoryFiles: [], memoryIndexContent: null };
+    }
+
+    const prefix = realMemoryDir.endsWith(path.sep)
+      ? realMemoryDir
+      : `${realMemoryDir}${path.sep}`;
+    const files: string[] = [];
+
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 2 || files.length >= MAX_MEMORY_INDEX_FILES) return;
+      let dirents;
+      try {
+        dirents = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      dirents.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const dirent of dirents) {
+        if (files.length >= MAX_MEMORY_INDEX_FILES) break;
+        if (dirent.name.startsWith('.')) continue;
+        const candidate = path.join(dir, dirent.name);
+        let realCandidate: string;
+        try {
+          realCandidate = await fs.realpath(candidate);
+        } catch {
+          continue;
+        }
+        if (!realCandidate.startsWith(prefix)) continue;
+
+        let stat;
+        try {
+          stat = await fs.stat(realCandidate);
+        } catch {
+          continue;
+        }
+        if (stat.isDirectory()) {
+          await walk(realCandidate, depth + 1);
+        } else if (stat.isFile()) {
+          if (HANDOFF_ARCHIVE_FILE_RE.test(dirent.name)) continue;
+          const rel = path.relative(realMemoryDir, realCandidate).split(path.sep).join('/');
+          if (rel && !files.includes(rel)) {
+            files.push(rel);
+          }
+        }
+      }
+    };
+
+    await walk(realMemoryDir, 1);
+    files.sort((a, b) => a.localeCompare(b));
+
+    let memoryIndexContent: string | null = null;
+    try {
+      const indexReal = await fs.realpath(path.join(realMemoryDir, 'MEMORY.md'));
+      if (indexReal.startsWith(prefix)) {
+        const indexStat = await fs.stat(indexReal);
+        if (indexStat.isFile()) {
+          const fh = await fs.open(indexReal, 'r');
+          try {
+            const buf = Buffer.alloc(MAX_MEMORY_INDEX_READ_BYTES);
+            const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+            const rawText = buf.subarray(0, bytesRead).toString('utf8').trim();
+            if (rawText.length > 0) {
+              const truncated =
+                rawText.length > MAX_MEMORY_INDEX_CHARS || indexStat.size > bytesRead;
+              memoryIndexContent = truncated
+                ? `${rawText.slice(0, MAX_MEMORY_INDEX_CHARS).trimEnd()}\n… (truncated; read memory/MEMORY.md for full contents)`
+                : rawText;
+            }
+          } finally {
+            await fh.close();
+          }
+        }
+      }
+    } catch {
+      // Best-effort memory index load (MEMORY.md is optional)
+    }
+
+    return { memoryFiles: files, memoryIndexContent };
+  }
+
   private async buildPromptContext(
+    workspace: Workspace | null,
     workspaceId: string,
     bot: Bot,
   ): Promise<{
     enabledSkills: SkillContextSummary[];
     workspaceRules: string | null;
     botRules: string | null;
+    memoryFiles: string[];
+    memoryIndexContent: string | null;
   }> {
+    const memoryPromise = this.buildBotMemoryContext(workspace, bot);
     if (!this.options.pluginManager) {
-      return { enabledSkills: [], workspaceRules: null, botRules: null };
+      const memory = await memoryPromise;
+      return {
+        enabledSkills: [],
+        workspaceRules: null,
+        botRules: null,
+        memoryFiles: memory.memoryFiles,
+        memoryIndexContent: memory.memoryIndexContent,
+      };
     }
-    const [skills, wsRules, botRules] = await Promise.all([
+    const [skills, wsRules, botRules, memory] = await Promise.all([
       this.options.pluginManager.listSkills(workspaceId, { botId: bot.id }),
       this.options.pluginManager.getRules(workspaceId),
       this.options.pluginManager.getRules(workspaceId, { botId: bot.id }),
+      memoryPromise,
     ]);
     return {
       enabledSkills: skills
@@ -2853,6 +3701,8 @@ export class TurnOrchestrator {
         .map((s) => ({ name: s.name, description: s.description, path: s.path })),
       workspaceRules: wsRules?.exists ? wsRules.content : null,
       botRules: botRules?.exists ? botRules.content : null,
+      memoryFiles: memory.memoryFiles,
+      memoryIndexContent: memory.memoryIndexContent,
     };
   }
 

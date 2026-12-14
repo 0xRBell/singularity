@@ -295,6 +295,17 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE services ADD COLUMN last_error TEXT;
     `,
   },
+  {
+    version: 4,
+    name: '0004_model_catalog_and_reasoning',
+    sql: `
+      ALTER TABLE provider_profiles ADD COLUMN default_reasoning_level TEXT;
+      ALTER TABLE provider_profiles ADD COLUMN model_catalog_json TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE bots ADD COLUMN default_reasoning_level TEXT;
+      ALTER TABLE messages ADD COLUMN model TEXT;
+      ALTER TABLE messages ADD COLUMN reasoning_level TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

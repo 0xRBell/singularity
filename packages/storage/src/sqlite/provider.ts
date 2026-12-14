@@ -4,46 +4,48 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
-import type {
-  ActorKind,
-  Approval,
-  ApprovalCategory,
-  ApprovalStatus,
-  AuditLog,
-  AuthStatus,
-  AutonomyPolicy,
-  Bot,
-  BotAvatar,
-  Conversation,
-  ConversationKind,
-  ConversationMember,
-  DriverCapabilities,
-  McpServerConfig,
-  McpServerRecord,
-  Message,
-  MessageBlock,
-  MessageStatus,
-  PluginManifest,
-  PluginRecord,
-  PolicyRule,
-  ProviderProfile,
-  Routine,
-  RoutineOverlapPolicy,
-  RoutinePreCheck,
-  RoutinePreCheckOutput,
-  RoutineRetryPolicy,
-  RoutineRun,
-  RoutineRunStatus,
-  RoutineTarget,
-  RoutineTrigger,
-  ServiceRecord,
-  ServiceRuntime,
-  ServiceRuntimeStatus,
-  SessionContextType,
-  SessionPointer,
-  SessionState,
-  Workspace,
-  WorkspaceSettings,
+import {
+  ProviderModelCatalogSchema,
+  type ActorKind,
+  type Approval,
+  type ApprovalCategory,
+  type ApprovalStatus,
+  type AuditLog,
+  type AuthStatus,
+  type AutonomyPolicy,
+  type Bot,
+  type BotAvatar,
+  type Conversation,
+  type ConversationKind,
+  type ConversationMember,
+  type DriverCapabilities,
+  type McpServerConfig,
+  type McpServerRecord,
+  type Message,
+  type MessageBlock,
+  type MessageStatus,
+  type PluginManifest,
+  type PluginRecord,
+  type PolicyRule,
+  type ProviderModelCatalog,
+  type ProviderProfile,
+  type Routine,
+  type RoutineOverlapPolicy,
+  type RoutinePreCheck,
+  type RoutinePreCheckOutput,
+  type RoutineRetryPolicy,
+  type RoutineRun,
+  type RoutineRunStatus,
+  type RoutineTarget,
+  type RoutineTrigger,
+  type ServiceRecord,
+  type ServiceRuntime,
+  type ServiceRuntimeStatus,
+  type SessionContextType,
+  type SessionPointer,
+  type SessionState,
+  type Workspace,
+  type WorkspaceSettings,
 } from '@singularity/contracts';
 import type {
   MessageSearchHit,
@@ -106,6 +108,18 @@ function toWorkspace(row: typeof schema.workspacesTable.$inferSelect): Workspace
   };
 }
 
+function parseModelCatalog(raw: string | null | undefined): ProviderModelCatalog {
+  if (!raw) {
+    return ProviderModelCatalogSchema.parse({});
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return ProviderModelCatalogSchema.parse(parsed ?? {});
+  } catch {
+    return ProviderModelCatalogSchema.parse({});
+  }
+}
+
 function toProviderProfile(
   row: typeof schema.providerProfilesTable.$inferSelect,
 ): ProviderProfile {
@@ -117,8 +131,10 @@ function toProviderProfile(
     commandOverride: row.commandOverride,
     args: parseJson<string[]>(row.argsJson),
     defaultModel: row.defaultModel,
+    defaultReasoningLevel: row.defaultReasoningLevel ?? null,
     envSecretRefs: parseJson<Record<string, string>>(row.envSecretRefsJson),
     capabilities: parseJson<DriverCapabilities>(row.capabilitiesJson),
+    modelCatalog: parseModelCatalog(row.modelCatalogJson),
     authStatus: row.authStatus as AuthStatus,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -135,6 +151,7 @@ function toBot(row: typeof schema.botsTable.$inferSelect): Bot {
     avatar: parseJson<BotAvatar>(row.avatarJson),
     defaultProviderProfileId: row.defaultProviderProfileId,
     defaultModel: row.defaultModel,
+    defaultReasoningLevel: row.defaultReasoningLevel ?? null,
     instructions: row.instructions,
     overrideBasePrompt: row.overrideBasePrompt,
     autonomyPolicy: parseJson<AutonomyPolicy>(row.autonomyPolicyJson),
@@ -175,6 +192,8 @@ function toMessage(row: typeof schema.messagesTable.$inferSelect): Message {
     },
     turnId: row.turnId,
     providerProfileId: row.providerProfileId,
+    model: row.model ?? null,
+    reasoningLevel: row.reasoningLevel ?? null,
     status: row.status as MessageStatus,
     contentMd: row.contentMd,
     blocks: parseJson<MessageBlock[]>(row.blocksJson),
@@ -406,6 +425,7 @@ function buildRepositories(
         return row ? toProviderProfile(row) : null;
       },
       async upsert(profile) {
+        const normalizedCatalog = ProviderModelCatalogSchema.parse(profile.modelCatalog ?? {});
         const values = {
           id: profile.id,
           workspaceId: profile.workspaceId,
@@ -414,8 +434,10 @@ function buildRepositories(
           commandOverride: profile.commandOverride,
           argsJson: JSON.stringify(profile.args),
           defaultModel: profile.defaultModel,
+          defaultReasoningLevel: profile.defaultReasoningLevel ?? null,
           envSecretRefsJson: JSON.stringify(profile.envSecretRefs),
           capabilitiesJson: JSON.stringify(profile.capabilities),
+          modelCatalogJson: JSON.stringify(normalizedCatalog),
           authStatus: profile.authStatus,
           createdAt: profile.createdAt,
           updatedAt: profile.updatedAt,
@@ -430,14 +452,20 @@ function buildRepositories(
               commandOverride: values.commandOverride,
               argsJson: values.argsJson,
               defaultModel: values.defaultModel,
+              defaultReasoningLevel: values.defaultReasoningLevel,
               envSecretRefsJson: values.envSecretRefsJson,
               capabilitiesJson: values.capabilitiesJson,
+              modelCatalogJson: values.modelCatalogJson,
               authStatus: values.authStatus,
               updatedAt: values.updatedAt,
             },
           })
           .run();
-        return profile;
+        return {
+          ...profile,
+          defaultReasoningLevel: values.defaultReasoningLevel,
+          modelCatalog: normalizedCatalog,
+        };
       },
       async delete(id) {
         db.delete(schema.providerProfilesTable)
@@ -491,6 +519,7 @@ function buildRepositories(
           avatarJson: JSON.stringify(bot.avatar),
           defaultProviderProfileId: bot.defaultProviderProfileId,
           defaultModel: bot.defaultModel,
+          defaultReasoningLevel: bot.defaultReasoningLevel ?? null,
           instructions: bot.instructions,
           overrideBasePrompt: bot.overrideBasePrompt,
           autonomyPolicyJson: JSON.stringify(bot.autonomyPolicy),
@@ -512,6 +541,7 @@ function buildRepositories(
               avatarJson: values.avatarJson,
               defaultProviderProfileId: values.defaultProviderProfileId,
               defaultModel: values.defaultModel,
+              defaultReasoningLevel: values.defaultReasoningLevel,
               instructions: values.instructions,
               overrideBasePrompt: values.overrideBasePrompt,
               autonomyPolicyJson: values.autonomyPolicyJson,
@@ -737,6 +767,8 @@ function buildRepositories(
           actorDisplayName: message.actor.displayName ?? null,
           turnId: message.turnId,
           providerProfileId: message.providerProfileId,
+          model: message.model ?? null,
+          reasoningLevel: message.reasoningLevel ?? null,
           status: message.status,
           contentMd: message.contentMd,
           blocksJson: JSON.stringify(message.blocks),
@@ -756,6 +788,8 @@ function buildRepositories(
               contentMd: values.contentMd,
               blocksJson: values.blocksJson,
               providerProfileId: values.providerProfileId,
+              model: values.model,
+              reasoningLevel: values.reasoningLevel,
               updatedAt: values.updatedAt,
             },
           })
@@ -916,6 +950,18 @@ function buildRepositories(
               eq(schema.sessionsTable.state, 'warm'),
             ),
           )
+          .run();
+        return res.changes;
+      },
+      async clearAcpSessionIds(workspaceId, botId) {
+        const conds = [eq(schema.sessionsTable.workspaceId, workspaceId)];
+        if (botId) {
+          conds.push(eq(schema.sessionsTable.botId, botId));
+        }
+        const res = db
+          .update(schema.sessionsTable)
+          .set({ acpSessionId: null, state: 'parked' })
+          .where(and(...conds))
           .run();
         return res.changes;
       },
@@ -1328,7 +1374,7 @@ function buildRepositories(
           .select()
           .from(schema.approvalsTable)
           .where(and(...conds))
-          .orderBy(desc(schema.approvalsTable.createdAt), sql`rowid DESC`)
+          .orderBy(asc(schema.approvalsTable.createdAt), sql`rowid ASC`)
           .all()
           .map(toApproval);
       },

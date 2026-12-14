@@ -310,12 +310,14 @@ export function applyConversationWsEvent(
           actor: { kind: 'bot', id: p.botId },
           turnId: p.turnId,
           providerProfileId: p.providerProfileId,
+          model: p.model ?? null,
+          reasoningLevel: p.reasoningLevel ?? null,
           status: 'streaming',
           contentMd: '',
           blocks: [],
           traceId: null,
           hopCount: 0,
-          parentDelegationId: null,
+          parentDelegationId: p.parentDelegationId ?? null,
           createdAt: event.ts,
           updatedAt: event.ts,
         };
@@ -334,6 +336,9 @@ export function applyConversationWsEvent(
             ...m,
             turnId: p.turnId,
             providerProfileId: p.providerProfileId,
+            model: p.model ?? m.model ?? null,
+            reasoningLevel: p.reasoningLevel ?? m.reasoningLevel ?? null,
+            parentDelegationId: p.parentDelegationId ?? m.parentDelegationId ?? null,
             status: 'streaming',
             updatedAt: event.ts,
           }),
@@ -579,7 +584,16 @@ export function upsertApprovalInList(
   if (idx >= 0) {
     return approvals.map((a, i) => (i === idx ? approval : a));
   }
-  return [approval, ...approvals];
+  // Append new approvals at the bottom of the stack in chronological order
+  // so users never have to scroll up to find newer approvals.
+  return [...approvals, approval];
+}
+
+export function filterPendingApprovalsForConversation(
+  approvals: Approval[],
+  conversationId: string,
+): Approval[] {
+  return approvals.filter((a) => a.conversationId === conversationId && a.status === 'pending');
 }
 
 export function applyApprovalWsEvent(

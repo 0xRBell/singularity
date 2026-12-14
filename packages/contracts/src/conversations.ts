@@ -72,6 +72,8 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     task: z.string(),
     status: z.enum(['running', 'completed', 'failed']),
     summary: z.string().optional(),
+    targetConversationId: z.string().optional(),
+    targetMessageId: z.string().optional(),
     toolCalls: z
       .array(
         z.object({
@@ -99,6 +101,8 @@ export const MessageSchema = z.object({
   actor: ActorRefSchema,
   turnId: z.string().nullable().default(null),
   providerProfileId: z.string().nullable().default(null),
+  model: z.string().nullable().optional(),
+  reasoningLevel: z.string().nullable().optional(),
   status: MessageStatusSchema.default('completed'),
   contentMd: z.string().default(''),
   blocks: z.array(MessageBlockSchema).default([]),
@@ -154,6 +158,8 @@ export const SendMessageInputSchema = z.object({
     .min(1)
     .refine((value) => value.trim().length > 0, 'Message cannot be empty'),
   providerProfileId: z.string().optional(),
+  model: z.string().trim().min(1).optional(),
+  reasoningLevel: z.string().trim().min(1).optional(),
   mode: z.enum(['queue', 'steer']).default('queue'),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
@@ -192,6 +198,8 @@ export type SteerTurnResponse = z.infer<typeof SteerTurnResponseSchema>;
 export const ResumeTurnInputSchema = z.object({
   mode: z.enum(['resume', 'retry']).default('resume'),
   providerProfileId: z.string().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  reasoningLevel: z.string().trim().min(1).optional(),
 });
 export type ResumeTurnInput = z.infer<typeof ResumeTurnInputSchema>;
 

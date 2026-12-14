@@ -4,14 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProviderProfile } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
+import { extractModelCatalog } from '../config-options.js';
 import {
   AuthRequiredError,
   CustomAcpDriver,
+  GrokDriver,
   SessionLoadUnsupportedError,
 } from '../driver.js';
 import type { AcpTurnEvent } from '../events.js';
 import { NoopIsolator, type IsolationPolicy } from '../isolator.js';
-import { normalizePermissionPayload } from '../session.js';
+import { inferApprovalCategory, normalizePermissionPayload } from '../session.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = path.join(__dirname, 'mock-acp-agent.mjs');
@@ -68,8 +70,134 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(res.capabilities.supportsSystemPrompt).toBe('append');
     expect(res.capabilities.supportsMcpHttp).toBe(true);
     expect(res.capabilities.supportsModelSelection).toBe(true);
+    expect(res.capabilities.supportsReasoningSelection).toBe(true);
     expect(res.models).toEqual(['mock-pro', 'mock-flash']);
+    expect(res.modelCatalog?.modelConfigId).toBe('model');
+    expect(res.modelCatalog?.reasoningConfigId).toBe('thought_level');
+    expect(res.modelCatalog?.reasoningLevels.map((r) => r.id)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ]);
     expect(typeof res.latencyMs).toBe('number');
+  });
+
+  it('applies initial and live model + reasoning configOptions and override systemPrompt mode', async () => {
+    const driver = new CustomAcpDriver();
+    const cwd = makeTempDir();
+    const deltas: string[] = [];
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd,
+      mcpServers: [],
+      model: 'mock-flash',
+      reasoningLevel: 'high',
+      systemPrompt: { mode: 'override', text: 'Custom override prompt' },
+      isolator: new NoopIsolator(),
+      env: { MOCK_SUPPORTS_SYSTEM_PROMPT: 'override' },
+      onEvent: (ev) => {
+        if (ev.type === 'message.delta') deltas.push(ev.delta);
+      },
+    });
+
+    try {
+      expect(handle.activeModel).toBe('mock-flash');
+      expect(handle.activeReasoningLevel).toBe('high');
+
+      await handle.prompt('echo-config', 't-cfg-1');
+      await handle.prompt('echo-system-prompt', 't-sp-1');
+
+      expect(await handle.setModel?.('mock-pro')).toBe(true);
+      expect(await handle.setReasoningLevel?.('low')).toBe(true);
+      expect(handle.activeModel).toBe('mock-pro');
+      expect(handle.activeReasoningLevel).toBe('low');
+
+      await handle.prompt('echo-config', 't-cfg-2');
+    } finally {
+      await handle.close();
+    }
+
+    expect(deltas[0]).toBe('model=mock-flash;thought_level=high');
+    expect(deltas[1]).toBe('sp_mode=override;sp_text=Custom override prompt');
+    expect(deltas[2]).toBe('model=mock-pro;thought_level=low');
+  });
+
+  it('classifies read-only ACP tool calls separately from file_write and verifies read paths cleanly', () => {
+    const root = makeTempDir();
+    const appInternalRoot = path.join(root, '.singularity');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    const betaHome = path.join(root, 'workspace', 'bots', 'beta');
+    const betaPrivate = path.join(betaHome, 'private');
+    const sharedDir = path.join(root, 'workspace', 'shared');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+    fs.mkdirSync(betaPrivate, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [betaHome],
+      otherBotPrivateDirs: [betaPrivate],
+      sharedDir,
+      extraReadWritePaths: [],
+    };
+
+    // Reading workspace AGENTS.md or peer bot non-private file must NOT be classified as file_write
+    const readTool = {
+      toolCallId: 't-read-ws',
+      title: 'Read file AGENTS.md',
+      kind: 'read',
+      rawInput: { file_path: path.join(policy.workspaceRoot, 'AGENTS.md') },
+    };
+    const readCategory = inferApprovalCategory(readTool.kind, readTool.title, readTool);
+    expect(readCategory).toBe('mcp_tool');
+    const readPayload = normalizePermissionPayload({
+      category: readCategory,
+      toolCall: readTool,
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+    });
+    expect(readPayload.readOnly).toBe(true);
+    expect(readPayload.outsideWorkspace).toBe(false);
+
+    // Reading peer bot's public artifacts is read-only allowed
+    const peerReadPayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      toolCall: {
+        toolCallId: 't-read-peer',
+        title: 'Read peer notes',
+        kind: 'read',
+        rawInput: { path: path.join(betaHome, 'notes.md') },
+      },
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+    });
+    expect(peerReadPayload.readOnly).toBe(true);
+    expect(peerReadPayload.outsideWorkspace).toBe(false);
+
+    // Reading peer bot's private/ dir fails closed -> outsideWorkspace: true
+    const privateReadPayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      toolCall: {
+        toolCallId: 't-read-priv',
+        title: 'Read private file',
+        kind: 'read',
+        rawInput: { path: path.join(betaPrivate, 'secret.md') },
+      },
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+    });
+    expect(privateReadPayload.readOnly).toBe(true);
+    expect(privateReadPayload.outsideWorkspace).toBe(true);
+
+    // Reading without kind="read" (title-based heuristic "Read file ...")
+    expect(inferApprovalCategory(undefined, 'Read file README.md')).toBe('mcp_tool');
   });
 
   it('testConnection detects auth_required and handles ENOENT/startup crashes safely', async () => {
@@ -165,6 +293,42 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(deltas[0]).toContain('You are a concise researcher.');
     expect(deltas[0]).toContain('echo-prompt turn 1');
     expect(deltas[1]).toBe('echo-prompt turn 2');
+  });
+
+  it('writes stableText (Layers 1–3) to .singularity-instructions.md while delivering full text via <system_context>', async () => {
+    const driver = new CustomAcpDriver();
+    const cwd = makeTempDir();
+    const deltas: string[] = [];
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd,
+      mcpServers: [],
+      systemPrompt: {
+        mode: 'append',
+        stableText: '## Singularity Harness\nStable bot instructions only.',
+        text: '## Singularity Harness\nStable bot instructions only.\n\n## Dynamic Context\nActive context: Channel #launch.',
+      },
+      isolator: new NoopIsolator(),
+      env: { MOCK_SUPPORTS_SYSTEM_PROMPT: 'none' },
+      onEvent: (ev) => {
+        if (ev.type === 'message.delta') deltas.push(ev.delta);
+      },
+    });
+
+    const instructionsFile = path.join(cwd, '.singularity-instructions.md');
+    const diskText = fs.readFileSync(instructionsFile, 'utf8');
+    expect(diskText).toContain('Stable bot instructions only.');
+    expect(diskText).not.toContain('## Dynamic Context');
+    expect(diskText).not.toContain('Channel #launch');
+
+    await handle.prompt('echo-prompt hello', 't1');
+    await handle.close();
+
+    expect(deltas[0]).toContain('<system_context>');
+    expect(deltas[0]).toContain('Stable bot instructions only.');
+    expect(deltas[0]).toContain('Active context: Channel #launch.');
   });
 
   it('streams chunks, tool calls, diffs, and pauses/resumes on inline permission requests', async () => {
@@ -503,5 +667,269 @@ describe('ACP Session Runtime & Driver Integration', () => {
       },
     });
     expect(mcpPayload.toolName).toBe('github.create_issue');
+  });
+
+  it('resolves bare binary commands to absolute paths before passing them to ExecutionIsolator', async () => {
+    const root = makeTempDir();
+    const binDir = path.join(root, 'custom-bin');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    const sharedDir = path.join(root, 'workspace', 'shared');
+    const appInternalRoot = path.join(root, '.singularity');
+
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+
+    const wrapperBin = path.join(binDir, 'mock-agy-bin');
+    fs.writeFileSync(
+      wrapperBin,
+      `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT_PATH}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir,
+      extraReadWritePaths: [],
+    };
+
+    let wrappedCommandSeen: string | undefined;
+    const recordingIsolator = {
+      kind: 'macos-seatbelt' as const,
+      wrapSpawn(command: string, args: string[]) {
+        wrappedCommandSeen = command;
+        return { command, args };
+      },
+    };
+
+    const driver = new CustomAcpDriver();
+    const profile = makeMockProfile({
+      commandOverride: 'mock-agy-bin',
+      args: [],
+    });
+
+    const handle = await driver.spawnSession({
+      profile,
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: recordingIsolator,
+      isolationPolicy: policy,
+      env: { PATH: binDir },
+    });
+
+    try {
+      expect(wrappedCommandSeen).toBe(wrapperBin);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('GrokDriver includes ~/.grok (or GROK_HOME) in Seatbelt sandboxRuntimeWritePaths', async () => {
+    const root = makeTempDir();
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    const sharedDir = path.join(root, 'workspace', 'shared');
+    const appInternalRoot = path.join(root, '.singularity');
+    const customGrokHome = path.join(root, 'custom-grok-home');
+
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(customGrokHome, { recursive: true });
+
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir,
+      extraReadWritePaths: [],
+    };
+
+    let seenRuntimePaths: string[] | undefined;
+    const recordingIsolator = {
+      kind: 'macos-seatbelt' as const,
+      wrapSpawn(command: string, args: string[], effectivePolicy: IsolationPolicy) {
+        seenRuntimePaths = effectivePolicy.sandboxRuntimeWritePaths;
+        return { command, args };
+      },
+    };
+
+    const driver = new GrokDriver();
+    const profile = makeMockProfile({
+      driverId: 'grok',
+      commandOverride: process.execPath,
+      args: [MOCK_AGENT_PATH],
+    });
+
+    const handle = await driver.spawnSession({
+      profile,
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: recordingIsolator,
+      isolationPolicy: policy,
+      env: { GROK_HOME: customGrokHome },
+    });
+
+    try {
+      expect(seenRuntimePaths).toContain(customGrokHome);
+      // Original caller policy must not be mutated
+      expect(policy.sandboxRuntimeWritePaths).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('extractModelCatalog treats configOptions as authoritative without legacy Cartesian duplicates and enriches per-model reasoning metadata', () => {
+    // 1. agy-style payload: clean base models in configOptions + Cartesian-product legacy models
+    const agyCatalog = extractModelCatalog({
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'Extra' },
+          ],
+        },
+      ],
+      legacyModels: {
+        currentModelId: 'gemini-4-neon-high',
+        availableModels: [
+          { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+          { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+          { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+        ],
+      },
+    });
+
+    expect(agyCatalog.models.map((m) => m.id)).toEqual(['gemini-4-neon', 'claude-opus-5-5']);
+    expect(agyCatalog.currentModelId).toBe('gemini-4-neon');
+    expect(agyCatalog.reasoningConfigId).toBe('thought_level');
+    expect(agyCatalog.reasoningLevels.map((r) => r.id)).toEqual(['low', 'high', 'xhigh']);
+
+    // 2. grok-style payload: configOptions models enriched with legacy descriptions + per-model reasoningEfforts
+    const grokCatalog = extractModelCatalog({
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'grok-4.7',
+          options: [
+            { value: 'default', name: 'Auto' },
+            { value: 'grok-4.7', name: 'Grok 4.7' },
+          ],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Reasoning Effort',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+      legacyModels: {
+        currentModelId: 'grok-4.7',
+        availableModels: [
+          {
+            modelId: 'default',
+            name: 'Auto',
+            description: 'Balanced speed and quality',
+            _meta: { totalContextTokens: 256000 },
+          },
+          {
+            modelId: 'grok-4.7',
+            name: 'Grok 4.7',
+            description: 'Flagship coding model',
+            _meta: {
+              supportsReasoningEffort: true,
+              reasoningEffort: 'high',
+              reasoningEfforts: [
+                { id: 'low', value: 'low', label: 'Low', default: false },
+                { id: 'high', value: 'high', label: 'High', default: true },
+                { id: 'xhigh', value: 'xhigh', label: 'Extra High', default: false },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    expect(grokCatalog.models).toEqual([
+      {
+        id: 'default',
+        name: 'Auto',
+        description: 'Balanced speed and quality',
+        supportsReasoning: false,
+      },
+      {
+        id: 'grok-4.7',
+        name: 'Grok 4.7',
+        description: 'Flagship coding model',
+        supportsReasoning: true,
+        defaultReasoningLevel: 'high',
+        reasoningLevels: [
+          { id: 'low', name: 'Low' },
+          { id: 'high', name: 'High' },
+          { id: 'xhigh', name: 'Extra High' },
+        ],
+      },
+    ]);
+
+    // Subsequent config_option_update (without legacyModels) preserves per-model enrichment
+    const updatedGrok = extractModelCatalog({
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'grok-4.7',
+          options: [
+            { value: 'default', name: 'Auto' },
+            { value: 'grok-4.7', name: 'Grok 4.7' },
+          ],
+        },
+      ],
+      previous: grokCatalog,
+    });
+    expect(updatedGrok.models[1]?.description).toBe('Flagship coding model');
+    expect(updatedGrok.models[1]?.reasoningLevels?.map((r) => r.id)).toEqual([
+      'low',
+      'high',
+      'xhigh',
+    ]);
   });
 });

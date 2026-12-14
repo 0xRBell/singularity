@@ -1,3 +1,4 @@
+export * from './config-options.js';
 export * from './discovery.js';
 export * from './driver.js';
 export * from './events.js';

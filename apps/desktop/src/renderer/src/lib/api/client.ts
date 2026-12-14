@@ -4,6 +4,8 @@ import type {
   Conversation,
   CreateBotInput,
   CreateProviderProfileInput,
+  GenerateBotAvatarInput,
+  GenerateBotAvatarResponse,
   Message,
   ProviderProfile,
   ResolveApprovalInput,
@@ -386,6 +388,13 @@ export class DaemonClient {
     );
   }
 
+  async refreshProviderModels(): Promise<ProviderProfile[]> {
+    const raw = await this.request<unknown>('/providers/refresh-models', {
+      method: 'POST',
+    });
+    return normalizeList<ProviderProfile>(raw, 'profiles');
+  }
+
   startProviderAuth(id: string): Promise<StartProviderAuthResult> {
     return this.request<StartProviderAuthResult>(
       `/providers/profiles/${encodeURIComponent(id)}/auth/start`,
@@ -416,6 +425,13 @@ export class DaemonClient {
   deleteBot(id: string): Promise<{ ok: boolean; id: string }> {
     return this.request<{ ok: boolean; id: string }>(`/bots/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  }
+
+  generateBotAvatar(input: GenerateBotAvatarInput): Promise<GenerateBotAvatarResponse> {
+    return this.request<GenerateBotAvatarResponse>('/bots/generate-avatar', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   }
 

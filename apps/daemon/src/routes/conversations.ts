@@ -417,6 +417,8 @@ export function createConversationRoutes(
       conversation: conv,
       contentMd: body.data.contentMd,
       providerProfileId: body.data.providerProfileId,
+      model: body.data.model,
+      reasoningLevel: body.data.reasoningLevel,
       mode: body.data.mode,
     });
 
@@ -462,6 +464,8 @@ export function createConversationRoutes(
 
     let mode: 'resume' | 'retry' = 'resume';
     let requestedProfileId: string | undefined;
+    let requestedModel: string | undefined;
+    let requestedReasoningLevel: string | undefined;
     const rawText = await c.req.text();
     if (rawText.trim().length > 0) {
       let rawJson: unknown;
@@ -476,6 +480,8 @@ export function createConversationRoutes(
       }
       mode = parsed.data.mode;
       requestedProfileId = parsed.data.providerProfileId;
+      requestedModel = parsed.data.model;
+      requestedReasoningLevel = parsed.data.reasoningLevel;
     }
 
     const turnId = c.req.param('turnId');
@@ -519,6 +525,8 @@ export function createConversationRoutes(
       profile,
       driver,
       interruptedMessage: target,
+      model: requestedModel ?? target.model ?? undefined,
+      reasoningLevel: requestedReasoningLevel ?? target.reasoningLevel ?? undefined,
       mode,
     });
 

@@ -522,7 +522,15 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
   });
 
   it('serves built-in singularity-harness MCP tools (list_bots, delegate_to_bot, workspace_browse) and Workspace File Explorer API', async () => {
+    let betaSpawnCount = 0;
+    const betaPrompts: string[] = [];
+
     const driver = createScriptedDriver({
+      onSpawn(params) {
+        if (params.cwd.endsWith('/beta')) {
+          betaSpawnCount += 1;
+        }
+      },
       async onPrompt(text, params, turnId) {
         const harnessCfg = params.mcpServers.find((m) => m.name === 'singularity-harness');
 
@@ -578,7 +586,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
             false,
           );
 
-          // 3. delegate_to_bot -> runs beta and attaches inline Delegation Card block
+          // 3. delegate_to_bot -> runs beta inside beta's Direct Chat and attaches inline Delegation Card block
           const delRes = (await (
             await fetch(harnessCfg.url, {
               method: 'POST',
@@ -600,7 +608,11 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
           const delData = JSON.parse(delRes.result.content[0]!.text) as {
             status: string;
             summary: string;
+            targetConversationId?: string;
+            targetMessageId?: string;
           };
+          expect(delData.targetConversationId).toBeTruthy();
+          expect(delData.targetMessageId).toBeTruthy();
           params.onEvent?.({
             type: 'message.delta',
             turnId,
@@ -609,16 +621,32 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
           return;
         }
 
-        // Beta responding to delegated subtask
+        // Beta responding in its Direct Chat (delegated subtask or follow-up)
+        betaPrompts.push(text);
+        params.onEvent?.({
+          type: 'tool.started',
+          turnId,
+          callId: `calc_${betaPrompts.length}`,
+          name: 'calculator',
+        });
+        params.onEvent?.({
+          type: 'tool.completed',
+          turnId,
+          callId: `calc_${betaPrompts.length}`,
+          status: 'completed',
+          output: '4',
+        });
         params.onEvent?.({
           type: 'message.delta',
           turnId,
-          delta: 'Beta result: 4',
+          delta: text.includes('FOLLOW_UP')
+            ? 'Beta remembers computing 2+2=4'
+            : 'Beta result: 4',
         });
       },
     });
 
-    const { wsRoot, alpha } = await setupWorkspaceAndBots(driver);
+    const { wsRoot, alpha, beta } = await setupWorkspaceAndBots(driver);
 
     // Seed workspace files via /api/v1/files/write and check /tree and /read
     const writeTeam = await fetch(`${daemon!.url}/api/v1/files/write`, {
@@ -702,6 +730,504 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       status: 'completed',
       summary: 'Beta result: 4',
     });
+    expect(delegationBlock?.kind === 'delegation' && delegationBlock.targetConversationId).toBeTruthy();
+    expect(delegationBlock?.kind === 'delegation' && delegationBlock.targetMessageId).toBeTruthy();
+
+    // Verify beta's Direct Chat was created and contains BOTH the delegated task and beta's reply
+    const betaDm = await storage.repos.conversations.findDirectChat(dm.workspaceId, beta.id);
+    expect(betaDm).not.toBeNull();
+    if (delegationBlock?.kind === 'delegation') {
+      expect(delegationBlock.targetConversationId).toBe(betaDm!.id);
+    }
+
+    const betaMessagesRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${betaDm!.id}/messages`, {
+        headers: authHeaders,
+      })
+    ).json()) as { messages: Message[] };
+    expect(betaMessagesRes.messages).toHaveLength(2);
+    const [delegatedTaskMsg, delegatedReplyMsg] = betaMessagesRes.messages;
+    expect(delegatedTaskMsg).toMatchObject({
+      conversationId: betaDm!.id,
+      actor: { kind: 'bot', id: alpha.id, displayName: alpha.name },
+      turnId: null,
+      status: 'completed',
+      contentMd: 'Compute 2+2',
+    });
+    expect(delegatedTaskMsg!.parentDelegationId).toBeTruthy();
+
+    expect(delegatedReplyMsg).toMatchObject({
+      conversationId: betaDm!.id,
+      actor: { kind: 'bot', id: beta.id, displayName: beta.name },
+      status: 'completed',
+      contentMd: 'Beta result: 4',
+      parentDelegationId: delegatedTaskMsg!.parentDelegationId,
+    });
+    expect(delegatedReplyMsg!.blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'tool_call', name: 'calculator', status: 'completed' }),
+      ]),
+    );
+    if (delegationBlock?.kind === 'delegation') {
+      expect(delegationBlock.targetMessageId).toBe(delegatedReplyMsg!.id);
+    }
+
+    // Verify live WS events were emitted for beta's Direct Chat as well
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'message.created' &&
+          (e.payload as { conversationId: string; message: Message }).conversationId ===
+            betaDm!.id &&
+          (e.payload as { message: Message }).message.id === delegatedTaskMsg!.id,
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'turn.started' &&
+          (e.payload as { conversationId: string; parentDelegationId?: string }).conversationId ===
+            betaDm!.id &&
+          (e.payload as { parentDelegationId?: string }).parentDelegationId ===
+            delegatedTaskMsg!.parentDelegationId,
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'turn.completed' &&
+          (e.payload as { conversationId: string; messageId: string }).conversationId ===
+            betaDm!.id &&
+          (e.payload as { messageId: string }).messageId === delegatedReplyMsg!.id,
+      ),
+    ).toBe(true);
+
+    // Follow-up human message directly in beta's Direct Chat reuses the SAME warm session
+    expect(betaSpawnCount).toBe(1);
+    const followUpRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${betaDm!.id}/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contentMd: 'FOLLOW_UP where did that calculation come from?' }),
+      })
+    ).json()) as { turnId: string };
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { turnId: string }).turnId === followUpRes.turnId,
+    );
+    expect(betaSpawnCount).toBe(1);
+
+    ws.close();
+  });
+
+  it('handles cyclic delegation (alpha -> beta -> alpha) without deadlock and records messages in both Direct Chats', async () => {
+    const driver = createScriptedDriver({
+      async onPrompt(text, params, turnId) {
+        const harnessCfg = params.mcpServers.find((m) => m.name === 'singularity-harness');
+        const callDelegate = async (botSlug: string, task: string) => {
+          if (harnessCfg?.transport !== 'http') {
+            throw new Error('Missing harness MCP server');
+          }
+          const res = (await (
+            await fetch(harnessCfg.url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: harnessCfg.headers.Authorization!,
+              },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'tools/call',
+                params: { name: 'delegate_to_bot', arguments: { botSlug, task } },
+              }),
+            })
+          ).json()) as { result: { content: Array<{ text: string }> } };
+          return JSON.parse(res.result.content[0]!.text) as { status: string; summary: string };
+        };
+
+        if (params.cwd.endsWith('/alpha') && text.includes('START_CYCLE')) {
+          const res = await callDelegate('beta', 'Ask alpha to confirm the secret code');
+          params.onEvent?.({
+            type: 'message.delta',
+            turnId,
+            delta: `Alpha finished cycle: ${res.summary}`,
+          });
+          return;
+        }
+
+        if (params.cwd.endsWith('/beta') && text.includes('Ask alpha to confirm')) {
+          const res = await callDelegate('alpha', 'Confirm secret code');
+          params.onEvent?.({
+            type: 'message.delta',
+            turnId,
+            delta: `Beta got confirmation: ${res.summary}`,
+          });
+          return;
+        }
+
+        if (params.cwd.endsWith('/alpha') && text.includes('Confirm secret code')) {
+          params.onEvent?.({
+            type: 'message.delta',
+            turnId,
+            delta: 'CONFIRMED-99',
+          });
+        }
+      },
+    });
+
+    const { alpha, beta } = await setupWorkspaceAndBots(driver);
+    const alphaDm = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ kind: 'direct_chat', botId: alpha.id }),
+      })
+    ).json()) as Conversation;
+
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
+    const { ws, events } = await connectWs(wsUrl);
+
+    const sendRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${alphaDm.id}/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contentMd: 'START_CYCLE' }),
+      })
+    ).json()) as { assistantMessage: Message; turnId: string };
+
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { turnId: string }).turnId === sendRes.turnId,
+    );
+
+    const alphaMsgs = await storage.repos.messages.listByConversation(alphaDm.id);
+    expect(alphaMsgs.some((m) => m.contentMd.includes('Alpha finished cycle: Beta got confirmation: CONFIRMED-99'))).toBe(true);
+    expect(
+      alphaMsgs.some(
+        (m) =>
+          m.actor.kind === 'bot' &&
+          m.actor.id === beta.id &&
+          m.contentMd === 'Confirm secret code' &&
+          Boolean(m.parentDelegationId),
+      ),
+    ).toBe(true);
+    expect(
+      alphaMsgs.some(
+        (m) =>
+          m.actor.kind === 'bot' &&
+          m.actor.id === alpha.id &&
+          m.contentMd === 'CONFIRMED-99' &&
+          Boolean(m.parentDelegationId),
+      ),
+    ).toBe(true);
+
+    const betaDm = await storage.repos.conversations.findDirectChat(alphaDm.workspaceId, beta.id);
+    expect(betaDm).not.toBeNull();
+    const betaMsgs = await storage.repos.messages.listByConversation(betaDm!.id);
+    expect(
+      betaMsgs.some(
+        (m) =>
+          m.actor.kind === 'bot' &&
+          m.actor.id === alpha.id &&
+          m.contentMd === 'Ask alpha to confirm the secret code' &&
+          Boolean(m.parentDelegationId),
+      ),
+    ).toBe(true);
+    expect(
+      betaMsgs.some(
+        (m) =>
+          m.actor.kind === 'bot' &&
+          m.actor.id === beta.id &&
+          m.contentMd === 'Beta got confirmation: CONFIRMED-99' &&
+          Boolean(m.parentDelegationId),
+      ),
+    ).toBe(true);
+
+    ws.close();
+  });
+
+  it('cancels the delegated turn in the target Direct Chat when parent turn is cancelled and retries delegated task properly', async () => {
+    let betaAttempt = 0;
+    const retryPrompts: string[] = [];
+
+    const driver = createScriptedDriver({
+      async onPrompt(text, params, turnId, cancelSignal) {
+        const harnessCfg = params.mcpServers.find((m) => m.name === 'singularity-harness');
+
+        if (
+          params.cwd.endsWith('/alpha') &&
+          text.includes('DELEGATE_CANCEL') &&
+          harnessCfg?.transport === 'http'
+        ) {
+          await fetch(harnessCfg.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: harnessCfg.headers.Authorization!,
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: {
+                name: 'delegate_to_bot',
+                arguments: { botSlug: 'beta', task: 'Run long audit task' },
+              },
+            }),
+          });
+          return;
+        }
+
+        if (params.cwd.endsWith('/beta')) {
+          betaAttempt += 1;
+          retryPrompts.push(text);
+          if (betaAttempt === 1) {
+            params.onEvent?.({ type: 'message.delta', turnId, delta: 'Starting audit... ' });
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, 4000);
+              cancelSignal.onCancel(() => {
+                clearTimeout(timer);
+                resolve();
+              });
+            });
+            return;
+          }
+          params.onEvent?.({ type: 'message.delta', turnId, delta: 'Audit completed on retry' });
+        }
+      },
+    });
+
+    const { alpha, beta } = await setupWorkspaceAndBots(driver);
+    const alphaDm = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ kind: 'direct_chat', botId: alpha.id }),
+      })
+    ).json()) as Conversation;
+
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
+    const { ws, events } = await connectWs(wsUrl);
+
+    const sendRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${alphaDm.id}/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contentMd: 'DELEGATE_CANCEL' }),
+      })
+    ).json()) as { turnId: string; assistantMessage: Message };
+
+    // Wait for beta's delegated turn to start streaming in beta's Direct Chat
+    const betaStarted = await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.started' &&
+        (e.payload as { botId: string }).botId === beta.id,
+    );
+    const betaStartedPayload = betaStarted.payload as {
+      conversationId: string;
+      messageId: string;
+      turnId: string;
+    };
+
+    // Cancel alpha's parent turn -> should interrupt beta's delegated turn in beta's Direct Chat
+    const cancelRes = await fetch(
+      `${daemon!.url}/api/v1/conversations/${alphaDm.id}/turns/${sendRes.turnId}/cancel`,
+      { method: 'POST', headers: authHeaders },
+    );
+    expect(cancelRes.status).toBe(200);
+
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.interrupted' &&
+        (e.payload as { turnId: string }).turnId === betaStartedPayload.turnId,
+    );
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.interrupted' &&
+        (e.payload as { turnId: string }).turnId === sendRes.turnId,
+    );
+
+    const interruptedBetaMsg = await storage.repos.messages.getById(betaStartedPayload.messageId);
+    expect(interruptedBetaMsg?.status).toBe('interrupted');
+
+    // Retrying beta's interrupted delegated reply inside beta's Direct Chat should retry the delegated task text
+    const retryRes = (await (
+      await fetch(
+        `${daemon!.url}/api/v1/conversations/${betaStartedPayload.conversationId}/turns/${betaStartedPayload.turnId}/resume`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ mode: 'retry' }),
+        },
+      )
+    ).json()) as { ok: boolean; turnId: string };
+    expect(retryRes.ok).toBe(true);
+
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { turnId: string }).turnId === retryRes.turnId,
+    );
+
+    expect(retryPrompts[1]).toContain('Run long audit task');
+    const retriedMsg = await storage.repos.messages.getById(betaStartedPayload.messageId);
+    expect(retriedMsg?.status).toBe('completed');
+    expect(retriedMsg?.contentMd).toContain('Audit completed on retry');
+
+    ws.close();
+  });
+
+  it('injects Channel roster, Bot memory index, stableText, updated MCP descriptions, and parallel-mention notes', async () => {
+    const spawnsByBot = new Map<string, SpawnSessionParams>();
+    const promptsByBot = new Map<string, string[]>();
+    let delegateToolDesc = '';
+
+    const driver = createScriptedDriver({
+      onSpawn(params) {
+        const slug = path.basename(params.cwd);
+        spawnsByBot.set(slug, params);
+      },
+      async onPrompt(text, params, turnId) {
+        const slug = path.basename(params.cwd);
+        const list = promptsByBot.get(slug) ?? [];
+        list.push(text);
+        promptsByBot.set(slug, list);
+
+        const harnessCfg = params.mcpServers.find((m) => m.name === 'singularity-harness');
+        if (slug === 'alpha' && !delegateToolDesc && harnessCfg?.transport === 'http') {
+          const listRes = (await (
+            await fetch(harnessCfg.url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: harnessCfg.headers.Authorization!,
+              },
+              body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+            })
+          ).json()) as {
+            result: { tools: Array<{ name: string; description: string }> };
+          };
+          delegateToolDesc =
+            listRes.result.tools.find((t) => t.name === 'delegate_to_bot')?.description ?? '';
+        }
+
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId,
+          delta: `Handled by ${slug}`,
+        });
+      },
+    });
+
+    const { wsRoot, alpha, beta } = await setupWorkspaceAndBots(driver);
+
+    // Seed alpha's memory/ directory with MEMORY.md, a topic note, and an excluded handoff archive
+    fs.writeFileSync(
+      path.join(wsRoot, 'bots', 'alpha', 'memory', 'MEMORY.md'),
+      '# Alpha Standing Memory\n- Prefer concise answers.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(wsRoot, 'bots', 'alpha', 'memory', 'channel-multi-bot-pings.md'),
+      '# Multi-bot rule\nOnly answer your own slice.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(wsRoot, 'bots', 'alpha', 'memory', 'handoff-conv_old.md'),
+      '# Archived transcript\nShould not be indexed.\n',
+      'utf8',
+    );
+
+    const channel = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          kind: 'channel',
+          title: 'super-secret',
+          topic: 'Parallel checks',
+          memberBotIds: [alpha.id, beta.id],
+        }),
+      })
+    ).json()) as Conversation;
+
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
+    const { ws, events } = await connectWs(wsUrl);
+
+    // 1. Multi-@-mention message wakes alpha & beta in parallel with per-turn parallel-mention notes
+    const multiText = '@alpha check Gold Star hours and @beta check tomorrow weather';
+    const multiRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${channel.id}/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contentMd: multiText }),
+      })
+    ).json()) as { userMessage: Message; turns: Array<{ turnId: string; botId: string }> };
+    expect(multiRes.turns).toHaveLength(2);
+    // Persisted human message remains unmodified
+    expect(multiRes.userMessage.contentMd).toBe(multiText);
+
+    for (const t of multiRes.turns) {
+      await waitForWsEvent(
+        events,
+        (e) =>
+          e.type === 'turn.completed' &&
+          (e.payload as { turnId: string }).turnId === t.turnId,
+      );
+    }
+
+    const alphaSpawn = spawnsByBot.get('alpha');
+    expect(alphaSpawn?.systemPrompt?.text).toContain('Peer Bots in this Channel:');
+    expect(alphaSpawn?.systemPrompt?.text).toContain('- @beta (Beta)');
+    expect(alphaSpawn?.systemPrompt?.text).toContain(
+      'Other Peer Bots in Workspace (not in this Channel):',
+    );
+    expect(alphaSpawn?.systemPrompt?.text).toContain('- @gamma (Gamma)');
+    expect(alphaSpawn?.systemPrompt?.text).toContain('Alpha Standing Memory');
+    expect(alphaSpawn?.systemPrompt?.text).toContain('- memory/channel-multi-bot-pings.md');
+    expect(alphaSpawn?.systemPrompt?.text).not.toContain('handoff-conv_old.md');
+    expect(alphaSpawn?.systemPrompt?.stableText).toContain('## Singularity Harness');
+    expect(alphaSpawn?.systemPrompt?.stableText).not.toContain('## Dynamic Context');
+
+    expect(delegateToolDesc).toContain('in Channels or Threads, do NOT call this');
+
+    const alphaMultiPrompt = promptsByBot.get('alpha')?.[0] ?? '';
+    const betaMultiPrompt = promptsByBot.get('beta')?.[0] ?? '';
+    expect(alphaMultiPrompt).toContain('[Singularity Channel Note:');
+    expect(alphaMultiPrompt).toContain('@beta');
+    expect(alphaMultiPrompt).toContain('Handle only the part addressed to @alpha');
+    expect(alphaMultiPrompt).toContain(multiText);
+    expect(betaMultiPrompt).toContain('[Singularity Channel Note:');
+    expect(betaMultiPrompt).toContain('@alpha');
+    expect(betaMultiPrompt).toContain('Handle only the part addressed to @beta');
+
+    // 2. Single-@-mention message stays clean (no parallel-mention note)
+    const singleText = '@alpha just one question for you';
+    const singleRes = (await (
+      await fetch(`${daemon!.url}/api/v1/conversations/${channel.id}/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contentMd: singleText }),
+      })
+    ).json()) as { turns: Array<{ turnId: string }> };
+    expect(singleRes.turns).toHaveLength(1);
+    await waitForWsEvent(
+      events,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { turnId: string }).turnId === singleRes.turns[0]!.turnId,
+    );
+
+    expect(promptsByBot.get('alpha')?.[1]).toBe(singleText);
 
     ws.close();
   });

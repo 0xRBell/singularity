@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type {
   Approval,
   ApprovalCategory,
@@ -7,6 +8,7 @@ import type {
   PolicyRule,
   UnattendedApprovalMode,
 } from '@singularity/contracts';
+import { checkPathAccess, type IsolationPolicy } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
 import type { WsHub } from './ws-hub.js';
 
@@ -20,6 +22,9 @@ export interface ApprovalRequestInput {
   category: ApprovalCategory;
   title: string;
   payload: Record<string, unknown>;
+  /** Optional isolation policy & cwd for verifying workspace-scoped shell/read paths. */
+  isolationPolicy?: IsolationPolicy;
+  cwd?: string;
   /** Forces human approval even if Bot AutonomyPolicy would otherwise auto-allow (e.g. before_tool escalate hook). */
   forceAsk?: boolean;
   /** Unattended approval posture for Routine-initiated turns. */
@@ -147,6 +152,281 @@ function normalizeApprovalPayload(
   };
 }
 
+const SHELL_CONTROL_CHARS_RE = /[;&|><`\r\n]|\$\(/;
+
+const SAFE_READ_ONLY_SHELL_BINS = new Set([
+  'pwd',
+  'ls',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'stat',
+  'file',
+  'tree',
+  'rg',
+  'grep',
+  'which',
+  'date',
+  'uname',
+  'basename',
+  'dirname',
+  'realpath',
+  'find',
+  'git',
+]);
+
+const UNSAFE_FIND_FLAGS = new Set([
+  '-exec',
+  '-execdir',
+  '-ok',
+  '-okdir',
+  '-delete',
+  '-fprint',
+  '-fprint0',
+  '-fprintf',
+  '-fls',
+]);
+
+const SAFE_GIT_READ_SUBCOMMANDS = new Set([
+  'status',
+  'diff',
+  'log',
+  'show',
+  'rev-parse',
+  'ls-files',
+  'describe',
+  'branch',
+  'tag',
+]);
+
+const UNSAFE_GIT_MUTATING_FLAGS = new Set([
+  '-d',
+  '-D',
+  '--delete',
+  '-m',
+  '-M',
+  '--move',
+  '-c',
+  '-C',
+  '--copy',
+  '-f',
+  '--force',
+  '-a',
+  '--annotate',
+  '-s',
+  '--sign',
+]);
+
+const SAFE_READ_ONLY_HARNESS_TOOLS = new Set([
+  'list_bots',
+  'workspace_browse',
+  'list_services',
+]);
+
+function tokenizeShellCommand(command: string): string[] | null {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+
+  if (quote !== null || escaping) {
+    return null;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function unwrapSingleShellWrapper(command: string): string {
+  const tokens = tokenizeShellCommand(command.trim());
+  if (!tokens || tokens.length < 3) return command.trim();
+  const bin = path.basename(tokens[0]!);
+  if (bin !== 'sh' && bin !== 'bash' && bin !== 'zsh') {
+    return command.trim();
+  }
+  // Match `bash -lc "..."` or `sh -c "..."` (flags containing `c`, single inner string)
+  let idx = 1;
+  let hasC = false;
+  while (idx < tokens.length - 1 && tokens[idx]!.startsWith('-')) {
+    const flag = tokens[idx]!;
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(flag)) {
+      hasC = true;
+    }
+    idx += 1;
+  }
+  if (hasC && idx === tokens.length - 1) {
+    return tokens[idx]!.trim();
+  }
+  return command.trim();
+}
+
+export function isSafeReadOnlyMcpTool(toolName: string | undefined): boolean {
+  if (!toolName) return false;
+  const normalized = toolName.trim().toLowerCase();
+  if (SAFE_READ_ONLY_HARNESS_TOOLS.has(normalized)) return true;
+  for (const name of SAFE_READ_ONLY_HARNESS_TOOLS) {
+    if (
+      normalized.endsWith(`__${name}`) ||
+      normalized.endsWith(`.${name}`) ||
+      normalized.endsWith(`/${name}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSafeWorkspaceReadOnlyShellCommand(
+  rawCommand: string,
+  isolationPolicy?: IsolationPolicy,
+  cwd?: string,
+): boolean {
+  const command = unwrapSingleShellWrapper(rawCommand);
+  if (!command || SHELL_CONTROL_CHARS_RE.test(command)) {
+    return false;
+  }
+
+  const tokens = tokenizeShellCommand(command);
+  if (!tokens || tokens.length === 0) {
+    return false;
+  }
+
+  const bin = path.basename(tokens[0]!);
+  if (!SAFE_READ_ONLY_SHELL_BINS.has(bin)) {
+    return false;
+  }
+
+  const args = tokens.slice(1);
+
+  if (bin === 'find') {
+    for (const arg of args) {
+      if (UNSAFE_FIND_FLAGS.has(arg.toLowerCase())) {
+        return false;
+      }
+    }
+  }
+
+  if (bin === 'git') {
+    // Allow optional `-C <dir>` before subcommand, checking <dir> inside workspace
+    let subIdx = 0;
+    while (subIdx < args.length) {
+      const a = args[subIdx]!;
+      if (a === '-C' && subIdx + 1 < args.length) {
+        const dirArg = args[subIdx + 1]!;
+        if (!isAllowedReadPathArg(dirArg, isolationPolicy, cwd)) {
+          return false;
+        }
+        subIdx += 2;
+        continue;
+      }
+      if (a.startsWith('-')) {
+        subIdx += 1;
+        continue;
+      }
+      break;
+    }
+    const subcommand = args[subIdx];
+    if (!subcommand || !SAFE_GIT_READ_SUBCOMMANDS.has(subcommand)) {
+      return false;
+    }
+    const rest = args.slice(subIdx + 1);
+    if (subcommand === 'branch' || subcommand === 'tag') {
+      // Only allow listing forms (no branch/tag creation or deletion)
+      for (const flag of rest) {
+        if (UNSAFE_GIT_MUTATING_FLAGS.has(flag)) return false;
+      }
+      const positional = rest.filter((a) => !a.startsWith('-'));
+      if (positional.length > 0 && !rest.includes('--list') && !rest.includes('-l')) {
+        return false;
+      }
+    }
+  }
+
+  // Validate any path-like arguments stay inside allowed Workspace read roots
+  for (const arg of args) {
+    if (!arg || arg.startsWith('-')) continue;
+    // Always reject home tilde or explicit private/internal references
+    if (arg.startsWith('~')) return false;
+    const looksLikePath =
+      arg.startsWith('/') ||
+      arg.startsWith('.') ||
+      arg.includes('/') ||
+      bin === 'cat' ||
+      bin === 'head' ||
+      bin === 'tail' ||
+      bin === 'ls' ||
+      bin === 'stat' ||
+      bin === 'file' ||
+      bin === 'wc' ||
+      bin === 'tree' ||
+      bin === 'realpath' ||
+      bin === 'find';
+    if (!looksLikePath) continue;
+    if (!isAllowedReadPathArg(arg, isolationPolicy, cwd)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function isAllowedReadPathArg(
+  arg: string,
+  isolationPolicy?: IsolationPolicy,
+  cwd?: string,
+): boolean {
+  if (!arg || arg.startsWith('~') || arg.includes('\0')) {
+    return false;
+  }
+  if (isolationPolicy) {
+    const check = checkPathAccess(arg, 'read', isolationPolicy, cwd ?? isolationPolicy.botHomeDir);
+    return check.allowed;
+  }
+  // Without an explicit IsolationPolicy, fail closed on absolute paths, parent traversal, or internal paths
+  if (arg.startsWith('/') || arg === '..' || arg.startsWith('../') || arg.includes('/../')) {
+    return false;
+  }
+  if (arg.includes('.singularity')) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Evaluates Bot AutonomyPolicy and manages pending human Approvals,
  * pausing ACP runtime permission requests until resolved via REST/WS.
@@ -174,12 +454,13 @@ export class ApprovalGate {
     category: ApprovalCategory,
     payload: Record<string, unknown>,
     title = '',
+    context?: { isolationPolicy?: IsolationPolicy; cwd?: string },
   ): 'allow' | 'deny' | 'ask' {
     const policy = bot.autonomyPolicy;
-    const { targetText } = extractApprovalFields(category, payload, title);
+    const extracted = extractApprovalFields(category, payload, title);
 
     for (const rule of policy.rules) {
-      if (this.ruleMatches(rule, category, targetText)) {
+      if (this.ruleMatches(rule, category, extracted.targetText)) {
         return rule.effect;
       }
     }
@@ -187,10 +468,34 @@ export class ApprovalGate {
     if (policy.mode === 'full_auto') {
       return 'allow';
     }
-    if (policy.mode === 'workspace_auto' && category === 'file_write') {
-      // Fail CLOSED: only auto-allow file_write when explicitly verified inside workspace.
-      return payload.outsideWorkspace === false ? 'allow' : 'ask';
+
+    // Verified read-only operations inside permitted Workspace paths are auto-approved
+    // in both `ask` and `workspace_auto` per designs/04-routines-and-services.md Section 3.1.
+    if (payload.readOnly === true && payload.outsideWorkspace === false) {
+      return 'allow';
     }
+
+    if (policy.mode === 'workspace_auto') {
+      if (category === 'file_write') {
+        // Fail CLOSED: only auto-allow file_write when explicitly verified inside workspace.
+        return payload.outsideWorkspace === false ? 'allow' : 'ask';
+      }
+      if (category === 'mcp_tool' && isSafeReadOnlyMcpTool(extracted.toolName)) {
+        return 'allow';
+      }
+      if (
+        category === 'shell' &&
+        extracted.command &&
+        isSafeWorkspaceReadOnlyShellCommand(
+          extracted.command,
+          context?.isolationPolicy,
+          context?.cwd,
+        )
+      ) {
+        return 'allow';
+      }
+    }
+
     return 'ask';
   }
 
@@ -210,6 +515,10 @@ export class ApprovalGate {
           input.category,
           normalizedPayload,
           input.title,
+          {
+            isolationPolicy: input.isolationPolicy,
+            cwd: input.cwd,
+          },
         );
 
     let effectiveOutcome = policyOutcome;

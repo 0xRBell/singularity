@@ -1,11 +1,14 @@
 <script lang="ts">
+  import type { BotAvatar as BotAvatarType } from '@singularity/contracts';
   import { Users } from 'lucide-svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   export interface MentionCandidate {
     handle: string;
     label: string;
     description: string;
-    emoji?: string;
+    avatar?: BotAvatarType;
+    seed?: string;
     isAll?: boolean;
   }
 
@@ -41,17 +44,21 @@
           : 'text-base-content/75 hover:bg-base-300/50'}"
       >
         <div class="flex min-w-0 items-center gap-2.5">
-          <div
-            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-base-100 text-[13px] ring-1 ring-base-content/6"
-          >
-            {#if item.isAll}
+          {#if item.isAll}
+            <div
+              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-base-100 ring-1 ring-base-content/6"
+            >
               <Users class="h-3.5 w-3.5 text-primary" />
-            {:else if item.emoji}
-              {item.emoji}
-            {:else}
-              {item.label.slice(0, 1).toUpperCase()}
-            {/if}
-          </div>
+            </div>
+          {:else}
+            <BotAvatar
+              avatar={item.avatar}
+              name={item.label}
+              seed={item.seed ?? item.handle}
+              size="sm"
+              showStatusBadge={false}
+            />
+          {/if}
           <div class="min-w-0">
             <div class="flex items-center gap-1.5">
               <span class="font-medium text-base-content">{item.label}</span>

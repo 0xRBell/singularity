@@ -14,6 +14,8 @@ export type MarkdownBlock =
 
 const INLINE_PATTERN =
   /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\)|\*[^*\n]+\*)/g;
+const FENCE_START = /^```([a-zA-Z0-9_+-]*)\s*$/;
+const HEADING = /^(#{1,3})\s+(.+)$/;
 
 export function parseInlineSpans(text: string): InlineSpan[] {
   const spans: InlineSpan[] = [];
@@ -61,7 +63,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
     const line = lines[i] ?? '';
 
     // Fenced code block (handles unclosed fences gracefully while streaming)
-    const fenceMatch = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+    const fenceMatch = line.match(FENCE_START);
     if (fenceMatch) {
       const lang = fenceMatch[1] ?? '';
       const codeLines: string[] = [];
@@ -84,7 +86,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
     }
 
     // Headings
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    const headingMatch = line.match(HEADING);
     if (headingMatch) {
       const level = headingMatch[1]!.length as 1 | 2 | 3;
       blocks.push({
@@ -122,13 +124,14 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       continue;
     }
 
-    // Paragraph (coalesce consecutive plain lines)
-    const paraLines: string[] = [];
+    // Consume the current line before looking ahead for the next block.
+    const paraLines = [line];
+    i += 1;
     while (
       i < lines.length &&
       (lines[i] ?? '').trim() !== '' &&
-      !/^```/.test(lines[i] ?? '') &&
-      !/^#{1,3}\s+/.test(lines[i] ?? '') &&
+      !FENCE_START.test(lines[i] ?? '') &&
+      !HEADING.test(lines[i] ?? '') &&
       !/^\s*>\s?/.test(lines[i] ?? '') &&
       !/^\s*[-*]\s+/.test(lines[i] ?? '')
     ) {

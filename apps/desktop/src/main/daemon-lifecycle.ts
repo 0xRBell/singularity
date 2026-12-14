@@ -32,6 +32,7 @@ export interface DaemonLifecycleOptions {
   fetchImpl?: typeof fetch;
   existsSync?: (p: string) => boolean;
   readFileSync?: (p: string, encoding: BufferEncoding) => string;
+  statMtimeMs?: (p: string) => number | null;
   spawnImpl?: (
     command: string,
     args: string[],
@@ -138,6 +139,7 @@ export class DaemonLifecycleManager {
   private readonly fetchImpl: typeof fetch;
   private readonly existsSync: (p: string) => boolean;
   private readonly readFileSync: (p: string, encoding: BufferEncoding) => string;
+  private readonly statMtimeMs: (p: string) => number | null;
   private readonly spawnImpl: NonNullable<DaemonLifecycleOptions['spawnImpl']>;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private readonly startupPollAttempts: number;
@@ -148,6 +150,7 @@ export class DaemonLifecycleManager {
   private online = false;
   private keepDaemonOnQuit = true;
   private lastError: string | null = null;
+  private lastHealthBuildMtimeMs: number | null = null;
 
   constructor(options: DaemonLifecycleOptions = {}) {
     this.env = options.env ?? process.env;
@@ -159,6 +162,15 @@ export class DaemonLifecycleManager {
     this.daemonEntryCandidates = options.daemonEntryCandidates ?? [];
     this.existsSync = options.existsSync ?? ((p) => fs.existsSync(p));
     this.readFileSync = options.readFileSync ?? ((p, enc) => fs.readFileSync(p, enc));
+    this.statMtimeMs =
+      options.statMtimeMs ??
+      ((p) => {
+        try {
+          return Math.floor(fs.statSync(p).mtimeMs);
+        } catch {
+          return null;
+        }
+      });
     const runtime = resolveDaemonRuntime({
       explicitNodeExecutable: options.nodeExecutable,
       isElectronRuntime: options.isElectronRuntime,
@@ -237,12 +249,21 @@ export class DaemonLifecycleManager {
       if (ok) {
         this.lastError = null;
         this.mode = this.managedChild ? 'managed' : 'external';
+        try {
+          const data = (await res.json()) as { buildMtimeMs?: unknown };
+          this.lastHealthBuildMtimeMs =
+            typeof data?.buildMtimeMs === 'number' ? data.buildMtimeMs : null;
+        } catch {
+          this.lastHealthBuildMtimeMs = null;
+        }
       } else if (this.mode !== 'starting') {
         this.mode = 'offline';
+        this.lastHealthBuildMtimeMs = null;
       }
       return ok;
     } catch {
       this.online = false;
+      this.lastHealthBuildMtimeMs = null;
       if (this.mode !== 'starting') {
         this.mode = 'offline';
       }
@@ -252,9 +273,60 @@ export class DaemonLifecycleManager {
     }
   }
 
+  private async requestRemoteShutdown(): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const token = this.readLocalToken();
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await this.fetchImpl(`${this.url}/api/v1/system/shutdown`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers,
+      });
+      if (!res.ok) {
+        return false;
+      }
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    for (let i = 0; i < 15; i += 1) {
+      await this.sleepImpl(120);
+      if (!(await this.checkHealth())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async ensureRunning(): Promise<DaemonLifecycleStatus> {
     if (await this.checkHealth()) {
-      return this.getStatus();
+      const entry = this.resolveDaemonEntry();
+      const entryMtime = entry ? this.statMtimeMs(entry) : null;
+      if (
+        entry &&
+        entryMtime !== null &&
+        this.lastHealthBuildMtimeMs !== null &&
+        entryMtime > this.lastHealthBuildMtimeMs + 1000
+      ) {
+        if (this.managedChild) {
+          this.stopManagedDaemon();
+          await this.sleepImpl(150);
+        } else {
+          await this.requestRemoteShutdown();
+        }
+        if (await this.checkHealth()) {
+          return this.getStatus();
+        }
+      } else {
+        return this.getStatus();
+      }
     }
 
     const entry = this.resolveDaemonEntry();
@@ -380,8 +452,12 @@ export class DaemonLifecycleManager {
   }
 
   async restart(): Promise<DaemonLifecycleStatus> {
-    this.stopManagedDaemon();
-    await this.sleepImpl(150);
+    if (this.managedChild) {
+      this.stopManagedDaemon();
+      await this.sleepImpl(150);
+    } else {
+      await this.requestRemoteShutdown();
+    }
     return this.ensureRunning();
   }
 

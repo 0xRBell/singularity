@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Bot, Conversation, Message } from '@singularity/contracts';
   import {
     AlertTriangle,
@@ -7,6 +8,7 @@
     Clock,
     FolderOpen,
     Hash,
+    Pencil,
     Settings2,
     Square,
     Users,
@@ -15,6 +17,11 @@
   } from 'lucide-svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import { isSkillEnabledForBot } from '$lib/plugins-helpers';
+  import {
+    createPromptHistoryState,
+    extractPromptHistory,
+    stepPromptHistory,
+  } from '$lib/prompt-history';
   import { applySkillSelection, findSkillTrigger } from '$lib/skills';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -23,8 +30,11 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
+  import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
   import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
   import TimelineEntry from './TimelineEntry.svelte';
 
@@ -37,7 +47,7 @@
 
   let composerText = $state('');
   let cursorPos = $state(0);
-  let providerOverrideId = $state<string>('');
+  let promptHistoryState = $state(createPromptHistoryState());
   let lastContextKey = '';
   let sending = $state(false);
   let cancelling = $state(false);
@@ -64,6 +74,7 @@
   let messages = $derived(
     conversation ? (conversationsStore.messagesByConversation[conversation.id] ?? []) : [],
   );
+  let promptHistory = $derived(extractPromptHistory(messages));
   let isLoading = $derived(
     conversation ? Boolean(conversationsStore.loadingByConversation[conversation.id]) : false,
   );
@@ -109,16 +120,62 @@
         : workspaceStore.profiles[0],
   );
 
+  let storedSelection = $derived(
+    conversation ? uiStore.modelSelectionByConversation[conversation.id] : undefined,
+  );
+  let selectedProfileId = $derived(
+    storedSelection !== undefined
+      ? storedSelection.providerProfileId
+      : isChannel
+        ? ''
+        : (activeBot?.defaultProviderProfileId ?? ''),
+  );
+  let selectedModelId = $derived(
+    storedSelection !== undefined
+      ? storedSelection.modelId
+      : isChannel
+        ? null
+        : (activeBot?.defaultModel ?? null),
+  );
+  let selectedReasoningLevel = $derived(
+    storedSelection !== undefined
+      ? storedSelection.reasoningLevel
+      : isChannel
+        ? null
+        : (activeBot?.defaultReasoningLevel ?? null),
+  );
+  let activeSelectedProfile = $derived(
+    selectedProfileId
+      ? (workspaceStore.profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile)
+      : defaultProfile,
+  );
+  let activeSelectedModelId = $derived(
+    selectedModelId ??
+      (selectedProfileId === activeBot?.defaultProviderProfileId
+        ? activeBot?.defaultModel
+        : null) ??
+      activeSelectedProfile?.defaultModel ??
+      null,
+  );
+  let activeSelectedModelLabel = $derived.by(() => {
+    const mId = activeSelectedModelId;
+    if (!mId) return null;
+    const found = activeSelectedProfile?.modelCatalog?.models.find((m) => m.id === mId);
+    return found?.name ?? mId;
+  });
+
   let conversationApprovals = $derived(
-    conversation ? approvalsStore.forConversation(conversation.id) : [],
+    conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
   );
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
     conversationApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
   );
 
-  // @mention autocomplete
-  let mentionTrigger = $derived(findMentionTrigger(composerText, cursorPos));
+  // @mention autocomplete (suppressed while browsing prompt history)
+  let mentionTrigger = $derived(
+    promptHistoryState.index !== null ? null : findMentionTrigger(composerText, cursorPos),
+  );
   let mentionCandidates = $derived.by((): MentionCandidate[] => {
     if (!mentionTrigger) return [];
     const q = mentionTrigger.query;
@@ -142,7 +199,8 @@
           handle: candidate.slug,
           label: candidate.name,
           description: candidate.description || `@${candidate.slug}`,
-          emoji: candidate.avatar.kind === 'emoji' ? candidate.avatar.value : undefined,
+          avatar: candidate.avatar,
+          seed: candidate.id,
         });
       }
     }
@@ -154,9 +212,11 @@
     mentionIndex = 0;
   });
 
-  // /skill autocomplete (only active when @mention popup is not open)
+  // /skill autocomplete (only active when @mention popup is not open and not browsing history)
   let skillTrigger = $derived(
-    mentionCandidates.length > 0 ? null : findSkillTrigger(composerText, cursorPos),
+    promptHistoryState.index !== null || mentionCandidates.length > 0
+      ? null
+      : findSkillTrigger(composerText, cursorPos),
   );
   let skillCandidates = $derived.by((): SkillCandidate[] => {
     if (!skillTrigger) return [];
@@ -200,15 +260,7 @@
     const key = conversation?.id ?? activeBot?.id ?? '';
     if (key !== lastContextKey) {
       lastContextKey = key;
-      const storedOverride = conversation
-        ? uiStore.providerOverrideByConversation[conversation.id]
-        : undefined;
-      providerOverrideId =
-        storedOverride !== undefined
-          ? storedOverride
-          : conversation?.kind === 'channel'
-            ? ''
-            : (activeBot?.defaultProviderProfileId ?? '');
+      promptHistoryState = createPromptHistoryState();
       sendError = null;
       pinnedToBottom = true;
       channelSettingsOpen = false;
@@ -217,16 +269,6 @@
         void conversationsStore.loadMembers(conversation.id).catch(() => {});
         void conversationsStore.loadQueue(conversation.id).catch(() => {});
       }
-    }
-  });
-
-  // Sync Provider Profile changes triggered externally (e.g. via Cmd+K Command Palette)
-  $effect(() => {
-    const convId = conversation?.id;
-    if (!convId) return;
-    const externalOverride = uiStore.providerOverrideByConversation[convId];
-    if (externalOverride !== undefined && externalOverride !== providerOverrideId) {
-      providerOverrideId = externalOverride;
     }
   });
 
@@ -302,6 +344,11 @@
     cursorPos = el.selectionStart ?? composerText.length;
   }
 
+  function handleComposerInput(e: Event): void {
+    promptHistoryState = createPromptHistoryState();
+    updateCursor(e);
+  }
+
   function selectMention(candidate: MentionCandidate): void {
     if (!mentionTrigger) return;
     const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
@@ -328,6 +375,11 @@
     });
   }
 
+  function handleModelSelectionChange(next: ModelSelectionValue): void {
+    if (!conversation) return;
+    uiStore.setConversationModelSelection(conversation.id, next);
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     if (!content || sending || !conversation) return;
@@ -336,20 +388,19 @@
     sendError = null;
     pinnedToBottom = true;
     try {
-      const effectiveOverride =
-        providerOverrideId &&
-        providerOverrideId !== activeBot?.defaultProviderProfileId
-          ? providerOverrideId
-          : undefined;
+      const targetProfileId = isChannel
+        ? selectedProfileId || undefined
+        : selectedProfileId || activeBot?.defaultProviderProfileId || undefined;
       await conversationsStore.sendMessage(conversation.id, {
         contentMd: content,
-        providerProfileId: isChannel
-          ? providerOverrideId || undefined
-          : effectiveOverride,
+        ...(targetProfileId ? { providerProfileId: targetProfileId } : {}),
+        ...(selectedModelId ? { model: selectedModelId } : {}),
+        ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
         mode,
       });
       composerText = '';
       cursorPos = 0;
+      promptHistoryState = createPromptHistoryState();
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send message';
     } finally {
@@ -405,6 +456,37 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         cursorPos = 0;
+        return;
+      }
+    }
+
+    if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.isComposing
+    ) {
+      const el = e.currentTarget as HTMLTextAreaElement;
+      const result = stepPromptHistory({
+        direction: e.key === 'ArrowUp' ? 'up' : 'down',
+        entries: promptHistory,
+        state: promptHistoryState,
+        currentText: composerText,
+        selectionStart: el.selectionStart ?? composerText.length,
+        selectionEnd: el.selectionEnd ?? composerText.length,
+      });
+      if (result.handled) {
+        e.preventDefault();
+        promptHistoryState = result.nextState;
+        composerText = result.nextText;
+        cursorPos = result.nextCursorPos;
+        void tick().then(() => {
+          if (composerTextarea) {
+            composerTextarea.setSelectionRange(result.nextCursorPos, result.nextCursorPos);
+          }
+        });
         return;
       }
     }
@@ -558,11 +640,14 @@
           {/if}
         </div>
       {:else if activeBot}
-        <div
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-base-200 text-[15px]"
-        >
-          {activeBot.avatar.kind === 'emoji' ? activeBot.avatar.value : '🤖'}
-        </div>
+        <BotAvatar
+          avatar={activeBot.avatar}
+          name={activeBot.name}
+          seed={activeBot.id}
+          status={botStatus}
+          size="md"
+          framed={true}
+        />
         <span class="min-w-[80px] shrink-0 text-[14px] font-semibold tracking-tight text-base-content">
           {activeBot.name}
         </span>
@@ -593,8 +678,33 @@
           <Settings2 class="h-3.5 w-3.5" />
           <span>Members</span>
         </button>
-      {:else if defaultProfile}
-        <Badge tone="neutral" class="max-w-[160px] truncate">{defaultProfile.name}</Badge>
+      {:else if activeSelectedProfile}
+        <Badge tone="neutral" class="max-w-[240px] truncate">
+          <ModelIcon
+            modelId={activeSelectedModelId}
+            modelName={activeSelectedModelLabel}
+            driverId={activeSelectedProfile.driverId}
+            profileName={activeSelectedProfile.name}
+            class="h-3 w-3"
+          />
+          <span class="truncate">
+            {activeSelectedModelLabel
+              ? `${activeSelectedModelLabel} · ${activeSelectedProfile.name}`
+              : activeSelectedProfile.name}
+          </span>
+        </Badge>
+      {/if}
+
+      {#if !isChannel && activeBot}
+        <button
+          type="button"
+          onclick={() => uiStore.openEditBotModal(activeBot.id)}
+          class="btn btn-ghost btn-xs rounded-full gap-1.5 px-2.5 text-base-content/65 hover:text-base-content"
+          title="Edit Bot settings, instructions, and Autonomy Policy"
+        >
+          <Pencil class="h-3.5 w-3.5" />
+          <span>Edit Bot</span>
+        </button>
       {/if}
 
       <button
@@ -637,7 +747,13 @@
                   ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
                   : 'bg-base-100 text-base-content/60 ring-1 ring-base-content/8 hover:text-base-content'}"
               >
-                <span>{candidate.avatar.kind === 'emoji' ? candidate.avatar.value : '🤖'}</span>
+                <BotAvatar
+                  avatar={candidate.avatar}
+                  name={candidate.name}
+                  seed={candidate.id}
+                  size="xs"
+                  showStatusBadge={false}
+                />
                 <span class="font-mono-tabular">@{candidate.slug}</span>
               </button>
             {/each}
@@ -722,11 +838,14 @@
               {/if}
             </p>
           {:else if activeBot}
-            <div
-              class="flex h-14 w-14 items-center justify-center rounded-3xl bg-base-200 text-[28px] ring-1 ring-base-content/6"
-            >
-              {activeBot.avatar.kind === 'emoji' ? activeBot.avatar.value : '🤖'}
-            </div>
+            <BotAvatar
+              avatar={activeBot.avatar}
+              name={activeBot.name}
+              seed={activeBot.id}
+              status={botStatus}
+              size="xl"
+              framed={true}
+            />
             <h2 class="mt-4 text-[18px] font-semibold tracking-tight text-base-content">
               {activeBot.name}
             </h2>
@@ -895,13 +1014,13 @@
       {/if}
 
       <div
-        class="overflow-hidden rounded-3xl bg-base-200/90 px-4 pt-3.5 pb-2.5 shadow-lg ring-1 ring-base-content/10 transition-all focus-within:ring-primary/50"
+        class="rounded-3xl bg-base-200/90 px-4 pt-3.5 pb-2.5 shadow-lg ring-1 ring-base-content/10 transition-all focus-within:ring-primary/50"
       >
         <textarea
           bind:this={composerTextarea}
           rows="2"
           bind:value={composerText}
-          oninput={updateCursor}
+          oninput={handleComposerInput}
           onclick={updateCursor}
           onkeyup={updateCursor}
           onkeydown={handleKeydown}
@@ -917,27 +1036,21 @@
 
         <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div class="flex min-w-0 flex-1 items-center gap-2">
-            <select
-              bind:value={providerOverrideId}
-              onchange={() => {
-                if (conversation) {
-                  uiStore.setConversationProviderOverride(conversation.id, providerOverrideId);
-                }
-              }}
-              class="select select-ghost select-xs min-w-0 max-w-[190px] truncate rounded-full bg-base-300/65 pr-7 pl-3 text-[11px] font-medium text-base-content/75 focus:outline-none"
-              aria-label="Provider Profile"
-            >
-              {#if isChannel}
-                <option value="">Bot Default Profile</option>
-              {/if}
-              {#each workspaceStore.profiles as profile (profile.id)}
-                <option value={profile.id}>{profile.name}</option>
-              {/each}
-            </select>
+            <ModelPicker
+              {selectedProfileId}
+              {selectedModelId}
+              {selectedReasoningLevel}
+              allowBotDefault={isChannel}
+              fallbackProfileId={activeBot?.defaultProviderProfileId ?? defaultResponderBot?.defaultProviderProfileId ?? ''}
+              fallbackModelId={activeBot?.defaultModel ?? defaultResponderBot?.defaultModel ?? null}
+              fallbackReasoningLevel={activeBot?.defaultReasoningLevel ?? defaultResponderBot?.defaultReasoningLevel ?? null}
+              disabled={!conversation}
+              onChange={handleModelSelectionChange}
+            />
             <span class="hidden truncate text-[11px] text-base-content/35 lg:inline">
               {isChannel
-                ? '@ to mention · / for Skills · Enter to send'
-                : '/ for Skills · Enter to send · Shift+Enter newline'}
+                ? '@ to mention · / for Skills · ↑/↓ history · Enter to send'
+                : '/ for Skills · ↑/↓ history · Enter to send · Shift+Enter newline'}
             </span>
           </div>
 

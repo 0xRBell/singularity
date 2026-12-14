@@ -1,6 +1,10 @@
 import type { Approval, ApprovalDecision, WsEventEnvelope } from '@singularity/contracts';
 import { DaemonApiError, daemonClient } from '../api/client';
-import { applyApprovalWsEvent, upsertApprovalInList } from './conversation-events';
+import {
+  applyApprovalWsEvent,
+  filterPendingApprovalsForConversation,
+  upsertApprovalInList,
+} from './conversation-events';
 
 class ApprovalsStore {
   approvals = $state<Approval[]>([]);
@@ -13,7 +17,8 @@ class ApprovalsStore {
   async hydrate(): Promise<void> {
     this.loading = true;
     try {
-      this.approvals = await daemonClient.listApprovals();
+      const fetched = await daemonClient.listApprovals();
+      this.approvals = [...fetched].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     } finally {
       this.loading = false;
     }
@@ -21,6 +26,10 @@ class ApprovalsStore {
 
   forConversation(conversationId: string): Approval[] {
     return this.approvals.filter((a) => a.conversationId === conversationId);
+  }
+
+  pendingForConversation(conversationId: string): Approval[] {
+    return filterPendingApprovalsForConversation(this.approvals, conversationId);
   }
 
   async resolve(id: string, decision: ApprovalDecision, note?: string): Promise<Approval> {

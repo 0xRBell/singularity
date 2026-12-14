@@ -3,6 +3,7 @@ import {
   ActorRefSchema,
   ApprovalSchema,
   AutonomyPolicySchema,
+  BotAvatarSchema,
   BotSchema,
   BotSlugSchema,
   CapabilityReviewSchema,
@@ -16,10 +17,13 @@ import {
   DaemonConfigSchema,
   DEFAULT_APP_BASE_PROMPT,
   DiscoveredSkillSchema,
+  GenerateBotAvatarInputSchema,
+  GenerateBotAvatarResponseSchema,
   HookDecisionSchema,
   ImportMcpJsonInputSchema,
   InitializeWorkspaceInputSchema,
   InstallPluginInputSchema,
+  MAX_IMAGE_AVATAR_DATA_URL_LENGTH,
   McpHealthResultSchema,
   MessageBlockSchema,
   MessageSchema,
@@ -132,6 +136,52 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(bot.isolationEnabled).toBe(true);
   });
 
+  it('validates Horizon, safe image data URLs, and avatar generation contracts', () => {
+    expect(BotAvatarSchema.safeParse({ kind: 'horizon', value: 'cobalt' }).success).toBe(true);
+    expect(
+      BotAvatarSchema.safeParse({
+        kind: 'image',
+        value: 'data:image/png;base64,iVBORw0KGgo=',
+      }).success,
+    ).toBe(true);
+    expect(
+      BotAvatarSchema.safeParse({
+        kind: 'image',
+        value: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      }).success,
+    ).toBe(true);
+    expect(
+      BotAvatarSchema.safeParse({
+        kind: 'image',
+        value: 'javascript:alert(1)',
+      }).success,
+    ).toBe(false);
+    expect(
+      BotAvatarSchema.safeParse({
+        kind: 'image',
+        value: 'https://example.com/avatar.png',
+      }).success,
+    ).toBe(false);
+    expect(
+      BotAvatarSchema.safeParse({
+        kind: 'image',
+        value: `data:image/png;base64,${'A'.repeat(MAX_IMAGE_AVATAR_DATA_URL_LENGTH + 10)}`,
+      }).success,
+    ).toBe(false);
+
+    const genInput = GenerateBotAvatarInputSchema.parse({
+      prompt: '  minimalist cobalt owl  ',
+    });
+    expect(genInput.prompt).toBe('minimalist cobalt owl');
+    expect(genInput.style).toBe('illustrated');
+
+    const genRes = GenerateBotAvatarResponseSchema.parse({
+      avatar: { kind: 'image', value: 'data:image/webp;base64,UklGRg==' },
+      engine: 'OpenAI Images',
+    });
+    expect(genRes.engine).toBe('OpenAI Images');
+  });
+
   it('validates ProviderProfile and CreateProviderProfileInput', () => {
     const input = CreateProviderProfileInputSchema.parse({
       driverId: ' agy ',
@@ -187,6 +237,17 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         path: 'src/index.ts',
         unifiedDiff: '--- a\n+++ b',
       }),
+      MessageBlockSchema.parse({
+        kind: 'delegation',
+        delegationId: 'del_1',
+        targetBotId: 'bot_2',
+        targetBotSlug: 'steve',
+        task: 'Fetch crypto snapshot',
+        status: 'completed',
+        summary: 'BTC $46,321',
+        targetConversationId: 'conv_steve',
+        targetMessageId: 'msg_steve_reply',
+      }),
     ];
 
     const msg = MessageSchema.parse({
@@ -199,7 +260,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       updatedAt: now,
     });
     expect(msg.status).toBe('completed');
-    expect(msg.blocks).toHaveLength(3);
+    expect(msg.blocks).toHaveLength(4);
   });
 
   it('validates Approvals, TurnEvents, and WS frames', () => {

@@ -3,13 +3,16 @@ import { Hono } from 'hono';
 import {
   CreateProviderProfileInputSchema,
   DriverCapabilitiesSchema,
+  ProviderModelCatalogSchema,
   UpdateProviderProfileInputSchema,
   type AuthStatus,
   type DriverCapabilities,
+  type ProviderModelCatalog,
   type ProviderProfile,
 } from '@singularity/contracts';
 import type { DetectionResult, ProviderDriver } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
+import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
 export interface DriverProbeResult {
@@ -17,6 +20,7 @@ export interface DriverProbeResult {
   authStatus: AuthStatus;
   capabilities?: DriverCapabilities;
   models?: string[];
+  modelCatalog?: ProviderModelCatalog;
   error?: string;
 }
 
@@ -29,6 +33,7 @@ export interface ProviderRuntimeAdapter {
 export interface ProviderRoutesOptions {
   storage: StorageProvider;
   runtime: ProviderRuntimeAdapter;
+  wsHub?: WsHub;
   resolveProfileEnv?: (
     workspaceId: string,
     profile: ProviderProfile,
@@ -96,6 +101,21 @@ export function createProviderRoutes(
     }
 
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+
+    // Prevent duplicate profiles for the same built-in ACP driver (custom-acp allows multiple distinct commands)
+    if (body.data.driverId !== 'custom-acp') {
+      const existingProfiles = await options.storage.repos.providerProfiles.list(workspaceId);
+      const duplicate = existingProfiles.find((p) => p.driverId === body.data.driverId);
+      if (duplicate) {
+        return c.json(
+          {
+            error: `A Provider Profile for driver "${driver.displayName}" already exists ("${duplicate.name}")`,
+          },
+          409,
+        );
+      }
+    }
+
     const now = new Date().toISOString();
 
     const profile: ProviderProfile = {
@@ -106,8 +126,10 @@ export function createProviderRoutes(
       commandOverride: body.data.commandOverride ?? null,
       args: body.data.args ?? [],
       defaultModel: body.data.defaultModel ?? null,
+      defaultReasoningLevel: body.data.defaultReasoningLevel ?? null,
       envSecretRefs: body.data.envSecretRefs ?? {},
       capabilities: DriverCapabilitiesSchema.parse({}),
+      modelCatalog: ProviderModelCatalogSchema.parse({}),
       authStatus: 'unknown',
       createdAt: now,
       updatedAt: now,
@@ -139,11 +161,16 @@ export function createProviderRoutes(
         body.data.defaultModel !== undefined
           ? body.data.defaultModel
           : existing.defaultModel,
+      defaultReasoningLevel:
+        body.data.defaultReasoningLevel !== undefined
+          ? body.data.defaultReasoningLevel
+          : (existing.defaultReasoningLevel ?? null),
       envSecretRefs: body.data.envSecretRefs ?? existing.envSecretRefs,
       updatedAt: new Date().toISOString(),
     };
 
     const saved = await options.storage.repos.providerProfiles.upsert(updated);
+    options.wsHub?.broadcast(workspaceId, 'provider.updated', { profile: saved });
     return c.json(saved);
   });
 
@@ -172,18 +199,18 @@ export function createProviderRoutes(
     return c.json({ ok: true, id });
   });
 
-  router.post('/profiles/:id/test', async (c) => {
-    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
-    const profile = await options.storage.repos.providerProfiles.getById(c.req.param('id'));
-    if (!profile || profile.workspaceId !== workspaceId) {
-      return c.json({ error: 'Provider profile not found' }, 404);
-    }
-
-    const driver = options.runtime.getDriver(profile.driverId);
-    if (!driver) {
-      return c.json({ error: `Driver not found: ${profile.driverId}` }, 400);
-    }
-
+  const runProfileProbe = async (
+    workspaceId: string,
+    profile: ProviderProfile,
+    driver: ProviderDriver,
+  ): Promise<{
+    ok: boolean;
+    profile: ProviderProfile;
+    models: string[];
+    modelCatalog: ProviderModelCatalog;
+    latencyMs: number;
+    error?: string;
+  }> => {
     const startedAt = Date.now();
     let probe: DriverProbeResult;
     try {
@@ -199,6 +226,7 @@ export function createProviderRoutes(
           authStatus: result.authStatus,
           capabilities: result.capabilities,
           models: result.models,
+          modelCatalog: result.modelCatalog,
           error: result.error,
         };
       } else {
@@ -224,20 +252,80 @@ export function createProviderRoutes(
     }
 
     const latencyMs = Date.now() - startedAt;
+    const nowIso = new Date().toISOString();
+    const existingCatalog = ProviderModelCatalogSchema.parse(profile.modelCatalog ?? {});
+    const nextCatalog: ProviderModelCatalog = probe.modelCatalog
+      ? ProviderModelCatalogSchema.parse(probe.modelCatalog)
+      : probe.models && probe.models.length > 0
+        ? ProviderModelCatalogSchema.parse({
+            ...existingCatalog,
+            models: probe.models.map((id) => ({ id, name: id })),
+            probedAt: nowIso,
+          })
+        : probe.ok
+          ? { ...existingCatalog, probedAt: nowIso }
+          : existingCatalog;
+
+    const mergedCapabilities: DriverCapabilities = {
+      ...(probe.capabilities ?? profile.capabilities),
+      ...(nextCatalog.models.length > 0 ? { supportsModelSelection: true } : {}),
+      ...(nextCatalog.reasoningLevels.length > 0
+        ? { supportsReasoningSelection: true }
+        : {}),
+    };
+
     const updated = await options.storage.repos.providerProfiles.upsert({
       ...profile,
       authStatus: probe.authStatus,
-      capabilities: probe.capabilities ?? profile.capabilities,
-      updatedAt: new Date().toISOString(),
+      capabilities: mergedCapabilities,
+      modelCatalog: nextCatalog,
+      updatedAt: nowIso,
     });
+    options.wsHub?.broadcast(workspaceId, 'provider.updated', { profile: updated });
 
-    return c.json({
+    const modelIds =
+      probe.models && probe.models.length > 0
+        ? probe.models
+        : nextCatalog.models.map((m) => m.id);
+
+    return {
       ok: probe.ok,
       profile: updated,
-      models: probe.models ?? [],
+      models: modelIds,
+      modelCatalog: nextCatalog,
       latencyMs,
       ...(probe.error ? { error: probe.error } : {}),
-    });
+    };
+  };
+
+  router.post('/profiles/:id/test', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const profile = await options.storage.repos.providerProfiles.getById(c.req.param('id'));
+    if (!profile || profile.workspaceId !== workspaceId) {
+      return c.json({ error: 'Provider profile not found' }, 404);
+    }
+
+    const driver = options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      return c.json({ error: `Driver not found: ${profile.driverId}` }, 400);
+    }
+
+    const res = await runProfileProbe(workspaceId, profile, driver);
+    return c.json(res);
+  });
+
+  router.post('/refresh-models', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const profiles = await options.storage.repos.providerProfiles.list(workspaceId);
+    const updatedProfiles = await Promise.all(
+      profiles.map(async (profile) => {
+        const driver = options.runtime.getDriver(profile.driverId);
+        if (!driver) return profile;
+        const res = await runProfileProbe(workspaceId, profile, driver);
+        return res.profile;
+      }),
+    );
+    return c.json({ profiles: updatedProfiles });
   });
 
   router.post('/profiles/:id/auth/start', async (c) => {

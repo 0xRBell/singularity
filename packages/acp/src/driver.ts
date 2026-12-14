@@ -1,13 +1,21 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AuthStatus,
   DriverCapabilities,
   McpServerConfig,
+  ProviderModelCatalog,
   ProviderProfile,
 } from '@singularity/contracts';
-import { extractVersion, findBinary, runProbeCommand } from './discovery.js';
+import { extractModelCatalog } from './config-options.js';
+import {
+  extractVersion,
+  findBinary,
+  getCandidateSearchPaths,
+  runProbeCommand,
+} from './discovery.js';
 import type { AcpTurnEvent, PermissionRequestHandler } from './events.js';
 import {
   detectSeatbeltDenial,
@@ -21,9 +29,13 @@ import {
   type AcpAuthenticateResult,
   type AcpAuthMethod,
   type AcpInitializeResult,
+  type AcpLoadSessionResult,
   type AcpMcpServerParam,
   type AcpNewSessionParams,
   type AcpNewSessionResult,
+  type AcpSessionConfigOption,
+  type AcpSessionUpdateParams,
+  type AcpSetConfigOptionResult,
 } from './protocol.js';
 import { AcpSessionRuntime } from './session.js';
 
@@ -47,9 +59,17 @@ export interface SpawnSessionParams {
   botId: string;
   cwd: string;
   mcpServers: McpServerConfig[];
+  model?: string;
+  reasoningLevel?: string;
   systemPrompt?: {
     mode: 'append' | 'override';
     text: string;
+    /**
+     * Optional stable prompt layers (Layers 1–3) materialized into `.singularity-instructions.md`
+     * when falling back from native ACP `systemPrompt`, keeping per-conversation Dynamic Context
+     * out of the shared file in the Bot's home directory. Defaults to `text` when omitted.
+     */
+    stableText?: string;
   };
   isolator: ExecutionIsolator;
   isolationPolicy?: IsolationPolicy;
@@ -66,9 +86,14 @@ export interface ResumeSessionParams extends SpawnSessionParams {
 export interface AcpSessionHandle {
   readonly acpSessionId: string;
   readonly capabilities: DriverCapabilities;
+  readonly modelCatalog?: ProviderModelCatalog;
+  readonly activeModel?: string | null;
+  readonly activeReasoningLevel?: string | null;
   readonly stderrLog?: string[];
   isAlive?(): boolean;
   onEvent?(listener: (event: AcpTurnEvent) => void): () => void;
+  setModel?(modelId: string): Promise<boolean>;
+  setReasoningLevel?(level: string): Promise<boolean>;
   prompt(text: string, turnId?: string): Promise<void>;
   cancel(): Promise<void>;
   close(): Promise<void>;
@@ -80,6 +105,7 @@ export interface ConnectionTestResult {
   authStatus: AuthStatus;
   authMethods: AcpAuthMethod[];
   models: string[];
+  modelCatalog?: ProviderModelCatalog;
   latencyMs: number;
   agentInfo?: { name?: string; version?: string };
   error?: string;
@@ -156,7 +182,13 @@ function isAuthRequiredError(err: unknown): boolean {
   );
 }
 
-function extractModels(sessionResult: AcpNewSessionResult | undefined): string[] {
+function extractModels(
+  sessionResult: AcpNewSessionResult | undefined,
+  catalog?: ProviderModelCatalog,
+): string[] {
+  if (catalog && catalog.models.length > 0) {
+    return catalog.models.map((m) => m.id);
+  }
   const list = sessionResult?.models?.availableModels;
   if (!Array.isArray(list)) return [];
   const ids: string[] = [];
@@ -167,6 +199,116 @@ function extractModels(sessionResult: AcpNewSessionResult | undefined): string[]
     }
   }
   return ids;
+}
+
+async function applyInitialSessionOptions(params: {
+  transport: JsonRpcStdioTransport;
+  sessionId: string;
+  catalog: ProviderModelCatalog;
+  capabilities: DriverCapabilities;
+  requestedModel?: string | null;
+  requestedReasoningLevel?: string | null;
+  timeoutMs: number;
+}): Promise<{
+  catalog: ProviderModelCatalog;
+  activeModel: string | null;
+  activeReasoningLevel: string | null;
+}> {
+  let catalog = params.catalog;
+  let activeModel = catalog.currentModelId ?? null;
+  let activeReasoningLevel = catalog.currentReasoningLevel ?? null;
+
+  const requestedModel = params.requestedModel?.trim() || null;
+  if (requestedModel && requestedModel !== activeModel) {
+    let applied = false;
+    if (catalog.modelConfigId) {
+      try {
+        const res = await params.transport.request<AcpSetConfigOptionResult>(
+          'session/set_config_option',
+          {
+            sessionId: params.sessionId,
+            configId: catalog.modelConfigId,
+            value: requestedModel,
+          },
+          { timeoutMs: params.timeoutMs },
+        );
+        applied = true;
+        if (Array.isArray(res?.configOptions)) {
+          catalog = extractModelCatalog({
+            configOptions: res.configOptions,
+            previous: catalog,
+          });
+          activeModel = catalog.currentModelId ?? requestedModel;
+          activeReasoningLevel = catalog.currentReasoningLevel ?? activeReasoningLevel;
+        } else {
+          activeModel = requestedModel;
+          catalog = { ...catalog, currentModelId: requestedModel };
+        }
+      } catch {
+        applied = false;
+      }
+    }
+
+    if (!applied) {
+      try {
+        await params.transport.request(
+          'session/set_model',
+          {
+            sessionId: params.sessionId,
+            modelId: requestedModel,
+          },
+          { timeoutMs: params.timeoutMs },
+        );
+        activeModel = requestedModel;
+        catalog = { ...catalog, currentModelId: requestedModel };
+      } catch {
+        // Agent does not support live model switching; keep negotiated model
+      }
+    }
+  }
+
+  const requestedReasoning = params.requestedReasoningLevel?.trim() || null;
+  if (
+    requestedReasoning &&
+    catalog.reasoningConfigId &&
+    requestedReasoning !== activeReasoningLevel
+  ) {
+    const validReasoningIds = new Set(catalog.reasoningLevels.map((r) => r.id));
+    if (validReasoningIds.size === 0 || validReasoningIds.has(requestedReasoning)) {
+      try {
+        const res = await params.transport.request<AcpSetConfigOptionResult>(
+          'session/set_config_option',
+          {
+            sessionId: params.sessionId,
+            configId: catalog.reasoningConfigId,
+            value: requestedReasoning,
+          },
+          { timeoutMs: params.timeoutMs },
+        );
+        if (Array.isArray(res?.configOptions)) {
+          catalog = extractModelCatalog({
+            configOptions: res.configOptions,
+            previous: catalog,
+          });
+          activeReasoningLevel = catalog.currentReasoningLevel ?? requestedReasoning;
+        } else {
+          activeReasoningLevel = requestedReasoning;
+          catalog = { ...catalog, currentReasoningLevel: requestedReasoning };
+        }
+      } catch {
+        // Tolerate agents that reject a reasoning level
+      }
+    }
+  }
+
+  if (catalog.models.length > 0) {
+    params.capabilities.supportsModelSelection = true;
+  }
+  if (catalog.reasoningLevels.length > 0) {
+    params.capabilities.supportsReasoningSelection = true;
+  }
+
+  return { catalog, activeModel, activeReasoningLevel };
 }
 
 export function normalizeAgentCapabilities(
@@ -291,12 +433,27 @@ export class BaseAcpDriver implements ProviderDriver {
     const startedAt = Date.now();
     const { command, args } = this.resolveCommand(profile);
     const cwd = options?.cwd ?? process.cwd();
-    const timeoutMs = options?.timeoutMs ?? 8000;
+    const timeoutMs = options?.timeoutMs ?? 15_000;
     const dryProbeSession = options?.dryProbeSession ?? true;
 
     let spawned: SpawnedProcess | null = null;
     try {
       spawned = this.spawnProcess(command, args, cwd, options?.env ?? {});
+      let asyncConfigOptions: AcpSessionConfigOption[] | undefined;
+      spawned.transport.onNotification((method, params) => {
+        if (method !== 'session/update' || !params || typeof params !== 'object') return;
+        const update = (params as AcpSessionUpdateParams).update;
+        if (
+          update &&
+          typeof update === 'object' &&
+          (update.sessionUpdate === 'config_option_update' ||
+            update.type === 'config_option_update') &&
+          Array.isArray(update.configOptions)
+        ) {
+          asyncConfigOptions = update.configOptions as AcpSessionConfigOption[];
+        }
+      });
+
       const initResult = await spawned.transport.request<AcpInitializeResult>(
         'initialize',
         {
@@ -313,6 +470,7 @@ export class BaseAcpDriver implements ProviderDriver {
       const capabilities = normalizeAgentCapabilities(initResult);
       const authMethods = initResult?.authMethods ?? [];
       let models: string[] = [];
+      let modelCatalog: ProviderModelCatalog | undefined;
 
       if (dryProbeSession) {
         try {
@@ -324,9 +482,16 @@ export class BaseAcpDriver implements ProviderDriver {
             },
             { timeoutMs },
           );
-          models = extractModels(probeSession);
+          modelCatalog = extractModelCatalog({
+            configOptions: probeSession?.configOptions ?? asyncConfigOptions,
+            legacyModels: probeSession?.models,
+          });
+          models = extractModels(probeSession, modelCatalog);
           if (models.length > 0) {
             capabilities.supportsModelSelection = true;
+          }
+          if (modelCatalog.reasoningLevels.length > 0) {
+            capabilities.supportsReasoningSelection = true;
           }
         } catch (probeErr) {
           if (isAuthRequiredError(probeErr)) {
@@ -359,6 +524,7 @@ export class BaseAcpDriver implements ProviderDriver {
         authStatus: 'authenticated',
         authMethods,
         models,
+        ...(modelCatalog ? { modelCatalog } : {}),
         latencyMs: Date.now() - startedAt,
         agentInfo: initResult?.agentInfo,
       };
@@ -460,10 +626,16 @@ export class BaseAcpDriver implements ProviderDriver {
       const supportedMcpServers = params.mcpServers.filter(
         (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
       );
+      const requestedModel = params.model?.trim() || params.profile.defaultModel?.trim() || undefined;
+      const requestedReasoningLevel =
+        params.reasoningLevel?.trim() ||
+        params.profile.defaultReasoningLevel?.trim() ||
+        undefined;
+
       const newSessionParams: AcpNewSessionParams = {
         cwd: params.cwd,
         mcpServers: toAcpMcpServers(supportedMcpServers),
-        ...(params.profile.defaultModel ? { model: params.profile.defaultModel } : {}),
+        ...(requestedModel ? { model: requestedModel } : {}),
       };
 
       let fallbackSystemPrompt: string | undefined;
@@ -479,11 +651,26 @@ export class BaseAcpDriver implements ProviderDriver {
         } else {
           await this.materializeFallbackInstructions(
             params.cwd,
-            params.systemPrompt.text,
+            params.systemPrompt.stableText ?? params.systemPrompt.text,
           );
           fallbackSystemPrompt = params.systemPrompt.text;
         }
       }
+
+      let asyncConfigOptions: AcpSessionConfigOption[] | undefined;
+      spawned.transport.onNotification((method, notifParams) => {
+        if (method !== 'session/update' || !notifParams || typeof notifParams !== 'object') return;
+        const update = (notifParams as AcpSessionUpdateParams).update;
+        if (
+          update &&
+          typeof update === 'object' &&
+          (update.sessionUpdate === 'config_option_update' ||
+            update.type === 'config_option_update') &&
+          Array.isArray(update.configOptions)
+        ) {
+          asyncConfigOptions = update.configOptions as AcpSessionConfigOption[];
+        }
+      });
 
       const sessionResult = await spawned.transport.request<AcpNewSessionResult>(
         'session/new',
@@ -495,14 +682,29 @@ export class BaseAcpDriver implements ProviderDriver {
         throw new Error(`ACP agent ${this.id} did not return a sessionId from session/new`);
       }
 
-      if (extractModels(sessionResult).length > 0) {
-        capabilities.supportsModelSelection = true;
-      }
+      const initialCatalog = extractModelCatalog({
+        configOptions: sessionResult.configOptions ?? asyncConfigOptions,
+        legacyModels: sessionResult.models,
+        previous: params.profile.modelCatalog,
+      });
+
+      const appliedOptions = await applyInitialSessionOptions({
+        transport: spawned.transport,
+        sessionId: sessionResult.sessionId,
+        catalog: initialCatalog,
+        capabilities,
+        requestedModel,
+        requestedReasoningLevel,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
 
       spawned.detachStartupListeners();
       return new AcpSessionRuntime({
         acpSessionId: sessionResult.sessionId,
         capabilities,
+        modelCatalog: appliedOptions.catalog,
+        activeModel: appliedOptions.activeModel,
+        activeReasoningLevel: appliedOptions.activeReasoningLevel,
         transport: spawned.transport,
         child: spawned.child,
         cwd: params.cwd,
@@ -562,7 +764,13 @@ export class BaseAcpDriver implements ProviderDriver {
       const supportedMcpServers = params.mcpServers.filter(
         (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
       );
-      await spawned.transport.request(
+      if (params.systemPrompt && capabilities.supportsSystemPrompt === 'none') {
+        await this.materializeFallbackInstructions(
+          params.cwd,
+          params.systemPrompt.stableText ?? params.systemPrompt.text,
+        );
+      }
+      const loadResult = await spawned.transport.request<AcpLoadSessionResult>(
         'session/load',
         {
           sessionId: params.acpSessionId,
@@ -572,10 +780,29 @@ export class BaseAcpDriver implements ProviderDriver {
         { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
       );
 
+      const initialCatalog = extractModelCatalog({
+        configOptions: loadResult?.configOptions,
+        legacyModels: loadResult?.models,
+        previous: params.profile.modelCatalog,
+      });
+      const appliedOptions = await applyInitialSessionOptions({
+        transport: spawned.transport,
+        sessionId: params.acpSessionId,
+        catalog: initialCatalog,
+        capabilities,
+        requestedModel: params.model ?? params.profile.defaultModel,
+        requestedReasoningLevel:
+          params.reasoningLevel ?? params.profile.defaultReasoningLevel,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
+
       spawned.detachStartupListeners();
       return new AcpSessionRuntime({
         acpSessionId: params.acpSessionId,
         capabilities,
+        modelCatalog: appliedOptions.catalog,
+        activeModel: appliedOptions.activeModel,
+        activeReasoningLevel: appliedOptions.activeReasoningLevel,
         transport: spawned.transport,
         child: spawned.child,
         cwd: params.cwd,
@@ -623,6 +850,10 @@ export class BaseAcpDriver implements ProviderDriver {
     await fs.writeFile(target, `${text}\n`, 'utf8');
   }
 
+  protected getSandboxRuntimeWritePaths(_env: Record<string, string>): string[] {
+    return [];
+  }
+
   private spawnProcess(
     command: string,
     args: string[],
@@ -631,10 +862,34 @@ export class BaseAcpDriver implements ProviderDriver {
     isolator?: ExecutionIsolator,
     isolationPolicy?: IsolationPolicy,
   ): SpawnedProcess {
+    const extraSearchPaths = env.PATH
+      ? env.PATH.split(path.delimiter).filter(Boolean)
+      : [];
+    const resolvedCommand = findBinary(command, extraSearchPaths) ?? command;
+    const commandDir = path.isAbsolute(resolvedCommand)
+      ? [path.dirname(resolvedCommand)]
+      : [];
+    const mergedPath = getCandidateSearchPaths([
+      ...extraSearchPaths,
+      ...commandDir,
+    ]).join(path.delimiter);
+
+    const runtimeWritePaths = this.getSandboxRuntimeWritePaths(env);
+    const effectiveIsolationPolicy =
+      isolationPolicy && runtimeWritePaths.length > 0
+        ? {
+            ...isolationPolicy,
+            sandboxRuntimeWritePaths: [
+              ...(isolationPolicy.sandboxRuntimeWritePaths ?? []),
+              ...runtimeWritePaths,
+            ],
+          }
+        : isolationPolicy;
+
     const wrapped =
-      isolator && isolationPolicy
-        ? isolator.wrapSpawn(command, args, isolationPolicy)
-        : { command, args };
+      isolator && effectiveIsolationPolicy
+        ? isolator.wrapSpawn(resolvedCommand, args, effectiveIsolationPolicy)
+        : { command: resolvedCommand, args };
 
     let cleanedUp = false;
     const runCleanupOnce = () => {
@@ -647,7 +902,7 @@ export class BaseAcpDriver implements ProviderDriver {
       }
     };
 
-    const resolvedBin = findBinary(wrapped.command) ?? wrapped.command;
+    const resolvedBin = findBinary(wrapped.command, extraSearchPaths) ?? wrapped.command;
     let child: ChildProcess;
     try {
       child = spawn(resolvedBin, wrapped.args, {
@@ -656,6 +911,7 @@ export class BaseAcpDriver implements ProviderDriver {
         env: {
           ...process.env,
           ...env,
+          PATH: mergedPath,
         },
       });
     } catch (err) {
@@ -807,6 +1063,10 @@ export class AgyDriver extends BaseAcpDriver {
     });
   }
 
+  protected override getSandboxRuntimeWritePaths(): string[] {
+    return [path.join(os.homedir(), '.gemini')];
+  }
+
   override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
     const resolved = findBinary(this.resolveCommand(profile).command);
     if (!resolved) return 'error';
@@ -839,6 +1099,10 @@ export class ClaudeAcpDriver extends BaseAcpDriver {
         args: ['login'],
       },
     });
+  }
+
+  protected override getSandboxRuntimeWritePaths(): string[] {
+    return [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.npm')];
   }
 
   override async detectInstallation(): Promise<DetectionResult> {
@@ -920,6 +1184,10 @@ export class CodexAcpDriver extends BaseAcpDriver {
     });
   }
 
+  protected override getSandboxRuntimeWritePaths(): string[] {
+    return [path.join(os.homedir(), '.codex'), path.join(os.homedir(), '.npm')];
+  }
+
   override async detectInstallation(): Promise<DetectionResult> {
     const adapterBin = findBinary('codex-acp');
     if (adapterBin) {
@@ -997,6 +1265,59 @@ export class OpencodeDriver extends BaseAcpDriver {
         args: ['auth', 'login'],
       },
     });
+  }
+
+  protected override getSandboxRuntimeWritePaths(): string[] {
+    const home = os.homedir();
+    return [
+      path.join(home, '.local', 'share', 'opencode'),
+      path.join(home, '.config', 'opencode'),
+      path.join(home, '.cache', 'opencode'),
+    ];
+  }
+}
+
+export class GrokDriver extends BaseAcpDriver {
+  constructor() {
+    super({
+      id: 'grok',
+      displayName: 'Grok',
+      defaultCommand: 'grok',
+      defaultArgs: ['agent', 'stdio'],
+      binaryCandidates: ['grok'],
+      authFlow: {
+        kind: 'pty-command',
+        command: 'grok',
+        args: ['login'],
+      },
+    });
+  }
+
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    const grokHome = env.GROK_HOME?.trim() || process.env.GROK_HOME?.trim();
+    return [grokHome || path.join(os.homedir(), '.grok')];
+  }
+
+  override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
+    if (process.env.XAI_API_KEY) {
+      return 'authenticated';
+    }
+    const resolved = findBinary(this.resolveCommand(profile).command);
+    if (!resolved) return 'error';
+    const probe = await runProbeCommand(resolved, ['whoami'], { timeoutMs: 4000 });
+    if (probe.timedOut || probe.error) return 'unknown';
+    const combined = `${probe.stdout}\n${probe.stderr}`.toLowerCase();
+    if (
+      combined.includes('not logged in') ||
+      combined.includes('unauthenticated') ||
+      combined.includes('login')
+    ) {
+      return 'needs_login';
+    }
+    if (probe.exitCode === 0 && probe.stdout.trim().length > 0) {
+      return 'authenticated';
+    }
+    return profile.authStatus ?? 'unknown';
   }
 }
 
@@ -1079,6 +1400,7 @@ export function createDefaultDriverRegistry(): DriverRegistry {
   registry.register(new AgyDriver());
   registry.register(new ClaudeAcpDriver());
   registry.register(new CodexAcpDriver());
+  registry.register(new GrokDriver());
   registry.register(new OpencodeDriver());
   registry.register(new CustomAcpDriver());
   return registry;

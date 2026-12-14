@@ -896,4 +896,370 @@ describe('Daemon Control Plane API', () => {
 
     ws.close();
   });
+
+  it('prevents duplicate built-in driver profiles, routes models + reasoning across providers, enforces overrideBasePrompt on Bot edit, and orders approvals chronologically', async () => {
+    const token = 'test-fixes-token';
+    const spawnLog: Array<{
+      driverId: string;
+      model?: string;
+      reasoningLevel?: string;
+      systemPromptMode?: string;
+      systemPromptText?: string;
+    }> = [];
+    const resumedSessionIds: string[] = [];
+
+    const makeMockModelDriver = (
+      id: string,
+      displayName: string,
+      models: Array<{ id: string; name: string }>,
+      reasoningLevels: Array<{ id: string; name: string }> = [],
+    ): ProviderDriver => ({
+      id,
+      displayName,
+      transport: id === 'custom-acp' ? 'custom' : 'acp-stdio',
+      detectInstallation: async () => ({ driverId: id, installed: true }),
+      checkAuth: async () => 'authenticated',
+      buildAuthFlow: () => ({ kind: 'acp-authenticate' }),
+      testConnection: async () => ({
+        ok: true,
+        capabilities: {
+          supportsLoadSession: true,
+          supportsSystemPrompt: 'override',
+          supportsMcpStdio: true,
+          supportsMcpHttp: false,
+          supportsMultimodal: false,
+          supportsModelSelection: models.length > 0,
+          supportsReasoningSelection: reasoningLevels.length > 0,
+          supportsPermissionRequests: true,
+        },
+        authStatus: 'authenticated',
+        authMethods: [],
+        models: models.map((m) => m.id),
+        modelCatalog: {
+          modelConfigId: 'model',
+          currentModelId: models[0]?.id ?? null,
+          models,
+          reasoningConfigId: reasoningLevels.length > 0 ? 'thought_level' : null,
+          reasoningLabel: reasoningLevels.length > 0 ? 'Reasoning Effort' : null,
+          currentReasoningLevel: reasoningLevels[0]?.id ?? null,
+          reasoningLevels,
+          probedAt: new Date().toISOString(),
+        },
+        latencyMs: 5,
+      }),
+      spawnSession: async (params: SpawnSessionParams): Promise<AcpSessionHandle> => {
+        spawnLog.push({
+          driverId: id,
+          model: params.model,
+          reasoningLevel: params.reasoningLevel,
+          systemPromptMode: params.systemPrompt?.mode,
+          systemPromptText: params.systemPrompt?.text,
+        });
+        let activeModel = params.model ?? models[0]?.id ?? null;
+        let activeReasoningLevel = params.reasoningLevel ?? reasoningLevels[0]?.id ?? null;
+        return {
+          acpSessionId: `sess_${id}_${spawnLog.length}`,
+          capabilities: {
+            supportsLoadSession: true,
+            supportsSystemPrompt: 'override',
+            supportsMcpStdio: true,
+            supportsMcpHttp: false,
+            supportsMultimodal: false,
+            supportsModelSelection: true,
+            supportsReasoningSelection: reasoningLevels.length > 0,
+            supportsPermissionRequests: true,
+          },
+          get activeModel() {
+            return activeModel;
+          },
+          get activeReasoningLevel() {
+            return activeReasoningLevel;
+          },
+          setModel: async (nextModel) => {
+            activeModel = nextModel;
+            return true;
+          },
+          setReasoningLevel: async (nextLevel) => {
+            activeReasoningLevel = nextLevel;
+            return true;
+          },
+          prompt: async (_text, turnId) => {
+            const tid = turnId ?? 't';
+            params.onEvent?.({ type: 'turn.started', turnId: tid, acpSessionId: `sess_${id}` });
+            params.onEvent?.({
+              type: 'message.delta',
+              turnId: tid,
+              delta: `driver=${id};model=${activeModel};reasoning=${activeReasoningLevel};spMode=${params.systemPrompt?.mode}`,
+            });
+            params.onEvent?.({ type: 'turn.completed', turnId: tid });
+          },
+          cancel: async () => {},
+          close: async () => {},
+        };
+      },
+      resumeSession: async (params) => {
+        resumedSessionIds.push(params.acpSessionId);
+        return makeMockModelDriver(id, displayName, models, reasoningLevels).spawnSession(params);
+      },
+    });
+
+    const driverA = makeMockModelDriver(
+      'agy',
+      'Antigravity (agy)',
+      [
+        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+      ],
+      [
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High' },
+      ],
+    );
+    const driverB = makeMockModelDriver(
+      'claude-acp',
+      'Claude Code',
+      [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      [{ id: 'max', name: 'Max' }],
+    );
+    const customDriver = makeMockModelDriver('custom-acp', 'Custom ACP', []);
+
+    const runtime: ProviderRuntimeAdapter = {
+      listDrivers: () => [driverA, driverB, customDriver],
+      getDriver: (driverId) => [driverA, driverB, customDriver].find((d) => d.id === driverId),
+    };
+
+    runningDaemon = await startDaemonServer({
+      port: 0,
+      storage,
+      auth: new LocalTokenAuthStrategy(token),
+      runtime,
+      appInternalRoot: path.join(tempDir, '.singularity-fixes'),
+    });
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const wsInit = (await (
+      await fetch(`${runningDaemon.url}/api/v1/system/initialize`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          rootPath: path.join(tempDir, 'ws-fixes'),
+          baseSystemPrompt: 'UNIQUE_APP_BASE_PROMPT_SENTINEL',
+        }),
+      })
+    ).json()) as { id: string };
+
+    // 1. Built-in drivers reject duplicate profiles (409), while custom-acp allows multiple
+    const profA = (await (
+      await fetch(`${runningDaemon.url}/api/v1/providers/profiles`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ driverId: 'agy', name: 'Antigravity' }),
+      })
+    ).json()) as ProviderProfile;
+
+    const dupRes = await fetch(`${runningDaemon.url}/api/v1/providers/profiles`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ driverId: 'agy', name: 'Antigravity Duplicate' }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    const profB = (await (
+      await fetch(`${runningDaemon.url}/api/v1/providers/profiles`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ driverId: 'claude-acp', name: 'Claude Code' }),
+      })
+    ).json()) as ProviderProfile;
+
+    const custom1 = await fetch(`${runningDaemon.url}/api/v1/providers/profiles`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        driverId: 'custom-acp',
+        name: 'Custom 1',
+        commandOverride: '/bin/echo',
+      }),
+    });
+    const custom2 = await fetch(`${runningDaemon.url}/api/v1/providers/profiles`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        driverId: 'custom-acp',
+        name: 'Custom 2',
+        commandOverride: '/bin/echo',
+      }),
+    });
+    expect(custom1.status).toBe(201);
+    expect(custom2.status).toBe(201);
+
+    // 2. Refresh models populates modelCatalog for all connected providers
+    const refreshRes = (await (
+      await fetch(`${runningDaemon.url}/api/v1/providers/refresh-models`, {
+        method: 'POST',
+        headers,
+      })
+    ).json()) as { profiles: ProviderProfile[] };
+    const refreshedA = refreshRes.profiles.find((p) => p.id === profA.id);
+    const refreshedB = refreshRes.profiles.find((p) => p.id === profB.id);
+    expect(refreshedA?.modelCatalog?.models.map((m) => m.id)).toEqual([
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+    ]);
+    expect(refreshedA?.modelCatalog?.reasoningLevels.map((r) => r.id)).toEqual(['low', 'high']);
+    expect(refreshedB?.modelCatalog?.models.map((m) => m.id)).toEqual(['claude-sonnet-4-5']);
+
+    // 3. Create Bot, send turn on profA with model+reasoning, then switch to profB model
+    const bot = (await (
+      await fetch(`${runningDaemon.url}/api/v1/bots`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          slug: 'planner',
+          name: 'Planner',
+          avatar: { kind: 'emoji', value: '🧭' },
+          defaultProviderProfileId: profA.id,
+          instructions: 'BOT_SPECIFIC_INSTRUCTIONS',
+          overrideBasePrompt: false,
+        }),
+      })
+    ).json()) as Bot;
+
+    const conv = (await (
+      await fetch(`${runningDaemon.url}/api/v1/conversations`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ kind: 'direct_chat', botId: bot.id }),
+      })
+    ).json()) as Conversation;
+
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
+    const { ws, events } = await connectWs(wsUrl);
+
+    await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        contentMd: 'First turn',
+        providerProfileId: profA.id,
+        model: 'gemini-2.5-flash',
+        reasoningLevel: 'high',
+      }),
+    });
+    const completed1 = await waitForWsEvent(events, (e) => e.type === 'turn.completed');
+    const msg1 = (completed1.payload as { message: Message }).message;
+    expect(msg1.providerProfileId).toBe(profA.id);
+    expect(msg1.model).toBe('gemini-2.5-flash');
+    expect(msg1.reasoningLevel).toBe('high');
+    expect(msg1.contentMd).toBe(
+      'driver=agy;model=gemini-2.5-flash;reasoning=high;spMode=append',
+    );
+    expect(spawnLog[0]?.systemPromptText).toContain('UNIQUE_APP_BASE_PROMPT_SENTINEL');
+    expect(spawnLog[0]?.systemPromptText).toContain('BOT_SPECIFIC_INSTRUCTIONS');
+
+    // Switch to Claude Code model via cross-provider routing
+    events.length = 0;
+    await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        contentMd: 'Second turn on Claude',
+        providerProfileId: profB.id,
+        model: 'claude-sonnet-4-5',
+        reasoningLevel: 'max',
+      }),
+    });
+    const completed2 = await waitForWsEvent(events, (e) => e.type === 'turn.completed');
+    const msg2 = (completed2.payload as { message: Message }).message;
+    expect(msg2.providerProfileId).toBe(profB.id);
+    expect(msg2.model).toBe('claude-sonnet-4-5');
+    expect(msg2.reasoningLevel).toBe('max');
+    expect(msg2.contentMd).toBe(
+      'driver=claude-acp;model=claude-sonnet-4-5;reasoning=max;spMode=append',
+    );
+
+    // 4. Edit Bot to enable overrideBasePrompt -> must NOT resume old session, must pass mode='override' and omit App Base Prompt
+    const patchRes = await fetch(`${runningDaemon.url}/api/v1/bots/${bot.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        name: 'Planner Pro',
+        overrideBasePrompt: true,
+        instructions: 'OVERRIDE_ONLY_INSTRUCTIONS',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const updatedBot = (await patchRes.json()) as Bot;
+    expect(updatedBot.name).toBe('Planner Pro');
+    expect(updatedBot.overrideBasePrompt).toBe(true);
+
+    const updatedConv = (await (
+      await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}`, { headers })
+    ).json()) as Conversation;
+    expect(updatedConv.title).toBe('Planner Pro');
+
+    events.length = 0;
+    await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        contentMd: 'Third turn after override',
+        providerProfileId: profB.id,
+        model: 'claude-sonnet-4-5',
+      }),
+    });
+    const completed3 = await waitForWsEvent(events, (e) => e.type === 'turn.completed');
+    const msg3 = (completed3.payload as { message: Message }).message;
+    expect(msg3.contentMd).toContain('spMode=override');
+    expect(resumedSessionIds).toHaveLength(0);
+    const lastSpawn = spawnLog[spawnLog.length - 1];
+    expect(lastSpawn?.systemPromptMode).toBe('override');
+    expect(lastSpawn?.systemPromptText).not.toContain('UNIQUE_APP_BASE_PROMPT_SENTINEL');
+    expect(lastSpawn?.systemPromptText).toContain('OVERRIDE_ONLY_INSTRUCTIONS');
+
+    // 5. Verify approvals list returns chronological ascending order (oldest first, newest at bottom)
+    await storage.repos.approvals.upsert({
+      id: 'appr_first',
+      workspaceId: wsInit.id,
+      botId: bot.id,
+      conversationId: conv.id,
+      messageId: msg3.id,
+      routineRunId: null,
+      category: 'shell',
+      title: 'First command',
+      payload: { command: 'echo 1' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: '2026-12-14T10:00:00.000Z',
+      resolvedAt: null,
+    });
+    await storage.repos.approvals.upsert({
+      id: 'appr_second',
+      workspaceId: wsInit.id,
+      botId: bot.id,
+      conversationId: conv.id,
+      messageId: msg3.id,
+      routineRunId: null,
+      category: 'shell',
+      title: 'Second command',
+      payload: { command: 'echo 2' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: '2026-12-14T10:00:05.000Z',
+      resolvedAt: null,
+    });
+
+    const apprList = (await (
+      await fetch(`${runningDaemon.url}/api/v1/approvals`, { headers })
+    ).json()) as { approvals: Approval[] };
+    expect(apprList.approvals.map((a) => a.id)).toEqual(['appr_first', 'appr_second']);
+
+    ws.close();
+  });
 });

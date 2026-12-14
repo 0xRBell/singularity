@@ -92,6 +92,7 @@ export interface SessionRepository {
   listByBot(botId: string): Promise<SessionPointer[]>;
   upsert(session: SessionPointer): Promise<SessionPointer>;
   markAllParked(workspaceId: string): Promise<number>;
+  clearAcpSessionIds(workspaceId: string, botId?: string): Promise<number>;
   delete(id: string): Promise<void>;
 }
 

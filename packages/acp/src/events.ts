@@ -1,4 +1,8 @@
-import type { ApprovalCategory, ApprovalDecision } from '@singularity/contracts';
+import type {
+  ApprovalCategory,
+  ApprovalDecision,
+  ProviderModelCatalog,
+} from '@singularity/contracts';
 import type { AcpAuthMethod, AcpPermissionOption } from './protocol.js';
 
 export interface PermissionRequest {
@@ -78,4 +82,5 @@ export type AcpTurnEvent =
   | { type: 'turn.completed'; turnId: string; stopReason?: string }
   | { type: 'turn.interrupted'; turnId: string; reason?: string }
   | { type: 'turn.failed'; turnId: string; error: string }
-  | { type: 'auth.required'; methods: AcpAuthMethod[] };
+  | { type: 'auth.required'; methods: AcpAuthMethod[] }
+  | { type: 'config.updated'; modelCatalog: ProviderModelCatalog };

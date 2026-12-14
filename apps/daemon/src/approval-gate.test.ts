@@ -296,4 +296,114 @@ describe('ApprovalGate', () => {
     expect(nextDecision).toBe('approve_once');
     expect(gate.pendingCount).toBe(0);
   });
+
+  it('auto-approves read-only workspace tools, harness reads, and safe read-only shell commands in workspace_auto while failing closed on mutations or escapes', () => {
+    const wsAutoBot: Bot = {
+      ...bot,
+      id: 'bot_ws_auto_reads',
+      slug: 'ws-auto-reads',
+      autonomyPolicy: { mode: 'workspace_auto', rules: [] },
+    };
+    const policy = {
+      workspaceRoot: '/tmp/test-ws',
+      appInternalRoot: '/tmp/.singularity',
+      botHomeDir: '/tmp/test-ws/bots/ws-auto-reads',
+      botPrivateDir: '/tmp/test-ws/bots/ws-auto-reads/private',
+      otherBotHomes: ['/tmp/test-ws/bots/other'],
+      otherBotPrivateDirs: ['/tmp/test-ws/bots/other/private'],
+      sharedDir: '/tmp/test-ws/shared',
+      extraReadWritePaths: [],
+    };
+    const ctx = { isolationPolicy: policy, cwd: policy.botHomeDir };
+
+    // Verified workspace reads auto-approve in BOTH ask and workspace_auto
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        { readOnly: true, outsideWorkspace: false, toolName: 'Read' },
+        'Read file',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { readOnly: true, outsideWorkspace: false, toolName: 'Glob' },
+        'Glob files',
+        ctx,
+      ),
+    ).toBe('allow');
+    // Unverified / outside-workspace reads MUST ask
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { readOnly: true, outsideWorkspace: true, path: '/etc/passwd' },
+        'Read file',
+        ctx,
+      ),
+    ).toBe('ask');
+
+    // Read-only harness tools auto-approve in workspace_auto
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__list_bots' },
+        'list_bots',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { toolName: 'workspace_browse' },
+        'workspace_browse',
+        ctx,
+      ),
+    ).toBe('allow');
+
+    // Safe read-only workspace shell commands auto-approve in workspace_auto
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls -la' }, '', ctx)).toBe('allow');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'pwd' }, '', ctx)).toBe('allow');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git status' }, '', ctx)).toBe('allow');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: "bash -lc 'ls -la'" }, '', ctx),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat memory/notes.md' }, '', ctx),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -maxdepth 2' }, '', ctx),
+    ).toBe('allow');
+
+    // Mutating, chained, redirected, or escaping shell commands MUST still ask
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat /etc/passwd' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat ~/.singularity/daemon.token' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls ../other/private' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls && rm -rf /' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat notes.md > out.txt' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -delete' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git branch -D main' }, '', ctx),
+    ).toBe('ask');
+    expect(
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'npm install left-pad' }, '', ctx),
+    ).toBe('ask');
+  });
 });

@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { Approval, Conversation, Message } from '@singularity/contracts';
-  import { AlertTriangle, MessageSquare, Play, RotateCcw } from 'lucide-svelte';
+  import { AlertTriangle, Check, Copy, MessageSquare, Play, RotateCcw } from 'lucide-svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import DelegationCard from './DelegationCard.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import ToolDrawer from './ToolDrawer.svelte';
@@ -31,6 +33,17 @@
 
   let activeRecoveryMode = $state<'resume' | 'retry' | null>(null);
   let resumeError = $state<string | null>(null);
+  let copiedResponse = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    return () => {
+      if (copyTimer) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+      }
+    };
+  });
 
   let isHighlighted = $derived(uiStore.highlightedMessageId === message.id);
   let interruptionReason = $derived(
@@ -38,6 +51,9 @@
   );
 
   let isHuman = $derived(message.actor.kind === 'human');
+  let pendingApprovals = $derived(approvals.filter((a) => a.status === 'pending'));
+  let isDelegatedTask = $derived(Boolean(message.parentDelegationId) && !message.turnId);
+  let isDelegatedReply = $derived(Boolean(message.parentDelegationId) && Boolean(message.turnId));
   let bot = $derived(
     message.actor.kind === 'bot'
       ? workspaceStore.bots.find((b) => b.id === message.actor.id)
@@ -48,6 +64,18 @@
       ? workspaceStore.profiles.find((p) => p.id === message.providerProfileId)
       : undefined,
   );
+  let modelLabel = $derived.by(() => {
+    if (!message.model) return null;
+    const match = profile?.modelCatalog?.models.find((m) => m.id === message.model);
+    return match?.name ?? message.model;
+  });
+  let reasoningLabel = $derived.by(() => {
+    if (!message.reasoningLevel) return null;
+    const match = profile?.modelCatalog?.reasoningLevels.find(
+      (r) => r.id === message.reasoningLevel,
+    );
+    return match?.name ?? message.reasoningLevel;
+  });
   let handoffBlocks = $derived(message.blocks.filter((b) => b.kind === 'handoff'));
   let delegationBlocks = $derived(message.blocks.filter((b) => b.kind === 'delegation'));
   let drawerBlocks = $derived(
@@ -57,6 +85,9 @@
     !isHuman &&
       Boolean(message.turnId) &&
       (message.status === 'interrupted' || message.status === 'failed'),
+  );
+  let canCopyResponse = $derived(
+    !isHuman && message.status !== 'streaming' && message.contentMd.trim().length > 0,
   );
 
   let threadMessageCount = $derived(
@@ -70,6 +101,43 @@
     if (Number.isNaN(d.getTime())) return '';
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   });
+
+  async function copyResponseText(): Promise<void> {
+    const text = message.contentMd;
+    if (!text.trim()) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(el);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      copiedResponse = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copiedResponse = false;
+        copyTimer = null;
+      }, 1500);
+    }
+  }
 
   async function handleRecovery(mode: 'resume' | 'retry'): Promise<void> {
     if (!message.turnId || activeRecoveryMode) return;
@@ -143,17 +211,16 @@
     </div>
   {:else}
     <div class="flex items-start {compact ? 'gap-2.5' : 'gap-3.5'}">
-      <div
-        class="mt-0.5 flex shrink-0 items-center justify-center rounded-2xl bg-base-200 ring-1 ring-base-content/6 {compact
-          ? 'h-6 w-6 text-[13px]'
-          : 'h-8 w-8 text-[15px]'}"
-      >
-        {#if bot?.avatar.kind === 'emoji'}
-          {bot.avatar.value}
-        {:else}
-          {(bot?.name ?? 'B').slice(0, 1).toUpperCase()}
-        {/if}
-      </div>
+      <BotAvatar
+        avatar={bot?.avatar}
+        name={bot?.name ?? message.actor.displayName ?? 'Bot'}
+        seed={bot?.id ?? message.actor.id}
+        working={message.status === 'streaming'}
+        size={compact ? 'sm' : 'md'}
+        framed={true}
+        showStatusBadge={false}
+        class="mt-0.5"
+      />
 
       <div class="min-w-0 flex-1 select-text">
         <div class="flex flex-wrap items-center gap-2 select-none">
@@ -165,8 +232,32 @@
             {/if}
           </span>
 
+          {#if isDelegatedTask}
+            <Badge tone="accent">Delegated task</Badge>
+          {:else if isDelegatedReply}
+            <Badge tone="neutral">Delegated reply</Badge>
+          {/if}
+
           {#if profile}
-            <Badge tone="neutral">{profile.name}</Badge>
+            <Badge tone="neutral">
+              <ModelIcon
+                modelId={message.model}
+                modelName={modelLabel}
+                driverId={profile.driverId}
+                profileName={profile.name}
+                class="h-3 w-3"
+              />
+              <span>{modelLabel ? `${modelLabel} · ${profile.name}` : profile.name}</span>
+            </Badge>
+          {:else if modelLabel}
+            <Badge tone="neutral">
+              <ModelIcon modelId={message.model} modelName={modelLabel} class="h-3 w-3" />
+              <span>{modelLabel}</span>
+            </Badge>
+          {/if}
+
+          {#if reasoningLabel}
+            <Badge tone="neutral">{reasoningLabel}</Badge>
           {/if}
 
           <span class="font-mono-tabular text-[11px] text-base-content/40">
@@ -223,6 +314,29 @@
           </div>
         {/if}
 
+        {#if canCopyResponse}
+          <div class="mt-2 flex items-center gap-1.5 select-none">
+            <button
+              type="button"
+              onclick={copyResponseText}
+              data-testid="copy-response-btn"
+              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all {copiedResponse
+                ? 'bg-success/12 text-success opacity-100'
+                : 'text-base-content/45 opacity-75 group-hover:opacity-100 hover:bg-base-200 hover:text-base-content focus-visible:opacity-100'}"
+              title={copiedResponse ? 'Copied response' : 'Copy response'}
+              aria-label={copiedResponse ? 'Copied response' : 'Copy response'}
+            >
+              {#if copiedResponse}
+                <Check class="h-3 w-3" />
+                <span>Copied</span>
+              {:else}
+                <Copy class="h-3 w-3" />
+                <span>Copy</span>
+              {/if}
+            </button>
+          </div>
+        {/if}
+
         {#if canResume}
           <div
             class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] ring-1 ring-warning/25"
@@ -272,7 +386,7 @@
           </div>
         {/if}
 
-        {#each approvals as approval (approval.id)}
+        {#each pendingApprovals as approval (approval.id)}
           <ApprovalCard {approval} inline={true} />
         {/each}
       </div>

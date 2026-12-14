@@ -3,10 +3,12 @@ import type {
   CreateBotInput,
   CreateProviderProfileInput,
   ProviderProfile,
+  ProviderUpdatedPayload,
   SystemHealth,
   UpdateBotInput,
   Workspace,
   WorkspaceSettings,
+  WsEventEnvelope,
 } from '@singularity/contracts';
 import { daemonClient } from '../api/client';
 import type {
@@ -25,8 +27,11 @@ class WorkspaceStore {
   profiles = $state<ProviderProfile[]>([]);
   bots = $state<Bot[]>([]);
   loading = $state(false);
+  refreshingModels = $state(false);
+  modelRefreshError = $state<string | null>(null);
   hydratedOnce = $state(false);
   error = $state<string | null>(null);
+  private autoProbedProfileIds = new Set<string>();
 
   initialized = $derived(Boolean(this.health?.initialized));
 
@@ -114,6 +119,86 @@ class WorkspaceStore {
     return result;
   }
 
+  async refreshProviderModels(): Promise<ProviderProfile[]> {
+    if (this.refreshingModels) return this.profiles;
+    this.refreshingModels = true;
+    this.modelRefreshError = null;
+    try {
+      const updated = await daemonClient.refreshProviderModels();
+      if (updated.length > 0) {
+        this.profiles = updated;
+      }
+      return this.profiles;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to refresh models';
+      // Fall back to per-profile test probes (e.g. if connected to a daemon predating /refresh-models)
+      if (this.profiles.length > 0) {
+        let receivedCatalog = false;
+        const results = await Promise.allSettled(
+          this.profiles.map((p) => this.testProfile(p.id)),
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value.profile?.modelCatalog !== undefined) {
+            receivedCatalog = true;
+          }
+        }
+        if (!receivedCatalog) {
+          this.modelRefreshError =
+            'Running daemon is on an older build that does not expose ACP model catalogs yet. Restart Singularity (or restart the daemon) to load models.';
+        } else {
+          this.modelRefreshError = msg;
+        }
+      } else {
+        this.modelRefreshError = msg;
+      }
+      return this.profiles;
+    } finally {
+      this.refreshingModels = false;
+    }
+  }
+
+  /**
+   * Lazily probes connected Provider Profiles whose model/reasoning catalog has never been
+   * discovered yet (e.g. profiles created before catalog caching was added).
+   */
+  async ensureModelsProbed(): Promise<void> {
+    if (this.refreshingModels) return;
+    const unprobed = this.profiles.filter(
+      (p) =>
+        (p.modelCatalog?.models.length ?? 0) === 0 &&
+        !p.modelCatalog?.probedAt &&
+        !this.autoProbedProfileIds.has(p.id),
+    );
+    if (unprobed.length === 0) return;
+
+    this.refreshingModels = true;
+    this.modelRefreshError = null;
+    try {
+      const results = await Promise.allSettled(
+        unprobed.map((p) => this.testProfile(p.id)),
+      );
+      let anyMissingCatalog = false;
+      for (let i = 0; i < unprobed.length; i += 1) {
+        const prof = unprobed[i];
+        const res = results[i];
+        if (!prof) continue;
+        if (res?.status === 'fulfilled') {
+          if (res.value.profile?.modelCatalog !== undefined) {
+            this.autoProbedProfileIds.add(prof.id);
+          } else {
+            anyMissingCatalog = true;
+          }
+        }
+      }
+      if (anyMissingCatalog) {
+        this.modelRefreshError =
+          'Running daemon is on an older build without ACP model catalogs. Restart Singularity (or restart the daemon) to load models.';
+      }
+    } finally {
+      this.refreshingModels = false;
+    }
+  }
+
   startProviderAuth(id: string): Promise<StartProviderAuthResult> {
     return daemonClient.startProviderAuth(id);
   }
@@ -128,6 +213,23 @@ class WorkspaceStore {
     const updated = await daemonClient.updateBot(id, patch);
     this.bots = this.bots.map((b) => (b.id === id ? updated : b));
     return updated;
+  }
+
+  async deleteBot(id: string): Promise<void> {
+    await daemonClient.deleteBot(id);
+    this.bots = this.bots.filter((b) => b.id !== id);
+  }
+
+  applyWsEvent(event: WsEventEnvelope): void {
+    if (event.type === 'provider.updated') {
+      const payload = event.payload as ProviderUpdatedPayload;
+      if (payload?.profile) {
+        const exists = this.profiles.some((p) => p.id === payload.profile.id);
+        this.profiles = exists
+          ? this.profiles.map((p) => (p.id === payload.profile.id ? payload.profile : p))
+          : [...this.profiles, payload.profile];
+      }
+    }
   }
 
   async stopAll(): Promise<void> {

@@ -1,12 +1,91 @@
 import { z } from 'zod';
 import { AutonomyPolicySchema } from './common.js';
 
-export const BotAvatarSchema = z.object({
-  kind: z.enum(['icon', 'emoji', 'image']),
-  value: z.string().min(1),
-  accentToken: z.string().optional(),
-});
+export const HORIZON_AVATAR_VARIANTS = [
+  'classic',
+  'cobalt',
+  'sage',
+  'ember',
+  'nebula',
+  'midnight',
+  'solar',
+  'rose',
+] as const;
+
+export const HorizonAvatarVariantSchema = z.enum(HORIZON_AVATAR_VARIANTS);
+export type HorizonAvatarVariant = z.infer<typeof HorizonAvatarVariantSchema>;
+
+export const MAX_IMAGE_AVATAR_DATA_URL_LENGTH = 600_000;
+export const MAX_GENERATED_AVATAR_DATA_URL_LENGTH = 6_000_000;
+const SAFE_IMAGE_AVATAR_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+
+export const BotAvatarSchema = z
+  .object({
+    kind: z.enum(['horizon', 'image', 'icon', 'emoji']),
+    value: z.string().min(1),
+    accentToken: z.string().optional(),
+  })
+  .superRefine((avatar, ctx) => {
+    if (avatar.kind === 'image') {
+      if (avatar.value.length > MAX_IMAGE_AVATAR_DATA_URL_LENGTH) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['value'],
+          message: 'Avatar image data URL exceeds maximum allowed size',
+        });
+        return;
+      }
+      if (!SAFE_IMAGE_AVATAR_DATA_URL_RE.test(avatar.value)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['value'],
+          message:
+            'Avatar image must be a valid base64 image data URL (PNG, JPEG, WebP, GIF, or SVG)',
+        });
+      }
+    } else if (avatar.value.length > 128) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['value'],
+        message: 'Avatar value is too long',
+      });
+    }
+  });
 export type BotAvatar = z.infer<typeof BotAvatarSchema>;
+
+export const AvatarGenerationStyleSchema = z.enum([
+  'illustrated',
+  'mascot',
+  'minimalist',
+  'photorealistic',
+]);
+export type AvatarGenerationStyle = z.infer<typeof AvatarGenerationStyleSchema>;
+
+export const GenerateBotAvatarInputSchema = z.object({
+  prompt: z.string().trim().min(1).max(400),
+  style: AvatarGenerationStyleSchema.default('illustrated'),
+  providerProfileId: z.string().min(1).optional(),
+  botName: z.string().trim().max(80).optional(),
+});
+export type GenerateBotAvatarInput = z.infer<typeof GenerateBotAvatarInputSchema>;
+
+export const GenerateBotAvatarResponseSchema = z.object({
+  avatar: z.object({
+    kind: z.literal('image'),
+    value: z
+      .string()
+      .min(1)
+      .max(MAX_GENERATED_AVATAR_DATA_URL_LENGTH)
+      .regex(
+        SAFE_IMAGE_AVATAR_DATA_URL_RE,
+        'Generated avatar must be a valid base64 image data URL',
+      ),
+  }),
+  engine: z.string().min(1),
+  note: z.string().optional(),
+});
+export type GenerateBotAvatarResponse = z.infer<typeof GenerateBotAvatarResponseSchema>;
 
 export const BotSlugSchema = z
   .string()
@@ -23,6 +102,7 @@ export const BotSchema = z.object({
   avatar: BotAvatarSchema,
   defaultProviderProfileId: z.string().min(1),
   defaultModel: z.string().nullable().default(null),
+  defaultReasoningLevel: z.string().nullable().optional(),
   instructions: z.string().default(''),
   overrideBasePrompt: z.boolean().default(false),
   autonomyPolicy: AutonomyPolicySchema.default({}),
@@ -42,6 +122,7 @@ export const CreateBotInputSchema = z.object({
   avatar: BotAvatarSchema,
   defaultProviderProfileId: z.string().min(1),
   defaultModel: z.string().nullable().optional(),
+  defaultReasoningLevel: z.string().nullable().optional(),
   instructions: z.string().optional(),
   overrideBasePrompt: z.boolean().optional(),
   autonomyPolicy: AutonomyPolicySchema.optional(),
