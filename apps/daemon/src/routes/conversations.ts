@@ -300,6 +300,22 @@ export function createConversationRoutes(
     return c.json(saved);
   });
 
+  router.delete('/:id', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const result = await options.storage.repos.conversations.deleteChannel(workspaceId, c.req.param('id'));
+    switch (result.status) {
+      case 'not_found':
+        return c.json({ error: 'Channel not found' }, 404);
+      case 'not_channel':
+        return c.json({ error: 'Only Channels can be deleted here' }, 400);
+      case 'busy':
+        return c.json({ error: 'A Bot is still working in this Channel or one of its Threads. Stop or wait for the turn, then try again.' }, 409);
+      case 'deleted':
+        await options.orchestrator.closeSessionsForDeletedChannel(workspaceId, result.conversationIds);
+        return c.json({ conversationIds: result.conversationIds });
+    }
+  });
+
   router.get('/:id/members', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
     const conv = await options.storage.repos.conversations.getById(c.req.param('id'));

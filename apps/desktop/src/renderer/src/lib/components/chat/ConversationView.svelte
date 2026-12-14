@@ -61,6 +61,9 @@
   let skillIndex = $state(0);
   let channelSettingsOpen = $state(false);
   let savingChannel = $state(false);
+  let confirmingDelete = $state(false);
+  let deletingChannel = $state(false);
+  let deleteError = $state<string | null>(null);
   let editTopic = $state('');
 
   let isChannel = $derived(conversation?.kind === 'channel');
@@ -264,6 +267,8 @@
       sendError = null;
       pinnedToBottom = true;
       channelSettingsOpen = false;
+      confirmingDelete = false;
+      deleteError = null;
       editTopic = conversation?.topic ?? '';
       if (conversation && conversation.kind === 'channel') {
         void conversationsStore.loadMembers(conversation.id).catch(() => {});
@@ -591,6 +596,25 @@
     }
   }
 
+  async function deleteChannel(): Promise<void> {
+    if (conversation?.kind !== 'channel' || deletingChannel || savingChannel) return;
+    const id = conversation.id;
+    deletingChannel = true;
+    deleteError = null;
+    try {
+      const deleted = await conversationsStore.deleteChannel(id);
+      uiStore.clearDeletedConversations(deleted);
+      // The daemon detaches historical approvals from deleted conversations.
+      void approvalsStore.hydrate().catch(() => {});
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to delete Channel';
+      if (uiStore.selectedConversationId === id) deleteError = message;
+      else uiStore.globalError = message;
+    } finally {
+      deletingChannel = false;
+    }
+  }
+
   async function saveTopic(): Promise<void> {
     if (!conversation || savingChannel) return;
     savingChannel = true;
@@ -669,14 +693,22 @@
       {#if isChannel && conversation}
         <button
           type="button"
-          onclick={() => (channelSettingsOpen = !channelSettingsOpen)}
+          onclick={() => {
+            channelSettingsOpen = !channelSettingsOpen;
+            if (!channelSettingsOpen) {
+              confirmingDelete = false;
+              deleteError = null;
+            }
+          }}
+          disabled={deletingChannel}
+          aria-expanded={channelSettingsOpen}
           class="btn btn-ghost btn-xs rounded-full gap-1.5 px-2.5 text-base-content/65 hover:text-base-content {channelSettingsOpen
             ? 'bg-base-200 text-base-content'
             : ''}"
-          title="Manage Channel Members & Addressing"
+          title="Channel Settings"
         >
           <Settings2 class="h-3.5 w-3.5" />
-          <span>Members</span>
+          <span>Settings</span>
         </button>
       {:else if activeSelectedProfile}
         <Badge tone="neutral" class="max-w-[240px] truncate">
@@ -722,10 +754,15 @@
   {#if isChannel && conversation && channelSettingsOpen}
     <div class="mx-6 mb-2 rounded-2xl bg-base-200/80 p-4 text-[12px] ring-1 ring-base-content/8">
       <div class="flex items-center justify-between">
-        <span class="font-semibold text-base-content">Channel Members & Addressing</span>
+        <span class="font-semibold text-base-content">Channel Settings</span>
         <button
           type="button"
-          onclick={() => (channelSettingsOpen = false)}
+          onclick={() => {
+            channelSettingsOpen = false;
+            confirmingDelete = false;
+            deleteError = null;
+          }}
+          disabled={deletingChannel}
           class="btn btn-ghost btn-xs btn-circle text-base-content/50"
           aria-label="Close channel settings"
         >
@@ -741,7 +778,7 @@
               {@const isMember = memberBotIds.has(candidate.id)}
               <button
                 type="button"
-                disabled={savingChannel}
+                disabled={savingChannel || deletingChannel}
                 onclick={() => toggleChannelMember(candidate.id)}
                 class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors {isMember
                   ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
@@ -773,7 +810,7 @@
               value={conversation.defaultResponderBotId ?? ''}
               onchange={(e) =>
                 updateDefaultResponder((e.currentTarget as HTMLSelectElement).value)}
-              disabled={savingChannel}
+              disabled={savingChannel || deletingChannel}
               class="select select-xs mt-1 h-8 w-full rounded-xl bg-base-100 text-[12px]"
             >
               <option value="">None (explicit @mention or @all only)</option>
@@ -790,11 +827,37 @@
               placeholder="Channel topic..."
               class="input input-xs h-8 flex-1 rounded-xl bg-base-100 text-[12px]"
             />
-            <Button variant="secondary" size="xs" disabled={savingChannel} onclick={saveTopic}>
+            <Button variant="secondary" size="xs" disabled={savingChannel || deletingChannel} onclick={saveTopic}>
               Save Topic
             </Button>
           </div>
         </div>
+      </div>
+      <div class="mt-3 space-y-2 border-t border-base-content/8 pt-3">
+        {#if confirmingDelete}
+          <p>Delete <strong>#{conversation.title}</strong> and all its messages and Threads? This can’t be undone.</p>
+          {#if deleteError}
+            <p class="text-error" role="alert">{deleteError}</p>
+          {/if}
+          <div class="flex gap-2">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={deletingChannel}
+              onclick={() => {
+                confirmingDelete = false;
+                deleteError = null;
+              }}
+            >Cancel</Button>
+            <Button variant="danger" size="xs" disabled={deletingChannel || savingChannel} onclick={deleteChannel}>
+              {deletingChannel ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </div>
+        {:else}
+          <Button variant="danger" size="xs" disabled={deletingChannel || savingChannel} onclick={() => (confirmingDelete = true)}>
+            Delete Channel
+          </Button>
+        {/if}
       </div>
     </div>
   {/if}

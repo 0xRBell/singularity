@@ -459,6 +459,10 @@ export class DaemonClient {
     });
   }
 
+  deleteChannel(id: string): Promise<{ conversationIds: string[] }> {
+    return this.request(`/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   updateConversation(id: string, patch: UpdateConversationInput): Promise<Conversation> {
     return this.request<Conversation>(`/conversations/${encodeURIComponent(id)}`, {
       method: 'PATCH',

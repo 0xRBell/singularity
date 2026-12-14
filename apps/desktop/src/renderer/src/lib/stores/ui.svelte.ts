@@ -161,6 +161,18 @@ class UiStore {
     this.activeView = 'chat';
   }
 
+  clearDeletedConversations(ids: ReadonlySet<string>): void {
+    if (this.activeThreadId && ids.has(this.activeThreadId)) this.closeThread();
+    if (this.selectedConversationId && ids.has(this.selectedConversationId)) {
+      this.selectedConversationId = null;
+      this.highlightedMessageId = null;
+    }
+    for (const id of ids) {
+      delete this.providerOverrideByConversation[id];
+      delete this.modelSelectionByConversation[id];
+    }
+  }
+
   openThread(threadId: string): void {
     this.activeThreadId = threadId;
     this.inspectorOpen = true;

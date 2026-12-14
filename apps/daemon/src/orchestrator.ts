@@ -259,6 +259,8 @@ export class TurnOrchestrator {
             entry.contextType,
             entry.contextId,
           );
+          // A deleted Channel or Thread no longer has a pointer to park.
+          if (!existing && (entry.contextType === 'channel' || entry.contextType === 'thread')) return;
           if (existing && existing.acpSessionId !== entry.acpSessionId) {
             // A newer session replaced this one; do not regress its pointer to parked
             return;
@@ -1141,6 +1143,25 @@ export class TurnOrchestrator {
       ...delegations.map((del) => this.cancelDelegation(del.delegationId)),
     ]);
     return turns.length + standaloneDelegations.length;
+  }
+
+  public async closeSessionsForDeletedChannel(workspaceId: string, conversationIds: string[]): Promise<void> {
+    const ids = new Set(conversationIds);
+    for (const [traceId, budget] of this.traceBudgets) {
+      if (budget.workspaceId !== workspaceId) continue;
+      if (ids.has(budget.conversationId)) {
+        this.traceBudgets.delete(traceId);
+      } else {
+        budget.pausedTriggers = budget.pausedTriggers.filter((trigger) => !ids.has(trigger.conversationId));
+      }
+    }
+    await Promise.all(this.sessionPool.listEntries().map(async (entry) => {
+      if (entry.workspaceId !== workspaceId || !ids.has(entry.contextId) ||
+          (entry.contextType !== 'channel' && entry.contextType !== 'thread')) return;
+      this.revokeHarnessToken(entry.key);
+      this.sessionSpawnEpoch.delete(entry.key);
+      await this.sessionPool.evict(entry.key);
+    }));
   }
 
   public async closeSessionsForBot(botId: string): Promise<void> {

@@ -234,6 +234,64 @@ describe('Daemon Control Plane API', () => {
     expect(body.storageAdapter).toBe('sqlite');
   });
 
+  it('deletes only an idle Channel and its Threads, messages, and members', async () => {
+    const app = createDaemonApp({ port: 0, storage, auth: new LocalTokenAuthStrategy(token) });
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const init = await app.request('/api/v1/system/initialize', {
+      method: 'POST', headers,
+      body: JSON.stringify({ name: 'Delete test', rootPath: path.join(tempDir, 'workspace') }),
+    });
+    expect(init.status).toBe(200);
+    const base = '/api/v1/conversations';
+    const create = async (input: Record<string, string>) => {
+      const res = await app.request(base, { method: 'POST', headers, body: JSON.stringify(input) });
+      expect(res.status).toBe(201);
+      return (await res.json()) as Conversation;
+    };
+    const channel = await create({ kind: 'channel', title: 'Temporary' });
+    const sibling = await create({ kind: 'channel', title: 'Keep' });
+    const thread = await create({ kind: 'thread', parentConversationId: channel.id });
+    const nested = await create({ kind: 'thread', parentConversationId: thread.id });
+    await storage.repos.conversations.upsert({ ...nested, archivedAt: nested.updatedAt });
+    const direct = await storage.repos.conversations.upsert({
+      ...channel, id: 'keep-direct', kind: 'direct_chat', title: 'Keep Direct Chat',
+    });
+    const send = async (conversationId: string) => {
+      const res = await app.request(`${base}/${conversationId}/messages`, {
+        method: 'POST', headers, body: JSON.stringify({ contentMd: 'deletecheck' }),
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { userMessage: Message }).userMessage;
+    };
+    const parentMessage = await send(channel.id);
+    const keptMessage = await send(sibling.id);
+    const activeMessage = await send(thread.id);
+    await storage.repos.messages.updateStatus(activeMessage.id, 'streaming');
+    const remove = (id: string) => app.request(`${base}/${id}`, { method: 'DELETE', headers });
+    expect((await app.request(`${base}/${channel.id}`, { method: 'DELETE' })).status).toBe(401);
+    expect((await remove(thread.id)).status).toBe(400);
+    expect((await remove(direct.id)).status).toBe(400);
+    expect((await remove(channel.id)).status).toBe(409);
+    expect(await storage.repos.messages.getById(parentMessage.id)).not.toBeNull();
+    await storage.repos.messages.updateStatus(activeMessage.id, 'completed');
+
+    const result = await remove(channel.id);
+    expect(result.status).toBe(200);
+    const body = (await result.json()) as { conversationIds: string[] };
+    expect(new Set(body.conversationIds)).toEqual(new Set([channel.id, thread.id, nested.id]));
+    expect((await remove(channel.id)).status).toBe(404);
+    expect(await storage.repos.conversations.getById(nested.id)).toBeNull();
+    expect(await storage.repos.conversations.listMembers(channel.id)).toEqual([]);
+    expect(await storage.repos.messages.getById(parentMessage.id)).toBeNull();
+    expect(await storage.repos.messages.getById(activeMessage.id)).toBeNull();
+    expect(await storage.repos.conversations.getById(direct.id)).not.toBeNull();
+    const listed = await app.request(`${base}?kind=channel`, { headers });
+    expect(((await listed.json()) as { conversations: Conversation[] }).conversations.map((c) => c.id))
+      .toEqual([sibling.id]);
+    const hits = await storage.repos.messages.search(channel.workspaceId, 'deletecheck');
+    expect(hits.map((hit) => hit.messageId)).toEqual([keptMessage.id]);
+  });
+
   it('supports full onboarding -> workspace init -> bot -> direct chat streaming -> inline approval -> WS replay', async () => {
     const driver = createMockDriver({
       async onPrompt(text, params, turnId) {

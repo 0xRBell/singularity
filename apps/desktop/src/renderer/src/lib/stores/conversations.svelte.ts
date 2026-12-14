@@ -136,6 +136,26 @@ class ConversationsStore {
     return conv;
   }
 
+  async deleteChannel(id: string): Promise<Set<string>> {
+    const { conversationIds } = await daemonClient.deleteChannel(id);
+    const deleted = new Set(conversationIds);
+    this.conversations = this.conversations.filter((conversation) => !deleted.has(conversation.id));
+    for (const id of deleted) {
+      for (const cache of [
+        this.membersByConversation,
+        this.messagesByConversation,
+        this.nextCursorByConversation,
+        this.activeTurnByConversation,
+        this.activeTurnsByConversation,
+        this.queuedTurnsByConversation,
+        this.pausedTracesByConversation,
+      ]) {
+        delete cache[id];
+      }
+    }
+    return deleted;
+  }
+
   async updateConversation(
     id: string,
     patch: UpdateConversationInput,

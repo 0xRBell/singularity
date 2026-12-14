@@ -48,6 +48,7 @@ import {
   type WorkspaceSettings,
 } from '@singularity/contracts';
 import type {
+  DeleteChannelResult,
   MessageSearchHit,
   StorageProvider,
   StorageRepositories,
@@ -661,6 +662,52 @@ function buildRepositories(
           })
           .run();
         return conversation;
+      },
+      async deleteChannel(workspaceId, id) {
+        return sqlite.transaction((): DeleteChannelResult => {
+          const channel = db.select({ kind: schema.conversationsTable.kind })
+            .from(schema.conversationsTable)
+            .where(and(eq(schema.conversationsTable.id, id), eq(schema.conversationsTable.workspaceId, workspaceId)))
+            .get();
+          if (!channel) return { status: 'not_found' };
+          if (channel.kind !== 'channel') return { status: 'not_channel' };
+
+          // Threads have no parent foreign key (including in existing databases).
+          const descendants = sqlite.prepare(`
+            WITH RECURSIVE tree(id) AS (
+              SELECT @id
+              UNION
+              SELECT c.id FROM conversations c JOIN tree ON c.parent_conversation_id = tree.id
+              WHERE c.workspace_id = @workspaceId AND c.kind = 'thread'
+            )
+            SELECT id FROM tree
+          `).all({ id, workspaceId }) as { id: string }[];
+          const conversationIds = descendants.map((row) => row.id);
+          const ids = sql`(SELECT value FROM json_each(${JSON.stringify(conversationIds)}))`;
+          const streaming = db.select({ id: schema.messagesTable.id }).from(schema.messagesTable)
+            .where(and(
+              sql`${schema.messagesTable.conversationId} IN ${ids}`,
+              eq(schema.messagesTable.status, 'streaming'),
+            )).get();
+          if (streaming) return { status: 'busy' };
+
+          db.delete(schema.sessionsTable).where(and(
+            eq(schema.sessionsTable.workspaceId, workspaceId),
+            inArray(schema.sessionsTable.contextType, ['channel', 'thread']),
+            sql`${schema.sessionsTable.contextId} IN ${ids}`,
+          )).run();
+          // Keep the approval history, but detach it from deleted messages.
+          db.update(schema.approvalsTable).set({ conversationId: null, messageId: null }).where(and(
+            eq(schema.approvalsTable.workspaceId, workspaceId),
+            sql`${schema.approvalsTable.conversationId} IN ${ids}`,
+          )).run();
+          // Foreign keys cascade to messages and members; the message trigger cleans up FTS.
+          db.delete(schema.conversationsTable).where(and(
+            eq(schema.conversationsTable.workspaceId, workspaceId),
+            sql`${schema.conversationsTable.id} IN ${ids}`,
+          )).run();
+          return { status: 'deleted', conversationIds };
+        })();
       },
       async listMembers(conversationId) {
         return db

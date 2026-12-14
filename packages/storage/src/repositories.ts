@@ -41,6 +41,12 @@ export interface BotRepository {
   delete(id: string): Promise<void>;
 }
 
+export type DeleteChannelResult =
+  | { status: 'deleted'; conversationIds: string[] }
+  | { status: 'not_found' }
+  | { status: 'not_channel' }
+  | { status: 'busy' };
+
 export interface ConversationRepository {
   list(
     workspaceId: string,
@@ -54,6 +60,7 @@ export interface ConversationRepository {
   getById(id: string): Promise<Conversation | null>;
   findDirectChat(workspaceId: string, botId: string): Promise<Conversation | null>;
   upsert(conversation: Conversation): Promise<Conversation>;
+  deleteChannel(workspaceId: string, id: string): Promise<DeleteChannelResult>;
   listMembers(conversationId: string): Promise<ConversationMember[]>;
   addMember(member: ConversationMember): Promise<void>;
   removeMember(conversationId: string, actor: ActorRef): Promise<void>;
