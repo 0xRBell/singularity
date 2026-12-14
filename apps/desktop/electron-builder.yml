@@ -1,0 +1,35 @@
+appId: com.singularity.desktop
+productName: Singularity
+
+directories:
+  buildResources: build
+  output: dist
+
+files:
+  - out/**/*
+  - package.json
+
+extraResources:
+  - from: build/daemon
+    to: daemon
+
+asar: true
+npmRebuild: false
+publish: null
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - zip
+
+linux:
+  category: Development
+  target:
+    - AppImage
+    - tar.gz
+
+win:
+  target:
+    - nsis
+    - zip
