@@ -13,6 +13,7 @@ import {
   readWorkspaceFile,
   resolveBotWorkspacePaths,
   resolveWorkspacePaths,
+  searchWorkspaceFiles,
   writeWorkspaceFile,
 } from './filesystem.js';
 
@@ -140,5 +141,37 @@ describe('Workspace filesystem initialization & path safety', () => {
 
     expect(classifyWorkspacePath('bots/researcher/private/sub/a.txt').isPrivate).toBe(true);
     expect(classifyWorkspacePath('bots/researcher/artifacts/a.txt').isPrivate).toBe(false);
+  });
+
+  it('searches Workspace files by filename and path while skipping ignored dirs and symlink escapes', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-file-search-'));
+    createdDirs.push(tmpRoot);
+
+    const wsRoot = path.join(tmpRoot, 'workspace');
+    const outsideFile = path.join(tmpRoot, 'pricing-outside.md');
+    await fs.writeFile(outsideFile, 'outside', 'utf8');
+
+    await initWorkspaceFilesystem(wsRoot);
+    await initBotHomeDirectory(wsRoot, 'researcher');
+
+    await writeWorkspaceFile(wsRoot, 'shared/pricing.md', '# Pricing');
+    await writeWorkspaceFile(wsRoot, 'shared/notes/pricing-archive.md', '# Archive');
+    await writeWorkspaceFile(wsRoot, 'bots/researcher/private/pricing-draft.md', '# Draft');
+    await fs.mkdir(path.join(wsRoot, 'node_modules', 'pkg'), { recursive: true });
+    await fs.writeFile(path.join(wsRoot, 'node_modules', 'pkg', 'pricing.js'), 'x', 'utf8');
+    await fs.symlink(outsideFile, path.join(wsRoot, 'shared', 'pricing-escape.md'));
+
+    const hits = await searchWorkspaceFiles(wsRoot, 'pricing');
+    expect(hits.map((h) => h.path)).toEqual([
+      'shared/pricing.md',
+      'bots/researcher/private/pricing-draft.md',
+      'shared/notes/pricing-archive.md',
+    ]);
+    expect(hits[0]?.badge).toBe('shared');
+    expect(hits[0]?.isPrivate).toBe(false);
+    expect(hits[1]?.isPrivate).toBe(true);
+    expect(hits[1]?.badge).toBe('private');
+
+    expect(await searchWorkspaceFiles(wsRoot, '   ')).toEqual([]);
   });
 });

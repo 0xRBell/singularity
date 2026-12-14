@@ -50,6 +50,7 @@ export interface SingularityBridge {
   onTrayAction(listener: (action: RendererTrayAction) => void): () => void;
   selectDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<boolean>;
+  revealWorkspacePath(relativePath: string): Promise<boolean>;
 }
 
 declare global {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Check, Edit3, Lock, RefreshCw, Save } from 'lucide-svelte';
+  import { ArrowLeft, Check, Edit3, FolderOpen, Lock, RefreshCw, Save } from 'lucide-svelte';
   import { filesStore } from '$lib/stores/files.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -17,6 +17,9 @@
       hydratedOnce = true;
       void filesStore.loadTree();
     }
+  });
+
+  $effect(() => {
     return () => {
       if (savedFlashTimer) {
         clearTimeout(savedFlashTimer);
@@ -24,6 +27,11 @@
       }
     };
   });
+
+  async function handleRevealInFinder(): Promise<void> {
+    if (!filesStore.selectedPath || !window.singularity?.revealWorkspacePath) return;
+    await window.singularity.revealWorkspacePath(filesStore.selectedPath).catch(() => {});
+  }
 
   async function handleSelectFile(filePath: string): Promise<void> {
     editing = false;
@@ -105,6 +113,17 @@
               <Check class="h-2.5 w-2.5" />
               Saved
             </Badge>
+          {/if}
+          {#if window.singularity?.revealWorkspacePath}
+            <Button
+              variant="ghost"
+              size="xs"
+              onclick={handleRevealInFinder}
+              title="Reveal in Finder"
+            >
+              <FolderOpen class="h-3 w-3" />
+              Reveal
+            </Button>
           {/if}
           {#if filesStore.activeFile && !filesStore.activeFile.truncated}
             {#if editing}

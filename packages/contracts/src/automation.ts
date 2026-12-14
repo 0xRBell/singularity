@@ -14,6 +14,15 @@ export type RoutineRetryPolicy = z.infer<typeof RoutineRetryPolicySchema>;
 export const WebhookProviderPresetSchema = z.enum(['singularity', 'github', 'stripe']);
 export type WebhookProviderPreset = z.infer<typeof WebhookProviderPresetSchema>;
 
+export const RoutineTriggerKindSchema = z.enum([
+  'cron',
+  'interval',
+  'webhook',
+  'file_watch',
+  'service_event',
+]);
+export type RoutineTriggerKind = z.infer<typeof RoutineTriggerKindSchema>;
+
 export const RoutineTriggerSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('cron'),

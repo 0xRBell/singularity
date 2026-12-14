@@ -6,4 +6,5 @@ export * from './approvals.js';
 export * from './automation.js';
 export * from './plugins.js';
 export * from './files.js';
+export * from './search.js';
 export * from './ws.js';

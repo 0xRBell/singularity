@@ -537,7 +537,7 @@
                               size="xs"
                               onclick={() => jumpToConversation(run.resultConversationId!)}
                             >
-                              Open Session
+                              Open Output
                               <ArrowUpRight class="h-3 w-3" />
                             </Button>
                           {/if}

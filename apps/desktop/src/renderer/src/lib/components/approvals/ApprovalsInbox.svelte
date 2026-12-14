@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ShieldCheck } from 'lucide-svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
 
   let filter = $state<'pending' | 'all'>('pending');
@@ -25,6 +26,13 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
+    if (
+      uiStore.commandPaletteOpen ||
+      uiStore.newBotModalOpen ||
+      uiStore.newChannelModalOpen
+    ) {
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
     if (items.length === 0) return;
 

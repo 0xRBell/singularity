@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Moon, OctagonX, PanelLeft, PanelRight, RefreshCw, Sun } from 'lucide-svelte';
+  import { Moon, OctagonX, PanelLeft, PanelRight, RefreshCw, Search, Sun } from 'lucide-svelte';
   import { daemonClient } from '$lib/api/client';
+  import { buildQuickJumpTargets } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
@@ -15,14 +16,13 @@
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CommandPalette from '$lib/components/workbench/CommandPalette.svelte';
   import LeftRail from '$lib/components/workbench/LeftRail.svelte';
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
   import NewChannelModal from '$lib/components/workbench/NewChannelModal.svelte';
   import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import SettingsView from '$lib/components/workbench/SettingsView.svelte';
-
-  let theme = $state<'singularity-dark' | 'singularity-light'>('singularity-dark');
 
   let selectedConversation = $derived(
     uiStore.selectedConversationId
@@ -71,9 +71,34 @@
       (!workspaceStore.initialized || workspaceStore.bots.length === 0),
   );
 
-  function toggleTheme(): void {
-    theme = theme === 'singularity-dark' ? 'singularity-light' : 'singularity-dark';
-    document.documentElement.dataset.theme = theme;
+  $effect(() => {
+    document.documentElement.dataset.theme = uiStore.theme;
+  });
+
+  async function jumpToQuickSlot(slot: number): Promise<void> {
+    const targets = buildQuickJumpTargets({
+      channels: conversationsStore.channels,
+      bots: workspaceStore.bots,
+    });
+    const target = targets.find((t) => t.slot === slot);
+    if (!target) return;
+
+    if (target.kind === 'approvals') {
+      uiStore.setView('approvals');
+      return;
+    }
+
+    if (target.kind === 'channel') {
+      uiStore.selectChannel(target.id);
+      await conversationsStore.openConversation(target.id).catch(() => {});
+      return;
+    }
+
+    const bot = workspaceStore.bots.find((b) => b.id === target.id);
+    if (bot) {
+      const conv = await conversationsStore.openDirectChatForBot(bot);
+      uiStore.selectBotChat(bot.id, conv.id);
+    }
   }
 
   async function handleStopAll(): Promise<void> {
@@ -195,19 +220,56 @@
   });
 
   function handleWindowKeydown(e: KeyboardEvent): void {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-      e.preventDefault();
-      uiStore.toggleLeftRail();
-    } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
-      e.preventDefault();
-      uiStore.toggleInspector();
-    } else if (
-      (e.metaKey || e.ctrlKey) &&
-      e.shiftKey &&
-      (e.code === 'Period' || e.key === '.' || e.key === '>')
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) return;
+
+    const lowerKey = e.key.toLowerCase();
+    const canUseWorkbench = uiStore.connectionState === 'online' && !needsOnboarding;
+
+    if (lowerKey === 'k' && !e.shiftKey && !e.altKey) {
+      if (canUseWorkbench && !uiStore.newBotModalOpen && !uiStore.newChannelModalOpen) {
+        e.preventDefault();
+        uiStore.toggleCommandPalette();
+      }
+      return;
+    }
+
+    if (lowerKey === 'b' && !e.shiftKey && !e.altKey) {
+      if (canUseWorkbench) {
+        e.preventDefault();
+        uiStore.toggleLeftRail();
+      }
+      return;
+    }
+
+    if (e.key === '\\' && !e.shiftKey && !e.altKey) {
+      if (canUseWorkbench) {
+        e.preventDefault();
+        uiStore.toggleInspector();
+      }
+      return;
+    }
+
+    if (e.shiftKey && (e.code === 'Period' || e.key === '.' || e.key === '>')) {
+      if (canUseWorkbench) {
+        e.preventDefault();
+        void handleStopAll();
+      }
+      return;
+    }
+
+    if (
+      !e.shiftKey &&
+      !e.altKey &&
+      canUseWorkbench &&
+      !uiStore.commandPaletteOpen &&
+      !uiStore.newBotModalOpen &&
+      !uiStore.newChannelModalOpen &&
+      e.key >= '1' &&
+      e.key <= '9'
     ) {
       e.preventDefault();
-      void handleStopAll();
+      void jumpToQuickSlot(Number(e.key));
     }
   }
 </script>
@@ -216,14 +278,33 @@
 
 <div class="flex h-full flex-col bg-base-100 text-base-content select-none">
   <header
-    class="titlebar-drag flex h-12 shrink-0 items-center justify-between bg-base-200/80 px-4 pl-20 text-[13px]"
+    class="titlebar-drag flex h-12 shrink-0 items-center justify-between gap-3 bg-base-200/80 px-4 pl-20 text-[13px]"
   >
-    <div class="flex items-center gap-2 font-semibold tracking-tight">
+    <div class="flex shrink-0 items-center gap-2 font-semibold tracking-tight">
       <span>Singularity</span>
       <span class="font-mono-tabular text-[11px] font-normal text-base-content/40">v0.1.0</span>
     </div>
 
-    <div class="titlebar-no-drag flex items-center gap-2 text-[12px]">
+    {#if uiStore.connectionState === 'online' && !needsOnboarding}
+      <button
+        type="button"
+        onclick={() => uiStore.openCommandPalette()}
+        class="titlebar-no-drag flex w-full max-w-xs items-center justify-between gap-2 rounded-full bg-base-100/80 px-3 py-1.5 text-[12px] text-base-content/55 ring-1 ring-base-content/8 transition-colors hover:bg-base-100 hover:text-base-content/80"
+        title="Command Palette & Global Search (Cmd+K)"
+      >
+        <span class="flex min-w-0 items-center gap-2">
+          <Search class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
+          <span class="truncate">Jump / Search...</span>
+        </span>
+        <kbd
+          class="font-mono-tabular shrink-0 rounded bg-base-200 px-1.5 py-0.5 text-[10px] text-base-content/55"
+        >
+          ⌘K
+        </kbd>
+      </button>
+    {/if}
+
+    <div class="titlebar-no-drag flex shrink-0 items-center gap-2 text-[12px]">
       <span
         class="inline-flex items-center gap-1.5 rounded-full bg-base-300/55 px-2.5 py-1 text-[11px] text-base-content/70"
       >
@@ -291,12 +372,12 @@
 
       <button
         type="button"
-        onclick={toggleTheme}
+        onclick={() => uiStore.toggleTheme()}
         class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-base-content"
         title="Switch Theme"
         aria-label="Switch Theme"
       >
-        {#if theme === 'singularity-dark'}
+        {#if uiStore.theme === 'singularity-dark'}
           <Sun class="h-4 w-4" />
         {:else}
           <Moon class="h-4 w-4" />
@@ -368,6 +449,10 @@
       {/if}
     {/if}
   </div>
+
+  {#if uiStore.commandPaletteOpen}
+    <CommandPalette onStopAll={handleStopAll} />
+  {/if}
 
   {#if uiStore.newBotModalOpen}
     <NewBotModal />

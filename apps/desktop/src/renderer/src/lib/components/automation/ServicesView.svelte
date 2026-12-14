@@ -245,14 +245,15 @@
                       </span>
                       <Badge tone="neutral">{runtimeLabel(svc.runtime)}</Badge>
                       <Badge tone={statusTone(svc.runtimeStatus)}>{svc.runtimeStatus}</Badge>
-                      {#if svc.assignedPort}
-                        <span class="font-mono-tabular rounded-full bg-base-100/80 px-2 py-0.5 text-[11px] text-base-content/70 ring-1 ring-base-content/6">
-                          localhost:{svc.assignedPort}
-                        </span>
-                      {/if}
                     </div>
                     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-base-content/55">
                       <span class="font-mono-tabular">{svc.slug}</span>
+                      {#if svc.assignedPort}
+                        <span class="opacity-40">·</span>
+                        <span class="font-mono-tabular text-base-content/75">
+                          localhost:{svc.assignedPort}
+                        </span>
+                      {/if}
                       {#if svc.pid}
                         <span class="opacity-40">·</span>
                         <span class="font-mono-tabular">PID {svc.pid}</span>

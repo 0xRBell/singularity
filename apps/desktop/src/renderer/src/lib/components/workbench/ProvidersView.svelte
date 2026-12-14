@@ -181,7 +181,7 @@
               <input
                 id="prov-custom-cmd"
                 type="text"
-                placeholder="e.g. agy or /path/to/acp-agent"
+                placeholder="e.g. agy or /path/to/acp-driver"
                 bind:value={customCommand}
                 class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-100 text-[12px]"
               />

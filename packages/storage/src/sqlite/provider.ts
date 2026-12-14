@@ -69,17 +69,26 @@ function parseNullableJson<T>(raw: string | null): T | null {
 /**
  * Escapes raw user search input into safe FTS5 quoted literal terms so punctuation
  * (hyphens, colons, quotes, parentheses, operators) cannot trigger FTS5 syntax errors.
+ * Pure word tokens receive a trailing `*` prefix wildcard for responsive incremental
+ * search (e.g. `Cmd+K` typing "pricin" matches "pricing").
  */
 export function sanitizeFts5Query(raw: string): string | null {
   const tokens = raw
     .trim()
     .split(/\s+/)
-    .map((token) => token.replace(/"/g, '""'))
-    .filter((token) => token.length > 0);
+    .filter((token) => token.length > 0 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length === 0) {
     return null;
   }
-  return tokens.map((token) => `"${token}"`).join(' ');
+  return tokens
+    .map((token) => {
+      const escaped = token.replace(/"/g, '""');
+      if (/^[\p{L}\p{N}_]+$/u.test(token)) {
+        return `"${escaped}"*`;
+      }
+      return `"${escaped}"`;
+    })
+    .join(' ');
 }
 
 function toWorkspace(row: typeof schema.workspacesTable.$inferSelect): Workspace {
@@ -742,6 +751,7 @@ function buildRepositories(
           .onConflictDoUpdate({
             target: schema.messagesTable.id,
             set: {
+              turnId: values.turnId,
               status: values.status,
               contentMd: values.contentMd,
               blocksJson: values.blocksJson,
@@ -782,17 +792,47 @@ function buildRepositories(
             SELECT
               f.message_id AS messageId,
               f.conversation_id AS conversationId,
-              snippet(messages_fts, 3, '[', ']', '...', 16) AS snippet,
+              c.title AS conversationTitle,
+              c.kind AS conversationKind,
+              m.actor_kind AS actorKind,
+              m.actor_id AS actorId,
+              m.actor_display_name AS actorDisplayName,
+              snippet(messages_fts, 3, '[[', ']]', '…', 18) AS snippet,
               m.created_at AS createdAt
             FROM messages_fts f
             JOIN messages m ON m.id = f.message_id
-            WHERE f.workspace_id = ? AND messages_fts MATCH ?
-            ORDER BY rank
+            JOIN conversations c ON c.id = m.conversation_id
+            WHERE f.workspace_id = ?
+              AND c.archived_at IS NULL
+              AND messages_fts MATCH ?
+            ORDER BY rank, m.created_at DESC
             LIMIT ?
           `,
           )
-          .all(workspaceId, ftsQuery, limit) as MessageSearchHit[];
-        return rows;
+          .all(workspaceId, ftsQuery, limit) as Array<{
+          messageId: string;
+          conversationId: string;
+          conversationTitle: string;
+          conversationKind: ConversationKind;
+          actorKind: ActorKind;
+          actorId: string;
+          actorDisplayName: string | null;
+          snippet: string;
+          createdAt: string;
+        }>;
+        return rows.map((row): MessageSearchHit => ({
+          messageId: row.messageId,
+          conversationId: row.conversationId,
+          conversationTitle: row.conversationTitle,
+          conversationKind: row.conversationKind,
+          actor: {
+            kind: row.actorKind,
+            id: row.actorId,
+            ...(row.actorDisplayName ? { displayName: row.actorDisplayName } : {}),
+          },
+          snippet: row.snippet,
+          createdAt: row.createdAt,
+        }));
       },
     },
 

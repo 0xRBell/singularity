@@ -102,6 +102,7 @@ interface QueuedTurnJob {
   assistantMessage: Message;
   triggeringUserMessageId?: string;
   handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
+  forceFreshSession?: boolean;
   suppressAutoMentions?: boolean;
   routineContext?: RoutineTurnContext;
 }
@@ -692,7 +693,9 @@ export class TurnOrchestrator {
     profile: ProviderProfile;
     driver: ProviderDriver;
     interruptedMessage: Message;
+    mode?: 'resume' | 'retry';
   }): Promise<{ assistantMessage: Message; turnId: string }> {
+    const mode = params.mode ?? 'resume';
     const sessionKey = makeSessionKey(
       params.workspaceId,
       params.bot.id,
@@ -701,13 +704,78 @@ export class TurnOrchestrator {
     );
 
     const turnId = `turn_${crypto.randomUUID()}`;
-    const assistantMessage: Message = {
-      ...params.interruptedMessage,
-      turnId,
-      providerProfileId: params.profile.id,
-      status: 'streaming',
-      updatedAt: new Date().toISOString(),
-    };
+    const now = new Date().toISOString();
+
+    let assistantMessage: Message;
+    let promptText: string;
+    let triggeringUserMessageId: string | undefined;
+    let handoffReason: 'provider_switch' | 'rehydrate' | 'resume';
+
+    if (mode === 'retry') {
+      const recent = await this.options.storage.repos.messages.listByConversation(
+        params.conversation.id,
+        { limit: 100 },
+      );
+      const targetIdx = recent.findIndex((m) => m.id === params.interruptedMessage.id);
+      const preceding = targetIdx >= 0 ? recent.slice(0, targetIdx) : recent;
+      const triggeringMsg = [...preceding]
+        .reverse()
+        .find((m) => m.actor.kind !== 'bot' && m.contentMd.trim().length > 0);
+
+      triggeringUserMessageId = triggeringMsg?.id;
+      promptText =
+        triggeringMsg?.contentMd.trim() || 'Please retry your previous response.';
+      handoffReason =
+        params.interruptedMessage.providerProfileId &&
+        params.interruptedMessage.providerProfileId !== params.profile.id
+          ? 'provider_switch'
+          : 'rehydrate';
+
+      assistantMessage = {
+        ...params.interruptedMessage,
+        turnId,
+        providerProfileId: params.profile.id,
+        status: 'streaming',
+        contentMd: '',
+        blocks: [],
+        updatedAt: now,
+      };
+    } else {
+      let preservedContent = params.interruptedMessage.contentMd;
+      if (params.interruptedMessage.status === 'failed') {
+        preservedContent = preservedContent
+          .replace(/(?:\n\n|^)Error: [^\n]*$/, '')
+          .trimEnd();
+      }
+
+      const trimmedPartial = preservedContent.trim();
+      if (trimmedPartial.length > 0) {
+        const excerpt =
+          trimmedPartial.length > 4000
+            ? `…${trimmedPartial.slice(-4000)}`
+            : trimmedPartial;
+        promptText = [
+          'Your previous turn was interrupted. The partial output already shown to the user is below:',
+          '<partial_output>',
+          excerpt,
+          '</partial_output>',
+          'Continue directly from where you left off without repeating the partial output above.',
+        ].join('\n');
+      } else {
+        promptText =
+          'Your previous turn was interrupted before producing output. Continue from where you left off and complete the response.';
+      }
+      handoffReason = 'resume';
+
+      assistantMessage = {
+        ...params.interruptedMessage,
+        turnId,
+        providerProfileId: params.profile.id,
+        status: 'streaming',
+        contentMd: preservedContent,
+        updatedAt: now,
+      };
+    }
 
     await this.options.storage.repos.messages.upsert(assistantMessage);
 
@@ -731,9 +799,11 @@ export class TurnOrchestrator {
       bot: params.bot,
       profile: params.profile,
       driver: params.driver,
-      promptText: 'Continue from where you left off.',
+      promptText,
       assistantMessage,
-      handoffReason: 'resume',
+      triggeringUserMessageId,
+      handoffReason,
+      forceFreshSession: mode === 'retry',
     };
 
     if (this.activeTurnBySession.has(sessionKey)) {
@@ -2130,6 +2200,7 @@ export class TurnOrchestrator {
             ...(triggeringUserMessageId ? [triggeringUserMessageId] : []),
           ],
           handoffReason,
+          forceFreshSession: job.forceFreshSession,
           routineTriggerPayload: job.routineContext?.routineTriggerPayload,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
@@ -2265,7 +2336,11 @@ export class TurnOrchestrator {
 
       const terminal = driverTerminal as DriverTerminalState;
       if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
-        await this.finalizeInterrupted(activeTurn, mutableMessage);
+        await this.finalizeInterrupted(
+          activeTurn,
+          mutableMessage,
+          terminal?.kind === 'interrupted' ? terminal.reason : undefined,
+        );
         return;
       }
 
@@ -2331,11 +2406,27 @@ export class TurnOrchestrator {
       await flushAndStopCheckpoints();
 
       if (activeTurn.cancelled) {
-        await this.finalizeInterrupted(activeTurn, mutableMessage);
+        await this.finalizeInterrupted(activeTurn, mutableMessage, 'cancelled');
         return;
       }
 
       const errorMessage = err instanceof Error ? err.message : String(err);
+      const isUnexpectedProcessCrash =
+        errorMessage.includes('ACP process exited unexpectedly') ||
+        errorMessage.includes('broken pipe') ||
+        errorMessage.includes('EPIPE');
+      if (isUnexpectedProcessCrash) {
+        this.revokeHarnessToken(sessionKey);
+        this.sessionSpawnEpoch.delete(sessionKey);
+        await this.sessionPool.evict(sessionKey);
+        await this.finalizeInterrupted(
+          activeTurn,
+          mutableMessage,
+          this.redactText(errorMessage),
+        );
+        return;
+      }
+
       await this.finalizeFailed(activeTurn, mutableMessage, errorMessage, sessionKey);
     } finally {
       await flushAndStopCheckpoints();
@@ -2360,6 +2451,7 @@ export class TurnOrchestrator {
   private async finalizeInterrupted(
     activeTurn: ActiveTurn,
     mutableMessage: Message,
+    reason?: string,
   ): Promise<void> {
     const interrupted: Message = {
       ...mutableMessage,
@@ -2372,6 +2464,7 @@ export class TurnOrchestrator {
       conversationId: activeTurn.conversationId,
       messageId: interrupted.id,
       turnId: activeTurn.turnId,
+      ...(reason ? { reason } : {}),
     });
     this.broadcastBotIdleIfUnbusy(
       activeTurn.workspaceId,
@@ -2434,6 +2527,7 @@ export class TurnOrchestrator {
     hopCount: number;
     excludeMessageIds: string[];
     handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
+    forceFreshSession?: boolean;
     routineTriggerPayload?: unknown;
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
@@ -2447,7 +2541,8 @@ export class TurnOrchestrator {
     const requiredEpoch = this.getRequiredEpoch(params.bot.id);
     if (
       this.sessionPool.get(params.sessionKey) &&
-      this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch
+      (params.forceFreshSession ||
+        this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch)
     ) {
       this.revokeHarnessToken(params.sessionKey);
       this.sessionSpawnEpoch.delete(params.sessionKey);
@@ -2460,6 +2555,10 @@ export class TurnOrchestrator {
       params.contextType,
       params.contextId,
     );
+    const acquirePointer =
+      params.forceFreshSession && existingPointer
+        ? { ...existingPointer, acpSessionId: null }
+        : existingPointer;
 
     const allBots = await this.options.storage.repos.bots.list(params.workspaceId);
     const cwd = params.workspace?.rootPath
@@ -2498,7 +2597,7 @@ export class TurnOrchestrator {
       contextId: params.contextId,
       profile: params.profile,
       driver: params.driver,
-      existingPointer,
+      existingPointer: acquirePointer,
       onEvent: params.onEvent,
       onPermissionRequest: params.onPermissionRequest,
       buildSpawnParams: (sinks): SpawnSessionParams => {

@@ -821,4 +821,125 @@ describe('SqliteStorageProvider', () => {
     expect(afterBoot?.runtimeStatus).toBe('stopped');
     expect(afterBoot?.pid).toBeNull();
   });
+
+  it('supports FTS5 prefix search, enriched snippets, archived exclusion, punctuation safety, and turnId conflict updates', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'Search WS',
+      rootPath: '/tmp/ws',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.conversations.upsert({
+      id: 'conv_active',
+      workspaceId: 'ws_1',
+      kind: 'channel',
+      title: 'launch',
+      topic: 'Launch prep',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_archived',
+      workspaceId: 'ws_1',
+      kind: 'channel',
+      title: 'old-launch',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.messages.upsert({
+      id: 'msg_active',
+      workspaceId: 'ws_1',
+      conversationId: 'conv_active',
+      actor: { kind: 'bot', id: 'bot_1', displayName: 'Researcher' },
+      turnId: 'turn_initial',
+      providerProfileId: 'prof_1',
+      status: 'interrupted',
+      contentMd: 'Reviewed competitor pricing tiers and Enterprise discounts.',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.messages.upsert({
+      id: 'msg_archived',
+      workspaceId: 'ws_1',
+      conversationId: 'conv_archived',
+      actor: { kind: 'human', id: 'local-owner' },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd: 'Archived competitor pricing sheet.',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Prefix search matches 'pricing' with enriched conversation/actor metadata & [[...]] snippet
+    const hits = await storage.repos.messages.search('ws_1', 'pricin');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({
+      messageId: 'msg_active',
+      conversationId: 'conv_active',
+      conversationTitle: 'launch',
+      conversationKind: 'channel',
+      actor: { kind: 'bot', id: 'bot_1', displayName: 'Researcher' },
+    });
+    expect(hits[0]!.snippet).toContain('[[pricing]]');
+
+    // Punctuation-only queries return [] cleanly without FTS5 syntax errors
+    expect(await storage.repos.messages.search('ws_1', '""')).toEqual([]);
+    expect(await storage.repos.messages.search('ws_1', '--- *** ()')).toEqual([]);
+
+    // Upserting an existing message with a new turnId updates turnId in SQLite (resume/retry flow)
+    await storage.repos.messages.upsert({
+      id: 'msg_active',
+      workspaceId: 'ws_1',
+      conversationId: 'conv_active',
+      actor: { kind: 'bot', id: 'bot_1', displayName: 'Researcher' },
+      turnId: 'turn_resumed_2',
+      providerProfileId: 'prof_2',
+      status: 'completed',
+      contentMd: 'Reviewed competitor pricing tiers and Enterprise discounts. Done.',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: '2026-12-13T12:05:00.000Z',
+    });
+
+    const reloaded = await storage.repos.messages.getByTurnId('conv_active', 'turn_resumed_2');
+    expect(reloaded?.id).toBe('msg_active');
+    expect(reloaded?.providerProfileId).toBe('prof_2');
+    expect(await storage.repos.messages.getByTurnId('conv_active', 'turn_initial')).toBeNull();
+  });
 });

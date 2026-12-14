@@ -120,7 +120,7 @@
             : 'text-base-content/60 hover:text-base-content'}"
         >
           <KeyRound class="h-3.5 w-3.5" />
-          <span>Secrets Vault</span>
+          <span>Secrets</span>
           <span class="font-mono-tabular text-[11px] opacity-60">
             {pluginsStore.secrets.length}
           </span>

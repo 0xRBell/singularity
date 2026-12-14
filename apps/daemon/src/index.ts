@@ -2,9 +2,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createSqliteStorageProvider,
+  expandHomePath,
   initAppInternalDirectory,
+  readDaemonConfig,
 } from '@singularity/storage';
 import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from './auth.js';
+import { runBootCrashRecovery } from './recovery.js';
 import { startDaemonServer } from './server.js';
 
 async function main(): Promise<void> {
@@ -12,33 +15,22 @@ async function main(): Promise<void> {
     process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
   await initAppInternalDirectory(internalRoot);
 
-  const port = Number(process.env.SINGULARITY_PORT ?? '43010');
+  const configPath = path.join(internalRoot, 'config.json');
+  const daemonConfig = await readDaemonConfig(configPath);
+
+  const port = Number(process.env.SINGULARITY_PORT ?? String(daemonConfig.port));
   const envWebhookPort = process.env.SINGULARITY_WEBHOOK_PORT
     ? Number(process.env.SINGULARITY_WEBHOOK_PORT)
     : undefined;
-  const dbPath = path.join(internalRoot, 'singularity.db');
+  const dbPath = process.env.SINGULARITY_HOME
+    ? path.join(internalRoot, 'singularity.db')
+    : path.resolve(expandHomePath(daemonConfig.storage.sqlite.path));
   const tokenPath = path.join(internalRoot, 'daemon.token');
 
   const storage = createSqliteStorageProvider({ dbPath });
   await storage.migrate();
 
   const workspace = await storage.repos.workspaces.getDefault();
-  if (workspace) {
-    const recovered = await storage.repos.messages.markInFlightInterrupted(workspace.id);
-    if (recovered > 0) {
-      console.log(`[daemon] Marked ${recovered} interrupted in-flight turn(s) on boot.`);
-    }
-    const parkedSessions = await storage.repos.sessions.markAllParked(workspace.id);
-    if (parkedSessions > 0) {
-      console.log(`[daemon] Parked ${parkedSessions} prior warm session(s) on boot.`);
-    }
-    const interruptedRuns = await storage.repos.routines.markRunningRunsInterrupted(
-      workspace.id,
-    );
-    if (interruptedRuns > 0) {
-      console.log(`[daemon] Marked ${interruptedRuns} interrupted routine run(s) on boot.`);
-    }
-  }
 
   const token = ensureLocalDaemonToken(tokenPath);
   const auth = new LocalTokenAuthStrategy(token, async () => {
@@ -47,7 +39,7 @@ async function main(): Promise<void> {
   });
 
   const daemon = await startDaemonServer({
-    host: '127.0.0.1',
+    host: daemonConfig.host,
     port,
     webhookPort: envWebhookPort ?? workspace?.settings.webhookPort ?? 43020,
     storage,
@@ -56,13 +48,33 @@ async function main(): Promise<void> {
   });
 
   if (workspace) {
-    await daemon.pluginManager.initialize(workspace.id);
-    const expiredApprovals = await daemon.approvalGate.expireOrphanedPending(workspace.id);
-    if (expiredApprovals > 0) {
+    const recovery = await runBootCrashRecovery({
+      storage,
+      workspaceId: workspace.id,
+      approvalGate: daemon.approvalGate,
+    });
+    if (recovery.interruptedMessages > 0) {
       console.log(
-        `[daemon] Expired ${expiredApprovals} orphaned pending approval(s) on boot.`,
+        `[daemon] Marked ${recovery.interruptedMessages} interrupted in-flight turn(s) on boot.`,
       );
     }
+    if (recovery.parkedSessions > 0) {
+      console.log(
+        `[daemon] Parked ${recovery.parkedSessions} prior warm session(s) on boot.`,
+      );
+    }
+    if (recovery.interruptedRoutineRuns > 0) {
+      console.log(
+        `[daemon] Marked ${recovery.interruptedRoutineRuns} interrupted routine run(s) on boot.`,
+      );
+    }
+    if (recovery.expiredApprovals > 0) {
+      console.log(
+        `[daemon] Expired ${recovery.expiredApprovals} orphaned pending approval(s) on boot.`,
+      );
+    }
+
+    await daemon.pluginManager.initialize(workspace.id);
     await daemon.serviceManager.initialize(workspace.id);
     await daemon.routineScheduler.initialize(workspace.id);
   }

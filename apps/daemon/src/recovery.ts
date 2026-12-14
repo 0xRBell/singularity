@@ -1,0 +1,97 @@
+import crypto from 'node:crypto';
+import type { StorageProvider } from '@singularity/storage';
+import type { ApprovalGate } from './approval-gate.js';
+
+export interface BootCrashRecoverySummary {
+  workspaceId: string;
+  interruptedMessages: number;
+  parkedSessions: number;
+  interruptedRoutineRuns: number;
+  expiredApprovals: number;
+  resetServices: number;
+}
+
+export interface RunBootCrashRecoveryOptions {
+  storage: StorageProvider;
+  workspaceId: string;
+  approvalGate?: ApprovalGate;
+}
+
+/**
+ * Reconciles durable state left open by an unclean daemon crash or restart:
+ * - In-flight `streaming` Bot messages -> `interrupted` (preserving partial output & blocks)
+ * - Prior `warm` ACP Sessions -> `parked` (preserving `acpSessionId` for lazy `session/load`)
+ * - In-flight `running` / `waiting_approval` Routine runs -> `interrupted`
+ * - Orphaned `pending` Approvals -> `expired`
+ * - Stale `running` / `starting` Service records -> `stopped` (before autostart brings them up)
+ */
+export async function runBootCrashRecovery(
+  options: RunBootCrashRecoveryOptions,
+): Promise<BootCrashRecoverySummary> {
+  const { storage, workspaceId, approvalGate } = options;
+
+  const interruptedMessages =
+    await storage.repos.messages.markInFlightInterrupted(workspaceId);
+  const parkedSessions = await storage.repos.sessions.markAllParked(workspaceId);
+  const interruptedRoutineRuns =
+    await storage.repos.routines.markRunningRunsInterrupted(workspaceId);
+
+  let expiredApprovals = 0;
+  if (approvalGate) {
+    expiredApprovals = await approvalGate.expireOrphanedPending(workspaceId);
+  } else {
+    const pendingList = await storage.repos.approvals.list(workspaceId, {
+      status: 'pending',
+    });
+    const now = new Date().toISOString();
+    for (const approval of pendingList) {
+      await storage.repos.approvals.upsert({
+        ...approval,
+        status: 'expired',
+        resolutionNote: 'Expired on daemon restart',
+        resolvedAt: now,
+      });
+      expiredApprovals += 1;
+    }
+  }
+
+  const resetServices =
+    await storage.repos.services.resetRuntimeStatusesOnBoot(workspaceId);
+
+  const summary: BootCrashRecoverySummary = {
+    workspaceId,
+    interruptedMessages,
+    parkedSessions,
+    interruptedRoutineRuns,
+    expiredApprovals,
+    resetServices,
+  };
+
+  const totalRecovered =
+    interruptedMessages +
+    parkedSessions +
+    interruptedRoutineRuns +
+    expiredApprovals +
+    resetServices;
+
+  if (totalRecovered > 0) {
+    await storage.repos.auditLogs.append({
+      id: `audit_${crypto.randomUUID()}`,
+      workspaceId,
+      actor: { kind: 'service', id: 'daemon', displayName: 'Singularity Daemon' },
+      action: 'daemon.boot_recovery',
+      targetType: 'workspace',
+      targetId: workspaceId,
+      detail: {
+        interruptedMessages,
+        parkedSessions,
+        interruptedRoutineRuns,
+        expiredApprovals,
+        resetServices,
+      },
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return summary;
+}

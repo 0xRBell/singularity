@@ -33,7 +33,7 @@
 </script>
 
 {#snippet renderSpans(spans: InlineSpan[])}
-  {#each spans as span}
+  {#each spans as span, spanIdx (spanIdx)}
     {#if span.kind === 'code'}
       <code class="font-mono-tabular rounded-md bg-base-200 px-1.5 py-0.5 text-[12px] text-base-content/90">
         {span.text}
@@ -59,7 +59,7 @@
 {/snippet}
 
 <div class="space-y-3 text-[14px] leading-relaxed text-base-content/92">
-  {#each blocks as block, idx}
+  {#each blocks as block, idx (idx)}
     {#if block.kind === 'code'}
       <div class="overflow-hidden rounded-2xl bg-base-200/85 ring-1 ring-base-content/8">
         <div
@@ -104,7 +104,7 @@
       </blockquote>
     {:else if block.kind === 'list'}
       <ul class="list-disc space-y-1.5 pl-5 marker:text-base-content/35">
-        {#each block.items as item}
+        {#each block.items as item, itemIdx (itemIdx)}
           <li class="break-words">{@render renderSpans(item)}</li>
         {/each}
       </ul>

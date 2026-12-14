@@ -74,7 +74,7 @@
 
 <div class="space-y-6">
   <div>
-    <h3 class="text-[13px] font-semibold text-base-content">Secrets Vault (SecretStore)</h3>
+    <h3 class="text-[13px] font-semibold text-base-content">Secrets (SecretStore)</h3>
     <p class="mt-0.5 text-[12px] text-base-content/55">
       Credentials are stored in your OS Keychain and injected exclusively into the scoped MCP
       Server, Connector, or Provider Profile that requests them — never stored in SQLite or

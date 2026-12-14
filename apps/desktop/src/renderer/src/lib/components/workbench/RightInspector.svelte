@@ -1,12 +1,12 @@
 <script lang="ts">
   import {
     Blocks,
+    FileText,
     FolderOpen,
     Hash,
     Info,
     MessageSquare,
     Shield,
-    Sparkles,
     Users,
   } from 'lucide-svelte';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
@@ -263,7 +263,7 @@
           <div
             class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
           >
-            <Sparkles class="h-3 w-3" />
+            <FileText class="h-3 w-3" />
             Instructions
           </div>
           <p class="mt-2.5 text-[12px] leading-relaxed text-base-content/75">

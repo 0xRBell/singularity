@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Bot } from '@singularity/contracts';
   import { BookOpen, Check, FileText, Layers, RefreshCw } from 'lucide-svelte';
   import type { DiscoveredSkill, RulesDocument } from '$lib/api/types';
@@ -38,41 +39,47 @@
 
   $effect(() => {
     const botId = skillFilterBotId;
-    loadingSkills = true;
-    skillError = null;
-    void pluginsStore
-      .refreshSkills(botId || undefined)
-      .catch((err) => {
-        skillError = err instanceof Error ? err.message : 'Failed to load Skills';
-      })
-      .finally(() => {
-        loadingSkills = false;
-      });
+    untrack(() => {
+      loadingSkills = true;
+      skillError = null;
+      void pluginsStore
+        .refreshSkills(botId || undefined)
+        .catch((err) => {
+          skillError = err instanceof Error ? err.message : 'Failed to load Skills';
+        })
+        .finally(() => {
+          loadingSkills = false;
+        });
+    });
   });
 
   $effect(() => {
     const key = rulesScopeKey;
     const isBotScope = key.startsWith('bot:');
     const botId = isBotScope ? key.slice(4) : undefined;
-    loadingRules = true;
-    rulesError = null;
-    void pluginsStore
-      .loadRules(isBotScope ? 'bot' : 'workspace', botId)
-      .then((doc) => {
-        if (rulesScopeKey !== key) return;
-        rulesDoc = doc;
-        rulesContent = doc.content;
-      })
-      .catch((err) => {
-        if (rulesScopeKey !== key) return;
-        rulesError = err instanceof Error ? err.message : 'Failed to load AGENTS.md rules';
-      })
-      .finally(() => {
-        if (rulesScopeKey === key) {
-          loadingRules = false;
-        }
-      });
+    untrack(() => {
+      loadingRules = true;
+      rulesError = null;
+      void pluginsStore
+        .loadRules(isBotScope ? 'bot' : 'workspace', botId)
+        .then((doc) => {
+          if (rulesScopeKey !== key) return;
+          rulesDoc = doc;
+          rulesContent = doc.content;
+        })
+        .catch((err) => {
+          if (rulesScopeKey !== key) return;
+          rulesError = err instanceof Error ? err.message : 'Failed to load AGENTS.md rules';
+        })
+        .finally(() => {
+          if (rulesScopeKey === key) {
+            loadingRules = false;
+          }
+        });
+    });
+  });
 
+  $effect(() => {
     return () => {
       if (savedFlashTimer) {
         clearTimeout(savedFlashTimer);

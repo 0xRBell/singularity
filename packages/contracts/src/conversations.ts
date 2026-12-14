@@ -189,10 +189,17 @@ export const SteerTurnResponseSchema = z.object({
 });
 export type SteerTurnResponse = z.infer<typeof SteerTurnResponseSchema>;
 
+export const ResumeTurnInputSchema = z.object({
+  mode: z.enum(['resume', 'retry']).default('resume'),
+  providerProfileId: z.string().min(1).optional(),
+});
+export type ResumeTurnInput = z.infer<typeof ResumeTurnInputSchema>;
+
 export const ResumeTurnResponseSchema = z.object({
   ok: z.boolean(),
   assistantMessage: MessageSchema,
   turnId: z.string().min(1),
+  mode: z.enum(['resume', 'retry']).optional(),
 });
 export type ResumeTurnResponse = z.infer<typeof ResumeTurnResponseSchema>;
 

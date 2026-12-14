@@ -66,19 +66,19 @@
 
     {#if expanded}
       <div class="mt-2.5 space-y-2.5 rounded-2xl bg-base-200/70 p-3.5 text-[12px] ring-1 ring-base-content/6">
-        {#each thoughts as thought}
+        {#each thoughts as thought, thoughtIdx (thoughtIdx)}
           <div class="whitespace-pre-wrap text-[12px] leading-relaxed italic text-base-content/60">
             {thought.text}
           </div>
         {/each}
 
-        {#each plans as plan}
+        {#each plans as plan, planIdx (planIdx)}
           <div class="space-y-1.5 rounded-xl bg-base-100/70 p-3">
             <div class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/50 uppercase">
               <ListChecks class="h-3.5 w-3.5" />
               Plan
             </div>
-            {#each plan.steps as step}
+            {#each plan.steps as step, stepIdx (stepIdx)}
               <div class="font-mono-tabular flex items-center gap-2 text-[11px]">
                 <span
                   class={step.status === 'completed'
@@ -130,13 +130,13 @@
           </div>
         {/each}
 
-        {#each diffs as diff}
+        {#each diffs as diff, diffIdx (`${diff.path}:${diffIdx}`)}
           <div class="rounded-xl bg-base-100/75 p-3 ring-1 ring-base-content/6">
             <div class="font-mono-tabular flex items-center gap-1.5 text-[11px] font-medium text-base-content">
               <FileDiff class="h-3.5 w-3.5 text-primary" />
               {diff.path}
             </div>
-            <pre class="font-mono-tabular mt-2 max-h-52 overflow-auto text-[11px] leading-snug whitespace-pre">{#each diff.unifiedDiff.split('\n') as line}<span class="block {diffLineClass(line)}">{line}</span>{/each}</pre>
+            <pre class="font-mono-tabular mt-2 max-h-52 overflow-auto text-[11px] leading-snug whitespace-pre">{#each diff.unifiedDiff.split('\n') as line, lineIdx (lineIdx)}<span class="block {diffLineClass(line)}">{line}</span>{/each}</pre>
           </div>
         {/each}
       </div>

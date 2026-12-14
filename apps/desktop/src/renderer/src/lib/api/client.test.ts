@@ -397,6 +397,60 @@ describe('DaemonClient REST', () => {
     expect(logs.entries).toHaveLength(1);
     expect(logs.entries[0]!.line).toBe('ready');
   });
+
+  it('handles Phase 5 global search and resume/retry turn endpoints', async () => {
+    const searchPayload = {
+      query: 'pricing',
+      messages: [
+        {
+          messageId: 'm1',
+          conversationId: 'c1',
+          conversationTitle: 'launch',
+          conversationKind: 'channel' as const,
+          actor: { kind: 'bot' as const, id: 'b1', displayName: 'Researcher' },
+          snippet: 'Found [[pricing]] tiers',
+          createdAt: '2026-12-14T00:00:00.000Z',
+        },
+      ],
+      bots: [],
+      conversations: [],
+      routines: [],
+      services: [],
+      files: [{ name: 'pricing.md', path: 'shared/pricing.md', badge: 'shared' as const, isPrivate: false }],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(searchPayload))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, mode: 'retry', turnId: 'turn_new' }));
+
+    const client = new DaemonClient({
+      fetchImpl: fetchMock,
+      configProvider: async () => ({
+        url: 'http://127.0.0.1:43010',
+        token: 'tok',
+        defaultWorkspacePath: '/tmp/ws',
+      }),
+    });
+
+    const searchRes = await client.search('pricing', { limit: 12 });
+    expect(searchRes.messages).toHaveLength(1);
+    expect(searchRes.files[0]?.path).toBe('shared/pricing.md');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      'http://127.0.0.1:43010/api/v1/search?q=pricing&limit=12',
+    );
+
+    const retryRes = await client.resumeTurn('c1', 'turn_old', {
+      mode: 'retry',
+      providerProfileId: 'prof_2',
+    });
+    expect(retryRes.ok).toBe(true);
+    expect(retryRes.turnId).toBe('turn_new');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      mode: 'retry',
+      providerProfileId: 'prof_2',
+    });
+  });
 });
 
 describe('DaemonClient WebSocket', () => {

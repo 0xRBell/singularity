@@ -22,12 +22,15 @@ class ConversationsStore {
   conversations = $state<Conversation[]>([]);
   membersByConversation = $state<Record<string, ConversationMember[]>>({});
   messagesByConversation = $state<Record<string, Message[]>>({});
+  nextCursorByConversation = $state<Record<string, string | null>>({});
   loadingByConversation = $state<Record<string, boolean>>({});
+  loadingOlderByConversation = $state<Record<string, boolean>>({});
   botStatuses = $state<Record<string, BotRuntimeStatus>>({});
   activeTurnByConversation = $state<Record<string, ActiveTurnInfo | undefined>>({});
   activeTurnsByConversation = $state<Record<string, ActiveTurnInfo[]>>({});
   queuedTurnsByConversation = $state<Record<string, QueuedTurnSummary[]>>({});
   pausedTracesByConversation = $state<Record<string, TraceHopLimitReachedPayload[]>>({});
+  interruptionReasonByMessage = $state<Record<string, string | undefined>>({});
 
   channels = $derived(
     this.conversations.filter((c) => c.kind === 'channel' && !c.archivedAt),
@@ -227,6 +230,10 @@ class ConversationsStore {
         ...this.messagesByConversation,
         [conversationId]: res.messages,
       };
+      this.nextCursorByConversation = {
+        ...this.nextCursorByConversation,
+        [conversationId]: res.nextCursor,
+      };
       const queuedTurnIds = new Set(
         (this.queuedTurnsByConversation[conversationId] ?? []).map((q) => q.turnId),
       );
@@ -249,6 +256,48 @@ class ConversationsStore {
     } finally {
       this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: false };
     }
+  }
+
+  async loadOlderMessages(conversationId: string): Promise<boolean> {
+    const cursor = this.nextCursorByConversation[conversationId];
+    if (!cursor || this.loadingOlderByConversation[conversationId]) return false;
+    this.loadingOlderByConversation = {
+      ...this.loadingOlderByConversation,
+      [conversationId]: true,
+    };
+    try {
+      const res = await daemonClient.listMessages(conversationId, { cursor, limit: 100 });
+      const existing = this.messagesByConversation[conversationId] ?? [];
+      const seen = new Set(existing.map((m) => m.id));
+      const older = res.messages.filter((m) => !seen.has(m.id));
+      this.messagesByConversation = {
+        ...this.messagesByConversation,
+        [conversationId]: [...older, ...existing],
+      };
+      this.nextCursorByConversation = {
+        ...this.nextCursorByConversation,
+        [conversationId]: res.nextCursor,
+      };
+      return older.length > 0;
+    } finally {
+      this.loadingOlderByConversation = {
+        ...this.loadingOlderByConversation,
+        [conversationId]: false,
+      };
+    }
+  }
+
+  async ensureMessageLoaded(conversationId: string, messageId: string): Promise<boolean> {
+    if (!this.messagesByConversation[conversationId]) {
+      await this.loadMessages(conversationId);
+    }
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const list = this.messagesByConversation[conversationId] ?? [];
+      if (list.some((m) => m.id === messageId)) return true;
+      const loadedMore = await this.loadOlderMessages(conversationId);
+      if (!loadedMore) break;
+    }
+    return (this.messagesByConversation[conversationId] ?? []).some((m) => m.id === messageId);
   }
 
   async sendMessage(conversationId: string, input: SendMessageInput): Promise<void> {
@@ -338,9 +387,21 @@ class ConversationsStore {
     await daemonClient.steerTurn(conversationId, turnId);
   }
 
-  async resumeTurn(conversationId: string, turnId: string): Promise<void> {
-    const result = await daemonClient.resumeTurn(conversationId, turnId);
+  async resumeTurn(
+    conversationId: string,
+    turnId: string,
+    mode: 'resume' | 'retry' = 'resume',
+    providerProfileId?: string,
+  ): Promise<void> {
+    const result = await daemonClient.resumeTurn(conversationId, turnId, {
+      mode,
+      ...(providerProfileId ? { providerProfileId } : {}),
+    });
     if (result.assistantMessage) {
+      const nextReasons = { ...this.interruptionReasonByMessage };
+      delete nextReasons[result.assistantMessage.id];
+      this.interruptionReasonByMessage = nextReasons;
+
       this.messagesByConversation = mergeInitialMessageInMap(
         this.messagesByConversation,
         conversationId,
@@ -406,6 +467,7 @@ class ConversationsStore {
         activeTurnsByConversation: this.activeTurnsByConversation,
         queuedTurnsByConversation: this.queuedTurnsByConversation,
         pausedTracesByConversation: this.pausedTracesByConversation,
+        interruptionReasonByMessage: this.interruptionReasonByMessage,
       },
       event,
     );
@@ -415,6 +477,7 @@ class ConversationsStore {
     this.activeTurnsByConversation = next.activeTurnsByConversation ?? {};
     this.queuedTurnsByConversation = next.queuedTurnsByConversation ?? {};
     this.pausedTracesByConversation = next.pausedTracesByConversation ?? {};
+    this.interruptionReasonByMessage = next.interruptionReasonByMessage ?? {};
   }
 }
 

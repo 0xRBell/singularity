@@ -52,6 +52,7 @@ export interface SingularityBridge {
   onTrayAction(listener: (action: RendererTrayAction) => void): () => void;
   selectDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<boolean>;
+  revealWorkspacePath(relativePath: string): Promise<boolean>;
 }
 
 const bridge: SingularityBridge = {
@@ -73,6 +74,8 @@ const bridge: SingularityBridge = {
   },
   selectDirectory: () => ipcRenderer.invoke('singularity:select-directory'),
   openExternal: (url: string) => ipcRenderer.invoke('singularity:open-external', url),
+  revealWorkspacePath: (relativePath: string) =>
+    ipcRenderer.invoke('singularity:reveal-workspace-path', relativePath),
 };
 
 contextBridge.exposeInMainWorld('singularity', bridge);

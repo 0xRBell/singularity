@@ -67,6 +67,12 @@
   let isLoading = $derived(
     conversation ? Boolean(conversationsStore.loadingByConversation[conversation.id]) : false,
   );
+  let hasOlderMessages = $derived(
+    conversation ? Boolean(conversationsStore.nextCursorByConversation[conversation.id]) : false,
+  );
+  let loadingOlder = $derived(
+    conversation ? Boolean(conversationsStore.loadingOlderByConversation[conversation.id]) : false,
+  );
   let activeTurns = $derived(
     conversation ? conversationsStore.getActiveTurns(conversation.id) : [],
   );
@@ -194,10 +200,15 @@
     const key = conversation?.id ?? activeBot?.id ?? '';
     if (key !== lastContextKey) {
       lastContextKey = key;
+      const storedOverride = conversation
+        ? uiStore.providerOverrideByConversation[conversation.id]
+        : undefined;
       providerOverrideId =
-        conversation?.kind === 'channel'
-          ? ''
-          : (activeBot?.defaultProviderProfileId ?? '');
+        storedOverride !== undefined
+          ? storedOverride
+          : conversation?.kind === 'channel'
+            ? ''
+            : (activeBot?.defaultProviderProfileId ?? '');
       sendError = null;
       pinnedToBottom = true;
       channelSettingsOpen = false;
@@ -207,6 +218,39 @@
         void conversationsStore.loadQueue(conversation.id).catch(() => {});
       }
     }
+  });
+
+  // Sync Provider Profile changes triggered externally (e.g. via Cmd+K Command Palette)
+  $effect(() => {
+    const convId = conversation?.id;
+    if (!convId) return;
+    const externalOverride = uiStore.providerOverrideByConversation[convId];
+    if (externalOverride !== undefined && externalOverride !== providerOverrideId) {
+      providerOverrideId = externalOverride;
+    }
+  });
+
+  // Scroll highlighted search target message into view
+  $effect(() => {
+    const targetId = uiStore.highlightedMessageId;
+    const len = messages.length;
+    void len;
+    if (!targetId || !scrollContainer) return;
+    if (!messages.some((m) => m.id === targetId)) return;
+    queueMicrotask(() => {
+      const container = scrollContainer;
+      if (!container) return;
+      const el = container.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
+      if (el instanceof HTMLElement) {
+        const canScroll = container.scrollHeight - container.clientHeight > 48;
+        if (canScroll) {
+          pinnedToBottom = false;
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } else {
+          pinnedToBottom = true;
+        }
+      }
+    });
   });
 
   $effect(() => {
@@ -694,6 +738,18 @@
           {/if}
         </div>
       {:else}
+        {#if hasOlderMessages && conversation}
+          <div class="mb-3 flex justify-center pt-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={loadingOlder}
+              onclick={() => conversationsStore.loadOlderMessages(conversation.id)}
+            >
+              {loadingOlder ? 'Loading earlier messages...' : 'Load earlier messages'}
+            </Button>
+          </div>
+        {/if}
         {#each messages as message, idx (message.id)}
           {@const attachedApprovals = conversationApprovals.filter(
             (a) => a.messageId === message.id,
@@ -863,6 +919,11 @@
           <div class="flex min-w-0 flex-1 items-center gap-2">
             <select
               bind:value={providerOverrideId}
+              onchange={() => {
+                if (conversation) {
+                  uiStore.setConversationProviderOverride(conversation.id, providerOverrideId);
+                }
+              }}
               class="select select-ghost select-xs min-w-0 max-w-[190px] truncate rounded-full bg-base-300/65 pr-7 pl-3 text-[11px] font-medium text-base-content/75 focus:outline-none"
               aria-label="Provider Profile"
             >

@@ -36,6 +36,7 @@ export interface ConversationEventState {
   activeTurnsByConversation?: Record<string, ActiveTurnInfo[]>;
   queuedTurnsByConversation?: Record<string, QueuedTurnSummary[]>;
   pausedTracesByConversation?: Record<string, TraceHopLimitReachedPayload[]>;
+  interruptionReasonByMessage?: Record<string, string | undefined>;
 }
 
 export function mergeMessageBlock(
@@ -105,7 +106,15 @@ export function mergeInitialMessageInMap(
     };
   }
   const current = existing[idx]!;
-  // Preserve streamed content/blocks/status if WS already advanced beyond the HTTP placeholder
+  // If incoming starts a NEW turn on the same message (e.g., Resume or Retry Turn),
+  // apply incoming's fresh turnId/status/content instead of keeping stale interrupted/failed state.
+  if (incoming.turnId && current.turnId && incoming.turnId !== current.turnId) {
+    return {
+      ...map,
+      [conversationId]: existing.map((m, i) => (i === idx ? incoming : m)),
+    };
+  }
+  // Same turn: preserve streamed content/blocks/status if WS already advanced beyond the HTTP placeholder
   const merged: Message = {
     ...incoming,
     contentMd:
@@ -315,11 +324,33 @@ export function applyConversationWsEvent(
           p.conversationId,
           placeholder,
         );
+      } else {
+        // Re-activating an existing message (e.g., Resume / Retry Turn): sync status & new turnId
+        messagesByConversation = updateMessageInMap(
+          messagesByConversation,
+          p.conversationId,
+          p.messageId,
+          (m) => ({
+            ...m,
+            turnId: p.turnId,
+            providerProfileId: p.providerProfileId,
+            status: 'streaming',
+            updatedAt: event.ts,
+          }),
+        );
+      }
+
+      const nextReasons = state.interruptionReasonByMessage
+        ? { ...state.interruptionReasonByMessage }
+        : undefined;
+      if (nextReasons && p.messageId in nextReasons) {
+        delete nextReasons[p.messageId];
       }
 
       return {
         ...state,
         messagesByConversation,
+        ...(nextReasons ? { interruptionReasonByMessage: nextReasons } : {}),
         ...turnUpdates,
         queuedTurnsByConversation: removeQueuedTurn(
           state.queuedTurnsByConversation,
@@ -419,9 +450,14 @@ export function applyConversationWsEvent(
           updatedAt: event.ts,
         }),
       );
+      const interruptionReasonByMessage = {
+        ...(state.interruptionReasonByMessage ?? {}),
+        ...(p.reason ? { [p.messageId]: p.reason } : {}),
+      };
       return {
         ...state,
         messagesByConversation,
+        interruptionReasonByMessage,
         ...removeActiveTurn(state, p.conversationId, p.turnId),
         queuedTurnsByConversation: removeQueuedTurn(
           state.queuedTurnsByConversation,

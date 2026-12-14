@@ -23,7 +23,7 @@
   <div
     role="listbox"
     aria-label="Mention Bot suggestions"
-    class="mb-2 max-h-56 overflow-y-auto rounded-2xl bg-base-200/95 p-1.5 shadow-xl ring-1 ring-base-content/12 backdrop-blur-sm"
+    class="mb-2 max-h-56 overflow-y-auto rounded-2xl bg-base-200 p-1.5 shadow-xl ring-1 ring-base-content/12"
   >
     {#each candidates as item, idx (item.handle)}
       <button

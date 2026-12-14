@@ -51,6 +51,41 @@ function isSafeExternalUrl(rawUrl: string): boolean {
   }
 }
 
+async function resolveAuthoritativeWorkspaceRoot(): Promise<string | null> {
+  const cfg = readLocalDaemonConfig();
+  if (!cfg.token) return null;
+  try {
+    const res = await fetch(`${cfg.url}/api/v1/workspace`, {
+      headers: { Authorization: `Bearer ${cfg.token}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { workspace?: { rootPath?: unknown } };
+    return typeof data.workspace?.rootPath === 'string' ? data.workspace.rootPath : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSafeWorkspaceRevealTarget(relativePath: string): Promise<string | null> {
+  if (!relativePath || relativePath.includes('\0')) return null;
+  const workspaceRoot = await resolveAuthoritativeWorkspaceRoot();
+  if (!workspaceRoot) return null;
+  try {
+    const canonicalRoot = fs.realpathSync(workspaceRoot);
+    const candidate = path.resolve(canonicalRoot, relativePath);
+    const canonicalTarget = fs.realpathSync(candidate);
+    if (
+      canonicalTarget !== canonicalRoot &&
+      !canonicalTarget.startsWith(canonicalRoot + path.sep)
+    ) {
+      return null;
+    }
+    return canonicalTarget;
+  } catch {
+    return null;
+  }
+}
+
 function isAllowedRendererNavigation(targetUrl: string): boolean {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
   if (devUrl) {
@@ -324,6 +359,15 @@ app.whenReady().then(async () => {
       return false;
     }
     await shell.openExternal(url);
+    return true;
+  });
+  ipcMain.handle('singularity:reveal-workspace-path', async (_event, relativePath: unknown) => {
+    if (typeof relativePath !== 'string') {
+      return false;
+    }
+    const safeTarget = await resolveSafeWorkspaceRevealTarget(relativePath);
+    if (!safeTarget) return false;
+    shell.showItemInFolder(safeTarget);
     return true;
   });
 

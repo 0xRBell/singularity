@@ -119,6 +119,21 @@
   });
 
   $effect(() => {
+    const targetId = uiStore.highlightedMessageId;
+    const len = messages.length;
+    void len;
+    if (!targetId || !scrollEl) return;
+    if (!messages.some((m) => m.id === targetId)) return;
+    pinnedToBottom = false;
+    queueMicrotask(() => {
+      const el = scrollEl?.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
+  });
+
+  $effect(() => {
     const len = messages.length;
     const lastLen = len > 0 ? (messages[len - 1]?.contentMd.length ?? 0) : 0;
     const approvalLen = unattachedApprovals.length;

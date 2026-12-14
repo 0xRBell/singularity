@@ -189,7 +189,7 @@ class PluginsStore {
     return saved;
   }
 
-  // ---- Secrets Vault ----
+  // ---- Secrets (SecretStore) ----
   async setSecret(ref: string, value: string): Promise<SecretMetadata> {
     const updated = await daemonClient.setSecret(ref, { value });
     const exists = this.secrets.some((s) => s.ref === updated.ref);

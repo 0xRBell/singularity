@@ -180,13 +180,18 @@
     <button
       type="button"
       onclick={() => uiStore.openFilesInspector()}
-      class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors {uiStore.inspectorOpen &&
-      uiStore.inspectorTab === 'files'
-        ? 'bg-base-300/75 text-base-content font-medium'
-        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+      class="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-base-content/70 transition-colors hover:bg-base-300/50 hover:text-base-content"
     >
-      <FolderOpen class="h-4 w-4 opacity-80" />
-      <span>Workspace Files</span>
+      <span class="flex items-center gap-2.5">
+        <FolderOpen class="h-4 w-4 opacity-80" />
+        <span>Workspace Files</span>
+      </span>
+      {#if uiStore.inspectorOpen && uiStore.inspectorTab === 'files'}
+        <span
+          class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+          title="Files drawer open in Right Inspector"
+        ></span>
+      {/if}
     </button>
     <button
       type="button"

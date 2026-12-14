@@ -409,6 +409,88 @@ describe('applyConversationWsEvent', () => {
     expect(merged.c1?.[0]?.status).toBe('completed');
     expect(merged.c1?.[0]?.blocks).toHaveLength(1);
   });
+
+  it('tracks interruption reason on turn.interrupted and clears/replaces on resume or retry', () => {
+    let state = emptyState();
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        botId: 'bot_1',
+        providerProfileId: 'p1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-01-01T00:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.delta',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        delta: 'Partial analysis',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.interrupted',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        reason: 'ACP subprocess exited unexpectedly (code 137)',
+      },
+    });
+
+    expect(state.messagesByConversation.c1?.[0]?.status).toBe('interrupted');
+    expect(state.interruptionReasonByMessage?.m1).toBe(
+      'ACP subprocess exited unexpectedly (code 137)',
+    );
+
+    // Resuming with a new turnId replaces state cleanly in mergeInitialMessageInMap
+    const retryIncoming = {
+      ...state.messagesByConversation.c1![0]!,
+      turnId: 't2',
+      providerProfileId: 'p2',
+      status: 'streaming' as const,
+      contentMd: '',
+      blocks: [],
+    };
+    const mergedAfterRetry = mergeInitialMessageInMap(
+      state.messagesByConversation,
+      'c1',
+      retryIncoming,
+    );
+    expect(mergedAfterRetry.c1?.[0]?.turnId).toBe('t2');
+    expect(mergedAfterRetry.c1?.[0]?.status).toBe('streaming');
+    expect(mergedAfterRetry.c1?.[0]?.contentMd).toBe('');
+
+    // turn.started for the resumed message clears interruptionReasonByMessage and updates turnId
+    state = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-01-01T00:00:03.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't2',
+        botId: 'bot_1',
+        providerProfileId: 'p2',
+      },
+    });
+    expect(state.messagesByConversation.c1?.[0]?.turnId).toBe('t2');
+    expect(state.messagesByConversation.c1?.[0]?.status).toBe('streaming');
+    expect(state.interruptionReasonByMessage?.m1).toBeUndefined();
+  });
 });
 
 describe('applyApprovalWsEvent', () => {

@@ -37,6 +37,9 @@
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
     }
+  });
+
+  $effect(() => {
     if (window.singularity?.getDaemonStatus) {
       void window.singularity
         .getDaemonStatus()

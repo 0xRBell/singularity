@@ -20,6 +20,7 @@ import type {
   FetchPluginCatalogInput,
   FileTreeEntry,
   FileTreeResponse,
+  GlobalSearchResponse,
   ImportMcpJsonInput,
   ImportMcpJsonServerEntry,
   InitializeWorkspaceInput,
@@ -40,6 +41,7 @@ import type {
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
+  ResumeTurnInput,
   Routine,
   RoutineOverlapPolicy,
   RoutinePreCheck,
@@ -52,6 +54,12 @@ import type {
   RoutineTrigger,
   RulesDocument,
   RulesScope,
+  SearchBotHit,
+  SearchConversationHit,
+  SearchFileHit,
+  SearchMessageHit,
+  SearchRoutineHit,
+  SearchServiceHit,
   SecretMetadata,
   SecretUsage,
   SendMessageResponse,
@@ -117,6 +125,7 @@ export type {
   FetchPluginCatalogInput,
   FileTreeEntry,
   FileTreeResponse,
+  GlobalSearchResponse,
   ImportMcpJsonInput,
   ImportMcpJsonServerEntry,
   InitializeWorkspaceInput,
@@ -135,6 +144,7 @@ export type {
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
+  ResumeTurnInput,
   Routine,
   RoutineOverlapPolicy,
   RoutinePreCheck,
@@ -147,6 +157,12 @@ export type {
   RoutineTrigger,
   RulesDocument,
   RulesScope,
+  SearchBotHit,
+  SearchConversationHit,
+  SearchFileHit,
+  SearchMessageHit,
+  SearchRoutineHit,
+  SearchServiceHit,
   SecretMetadata,
   SecretUsage,
   SendMessageResponse,
@@ -229,6 +245,7 @@ export interface ListMessagesResult {
 
 export interface ResumeTurnResult {
   ok: boolean;
+  mode?: 'resume' | 'retry';
   assistantMessage?: Message;
   turnId?: string;
 }

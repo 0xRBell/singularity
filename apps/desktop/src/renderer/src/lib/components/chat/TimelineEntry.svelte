@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Approval, Conversation, Message } from '@singularity/contracts';
-  import { AlertTriangle, MessageSquare, RotateCcw } from 'lucide-svelte';
+  import { AlertTriangle, MessageSquare, Play, RotateCcw } from 'lucide-svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -28,8 +29,13 @@
     compact = false,
   }: Props = $props();
 
-  let resuming = $state(false);
+  let activeRecoveryMode = $state<'resume' | 'retry' | null>(null);
   let resumeError = $state<string | null>(null);
+
+  let isHighlighted = $derived(uiStore.highlightedMessageId === message.id);
+  let interruptionReason = $derived(
+    conversationsStore.interruptionReasonByMessage[message.id] ?? null,
+  );
 
   let isHuman = $derived(message.actor.kind === 'human');
   let bot = $derived(
@@ -65,21 +71,31 @@
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   });
 
-  async function handleResume(): Promise<void> {
-    if (!message.turnId || resuming) return;
-    resuming = true;
+  async function handleRecovery(mode: 'resume' | 'retry'): Promise<void> {
+    if (!message.turnId || activeRecoveryMode) return;
+    activeRecoveryMode = mode;
     resumeError = null;
     try {
-      await conversationsStore.resumeTurn(message.conversationId, message.turnId);
+      await conversationsStore.resumeTurn(message.conversationId, message.turnId, mode);
     } catch (err) {
-      resumeError = err instanceof Error ? err.message : 'Unable to resume turn';
+      resumeError =
+        err instanceof Error
+          ? err.message
+          : mode === 'retry'
+            ? 'Unable to retry turn'
+            : 'Unable to resume turn';
     } finally {
-      resuming = false;
+      activeRecoveryMode = null;
     }
   }
 </script>
 
-<article class="group {compact ? 'py-2' : 'py-3'} {isLast ? 'pb-4' : ''}">
+<article
+  data-message-id={message.id}
+  class="group rounded-2xl transition-all duration-300 {compact ? 'py-2' : 'py-3'} {isLast
+    ? 'pb-4'
+    : ''} {isHighlighted ? 'bg-primary/8 px-3 ring-1 ring-primary/45' : ''}"
+>
   {#each handoffBlocks as handoff (`${handoff.fromProviderProfileId ?? 'none'}:${handoff.toProviderProfileId}:${handoff.toProviderProfileName}`)}
     <div class="my-4 flex items-center gap-3">
       <div class="h-px flex-1 bg-base-content/8"></div>
@@ -211,24 +227,44 @@
           <div
             class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] ring-1 ring-warning/25"
           >
-            <div class="flex min-w-0 items-center gap-2 text-base-content/80">
-              <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
-              <span>
-                {message.status === 'failed'
-                  ? 'Turn failed before completion.'
-                  : 'Turn was interrupted with partial output saved.'}
-              </span>
+            <div class="min-w-0 flex-1">
+              <div class="flex min-w-0 items-center gap-2 text-base-content/85">
+                <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
+                <span>
+                  {#if message.status === 'failed'}
+                    Turn failed before completion.
+                  {:else if message.contentMd.trim().length > 0}
+                    Turn was interrupted with partial output saved.
+                  {:else}
+                    Turn was interrupted before producing output.
+                  {/if}
+                </span>
+              </div>
+              {#if interruptionReason && interruptionReason !== 'cancelled'}
+                <p class="font-mono-tabular mt-1 pl-5.5 text-[11px] break-words text-base-content/60">
+                  {interruptionReason}
+                </p>
+              {/if}
             </div>
             <div class="flex shrink-0 items-center gap-2">
-              <Button variant="secondary" size="xs" disabled={resuming} onclick={handleResume}>
-                <RotateCcw class="h-3 w-3" />
-                {resuming ? 'Resuming...' : 'Resume'}
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={activeRecoveryMode !== null}
+                onclick={() => handleRecovery('resume')}
+              >
+                <Play class="h-3 w-3" />
+                {activeRecoveryMode === 'resume' ? 'Resuming...' : 'Resume'}
               </Button>
-              {#if message.status === 'failed'}
-                <Button variant="ghost" size="xs" disabled={resuming} onclick={handleResume}>
-                  Retry Turn
-                </Button>
-              {/if}
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={activeRecoveryMode !== null}
+                onclick={() => handleRecovery('retry')}
+              >
+                <RotateCcw class="h-3 w-3" />
+                {activeRecoveryMode === 'retry' ? 'Retrying...' : 'Retry Turn'}
+              </Button>
             </div>
             {#if resumeError}
               <div class="w-full text-[11px] text-error">{resumeError}</div>

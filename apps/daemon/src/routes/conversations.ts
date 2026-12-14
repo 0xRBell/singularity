@@ -5,6 +5,7 @@ import {
   ContinueTraceInputSchema,
   ConversationKindSchema,
   CreateConversationInputSchema,
+  ResumeTurnInputSchema,
   SendMessageInputSchema,
   UpdateConversationInputSchema,
   type Conversation,
@@ -459,6 +460,24 @@ export function createConversationRoutes(
       return c.json({ error: 'Conversation not found' }, 404);
     }
 
+    let mode: 'resume' | 'retry' = 'resume';
+    let requestedProfileId: string | undefined;
+    const rawText = await c.req.text();
+    if (rawText.trim().length > 0) {
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: 'Invalid JSON request body' }, 400);
+      }
+      const parsed = ResumeTurnInputSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        return c.json({ error: 'Validation failed', details: parsed.error.issues }, 400);
+      }
+      mode = parsed.data.mode;
+      requestedProfileId = parsed.data.providerProfileId;
+    }
+
     const turnId = c.req.param('turnId');
     const target = await options.storage.repos.messages.getByTurnId(conv.id, turnId);
     if (!target) {
@@ -481,10 +500,11 @@ export function createConversationRoutes(
       return c.json({ error: 'Responder Bot not found' }, 404);
     }
 
-    const profileId = target.providerProfileId ?? bot.defaultProviderProfileId;
+    const profileId =
+      requestedProfileId ?? target.providerProfileId ?? bot.defaultProviderProfileId;
     const profile = await options.storage.repos.providerProfiles.getById(profileId);
     if (!profile || profile.workspaceId !== workspaceId) {
-      return c.json({ error: 'Provider profile not found' }, 400);
+      return c.json({ error: 'Provider Profile not found' }, 400);
     }
 
     const driver = options.runtime.getDriver(profile.driverId);
@@ -499,9 +519,10 @@ export function createConversationRoutes(
       profile,
       driver,
       interruptedMessage: target,
+      mode,
     });
 
-    return c.json({ ok: true, ...resumed });
+    return c.json({ ok: true, mode, ...resumed });
   });
 
   router.post('/:id/traces/:traceId/continue', async (c) => {

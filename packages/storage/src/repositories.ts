@@ -62,6 +62,9 @@ export interface ConversationRepository {
 export interface MessageSearchHit {
   messageId: string;
   conversationId: string;
+  conversationTitle: string;
+  conversationKind: ConversationKind;
+  actor: ActorRef;
   snippet: string;
   createdAt: string;
 }

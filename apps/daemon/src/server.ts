@@ -31,6 +31,7 @@ import {
 } from './routes/plugins.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
 import { createRoutineRoutes } from './routes/routines.js';
+import { createSearchRoutes } from './routes/search.js';
 import { createServiceRoutes } from './routes/services.js';
 import { createSystemRoutes } from './routes/system.js';
 import { WsHub } from './ws-hub.js';
@@ -358,6 +359,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     createServiceRoutes({
       storage: options.storage,
       serviceManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/search',
+    createSearchRoutes({
+      storage: options.storage,
     }),
   );
 

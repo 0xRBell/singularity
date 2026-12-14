@@ -7,6 +7,7 @@ import {
   type FileBadge,
   type FileTreeEntry,
   type ReadFileResponse,
+  type SearchFileHit,
   type WriteFileResponse,
 } from '@singularity/contracts';
 
@@ -504,4 +505,123 @@ export async function writeWorkspaceFile(
     size: stat.size,
     modifiedAt: stat.mtime.toISOString(),
   };
+}
+
+const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', '.pnpm-store', '.venv', '__pycache__']);
+
+/**
+ * Safely walks the visible Workspace directory to find files matching `query`
+ * (by filename or relative path) for instant `Cmd+K` lookup.
+ */
+export async function searchWorkspaceFiles(
+  workspaceRoot: string,
+  query: string,
+  opts?: { limit?: number; maxDepth?: number; maxEntriesScanned?: number },
+): Promise<SearchFileHit[]> {
+  const limit = Math.min(Math.max(opts?.limit ?? 15, 1), 100);
+  const maxDepth = Math.min(Math.max(opts?.maxDepth ?? 6, 1), 10);
+  const maxEntriesScanned = Math.max(opts?.maxEntriesScanned ?? 2000, limit);
+  const needle = query.trim().toLowerCase();
+  const terms = needle.length > 0 ? needle.split(/\s+/).filter(Boolean) : [];
+  if (terms.length === 0) return [];
+
+  let rootCanonical: string;
+  try {
+    rootCanonical = resolveCanonicalPath(expandHomePath(workspaceRoot));
+    const stat = await fs.stat(rootCanonical);
+    if (!stat.isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  let scanned = 0;
+  const scored: Array<{ score: number; hit: SearchFileHit }> = [];
+
+  const walk = async (dirAbs: string, dirRel: string, depth: number): Promise<void> => {
+    if (scanned >= maxEntriesScanned || depth > maxDepth) return;
+    let dirents: fsSync.Dirent[];
+    try {
+      dirents = await fs.readdir(dirAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const dirent of dirents) {
+      if (scanned >= maxEntriesScanned) return;
+      if (dirent.name === '.DS_Store' || IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+
+      const entryAbs = path.join(dirAbs, dirent.name);
+      let entryReal: string;
+      try {
+        entryReal = resolveCanonicalPath(entryAbs);
+      } catch {
+        continue;
+      }
+      if (!isWithinOrEqual(rootCanonical, entryReal)) continue;
+
+      let entryStat: fsSync.Stats;
+      try {
+        entryStat = await fs.stat(entryReal);
+      } catch {
+        continue;
+      }
+
+      scanned += 1;
+      const entryRel = dirRel ? `${dirRel}/${dirent.name}` : dirent.name;
+
+      if (entryStat.isDirectory()) {
+        await walk(entryReal, entryRel, depth + 1);
+      } else if (entryStat.isFile()) {
+        const lowerName = dirent.name.toLowerCase();
+        const lowerStem = path.parse(lowerName).name;
+        const lowerPath = entryRel.toLowerCase();
+        const matchesAll = terms.every((t) => lowerPath.includes(t));
+        if (!matchesAll) continue;
+
+        let score = 30;
+        if (lowerName === needle) score = 100;
+        else if (lowerStem === needle) score = 95;
+        else if (lowerName.startsWith(needle)) score = 80;
+        else if (lowerName.includes(needle)) score = 60;
+
+        const canonicalRel = path.relative(rootCanonical, entryReal).split(path.sep).join('/');
+        const apparentClass = classifyWorkspacePath(entryRel);
+        const canonicalClass = classifyWorkspacePath(canonicalRel);
+        const isPrivate = apparentClass.isPrivate || canonicalClass.isPrivate;
+        const firstSeg = entryRel.split('/')[0];
+        const badge: FileBadge | undefined = isPrivate
+          ? 'private'
+          : apparentClass.badge ??
+            canonicalClass.badge ??
+            (firstSeg === 'shared'
+              ? 'shared'
+              : firstSeg === 'services'
+                ? 'services'
+                : firstSeg === 'bots'
+                  ? 'bot_home'
+                  : undefined);
+
+        scored.push({
+          score,
+          hit: {
+            name: dirent.name,
+            path: entryRel,
+            ...(badge ? { badge } : {}),
+            isPrivate,
+            size: entryStat.size,
+            modifiedAt: entryStat.mtime.toISOString(),
+          },
+        });
+      }
+    }
+  };
+
+  await walk(rootCanonical, '', 1);
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.hit.path.localeCompare(b.hit.path);
+  });
+
+  return scored.slice(0, limit).map((s) => s.hit);
 }

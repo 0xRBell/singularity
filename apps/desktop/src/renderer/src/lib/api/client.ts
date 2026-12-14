@@ -31,6 +31,7 @@ import type {
   FetchPluginCatalogInput,
   FileTreeResponse,
   GetRulesResult,
+  GlobalSearchResponse,
   ImportMcpJsonInput,
   InitializeWorkspaceInput,
   InstallPluginInput,
@@ -44,6 +45,7 @@ import type {
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
+  ResumeTurnInput,
   ResumeTurnResult,
   Routine,
   RoutineRun,
@@ -532,10 +534,17 @@ export class DaemonClient {
     );
   }
 
-  resumeTurn(conversationId: string, turnId: string): Promise<ResumeTurnResult> {
+  resumeTurn(
+    conversationId: string,
+    turnId: string,
+    input?: ResumeTurnInput,
+  ): Promise<ResumeTurnResult> {
     return this.request<ResumeTurnResult>(
       `/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/resume`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: input ? JSON.stringify(input) : undefined,
+      },
     );
   }
 
@@ -578,6 +587,16 @@ export class DaemonClient {
       method: 'PUT',
       body: JSON.stringify(input),
     });
+  }
+
+  // ---- Global FTS5 Search ----
+  search(query: string, opts?: { limit?: number }): Promise<GlobalSearchResponse> {
+    const params = new URLSearchParams();
+    params.set('q', query);
+    if (opts?.limit !== undefined) {
+      params.set('limit', String(opts.limit));
+    }
+    return this.request<GlobalSearchResponse>(`/search?${params.toString()}`);
   }
 
   // ---- Approvals ----
@@ -775,7 +794,7 @@ export class DaemonClient {
     return 'rules' in raw ? raw.rules : raw;
   }
 
-  // ---- Secrets Vault (SecretStore metadata only, never raw values) ----
+  // ---- Secrets (SecretStore metadata only, never raw values) ----
   async listSecrets(): Promise<SecretMetadata[]> {
     const raw = await this.request<unknown>('/secrets');
     return normalizeList<SecretMetadata>(raw, 'secrets');

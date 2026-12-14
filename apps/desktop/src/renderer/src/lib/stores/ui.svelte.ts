@@ -10,8 +10,26 @@ export type MainView =
   | 'settings';
 export type InspectorTab = 'details' | 'thread' | 'files';
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
+export type AppTheme = 'singularity-dark' | 'singularity-light';
+
+const THEME_STORAGE_KEY = 'singularity.theme';
+
+function loadInitialTheme(): AppTheme {
+  if (typeof window === 'undefined') return 'singularity-dark';
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'singularity-light' || saved === 'singularity-dark') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  const attr = document.documentElement.dataset.theme;
+  return attr === 'singularity-light' ? 'singularity-light' : 'singularity-dark';
+}
 
 class UiStore {
+  theme = $state<AppTheme>(loadInitialTheme());
   activeView = $state<MainView>('chat');
   leftRailOpen = $state(true);
   inspectorOpen = $state(true);
@@ -21,11 +39,68 @@ class UiStore {
   selectedRoutineId = $state<string | null>(null);
   selectedServiceId = $state<string | null>(null);
   activeThreadId = $state<string | null>(null);
+  highlightedMessageId = $state<string | null>(null);
+  commandPaletteOpen = $state(false);
+  providerOverrideByConversation = $state<Record<string, string>>({});
   connectionState = $state<DaemonConnectionState>('connecting');
   wsState = $state<WsConnectionState>('disconnected');
   newBotModalOpen = $state(false);
   newChannelModalOpen = $state(false);
   globalError = $state<string | null>(null);
+
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+  applyTheme(next: AppTheme): void {
+    this.theme = next;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.theme = next;
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }
+
+  toggleTheme(): void {
+    this.applyTheme(
+      this.theme === 'singularity-dark' ? 'singularity-light' : 'singularity-dark',
+    );
+  }
+
+  openCommandPalette(): void {
+    this.commandPaletteOpen = true;
+  }
+
+  closeCommandPalette(): void {
+    this.commandPaletteOpen = false;
+  }
+
+  toggleCommandPalette(): void {
+    this.commandPaletteOpen = !this.commandPaletteOpen;
+  }
+
+  setConversationProviderOverride(conversationId: string, providerProfileId: string): void {
+    this.providerOverrideByConversation = {
+      ...this.providerOverrideByConversation,
+      [conversationId]: providerProfileId,
+    };
+  }
+
+  highlightMessage(messageId: string): void {
+    this.highlightedMessageId = messageId;
+    if (this.highlightTimer) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      if (this.highlightedMessageId === messageId) {
+        this.highlightedMessageId = null;
+      }
+      this.highlightTimer = null;
+    }, 2600);
+  }
 
   selectBotChat(botId: string, conversationId: string | null): void {
     this.selectedBotId = botId;
