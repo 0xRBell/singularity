@@ -27,6 +27,7 @@ export interface DaemonLifecycleOptions {
   singularityHome?: string;
   daemonEntryCandidates?: string[];
   nodeExecutable?: string;
+  isElectronRuntime?: boolean;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   existsSync?: (p: string) => boolean;
@@ -34,11 +35,69 @@ export interface DaemonLifecycleOptions {
   spawnImpl?: (
     command: string,
     args: string[],
-    options: { detached: boolean; stdio: 'ignore'; env: NodeJS.ProcessEnv },
+    options: { detached: boolean; stdio: 'ignore' | ['ignore', number, number]; env: NodeJS.ProcessEnv },
   ) => SpawnedProcessLike;
   sleepImpl?: (ms: number) => Promise<void>;
   startupPollAttempts?: number;
   startupPollIntervalMs?: number;
+}
+
+export function resolveDaemonRuntime(params: {
+  explicitNodeExecutable?: string;
+  processExecPath?: string;
+  isElectronRuntime?: boolean;
+  env?: NodeJS.ProcessEnv;
+  existsSync?: (p: string) => boolean;
+  platform?: NodeJS.Platform;
+}): { executable: string; useElectronRunAsNode: boolean } {
+  const env = params.env ?? process.env;
+  const existsSync = params.existsSync ?? ((p: string) => fs.existsSync(p));
+  const execPath = params.processExecPath ?? process.execPath;
+  const isElectron = params.isElectronRuntime ?? Boolean(process.versions?.electron);
+  const platform = params.platform ?? process.platform;
+
+  if (params.explicitNodeExecutable) {
+    return {
+      executable: params.explicitNodeExecutable,
+      useElectronRunAsNode: isElectron && params.explicitNodeExecutable === execPath,
+    };
+  }
+
+  const envOverride = env.SINGULARITY_NODE_BIN?.trim();
+  if (envOverride && existsSync(envOverride)) {
+    return { executable: envOverride, useElectronRunAsNode: false };
+  }
+
+  if (!isElectron) {
+    return { executable: execPath, useElectronRunAsNode: false };
+  }
+
+  // Inside Electron, prefer a real Node executable so native addons (better-sqlite3)
+  // match the Node ABI they were built against instead of Electron's embedded ABI.
+  const binName = platform === 'win32' ? 'node.exe' : 'node';
+  const pathDirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const fallbackDirs =
+    platform === 'darwin'
+      ? [
+          path.join(os.homedir(), '.local', 'share', 'mise', 'shims'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+        ]
+      : platform === 'linux'
+        ? [path.join(os.homedir(), '.local', 'share', 'mise', 'shims'), '/usr/local/bin', '/usr/bin']
+        : [];
+
+  const seen = new Set<string>();
+  for (const dir of [...pathDirs, ...fallbackDirs]) {
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    const candidate = path.join(dir, binName);
+    if (existsSync(candidate)) {
+      return { executable: candidate, useElectronRunAsNode: false };
+    }
+  }
+
+  return { executable: execPath, useElectronRunAsNode: true };
 }
 
 export function resolveDaemonPort(env: NodeJS.ProcessEnv = process.env): number {
@@ -73,6 +132,8 @@ export class DaemonLifecycleManager {
   readonly singularityHome: string;
   private readonly daemonEntryCandidates: string[];
   private readonly nodeExecutable: string;
+  private readonly useElectronRunAsNode: boolean;
+  private readonly useLogFileStdio: boolean;
   private readonly env: NodeJS.ProcessEnv;
   private readonly fetchImpl: typeof fetch;
   private readonly existsSync: (p: string) => boolean;
@@ -96,16 +157,24 @@ export class DaemonLifecycleManager {
       this.env.SINGULARITY_HOME ??
       path.join(os.homedir(), '.singularity');
     this.daemonEntryCandidates = options.daemonEntryCandidates ?? [];
-    this.nodeExecutable = options.nodeExecutable ?? process.execPath;
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.existsSync = options.existsSync ?? ((p) => fs.existsSync(p));
     this.readFileSync = options.readFileSync ?? ((p, enc) => fs.readFileSync(p, enc));
+    const runtime = resolveDaemonRuntime({
+      explicitNodeExecutable: options.nodeExecutable,
+      isElectronRuntime: options.isElectronRuntime,
+      env: this.env,
+      existsSync: this.existsSync,
+    });
+    this.nodeExecutable = runtime.executable;
+    this.useElectronRunAsNode = runtime.useElectronRunAsNode;
+    this.useLogFileStdio = !options.spawnImpl;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.spawnImpl =
       options.spawnImpl ??
       ((command, args, opts) => spawn(command, args, opts) as unknown as ChildProcess);
     this.sleepImpl =
       options.sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-    this.startupPollAttempts = options.startupPollAttempts ?? 15;
+    this.startupPollAttempts = options.startupPollAttempts ?? 25;
     this.startupPollIntervalMs = options.startupPollIntervalMs ?? 200;
   }
 
@@ -199,30 +268,63 @@ export class DaemonLifecycleManager {
     this.mode = 'starting';
     this.lastError = null;
 
+    let logFd: number | null = null;
     try {
+      let stdio: 'ignore' | ['ignore', number, number] = 'ignore';
+      if (this.useLogFileStdio) {
+        try {
+          const logsDir = path.join(this.singularityHome, 'logs');
+          fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+          logFd = fs.openSync(path.join(logsDir, 'daemon.log'), 'a', 0o600);
+          stdio = ['ignore', logFd, logFd];
+        } catch {
+          stdio = 'ignore';
+        }
+      }
+
+      const childEnv: NodeJS.ProcessEnv = {
+        ...this.env,
+        SINGULARITY_PORT: String(this.port),
+        SINGULARITY_HOME: this.singularityHome,
+      };
+      if (this.useElectronRunAsNode) {
+        childEnv.ELECTRON_RUN_AS_NODE = '1';
+      } else {
+        delete childEnv.ELECTRON_RUN_AS_NODE;
+      }
+
       const child = this.spawnImpl(this.nodeExecutable, [entry], {
         detached: true,
-        stdio: 'ignore',
-        env: {
-          ...this.env,
-          ELECTRON_RUN_AS_NODE: '1',
-          SINGULARITY_PORT: String(this.port),
-          SINGULARITY_HOME: this.singularityHome,
-        },
+        stdio,
+        env: childEnv,
       });
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // Ignore close error; child inherited descriptor
+        }
+        logFd = null;
+      }
       this.managedChild = child;
 
-      child.on('exit', () => {
+      let exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+      let spawnErrored = false;
+
+      child.on('exit', (code, signal) => {
         if (this.managedChild === child) {
+          exitedEarly = { code, signal };
           this.managedChild = null;
           if (this.mode === 'managed' || this.mode === 'starting') {
             this.online = false;
             this.mode = 'offline';
+            this.lastError = `Local daemon exited unexpectedly (${signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`})`;
           }
         }
       });
 
       child.on('error', (err) => {
+        spawnErrored = true;
         this.lastError = err.message;
         this.online = false;
         this.mode = 'error';
@@ -234,6 +336,11 @@ export class DaemonLifecycleManager {
           this.online = true;
           return this.getStatus();
         }
+        if (exitedEarly || spawnErrored) {
+          this.online = false;
+          this.mode = 'error';
+          return this.getStatus();
+        }
         await this.sleepImpl(this.startupPollIntervalMs);
       }
 
@@ -242,6 +349,13 @@ export class DaemonLifecycleManager {
       this.lastError = `Timed out waiting for daemon on 127.0.0.1:${this.port}`;
       return this.getStatus();
     } catch (err) {
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // Ignore close error
+        }
+      }
       this.online = false;
       this.mode = 'error';
       this.lastError = err instanceof Error ? err.message : 'Failed to start local daemon';

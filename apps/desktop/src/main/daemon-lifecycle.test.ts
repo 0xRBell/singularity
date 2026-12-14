@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DaemonLifecycleManager,
   resolveDaemonPort,
+  resolveDaemonRuntime,
   type SpawnedProcessLike,
 } from './daemon-lifecycle';
 
@@ -121,5 +122,68 @@ describe('DaemonLifecycleManager', () => {
     expect(status.online).toBe(false);
     expect(status.mode).toBe('offline');
     expect(status.lastError).toContain('entrypoint not found');
+  });
+
+  it('prefers real Node on PATH inside Electron to avoid better-sqlite3 ABI mismatch and falls back to ELECTRON_RUN_AS_NODE', () => {
+    const withPathNode = resolveDaemonRuntime({
+      isElectronRuntime: true,
+      processExecPath: '/Applications/Singularity.app/Contents/MacOS/Singularity',
+      env: { PATH: '/Users/dev/.local/share/mise/installs/node/22.14.0/bin:/usr/bin' },
+      existsSync: (p) => p === '/Users/dev/.local/share/mise/installs/node/22.14.0/bin/node',
+      platform: 'darwin',
+    });
+    expect(withPathNode).toEqual({
+      executable: '/Users/dev/.local/share/mise/installs/node/22.14.0/bin/node',
+      useElectronRunAsNode: false,
+    });
+
+    const fallbackElectron = resolveDaemonRuntime({
+      isElectronRuntime: true,
+      processExecPath: '/Applications/Singularity.app/Contents/MacOS/Singularity',
+      env: { PATH: '/usr/bin' },
+      existsSync: () => false,
+      platform: 'darwin',
+    });
+    expect(fallbackElectron).toEqual({
+      executable: '/Applications/Singularity.app/Contents/MacOS/Singularity',
+      useElectronRunAsNode: true,
+    });
+  });
+
+  it('aborts startup polling immediately if spawned daemon exits early', async () => {
+    const fakeProc = createFakeProcess(9999);
+    let sleepCalls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new Error('ECONNREFUSED'));
+    const spawnMock = vi.fn().mockImplementation(() => {
+      queueMicrotask(() => fakeProc.emitExit());
+      return fakeProc;
+    });
+
+    const manager = new DaemonLifecycleManager({
+      port: 43010,
+      isElectronRuntime: true,
+      env: { PATH: '/opt/node/bin' },
+      fetchImpl: fetchMock,
+      spawnImpl: spawnMock,
+      existsSync: (p) => p === '/fake/daemon/dist/index.js' || p === '/opt/node/bin/node',
+      daemonEntryCandidates: ['/fake/daemon/dist/index.js'],
+      sleepImpl: async () => {
+        sleepCalls += 1;
+      },
+      startupPollAttempts: 20,
+    });
+
+    const status = await manager.ensureRunning();
+    expect(status.online).toBe(false);
+    expect(status.mode).toBe('error');
+    expect(status.lastError).toContain('exited unexpectedly');
+    expect(sleepCalls).toBeLessThan(3);
+    expect(spawnMock).toHaveBeenCalledWith(
+      '/opt/node/bin/node',
+      ['/fake/daemon/dist/index.js'],
+      expect.objectContaining({
+        env: expect.not.objectContaining({ ELECTRON_RUN_AS_NODE: '1' }),
+      }),
+    );
   });
 });
