@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Moon, OctagonX, PanelLeft, PanelRight, RefreshCw, Search, Sun } from 'lucide-svelte';
+  import horizonIcon from './assets/horizon-icon.png';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -281,6 +282,12 @@
     class="titlebar-drag flex h-12 shrink-0 items-center justify-between gap-3 bg-base-200/80 px-4 pl-20 text-[13px]"
   >
     <div class="flex shrink-0 items-center gap-2 font-semibold tracking-tight">
+      <img
+        src={horizonIcon}
+        alt="Horizon"
+        class="h-6 w-6 shrink-0 object-contain"
+        draggable="false"
+      />
       <span>Singularity</span>
       <span class="font-mono-tabular text-[11px] font-normal text-base-content/40">v0.1.0</span>
     </div>
