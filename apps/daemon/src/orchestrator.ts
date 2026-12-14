@@ -43,8 +43,9 @@ import type {
   HarnessSessionContext,
 } from './harness-mcp.js';
 import { parseBotMentions } from './mentions.js';
+import type { PluginManager } from './plugin-manager.js';
 import type { ProviderRuntimeAdapter } from './routes/providers.js';
-import { composeSystemPrompt } from './system-prompt.js';
+import { composeSystemPrompt, type SkillContextSummary } from './system-prompt.js';
 import type { WsHub } from './ws-hub.js';
 
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
@@ -55,6 +56,7 @@ export interface TurnOrchestratorOptions {
   approvalGate: ApprovalGate;
   runtime: ProviderRuntimeAdapter;
   harnessMcp?: HarnessMcpServer;
+  pluginManager?: PluginManager;
   isolator?: ExecutionIsolator;
   appInternalRoot?: string;
   sessionIdleTtlMs?: number;
@@ -404,6 +406,20 @@ export class TurnOrchestrator {
       conversationId: params.conversation.id,
       message: userMessage,
     });
+    void this.options.pluginManager
+      ?.runHooks(
+        params.workspaceId,
+        'on_message',
+        {
+          workspaceId: params.workspaceId,
+          conversationId: params.conversation.id,
+          messageId: userMessage.id,
+          actor: userMessage.actor,
+          contentMd: userMessage.contentMd,
+        },
+        { target: params.conversation.title },
+      )
+      .catch(() => undefined);
 
     const ws = await this.resolveWorkspace(params.workspaceId);
     this.ensureTraceBudget(
@@ -499,6 +515,20 @@ export class TurnOrchestrator {
       conversationId: params.conversation.id,
       message: userMessage,
     });
+    void this.options.pluginManager
+      ?.runHooks(
+        params.workspaceId,
+        'on_message',
+        {
+          workspaceId: params.workspaceId,
+          conversationId: params.conversation.id,
+          messageId: userMessage.id,
+          actor: userMessage.actor,
+          contentMd: userMessage.contentMd,
+        },
+        { target: params.conversation.title },
+      )
+      .catch(() => undefined);
 
     const dispatched = await this.dispatchBotTurn({
       workspaceId: params.workspaceId,
@@ -1533,10 +1563,14 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(ws?.isolationGlobalEnabled && targetBot.isolationEnabled),
       );
+    const promptCtx = await this.buildPromptContext(session.workspaceId, targetBot);
     const systemPromptText = composeSystemPrompt({
       workspace: ws,
       bot: targetBot,
       peerBots: allBots,
+      enabledSkills: promptCtx.enabledSkills,
+      workspaceRules: promptCtx.workspaceRules,
+      botRules: promptCtx.botRules,
     });
 
     const delegationHarnessToken = this.options.harnessMcp?.issueToken({
@@ -1549,7 +1583,15 @@ export class TurnOrchestrator {
       hopCount: nextHopCount,
     });
 
-    const mcpServers = this.buildHarnessMcpServers(delegationHarnessToken);
+    const [mcpServers, providerEnv] = await Promise.all([
+      this.buildEffectiveMcpServers(
+        session.workspaceId,
+        targetBot,
+        profile,
+        delegationHarnessToken,
+      ),
+      this.resolveProviderEnv(session.workspaceId, profile),
+    ]);
 
     let outputText = '';
     let handle: AcpSessionHandle | null = null;
@@ -1573,11 +1615,11 @@ export class TurnOrchestrator {
           : undefined,
         isolator,
         isolationPolicy,
-        env: {},
+        env: providerEnv,
         onEvent: (event) => {
           if (activeDelegation.cancelled) return;
           if (event.type === 'message.delta' && event.delta) {
-            outputText += event.delta;
+            outputText += this.redactText(event.delta);
           } else if (event.type === 'tool.started' && event.callId && event.name) {
             delegationToolCalls.push({
               callId: event.callId,
@@ -1590,7 +1632,7 @@ export class TurnOrchestrator {
             if (existing) {
               existing.status = event.status;
               if (event.output !== undefined) {
-                existing.output = event.output.slice(0, 240);
+                existing.output = this.redactText(event.output).slice(0, 240);
               }
               void emitParentDelegationBlock('running');
             }
@@ -1616,6 +1658,17 @@ export class TurnOrchestrator {
               }
             }
           }
+          const hookGate = await this.evaluateBeforeToolHook({
+            workspaceId: session.workspaceId,
+            conversationId: session.conversationId,
+            bot: targetBot,
+            category: request.category,
+            title: request.title,
+            payload,
+          });
+          if (hookGate.action === 'deny') {
+            return { decision: 'deny' };
+          }
           const decision = await this.options.approvalGate.requestPermission({
             workspaceId: session.workspaceId,
             bot: targetBot,
@@ -1625,6 +1678,7 @@ export class TurnOrchestrator {
             category: request.category,
             title: request.title,
             payload,
+            forceAsk: hookGate.action === 'escalate',
           });
           return { decision };
         },
@@ -1840,16 +1894,17 @@ export class TurnOrchestrator {
       if (activeTurn.cancelled) return;
 
       if (event.type === 'message.delta' && event.delta) {
+        const safeDelta = this.redactText(event.delta);
         mutableMessage = {
           ...mutableMessage,
-          contentMd: mutableMessage.contentMd + event.delta,
+          contentMd: mutableMessage.contentMd + safeDelta,
           updatedAt: new Date().toISOString(),
         };
         this.options.wsHub.broadcast(workspaceId, 'turn.delta', {
           conversationId: conversation.id,
           messageId: mutableMessage.id,
           turnId: activeTurn.turnId,
-          delta: event.delta,
+          delta: safeDelta,
         });
         scheduleDeltaCheckpoint();
         return;
@@ -1871,6 +1926,28 @@ export class TurnOrchestrator {
           ...mutableMessage,
           blocks: mutableMessage.blocks.map((b) => ({ ...b })),
         });
+        if (event.type === 'tool.completed' && this.options.pluginManager) {
+          const toolName =
+            blockSnapshot.kind === 'tool_call' ? blockSnapshot.name : event.callId;
+          void this.options.pluginManager
+            .runHooks(
+              workspaceId,
+              'after_tool',
+              {
+                workspaceId,
+                conversationId: conversation.id,
+                botId: bot.id,
+                botSlug: bot.slug,
+                turnId: activeTurn.turnId,
+                callId: event.callId,
+                toolName,
+                status: event.status,
+                durationMs: event.durationMs,
+              },
+              { target: toolName },
+            )
+            .catch(() => undefined);
+        }
         return;
       }
 
@@ -1879,7 +1956,7 @@ export class TurnOrchestrator {
       } else if (event.type === 'turn.interrupted') {
         driverTerminal = { kind: 'interrupted', reason: event.reason };
       } else if (event.type === 'turn.failed') {
-        driverTerminal = { kind: 'failed', error: event.error };
+        driverTerminal = { kind: 'failed', error: this.redactText(event.error) };
       }
     };
 
@@ -1940,6 +2017,17 @@ export class TurnOrchestrator {
                 }
               }
             }
+            const hookGate = await this.evaluateBeforeToolHook({
+              workspaceId,
+              conversationId: conversation.id,
+              bot,
+              category: request.category,
+              title: request.title,
+              payload,
+            });
+            if (hookGate.action === 'deny') {
+              return { decision: 'deny' };
+            }
             const decision = await this.options.approvalGate.requestPermission({
               workspaceId,
               bot,
@@ -1949,6 +2037,7 @@ export class TurnOrchestrator {
               category: request.category,
               title: request.title,
               payload,
+              forceAsk: hookGate.action === 'escalate',
             });
             return { decision };
           },
@@ -1985,9 +2074,50 @@ export class TurnOrchestrator {
         return;
       }
 
-      const effectivePrompt = handoffPromptPrefix
+      let effectivePrompt = handoffPromptPrefix
         ? `${handoffPromptPrefix}\n\n${promptText}`
         : promptText;
+
+      if (this.options.pluginManager) {
+        const beforeTurn = await this.options.pluginManager.runHooks(
+          workspaceId,
+          'before_turn',
+          {
+            workspaceId,
+            conversationId: conversation.id,
+            botId: bot.id,
+            botSlug: bot.slug,
+            turnId: activeTurn.turnId,
+            prompt: effectivePrompt,
+          },
+          { target: bot.slug },
+        );
+        if (beforeTurn.decision.action === 'deny') {
+          await flushAndStopCheckpoints();
+          await this.finalizeFailed(
+            activeTurn,
+            mutableMessage,
+            beforeTurn.decision.reason ?? 'Turn blocked by before_turn hook',
+            sessionKey,
+          );
+          return;
+        }
+        if (beforeTurn.decision.action === 'modify' && beforeTurn.decision.patch) {
+          const patch = beforeTurn.decision.patch;
+          if (typeof patch.prompt === 'string') {
+            effectivePrompt = patch.prompt;
+          }
+          const note =
+            typeof patch.note === 'string'
+              ? patch.note
+              : typeof patch.injectedNote === 'string'
+                ? patch.injectedNote
+                : undefined;
+          if (note) {
+            effectivePrompt = `[Context Note]: ${note}\n\n${effectivePrompt}`;
+          }
+        }
+      }
 
       await handle.prompt(effectivePrompt, activeTurn.turnId);
       await flushAndStopCheckpoints();
@@ -2023,6 +2153,39 @@ export class TurnOrchestrator {
         message: completed,
       });
       this.broadcastBotIdleIfUnbusy(workspaceId, bot.id, conversation.id);
+      if (this.options.pluginManager) {
+        void this.options.pluginManager
+          .runHooks(
+            workspaceId,
+            'after_turn',
+            {
+              workspaceId,
+              conversationId: conversation.id,
+              botId: bot.id,
+              botSlug: bot.slug,
+              turnId: activeTurn.turnId,
+              messageId: completed.id,
+              status: completed.status,
+              contentLength: completed.contentMd.length,
+            },
+            { target: bot.slug },
+          )
+          .catch(() => undefined);
+        void this.options.pluginManager
+          .runHooks(
+            workspaceId,
+            'on_message',
+            {
+              workspaceId,
+              conversationId: conversation.id,
+              messageId: completed.id,
+              actor: completed.actor,
+              contentMd: completed.contentMd,
+            },
+            { target: conversation.title },
+          )
+          .catch(() => undefined);
+      }
     } catch (err) {
       await flushAndStopCheckpoints();
 
@@ -2086,7 +2249,8 @@ export class TurnOrchestrator {
     this.sessionSpawnEpoch.delete(sessionKey);
     await this.sessionPool.evict(sessionKey);
 
-    const suffix = `Error: ${errorMessage}`;
+    const safeErrorMessage = this.redactText(errorMessage);
+    const suffix = `Error: ${safeErrorMessage}`;
     const persistedContent = mutableMessage.contentMd.endsWith(suffix)
       ? mutableMessage.contentMd
       : mutableMessage.contentMd
@@ -2105,7 +2269,7 @@ export class TurnOrchestrator {
       conversationId: activeTurn.conversationId,
       messageId: failed.id,
       turnId: activeTurn.turnId,
-      error: errorMessage,
+      error: safeErrorMessage,
     });
     this.options.wsHub.broadcast(activeTurn.workspaceId, 'bot.status_changed', {
       botId: activeTurn.botId,
@@ -2169,11 +2333,19 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(params.workspace?.isolationGlobalEnabled && params.bot.isolationEnabled),
       );
+    const [promptCtx, effectiveMcpServers, providerEnv] = await Promise.all([
+      this.buildPromptContext(params.workspaceId, params.bot),
+      this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
+      this.resolveProviderEnv(params.workspaceId, params.profile),
+    ]);
     const systemPromptText = composeSystemPrompt({
       workspace: params.workspace,
       bot: params.bot,
       conversation: params.conversation,
       peerBots: allBots,
+      enabledSkills: promptCtx.enabledSkills,
+      workspaceRules: promptCtx.workspaceRules,
+      botRules: promptCtx.botRules,
     });
 
     const acquireResult = await this.sessionPool.acquire({
@@ -2205,7 +2377,10 @@ export class TurnOrchestrator {
           profile: params.profile,
           botId: params.bot.id,
           cwd,
-          mcpServers: this.buildHarnessMcpServers(token),
+          mcpServers: [
+            ...this.buildHarnessMcpServers(token),
+            ...effectiveMcpServers,
+          ],
           systemPrompt: systemPromptText
             ? {
                 mode: 'append',
@@ -2214,7 +2389,7 @@ export class TurnOrchestrator {
             : undefined,
           isolator,
           isolationPolicy,
-          env: {},
+          env: providerEnv,
           onEvent: sinks.onEvent,
           onPermissionRequest: sinks.onPermissionRequest,
         };
@@ -2406,17 +2581,126 @@ export class TurnOrchestrator {
     };
   }
 
+  private redactText(text: string): string {
+    return this.options.pluginManager ? this.options.pluginManager.redactText(text) : text;
+  }
+
+  private redactUnknown<T>(value: T): T {
+    return this.options.pluginManager ? this.options.pluginManager.redactUnknown(value) : value;
+  }
+
+  private async buildPromptContext(
+    workspaceId: string,
+    bot: Bot,
+  ): Promise<{
+    enabledSkills: SkillContextSummary[];
+    workspaceRules: string | null;
+    botRules: string | null;
+  }> {
+    if (!this.options.pluginManager) {
+      return { enabledSkills: [], workspaceRules: null, botRules: null };
+    }
+    const [skills, wsRules, botRules] = await Promise.all([
+      this.options.pluginManager.listSkills(workspaceId, { botId: bot.id }),
+      this.options.pluginManager.getRules(workspaceId),
+      this.options.pluginManager.getRules(workspaceId, { botId: bot.id }),
+    ]);
+    return {
+      enabledSkills: skills
+        .filter((s) => s.enabled)
+        .map((s) => ({ name: s.name, description: s.description, path: s.path })),
+      workspaceRules: wsRules?.exists ? wsRules.content : null,
+      botRules: botRules?.exists ? botRules.content : null,
+    };
+  }
+
+  private async buildEffectiveMcpServers(
+    workspaceId: string,
+    bot: Bot,
+    profile: ProviderProfile,
+    harnessToken?: string,
+  ): Promise<McpServerConfig[]> {
+    const harnessServers = harnessToken ? this.buildHarnessMcpServers(harnessToken) : [];
+    if (!this.options.pluginManager) {
+      return harnessServers;
+    }
+    const resolved = await this.options.pluginManager.resolveMcpServersForBot(
+      workspaceId,
+      bot,
+      profile.capabilities.supportsMcpHttp,
+    );
+    return [...harnessServers, ...resolved];
+  }
+
+  private async resolveProviderEnv(
+    workspaceId: string,
+    profile: ProviderProfile,
+  ): Promise<Record<string, string>> {
+    if (!this.options.pluginManager) {
+      return {};
+    }
+    return this.options.pluginManager.resolveProviderProfileEnv(workspaceId, profile);
+  }
+
+  private async evaluateBeforeToolHook(params: {
+    workspaceId: string;
+    conversationId: string;
+    bot: Bot;
+    category: PermissionRequest['category'];
+    title: string;
+    payload: Record<string, unknown>;
+  }): Promise<{ action: 'allow' | 'deny' | 'escalate'; reason?: string }> {
+    if (!this.options.pluginManager) {
+      return { action: 'allow' };
+    }
+    const extracted = extractApprovalFields(params.category, params.payload, params.title);
+    const target = extracted.toolName ?? extracted.command ?? extracted.targetText ?? params.title;
+    const outcome = await this.options.pluginManager.runHooks(
+      params.workspaceId,
+      'before_tool',
+      {
+        workspaceId: params.workspaceId,
+        conversationId: params.conversationId,
+        botId: params.bot.id,
+        botSlug: params.bot.slug,
+        category: params.category,
+        title: params.title,
+        payload: params.payload,
+      },
+      { target },
+    );
+
+    if (outcome.decision.action === 'deny') {
+      await this.options.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: params.workspaceId,
+        actor: { kind: 'bot', id: params.bot.id, displayName: params.bot.name },
+        action: 'hook.before_tool.denied',
+        targetType: 'tool',
+        targetId: target || params.title,
+        detail: { reason: outcome.decision.reason ?? null },
+        createdAt: new Date().toISOString(),
+      });
+      return { action: 'deny', reason: outcome.decision.reason };
+    }
+    if (outcome.decision.action === 'escalate') {
+      return { action: 'escalate', reason: outcome.decision.reason };
+    }
+    return { action: 'allow' };
+  }
+
   private applyBlockEvent(
     blocks: MessageBlock[],
     event: AcpTurnEvent,
   ): MessageBlock | null {
     if (event.type === 'thought.delta' && event.delta) {
+      const safeDelta = this.redactText(event.delta);
       const last = blocks[blocks.length - 1];
       if (last && last.kind === 'thought') {
-        last.text += event.delta;
+        last.text += safeDelta;
         return { ...last };
       }
-      const block: MessageBlock = { kind: 'thought', text: event.delta };
+      const block: MessageBlock = { kind: 'thought', text: safeDelta };
       blocks.push(block);
       return { ...block };
     }
@@ -2425,7 +2709,7 @@ export class TurnOrchestrator {
       const existingIdx = blocks.findIndex((b) => b.kind === 'plan');
       const block: MessageBlock = {
         kind: 'plan',
-        steps: event.steps.map((s) => ({ ...s })),
+        steps: event.steps.map((s) => ({ ...s, title: this.redactText(s.title) })),
       };
       if (existingIdx >= 0) {
         blocks[existingIdx] = block;
@@ -2440,7 +2724,7 @@ export class TurnOrchestrator {
         kind: 'tool_call',
         callId: event.callId,
         name: event.name,
-        input: event.input,
+        input: this.redactUnknown(event.input),
         status: 'running',
       };
       blocks.push(block);
@@ -2453,7 +2737,7 @@ export class TurnOrchestrator {
           b.kind === 'tool_call' && b.callId === event.callId,
       );
       if (existing) {
-        existing.output = (existing.output ?? '') + event.output;
+        existing.output = (existing.output ?? '') + this.redactText(event.output);
         return { ...existing };
       }
       return null;
@@ -2466,7 +2750,7 @@ export class TurnOrchestrator {
       );
       if (existing) {
         existing.status = event.status;
-        if (event.output !== undefined) existing.output = event.output;
+        if (event.output !== undefined) existing.output = this.redactText(event.output);
         if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
         return { ...existing };
       }
@@ -2477,7 +2761,7 @@ export class TurnOrchestrator {
       const block: MessageBlock = {
         kind: 'diff',
         path: event.path,
-        unifiedDiff: event.unifiedDiff,
+        unifiedDiff: this.redactText(event.unifiedDiff),
       };
       blocks.push(block);
       return { ...block };

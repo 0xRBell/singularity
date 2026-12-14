@@ -1,6 +1,17 @@
 <script lang="ts">
-  import { FolderOpen, Hash, Info, MessageSquare, Shield, Sparkles, Users } from 'lucide-svelte';
+  import {
+    Blocks,
+    FolderOpen,
+    Hash,
+    Info,
+    MessageSquare,
+    Shield,
+    Sparkles,
+    Users,
+  } from 'lucide-svelte';
+  import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -34,6 +45,15 @@
       ? conversationsStore.threadsForConversation(selectedConversation.id)
       : [],
   );
+  let selectedBotActiveMcpCount = $derived(
+    selectedBot ? countEnabledMcpForBot(pluginsStore.mcpServers, selectedBot) : 0,
+  );
+  let selectedBotActiveSkillsCount = $derived.by(() => {
+    if (!selectedBot) return 0;
+    const list = pluginsStore.getSkillsForBot(selectedBot.id);
+    return list.filter((s) => !s.shadowedBy && s.enabled && isSkillEnabledForBot(s.name, selectedBot))
+      .length;
+  });
 </script>
 
 <aside class="flex w-84 shrink-0 flex-col bg-base-200/60 p-4 text-[13px]">
@@ -212,6 +232,29 @@
               {selectedBot.isolationEnabled ? 'Enabled' : 'Disabled'}
             </Badge>
           </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-base-content/55">MCP Servers</span>
+            <span class="font-mono-tabular text-base-content/75">
+              {selectedBotActiveMcpCount} active
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-base-content/55">Skills</span>
+            <span class="font-mono-tabular text-base-content/75">
+              {selectedBotActiveSkillsCount} enabled
+            </span>
+          </div>
+        </div>
+
+        <div class="mt-3 border-t border-base-content/6 pt-2.5">
+          <button
+            type="button"
+            onclick={() => uiStore.setView('plugins')}
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/75 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          >
+            <Blocks class="h-3.5 w-3.5" />
+            <span>Manage Plugins &amp; MCP</span>
+          </button>
         </div>
       </div>
 

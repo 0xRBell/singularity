@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Bot, Conversation } from '@singularity/contracts';
-  import { Bell, Cpu, FolderOpen, Hash, Plus, Settings } from 'lucide-svelte';
+  import { Bell, Blocks, Cpu, FolderOpen, Hash, Plus, Settings } from 'lucide-svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -151,6 +151,17 @@
     >
       <FolderOpen class="h-4 w-4 opacity-80" />
       <span>Workspace Files</span>
+    </button>
+    <button
+      type="button"
+      onclick={() => uiStore.setView('plugins')}
+      class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors {uiStore.activeView ===
+      'plugins'
+        ? 'bg-base-300/90 text-base-content font-medium'
+        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <Blocks class="h-4 w-4 opacity-80" />
+      <span>Plugins &amp; MCP</span>
     </button>
     <button
       type="button"

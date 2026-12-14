@@ -94,11 +94,15 @@ export interface SessionRepository {
 
 export interface PluginRepository {
   listPlugins(workspaceId: string): Promise<PluginRecord[]>;
+  getPluginById(id: string): Promise<PluginRecord | null>;
+  getPluginByPluginId(workspaceId: string, pluginId: string): Promise<PluginRecord | null>;
   upsertPlugin(plugin: PluginRecord): Promise<PluginRecord>;
   deletePlugin(id: string): Promise<void>;
   listMcpServers(workspaceId: string): Promise<McpServerRecord[]>;
+  getMcpServerById(id: string): Promise<McpServerRecord | null>;
   upsertMcpServer(server: McpServerRecord): Promise<McpServerRecord>;
   deleteMcpServer(id: string): Promise<void>;
+  deleteMcpServersByPluginId(workspaceId: string, pluginId: string): Promise<void>;
 }
 
 export interface RoutineRepository {

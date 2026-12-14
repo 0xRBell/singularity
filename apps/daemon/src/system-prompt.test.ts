@@ -112,4 +112,36 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('## Bot Instructions');
     expect(prompt).toContain('## Dynamic Context');
   });
+
+  it('layers Workspace & Bot AGENTS.md rules and progressive Skill summaries cleanly', () => {
+    const prompt = composeSystemPrompt({
+      workspace,
+      bot,
+      conversation: channel,
+      peerBots: [bot, peerBot],
+      workspaceRules: 'Always write tests before merging.',
+      botRules: 'Prefer mermaid diagrams for system flows.',
+      enabledSkills: [
+        {
+          name: 'pr-review',
+          description: 'Review PRs carefully',
+          path: '/tmp/Singularity/shared/skills/pr-review/SKILL.md',
+        },
+      ],
+    });
+
+    const idxBot = prompt.indexOf('## Bot Instructions');
+    const idxWsRules = prompt.indexOf('## Workspace Rules (AGENTS.md)');
+    const idxBotRules = prompt.indexOf('## Bot Rules (AGENTS.md)');
+    const idxDynamic = prompt.indexOf('## Dynamic Context');
+
+    expect(idxWsRules).toBeGreaterThan(idxBot);
+    expect(idxBotRules).toBeGreaterThan(idxWsRules);
+    expect(idxDynamic).toBeGreaterThan(idxBotRules);
+    expect(prompt).toContain('Always write tests before merging.');
+    expect(prompt).toContain('Prefer mermaid diagrams for system flows.');
+    expect(prompt).toContain(
+      '- pr-review: Review PRs carefully (/tmp/Singularity/shared/skills/pr-review/SKILL.md)',
+    );
+  });
 });

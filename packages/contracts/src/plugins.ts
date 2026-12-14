@@ -1,5 +1,16 @@
 import { z } from 'zod';
 
+export const PluginSourceKindSchema = z.enum(['local', 'git', 'catalog']);
+export type PluginSourceKind = z.infer<typeof PluginSourceKindSchema>;
+
+export const PluginFormatSchema = z.enum([
+  'native',
+  'claude-compat',
+  'agents-compat',
+  'skill-folder',
+]);
+export type PluginFormat = z.infer<typeof PluginFormatSchema>;
+
 export const McpServerConfigSchema = z.discriminatedUnion('transport', [
   z.object({
     id: z.string().min(1),
@@ -35,9 +46,16 @@ export const HookConfigSchema = z.object({
   matcher: z.string().optional(),
   command: z.string().min(1),
   timeoutMs: z.number().int().min(100).max(60_000).default(5_000),
-  failMode: z.enum(['fail_closed', 'fail_open']).default('fail_open'),
+  failMode: z.enum(['fail_closed', 'fail_open']).optional(),
 });
 export type HookConfig = z.infer<typeof HookConfigSchema>;
+
+export const HookDecisionSchema = z.object({
+  action: z.enum(['allow', 'deny', 'escalate', 'modify']),
+  reason: z.string().optional(),
+  patch: z.record(z.string(), z.unknown()).optional(),
+});
+export type HookDecision = z.infer<typeof HookDecisionSchema>;
 
 export const PluginSecretDeclarationSchema = z.object({
   key: z.string().min(1),
@@ -45,6 +63,7 @@ export const PluginSecretDeclarationSchema = z.object({
   required: z.boolean().default(true),
   description: z.string().optional(),
 });
+export type PluginSecretDeclaration = z.infer<typeof PluginSecretDeclarationSchema>;
 
 export const PluginManifestSchema = z.object({
   id: z.string().min(1),
@@ -76,7 +95,7 @@ export const PluginRecordSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   pluginId: z.string().min(1),
-  sourceKind: z.enum(['local', 'git', 'catalog']),
+  sourceKind: PluginSourceKindSchema,
   sourceUri: z.string().min(1),
   version: z.string().min(1),
   enabled: z.boolean().default(true),
@@ -86,6 +105,110 @@ export const PluginRecordSchema = z.object({
 });
 export type PluginRecord = z.infer<typeof PluginRecordSchema>;
 
+export const PluginPreviewInputSchema = z.object({
+  sourceKind: PluginSourceKindSchema,
+  sourceUri: z.string().trim().min(1),
+  pluginId: z.string().trim().min(1).optional(),
+  ref: z.string().trim().min(1).optional(),
+});
+export type PluginPreviewInput = z.infer<typeof PluginPreviewInputSchema>;
+
+export const CapabilityReviewMcpCommandSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).optional(),
+  transport: z.enum(['stdio', 'http']),
+  command: z.string().min(1).optional(),
+  args: z.array(z.string()).optional(),
+  url: z.string().url().optional(),
+});
+export type CapabilityReviewMcpCommand = z.infer<typeof CapabilityReviewMcpCommandSchema>;
+
+export const CapabilityReviewSecretSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  required: z.boolean(),
+  description: z.string().optional(),
+  hasValue: z.boolean(),
+});
+export type CapabilityReviewSecret = z.infer<typeof CapabilityReviewSecretSchema>;
+
+export const CapabilityReviewSchema = z.object({
+  pluginId: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  description: z.string().default(''),
+  sourceKind: PluginSourceKindSchema,
+  sourceUri: z.string().min(1),
+  format: PluginFormatSchema,
+  requiresReview: z.boolean(),
+  executables: z.object({
+    mcpCommands: z.array(CapabilityReviewMcpCommandSchema).default([]),
+    hooks: z.array(HookConfigSchema).default([]),
+    connectors: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          entry: z.string().min(1),
+        }),
+      )
+      .default([]),
+    drivers: z.array(z.record(z.string(), z.unknown())).default([]),
+  }),
+  requestedSecrets: z.array(CapabilityReviewSecretSchema).default([]),
+  skills: z.array(z.string()).default([]),
+  hasAgentsRules: z.boolean().default(false),
+  manifest: PluginManifestSchema,
+});
+export type CapabilityReview = z.infer<typeof CapabilityReviewSchema>;
+
+export const InstallPluginInputSchema = z.object({
+  sourceKind: PluginSourceKindSchema,
+  sourceUri: z.string().trim().min(1),
+  pluginId: z.string().trim().min(1).optional(),
+  ref: z.string().trim().min(1).optional(),
+  approvedCapabilities: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+export type InstallPluginInput = z.infer<typeof InstallPluginInputSchema>;
+
+export const UpdatePluginInputSchema = z.object({
+  enabled: z.boolean().optional(),
+});
+export type UpdatePluginInput = z.infer<typeof UpdatePluginInputSchema>;
+
+export const PluginCatalogEntrySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  description: z.string().optional(),
+  sourceKind: z.enum(['local', 'git']),
+  sourceUri: z.string().min(1),
+  ref: z.string().min(1).optional(),
+  tags: z.array(z.string()).optional(),
+});
+export type PluginCatalogEntry = z.infer<typeof PluginCatalogEntrySchema>;
+
+export const PluginCatalogSchema = z.object({
+  name: z.string().optional(),
+  description: z.string().optional(),
+  plugins: z.array(PluginCatalogEntrySchema).default([]),
+});
+export type PluginCatalog = z.infer<typeof PluginCatalogSchema>;
+
+export const FetchPluginCatalogInputSchema = z.object({
+  sourceUri: z.string().trim().min(1),
+});
+export type FetchPluginCatalogInput = z.infer<typeof FetchPluginCatalogInputSchema>;
+
+export const McpHealthResultSchema = z.object({
+  ok: z.boolean(),
+  checkedAt: z.string().datetime(),
+  detail: z.string().optional(),
+  latencyMs: z.number().nonnegative().optional(),
+  toolCount: z.number().int().nonnegative().optional(),
+});
+export type McpHealthResult = z.infer<typeof McpHealthResultSchema>;
+
 export const McpServerRecordSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -93,24 +216,97 @@ export const McpServerRecordSchema = z.object({
   name: z.string().min(1),
   config: McpServerConfigSchema,
   enabled: z.boolean().default(true),
-  lastHealth: z
-    .object({
-      ok: z.boolean(),
-      checkedAt: z.string().datetime(),
-      detail: z.string().optional(),
-    })
-    .nullable()
-    .default(null),
+  lastHealth: McpHealthResultSchema.nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
 export type McpServerRecord = z.infer<typeof McpServerRecordSchema>;
 
+export const CreateMcpServerInputSchema = z.object({
+  name: z.string().trim().min(1),
+  config: McpServerConfigSchema,
+  enabled: z.boolean().optional(),
+});
+export type CreateMcpServerInput = z.infer<typeof CreateMcpServerInputSchema>;
+
+export const UpdateMcpServerInputSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  config: McpServerConfigSchema.optional(),
+  enabled: z.boolean().optional(),
+});
+export type UpdateMcpServerInput = z.infer<typeof UpdateMcpServerInputSchema>;
+
+export const ImportMcpJsonServerEntrySchema = z.object({
+  command: z.string().min(1).optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  url: z.string().url().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  transport: z.enum(['stdio', 'http']).optional(),
+});
+export type ImportMcpJsonServerEntry = z.infer<typeof ImportMcpJsonServerEntrySchema>;
+
+export const ImportMcpJsonInputSchema = z.object({
+  mcpServers: z.record(z.string().min(1), ImportMcpJsonServerEntrySchema),
+});
+export type ImportMcpJsonInput = z.infer<typeof ImportMcpJsonInputSchema>;
+
+export const SkillSourceLayerSchema = z.enum(['bot', 'workspace', 'plugin']);
+export type SkillSourceLayer = z.infer<typeof SkillSourceLayerSchema>;
+
 export const SkillMetadataSchema = z.object({
   name: z.string().min(1),
   description: z.string(),
   path: z.string().min(1),
-  sourceLayer: z.enum(['bot', 'workspace', 'plugin']),
+  sourceLayer: SkillSourceLayerSchema,
   pluginId: z.string().optional(),
 });
 export type SkillMetadata = z.infer<typeof SkillMetadataSchema>;
+
+export const DiscoveredSkillSchema = SkillMetadataSchema.extend({
+  botId: z.string().min(1).optional(),
+  enabled: z.boolean(),
+  shadowedBy: z.enum(['bot', 'workspace']).optional(),
+});
+export type DiscoveredSkill = z.infer<typeof DiscoveredSkillSchema>;
+
+export const RulesScopeSchema = z.enum(['workspace', 'bot']);
+export type RulesScope = z.infer<typeof RulesScopeSchema>;
+
+export const RulesDocumentSchema = z.object({
+  scope: RulesScopeSchema,
+  botId: z.string().min(1).optional(),
+  botSlug: z.string().min(1).optional(),
+  path: z.string().min(1),
+  exists: z.boolean(),
+  content: z.string(),
+  updatedAt: z.string().datetime().nullable(),
+});
+export type RulesDocument = z.infer<typeof RulesDocumentSchema>;
+
+export const UpdateRulesDocumentInputSchema = z.object({
+  scope: RulesScopeSchema,
+  botId: z.string().min(1).optional(),
+  content: z.string(),
+});
+export type UpdateRulesDocumentInput = z.infer<typeof UpdateRulesDocumentInputSchema>;
+
+export const SecretUsageSchema = z.object({
+  kind: z.enum(['plugin', 'mcp', 'provider']),
+  id: z.string().min(1),
+  name: z.string().min(1),
+});
+export type SecretUsage = z.infer<typeof SecretUsageSchema>;
+
+export const SecretMetadataSchema = z.object({
+  ref: z.string().min(1),
+  hasValue: z.boolean(),
+  updatedAt: z.string().datetime().nullable(),
+  usedBy: z.array(SecretUsageSchema).default([]),
+});
+export type SecretMetadata = z.infer<typeof SecretMetadataSchema>;
+
+export const PutSecretInputSchema = z.object({
+  value: z.string().min(1),
+});
+export type PutSecretInput = z.infer<typeof PutSecretInputSchema>;

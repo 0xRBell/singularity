@@ -14,14 +14,18 @@
     Zap,
   } from 'lucide-svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
+  import { isSkillEnabledForBot } from '$lib/plugins-helpers';
+  import { applySkillSelection, findSkillTrigger } from '$lib/skills';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
+  import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
   import TimelineEntry from './TimelineEntry.svelte';
 
   interface Props {
@@ -44,6 +48,7 @@
   let composerTextarea = $state<HTMLTextAreaElement | null>(null);
   let pinnedToBottom = $state(true);
   let mentionIndex = $state(0);
+  let skillIndex = $state(0);
   let channelSettingsOpen = $state(false);
   let savingChannel = $state(false);
   let editTopic = $state('');
@@ -143,6 +148,47 @@
     mentionIndex = 0;
   });
 
+  // /skill autocomplete (only active when @mention popup is not open)
+  let skillTrigger = $derived(
+    mentionCandidates.length > 0 ? null : findSkillTrigger(composerText, cursorPos),
+  );
+  let skillCandidates = $derived.by((): SkillCandidate[] => {
+    if (!skillTrigger) return [];
+    const q = skillTrigger.query;
+    const rawSkills = activeBot
+      ? pluginsStore.getSkillsForBot(activeBot.id)
+      : pluginsStore.skills;
+    const list: SkillCandidate[] = [];
+    for (const skill of rawSkills) {
+      if (skill.shadowedBy || !skill.enabled) continue;
+      if (activeBot && !isSkillEnabledForBot(skill.name, activeBot)) continue;
+      if (
+        !q ||
+        skill.name.toLowerCase().includes(q) ||
+        skill.description.toLowerCase().includes(q)
+      ) {
+        list.push({
+          name: skill.name,
+          description: skill.description,
+          sourceLayer: skill.sourceLayer,
+          pluginId: skill.pluginId,
+        });
+      }
+    }
+    return list.slice(0, 8);
+  });
+
+  $effect(() => {
+    void skillCandidates.length;
+    skillIndex = 0;
+  });
+
+  $effect(() => {
+    if (activeBot && !pluginsStore.skillsByBot[activeBot.id]) {
+      void pluginsStore.refreshSkills(activeBot.id).catch(() => {});
+    }
+  });
+
   // Reset per-conversation local UI state when switching conversations
   $effect(() => {
     const key = conversation?.id ?? activeBot?.id ?? '';
@@ -225,6 +271,19 @@
     });
   }
 
+  function selectSkill(candidate: SkillCandidate): void {
+    if (!skillTrigger) return;
+    const next = applySkillSelection(composerText, skillTrigger, candidate.name);
+    composerText = next.text;
+    cursorPos = next.cursorPos;
+    queueMicrotask(() => {
+      if (composerTextarea) {
+        composerTextarea.focus();
+        composerTextarea.setSelectionRange(next.cursorPos, next.cursorPos);
+      }
+    });
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     if (!content || sending || !conversation) return;
@@ -272,6 +331,30 @@
         if (picked) {
           e.preventDefault();
           selectMention(picked);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cursorPos = 0;
+        return;
+      }
+    } else if (skillCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        skillIndex = (skillIndex + 1) % skillCandidates.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        skillIndex = (skillIndex - 1 + skillCandidates.length) % skillCandidates.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const picked = skillCandidates[skillIndex];
+        if (picked) {
+          e.preventDefault();
+          selectSkill(picked);
           return;
         }
       }
@@ -742,6 +825,13 @@
         onHover={(idx) => (mentionIndex = idx)}
       />
 
+      <SkillAutocomplete
+        candidates={skillCandidates}
+        selectedIndex={skillIndex}
+        onSelect={selectSkill}
+        onHover={(idx) => (skillIndex = idx)}
+      />
+
       {#if sendError}
         <div class="mb-2 px-2 text-[12px] text-error">
           {sendError}
@@ -785,8 +875,8 @@
             </select>
             <span class="hidden truncate text-[11px] text-base-content/35 lg:inline">
               {isChannel
-                ? '@ to mention · Enter to send'
-                : 'Enter to send · Shift+Enter newline'}
+                ? '@ to mention · / for Skills · Enter to send'
+                : '/ for Skills · Enter to send · Shift+Enter newline'}
             </span>
           </div>
 

@@ -6,16 +6,25 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer } from 'ws';
 import { createDefaultDriverRegistry, type ExecutionIsolator } from '@singularity/acp';
+import type { GitCommandRunner, SecretStore } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken, type AuthStrategy } from './auth.js';
 import { HarnessMcpServer } from './harness-mcp.js';
 import { TurnOrchestrator } from './orchestrator.js';
+import { PluginManager } from './plugin-manager.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createBotRoutes } from './routes/bots.js';
 import { createConversationRoutes } from './routes/conversations.js';
 import { createFileRoutes } from './routes/files.js';
 import type { DaemonAppEnv } from './routes/helpers.js';
+import {
+  createMcpServerRoutes,
+  createPluginRoutes,
+  createRulesRoutes,
+  createSecretRoutes,
+  createSkillRoutes,
+} from './routes/plugins.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
 import { createSystemRoutes } from './routes/system.js';
 import { WsHub } from './ws-hub.js';
@@ -28,6 +37,10 @@ export interface DaemonServerOptions {
   auth: AuthStrategy;
   runtime?: ProviderRuntimeAdapter;
   isolator?: ExecutionIsolator;
+  secretStore?: SecretStore;
+  secretStoreBackend?: 'auto' | 'keychain' | 'encrypted_file' | 'memory';
+  gitRunner?: GitCommandRunner;
+  fetchImpl?: typeof fetch;
   appInternalRoot?: string;
   wsBufferSize?: number;
   sessionIdleTtlMs?: number;
@@ -41,6 +54,7 @@ export interface RunningDaemon {
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
   readonly harnessMcp: HarnessMcpServer;
+  readonly pluginManager: PluginManager;
   close(): Promise<void>;
 }
 
@@ -50,6 +64,7 @@ export interface DaemonRuntimeContext {
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
   harnessMcp: HarnessMcpServer;
+  pluginManager: PluginManager;
 }
 
 function createDefaultRuntimeAdapter(): ProviderRuntimeAdapter {
@@ -74,17 +89,47 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     storage: options.storage,
     appInternalRoot,
   });
+  let orchestratorRef: TurnOrchestrator | null = null;
+  const pluginManager = new PluginManager({
+    storage: options.storage,
+    appInternalRoot,
+    secretStore: options.secretStore,
+    secretStoreBackend: options.secretStoreBackend,
+    gitRunner: options.gitRunner,
+    fetchImpl: options.fetchImpl,
+    onInvalidateSessions: async (botId) => {
+      await orchestratorRef?.invalidateWarmSessions(botId);
+    },
+  });
+  approvalGate.setOnApprovalCreated(async (approval) => {
+    await pluginManager.runHooks(
+      approval.workspaceId,
+      'on_approval_requested',
+      {
+        workspaceId: approval.workspaceId,
+        approvalId: approval.id,
+        botId: approval.botId,
+        conversationId: approval.conversationId,
+        category: approval.category,
+        title: approval.title,
+        payload: approval.payload,
+      },
+      { target: approval.category },
+    );
+  });
   const orchestrator = new TurnOrchestrator({
     storage: options.storage,
     wsHub,
     approvalGate,
     runtime,
     harnessMcp,
+    pluginManager,
     isolator: options.isolator,
     appInternalRoot,
     sessionIdleTtlMs: options.sessionIdleTtlMs,
     sessionReapIntervalMs: options.sessionReapIntervalMs,
   });
+  orchestratorRef = orchestrator;
 
   const app = new Hono<DaemonAppEnv>();
 
@@ -146,6 +191,9 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     createProviderRoutes({
       storage: options.storage,
       runtime,
+      resolveProfileEnv: (workspaceId, profile) =>
+        pluginManager.resolveProviderProfileEnv(workspaceId, profile),
+      redactText: (text) => pluginManager.redactText(text),
     }),
   );
 
@@ -183,9 +231,49 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     }),
   );
 
+  app.route(
+    '/api/v1/plugins',
+    createPluginRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/mcp-servers',
+    createMcpServerRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/skills',
+    createSkillRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/rules',
+    createRulesRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/secrets',
+    createSecretRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
   app.route('/internal/mcp/harness', harnessMcp.createRoutes());
 
-  return { app, wsHub, approvalGate, orchestrator, harnessMcp };
+  return { app, wsHub, approvalGate, orchestrator, harnessMcp, pluginManager };
 }
 
 export function createDaemonApp(options: DaemonServerOptions): Hono<DaemonAppEnv> {
@@ -196,7 +284,8 @@ export async function startDaemonServer(
   options: DaemonServerOptions,
 ): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
-  const { app, wsHub, approvalGate, orchestrator, harnessMcp } = createDaemonContext(options);
+  const { app, wsHub, approvalGate, orchestrator, harnessMcp, pluginManager } =
+    createDaemonContext(options);
 
   const server = await new Promise<http.Server>((resolve) => {
     const srv = serve(
@@ -264,7 +353,9 @@ export async function startDaemonServer(
     approvalGate,
     orchestrator,
     harnessMcp,
+    pluginManager,
     async close() {
+      pluginManager.close();
       await orchestrator.closeAllSessions();
       wsHub.closeAll();
       wss.close();

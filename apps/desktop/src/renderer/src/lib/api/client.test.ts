@@ -143,6 +143,154 @@ describe('DaemonClient REST', () => {
     expect(resolved.id).toBe('appr_1');
     expect(resolved.status).toBe('approved');
   });
+
+  it('handles Phase 3 Plugin, MCP Server, Skill, Rules, and Secrets endpoints', async () => {
+    const plugin = {
+      id: 'plg_1',
+      workspaceId: 'ws_1',
+      pluginId: 'acme.github',
+      sourceKind: 'local' as const,
+      sourceUri: '/tmp/plugin',
+      version: '1.0.0',
+      enabled: true,
+      manifest: {
+        id: 'acme.github',
+        name: 'GitHub Workbench',
+        version: '1.0.0',
+        description: 'GitHub tools',
+        secrets: [],
+        contributes: { mcpServers: [], skills: [], hooks: [], drivers: [], connectors: [] },
+      },
+      installPath: '/tmp/plugin',
+      installedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const review = {
+      pluginId: 'acme.github',
+      name: 'GitHub Workbench',
+      version: '1.0.0',
+      description: 'GitHub tools',
+      sourceKind: 'local' as const,
+      sourceUri: '/tmp/plugin',
+      format: 'native' as const,
+      requiresReview: true,
+      executables: { mcpCommands: [], hooks: [], connectors: [], drivers: [] },
+      requestedSecrets: [],
+      skills: [],
+      hasAgentsRules: false,
+      manifest: plugin.manifest,
+    };
+    const mcpServer = {
+      id: 'mcp_1',
+      workspaceId: 'ws_1',
+      pluginId: null,
+      name: 'GitHub',
+      config: {
+        id: 'github',
+        transport: 'stdio' as const,
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-github'],
+        env: {},
+      },
+      enabled: true,
+      lastHealth: { ok: true, checkedAt: '2026-01-01T00:00:00.000Z', toolCount: 5 },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const skill = {
+      name: 'pr-review',
+      description: 'Review PRs',
+      path: '/tmp/Singularity/shared/skills/pr-review/SKILL.md',
+      sourceLayer: 'workspace' as const,
+      enabled: true,
+    };
+    const rulesDoc = {
+      scope: 'workspace' as const,
+      path: '/tmp/Singularity/AGENTS.md',
+      exists: true,
+      content: '# Rules',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const secretMeta = {
+      ref: 'GITHUB_TOKEN',
+      hasValue: true,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      usedBy: [{ kind: 'plugin' as const, id: 'acme.github', name: 'GitHub Workbench' }],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ plugins: [plugin] }))
+      .mockResolvedValueOnce(jsonResponse({ review }))
+      .mockResolvedValueOnce(jsonResponse({ plugin, review }))
+      .mockResolvedValueOnce(jsonResponse({ catalog: { name: 'Official', plugins: [] } }))
+      .mockResolvedValueOnce(jsonResponse({ plugin: { ...plugin, enabled: false } }))
+      .mockResolvedValueOnce(jsonResponse({ plugin, review }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }))
+      .mockResolvedValueOnce(jsonResponse({ mcpServers: [mcpServer] }))
+      .mockResolvedValueOnce(jsonResponse({ imported: [mcpServer] }))
+      .mockResolvedValueOnce(jsonResponse({ mcpServer, health: mcpServer.lastHealth }))
+      .mockResolvedValueOnce(jsonResponse({ skills: [skill] }))
+      .mockResolvedValueOnce(jsonResponse({ rules: rulesDoc }))
+      .mockResolvedValueOnce(jsonResponse({ rules: { ...rulesDoc, content: '# Updated' } }))
+      .mockResolvedValueOnce(jsonResponse({ secrets: [secretMeta] }))
+      .mockResolvedValueOnce(jsonResponse({ secret: secretMeta }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    const client = new DaemonClient({
+      fetchImpl: fetchMock,
+      configProvider: async () => ({
+        url: 'http://127.0.0.1:43010',
+        token: 'tok',
+        defaultWorkspacePath: '/tmp/ws',
+      }),
+    });
+
+    expect(await client.listPlugins()).toHaveLength(1);
+    expect((await client.previewPlugin({ sourceKind: 'local', sourceUri: '/tmp/plugin' })).pluginId).toBe(
+      'acme.github',
+    );
+    expect(
+      (
+        await client.installPlugin({
+          sourceKind: 'local',
+          sourceUri: '/tmp/plugin',
+          approvedCapabilities: true,
+        })
+      ).plugin.id,
+    ).toBe('plg_1');
+    expect((await client.fetchPluginCatalog({ sourceUri: 'https://example.com/cat.json' })).name).toBe(
+      'Official',
+    );
+    expect((await client.updatePlugin('plg_1', { enabled: false })).enabled).toBe(false);
+    expect((await client.refreshPlugin('plg_1')).plugin.version).toBe('1.0.0');
+    expect((await client.uninstallPlugin('plg_1')).ok).toBe(true);
+
+    expect(await client.listMcpServers()).toHaveLength(1);
+    expect(
+      await client.importMcpServers({
+        mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } },
+      }),
+    ).toHaveLength(1);
+    const tested = await client.testMcpServer('mcp_1');
+    expect(tested.health.ok).toBe(true);
+    expect(tested.health.toolCount).toBe(5);
+
+    const skills = await client.listSkills({ botId: 'bot_1', includeShadowed: true });
+    expect(skills[0]!.name).toBe('pr-review');
+    expect(String(fetchMock.mock.calls[10]![0])).toContain(
+      '/api/v1/skills?botId=bot_1&includeShadowed=true',
+    );
+
+    const rules = await client.getRules();
+    expect(rules.rules.content).toBe('# Rules');
+    const savedRules = await client.updateRules({ scope: 'workspace', content: '# Updated' });
+    expect(savedRules.content).toBe('# Updated');
+
+    expect(await client.listSecrets()).toHaveLength(1);
+    const savedSecret = await client.setSecret('GITHUB_TOKEN', { value: 'ghp_test' });
+    expect(savedSecret.hasValue).toBe(true);
+    expect((await client.deleteSecret('GITHUB_TOKEN')).ok).toBe(true);
+  });
 });
 
 describe('DaemonClient WebSocket', () => {

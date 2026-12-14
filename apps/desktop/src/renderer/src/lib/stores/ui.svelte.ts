@@ -1,6 +1,6 @@
 import type { WsConnectionState } from '../api/client';
 
-export type MainView = 'chat' | 'approvals' | 'providers' | 'settings';
+export type MainView = 'chat' | 'approvals' | 'plugins' | 'providers' | 'settings';
 export type InspectorTab = 'details' | 'thread' | 'files';
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
 

@@ -18,6 +18,8 @@ export interface ApprovalRequestInput {
   category: ApprovalCategory;
   title: string;
   payload: Record<string, unknown>;
+  /** Forces human approval even if Bot AutonomyPolicy would otherwise auto-allow (e.g. before_tool escalate hook). */
+  forceAsk?: boolean;
 }
 
 interface PendingApprovalEntry {
@@ -140,11 +142,16 @@ function normalizeApprovalPayload(
 export class ApprovalGate {
   private readonly pending = new Map<string, PendingApprovalEntry>();
   private readonly resolving = new Set<string>();
+  private onApprovalCreated?: (approval: Approval) => void | Promise<void>;
 
   constructor(
     private readonly storage: StorageProvider,
     private readonly wsHub: WsHub,
   ) {}
+
+  setOnApprovalCreated(handler: (approval: Approval) => void | Promise<void>): void {
+    this.onApprovalCreated = handler;
+  }
 
   get pendingCount(): number {
     return this.pending.size;
@@ -184,12 +191,14 @@ export class ApprovalGate {
       input.payload,
       input.title,
     );
-    const policyOutcome = this.evaluatePolicy(
-      latestBot,
-      input.category,
-      normalizedPayload,
-      input.title,
-    );
+    const policyOutcome = input.forceAsk
+      ? 'ask'
+      : this.evaluatePolicy(
+          latestBot,
+          input.category,
+          normalizedPayload,
+          input.title,
+        );
 
     if (policyOutcome === 'allow') {
       await this.storage.repos.auditLogs.append({
@@ -247,6 +256,12 @@ export class ApprovalGate {
     this.wsHub.broadcast(input.workspaceId, 'approval.created', {
       approval: saved,
     });
+
+    if (this.onApprovalCreated) {
+      void Promise.resolve(this.onApprovalCreated(saved)).catch(() => {
+        // Notification hooks (on_approval_requested) never block human approval flow
+      });
+    }
 
     return new Promise<ApprovalDecision>((resolve) => {
       this.pending.set(saved.id, {

@@ -46,6 +46,7 @@ async function main(): Promise<void> {
   });
 
   if (workspace) {
+    await daemon.pluginManager.initialize(workspace.id);
     const expiredApprovals = await daemon.approvalGate.expireOrphanedPending(workspace.id);
     if (expiredApprovals > 0) {
       console.log(

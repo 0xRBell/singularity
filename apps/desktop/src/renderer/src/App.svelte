@@ -3,11 +3,13 @@
   import { daemonClient } from '$lib/api/client';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
+  import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import LeftRail from '$lib/components/workbench/LeftRail.svelte';
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
@@ -78,7 +80,11 @@
   async function resyncActiveState(): Promise<void> {
     await workspaceStore.hydrate();
     if (!workspaceStore.initialized) return;
-    await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
+    await Promise.all([
+      conversationsStore.hydrate(),
+      approvalsStore.hydrate(),
+      pluginsStore.hydrate(),
+    ]);
     const activeConvId = uiStore.selectedConversationId ?? selectedConversation?.id;
     if (activeConvId) {
       await conversationsStore.openConversation(activeConvId).catch(() => {});
@@ -101,7 +107,11 @@
     uiStore.connectionState = 'online';
 
     if (workspaceStore.initialized) {
-      await Promise.all([conversationsStore.hydrate(), approvalsStore.hydrate()]);
+      await Promise.all([
+      conversationsStore.hydrate(),
+      approvalsStore.hydrate(),
+      pluginsStore.hydrate(),
+    ]);
 
       const firstChannel = conversationsStore.channels[0];
       const firstBot = workspaceStore.bots[0];
@@ -269,6 +279,8 @@
       <main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-base-100">
         {#if uiStore.activeView === 'approvals'}
           <ApprovalsInbox />
+        {:else if uiStore.activeView === 'plugins'}
+          <PluginsView />
         {:else if uiStore.activeView === 'providers'}
           <ProvidersView />
         {:else if uiStore.activeView === 'settings'}

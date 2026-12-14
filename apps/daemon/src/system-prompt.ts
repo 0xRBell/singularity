@@ -13,6 +13,8 @@ export interface ComposeSystemPromptInput {
   conversation?: Conversation | null;
   peerBots?: Bot[];
   enabledSkills?: SkillContextSummary[];
+  workspaceRules?: string | null;
+  botRules?: string | null;
   routineTriggerPayload?: unknown;
 }
 
@@ -22,11 +24,19 @@ export interface ComposeSystemPromptInput {
  *   Layer 1: Harness Preamble (non-editable, minimal)
  *   Layer 2: App Base Prompt (user-editable; omitted ONLY if bot.overrideBasePrompt === true)
  *   Layer 3: Bot Instructions (per-Bot, appended)
- *   Layer 4: Dynamic Context (computed per Session / Turn)
+ *   Layer 4: Dynamic Context (computed per Session / Turn, including AGENTS.md rules & progressive Skills)
  */
 export function composeSystemPrompt(input: ComposeSystemPromptInput): string {
-  const { workspace, bot, conversation, peerBots, enabledSkills, routineTriggerPayload } =
-    input;
+  const {
+    workspace,
+    bot,
+    conversation,
+    peerBots,
+    enabledSkills,
+    workspaceRules,
+    botRules,
+    routineTriggerPayload,
+  } = input;
   const sections: string[] = [];
 
   // Layer 1: Harness Preamble (non-editable, minimal)
@@ -57,6 +67,15 @@ export function composeSystemPrompt(input: ComposeSystemPromptInput): string {
   // Layer 3: Bot Instructions (per-Bot)
   if (bot.instructions.trim().length > 0) {
     sections.push(`## Bot Instructions\n${bot.instructions.trim()}`);
+  }
+
+  // Workspace & Bot AGENTS.md rules
+  if (workspaceRules && workspaceRules.trim().length > 0) {
+    sections.push(`## Workspace Rules (AGENTS.md)\n${workspaceRules.trim()}`);
+  }
+
+  if (botRules && botRules.trim().length > 0) {
+    sections.push(`## Bot Rules (AGENTS.md)\n${botRules.trim()}`);
   }
 
   // Layer 4: Dynamic Context (computed per Session / Turn)

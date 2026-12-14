@@ -29,6 +29,11 @@ export interface ProviderRuntimeAdapter {
 export interface ProviderRoutesOptions {
   storage: StorageProvider;
   runtime: ProviderRuntimeAdapter;
+  resolveProfileEnv?: (
+    workspaceId: string,
+    profile: ProviderProfile,
+  ) => Promise<Record<string, string>>;
+  redactText?: (text: string) => string;
 }
 
 export function createProviderRoutes(
@@ -182,10 +187,13 @@ export function createProviderRoutes(
     const startedAt = Date.now();
     let probe: DriverProbeResult;
     try {
+      const resolvedEnv = options.resolveProfileEnv
+        ? await options.resolveProfileEnv(workspaceId, profile)
+        : {};
       if (options.runtime.probeProfile) {
         probe = await options.runtime.probeProfile(driver, profile);
       } else if (driver.testConnection) {
-        const result = await driver.testConnection(profile);
+        const result = await driver.testConnection(profile, { env: resolvedEnv });
         probe = {
           ok: result.ok,
           authStatus: result.authStatus,
@@ -205,6 +213,13 @@ export function createProviderRoutes(
         ok: false,
         authStatus: 'error',
         error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (probe.error && options.redactText) {
+      probe = {
+        ...probe,
+        error: options.redactText(probe.error),
       };
     }
 

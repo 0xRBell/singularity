@@ -5,19 +5,36 @@ import {
   AutonomyPolicySchema,
   BotSchema,
   BotSlugSchema,
+  CapabilityReviewSchema,
   ConversationSchema,
   CreateBotInputSchema,
   CreateConversationInputSchema,
+  CreateMcpServerInputSchema,
   CreateProviderProfileInputSchema,
   DaemonConfigSchema,
   DEFAULT_APP_BASE_PROMPT,
+  DiscoveredSkillSchema,
+  HookDecisionSchema,
+  ImportMcpJsonInputSchema,
   InitializeWorkspaceInputSchema,
+  InstallPluginInputSchema,
+  McpHealthResultSchema,
   MessageBlockSchema,
   MessageSchema,
+  PluginCatalogSchema,
+  PluginFormatSchema,
+  PluginPreviewInputSchema,
+  PluginSourceKindSchema,
   ProviderProfileSchema,
+  PutSecretInputSchema,
   ResolveApprovalInputSchema,
+  RulesDocumentSchema,
+  SecretMetadataSchema,
   SendMessageInputSchema,
   TurnEventSchema,
+  UpdateMcpServerInputSchema,
+  UpdatePluginInputSchema,
+  UpdateRulesDocumentInputSchema,
   WorkspaceSchema,
   WsClientFrameSchema,
   WsEventEnvelopeSchema,
@@ -209,5 +226,151 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         latestSeq: 2050,
       }).type,
     ).toBe('resync_required');
+  });
+
+  it('validates Phase 3 Plugin, MCP, Skill, Rules, Secret, and Hook schemas', () => {
+    expect(PluginSourceKindSchema.parse('git')).toBe('git');
+    expect(PluginFormatSchema.parse('claude-compat')).toBe('claude-compat');
+
+    const previewInput = PluginPreviewInputSchema.parse({
+      sourceKind: 'local',
+      sourceUri: '  /tmp/my-plugin  ',
+    });
+    expect(previewInput.sourceUri).toBe('/tmp/my-plugin');
+
+    const review = CapabilityReviewSchema.parse({
+      pluginId: 'acme.github',
+      name: 'GitHub Workbench',
+      version: '1.0.0',
+      description: 'GitHub tools',
+      sourceKind: 'local',
+      sourceUri: '/tmp/my-plugin',
+      format: 'native',
+      requiresReview: true,
+      executables: {
+        mcpCommands: [
+          {
+            id: 'github',
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', '@modelcontextprotocol/server-github'],
+          },
+        ],
+        hooks: [{ event: 'before_tool', command: './hook.mjs' }],
+        connectors: [{ id: 'gh', entry: './conn.mjs' }],
+        drivers: [],
+      },
+      requestedSecrets: [
+        {
+          key: 'GITHUB_TOKEN',
+          label: 'GitHub Token',
+          required: true,
+          hasValue: false,
+        },
+      ],
+      skills: ['./skills/pr-review'],
+      hasAgentsRules: true,
+      manifest: {
+        id: 'acme.github',
+        name: 'GitHub Workbench',
+        version: '1.0.0',
+      },
+    });
+    expect(review.requiresReview).toBe(true);
+    expect(review.executables.hooks[0]?.timeoutMs).toBe(5_000);
+
+    expect(
+      InstallPluginInputSchema.parse({
+        sourceKind: 'git',
+        sourceUri: 'https://github.com/acme/plugin.git',
+        approvedCapabilities: true,
+      }).approvedCapabilities,
+    ).toBe(true);
+    expect(UpdatePluginInputSchema.parse({ enabled: false }).enabled).toBe(false);
+
+    const catalog = PluginCatalogSchema.parse({
+      name: 'Official',
+      plugins: [
+        {
+          id: 'acme.github',
+          name: 'GitHub',
+          version: '1.0.0',
+          sourceKind: 'git',
+          sourceUri: 'https://github.com/acme/github-plugin.git',
+        },
+      ],
+    });
+    expect(catalog.plugins).toHaveLength(1);
+
+    const mcpCreate = CreateMcpServerInputSchema.parse({
+      name: '  Linear  ',
+      config: {
+        id: 'linear',
+        transport: 'http',
+        url: 'https://mcp.linear.app/mcp',
+      },
+    });
+    expect(mcpCreate.name).toBe('Linear');
+    expect(UpdateMcpServerInputSchema.parse({ enabled: true }).enabled).toBe(true);
+    expect(
+      ImportMcpJsonInputSchema.parse({
+        mcpServers: {
+          fs: { command: 'npx', args: ['-y', '@mcp/fs'] },
+        },
+      }).mcpServers.fs?.command,
+    ).toBe('npx');
+
+    expect(
+      McpHealthResultSchema.parse({
+        ok: true,
+        checkedAt: now,
+        latencyMs: 42,
+        toolCount: 5,
+      }).toolCount,
+    ).toBe(5);
+
+    const skill = DiscoveredSkillSchema.parse({
+      name: 'pr-review',
+      description: 'Review PRs thoroughly',
+      path: '/ws/shared/skills/pr-review/SKILL.md',
+      sourceLayer: 'workspace',
+      enabled: true,
+      shadowedBy: 'bot',
+    });
+    expect(skill.shadowedBy).toBe('bot');
+
+    const rulesDoc = RulesDocumentSchema.parse({
+      scope: 'workspace',
+      path: '/ws/AGENTS.md',
+      exists: true,
+      content: '# Rules',
+      updatedAt: now,
+    });
+    expect(rulesDoc.scope).toBe('workspace');
+    expect(
+      UpdateRulesDocumentInputSchema.parse({
+        scope: 'bot',
+        botId: 'bot_1',
+        content: '# Bot rules',
+      }).botId,
+    ).toBe('bot_1');
+
+    const secretMeta = SecretMetadataSchema.parse({
+      ref: 'GITHUB_TOKEN',
+      hasValue: true,
+      updatedAt: now,
+      usedBy: [{ kind: 'mcp', id: 'mcp_1', name: 'GitHub' }],
+    });
+    expect(secretMeta.usedBy).toHaveLength(1);
+    expect(PutSecretInputSchema.parse({ value: 'ghp_xxx' }).value).toBe('ghp_xxx');
+    expect(PutSecretInputSchema.safeParse({ value: '' }).success).toBe(false);
+
+    expect(
+      HookDecisionSchema.parse({
+        action: 'modify',
+        reason: 'inject note',
+        patch: { note: 'Be careful' },
+      }).action,
+    ).toBe('modify');
   });
 });

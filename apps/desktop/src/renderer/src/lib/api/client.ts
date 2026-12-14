@@ -17,23 +17,43 @@ import type {
 } from '@singularity/contracts';
 import type {
   AddConversationMemberInput,
+  CapabilityReview,
   ContinueTraceInput,
   ContinueTraceResponse,
   ConversationKind,
   ConversationMember,
   CreateConversationInput,
+  CreateMcpServerInput,
   DetectedDriver,
+  DiscoveredSkill,
+  FetchPluginCatalogInput,
   FileTreeResponse,
+  GetRulesResult,
+  ImportMcpJsonInput,
   InitializeWorkspaceInput,
+  InstallPluginInput,
+  InstallPluginResult,
   ListMessagesResult,
+  McpHealthResult,
+  McpServerRecord,
+  PluginCatalog,
+  PluginPreviewInput,
+  PluginRecord,
+  PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
   ResumeTurnResult,
+  RulesDocument,
+  SecretMetadata,
   SendMessageResponse,
   StartProviderAuthResult,
   SteerTurnResponse,
+  TestMcpServerResult,
   TestProviderProfileResult,
   UpdateConversationInput,
+  UpdateMcpServerInput,
+  UpdatePluginInput,
+  UpdateRulesDocumentInput,
   UpdateWorkspaceSettingsInput,
   WriteFileInput,
   WriteFileResponse,
@@ -565,6 +585,206 @@ export class DaemonClient {
       },
     );
     return 'approval' in raw ? raw.approval : raw;
+  }
+
+  // ---- Plugins ----
+  async listPlugins(): Promise<PluginRecord[]> {
+    const raw = await this.request<unknown>('/plugins');
+    return normalizeList<PluginRecord>(raw, 'plugins');
+  }
+
+  async previewPlugin(input: PluginPreviewInput): Promise<CapabilityReview> {
+    const raw = await this.request<CapabilityReview | { review: CapabilityReview }>(
+      '/plugins/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'review' in raw ? raw.review : raw;
+  }
+
+  async installPlugin(input: InstallPluginInput): Promise<InstallPluginResult> {
+    const raw = await this.request<
+      PluginRecord | { plugin: PluginRecord; review?: CapabilityReview }
+    >('/plugins/install', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if ('plugin' in raw) {
+      return { plugin: raw.plugin, review: raw.review };
+    }
+    return { plugin: raw };
+  }
+
+  async fetchPluginCatalog(input: FetchPluginCatalogInput): Promise<PluginCatalog> {
+    const raw = await this.request<PluginCatalog | { catalog: PluginCatalog }>('/plugins/catalog', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return 'catalog' in raw ? raw.catalog : raw;
+  }
+
+  async updatePlugin(id: string, patch: UpdatePluginInput): Promise<PluginRecord> {
+    const raw = await this.request<PluginRecord | { plugin: PluginRecord }>(
+      `/plugins/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return 'plugin' in raw ? raw.plugin : raw;
+  }
+
+  async refreshPlugin(id: string): Promise<InstallPluginResult> {
+    const raw = await this.request<
+      PluginRecord | { plugin: PluginRecord; review?: CapabilityReview }
+    >(`/plugins/${encodeURIComponent(id)}/update`, {
+      method: 'POST',
+    });
+    if ('plugin' in raw) {
+      return { plugin: raw.plugin, review: raw.review };
+    }
+    return { plugin: raw };
+  }
+
+  uninstallPlugin(id: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/plugins/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ---- MCP Servers ----
+  async listMcpServers(): Promise<McpServerRecord[]> {
+    const raw = await this.request<unknown>('/mcp-servers');
+    return normalizeList<McpServerRecord>(raw, 'mcpServers');
+  }
+
+  async createMcpServer(input: CreateMcpServerInput): Promise<McpServerRecord> {
+    const raw = await this.request<McpServerRecord | { mcpServer: McpServerRecord }>(
+      '/mcp-servers',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'mcpServer' in raw ? raw.mcpServer : raw;
+  }
+
+  async importMcpServers(input: ImportMcpJsonInput): Promise<McpServerRecord[]> {
+    const raw = await this.request<unknown>('/mcp-servers/import', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (raw && typeof raw === 'object' && 'imported' in raw) {
+      return normalizeList<McpServerRecord>(raw, 'imported');
+    }
+    return normalizeList<McpServerRecord>(raw, 'mcpServers');
+  }
+
+  async updateMcpServer(id: string, patch: UpdateMcpServerInput): Promise<McpServerRecord> {
+    const raw = await this.request<McpServerRecord | { mcpServer: McpServerRecord }>(
+      `/mcp-servers/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return 'mcpServer' in raw ? raw.mcpServer : raw;
+  }
+
+  deleteMcpServer(id: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/mcp-servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async testMcpServer(id: string): Promise<TestMcpServerResult> {
+    const raw = await this.request<{
+      mcpServer?: McpServerRecord;
+      server?: McpServerRecord;
+      health?: McpHealthResult;
+    }>(`/mcp-servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+    const mcpServer = raw.mcpServer ?? raw.server;
+    const health = raw.health ?? mcpServer?.lastHealth;
+    if (!mcpServer || !health) {
+      throw new DaemonApiError('Unexpected MCP health test response', 500);
+    }
+    return { mcpServer, health };
+  }
+
+  // ---- Skills & AGENTS.md Rules ----
+  async listSkills(opts?: {
+    botId?: string;
+    includeShadowed?: boolean;
+  }): Promise<DiscoveredSkill[]> {
+    const params = new URLSearchParams();
+    if (opts?.botId) params.set('botId', opts.botId);
+    if (opts?.includeShadowed) params.set('includeShadowed', 'true');
+    const qs = params.toString();
+    const raw = await this.request<unknown>(`/skills${qs ? `?${qs}` : ''}`);
+    return normalizeList<DiscoveredSkill>(raw, 'skills');
+  }
+
+  async getRules(botId?: string): Promise<GetRulesResult> {
+    const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
+    const raw = await this.request<
+      | RulesDocument
+      | { rules: RulesDocument }
+      | { workspace: RulesDocument; bot?: RulesDocument }
+    >(`/rules${qs}`);
+    if ('rules' in raw) {
+      return {
+        rules: raw.rules,
+        workspace: raw.rules.scope === 'workspace' ? raw.rules : undefined,
+        bot: raw.rules.scope === 'bot' ? raw.rules : undefined,
+      };
+    }
+    if ('workspace' in raw) {
+      return {
+        rules: botId && raw.bot ? raw.bot : raw.workspace,
+        workspace: raw.workspace,
+        bot: raw.bot,
+      };
+    }
+    return {
+      rules: raw,
+      workspace: raw.scope === 'workspace' ? raw : undefined,
+      bot: raw.scope === 'bot' ? raw : undefined,
+    };
+  }
+
+  async updateRules(input: UpdateRulesDocumentInput): Promise<RulesDocument> {
+    const raw = await this.request<RulesDocument | { rules: RulesDocument }>('/rules', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+    return 'rules' in raw ? raw.rules : raw;
+  }
+
+  // ---- Secrets Vault (SecretStore metadata only, never raw values) ----
+  async listSecrets(): Promise<SecretMetadata[]> {
+    const raw = await this.request<unknown>('/secrets');
+    return normalizeList<SecretMetadata>(raw, 'secrets');
+  }
+
+  async setSecret(ref: string, input: PutSecretInput): Promise<SecretMetadata> {
+    const raw = await this.request<SecretMetadata | { secret: SecretMetadata }>(
+      `/secrets/${encodeURIComponent(ref)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'secret' in raw ? raw.secret : raw;
+  }
+
+  deleteSecret(ref: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/secrets/${encodeURIComponent(ref)}`, {
+      method: 'DELETE',
+    });
   }
 
   // ---- WebSocket ----

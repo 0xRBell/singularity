@@ -880,6 +880,27 @@ function buildRepositories(
           .all()
           .map(toPlugin);
       },
+      async getPluginById(id) {
+        const row = db
+          .select()
+          .from(schema.pluginsTable)
+          .where(eq(schema.pluginsTable.id, id))
+          .get();
+        return row ? toPlugin(row) : null;
+      },
+      async getPluginByPluginId(workspaceId, pluginId) {
+        const row = db
+          .select()
+          .from(schema.pluginsTable)
+          .where(
+            and(
+              eq(schema.pluginsTable.workspaceId, workspaceId),
+              eq(schema.pluginsTable.pluginId, pluginId),
+            ),
+          )
+          .get();
+        return row ? toPlugin(row) : null;
+      },
       async upsertPlugin(plugin) {
         const values = {
           id: plugin.id,
@@ -893,11 +914,41 @@ function buildRepositories(
           installPath: plugin.installPath,
           installedAt: plugin.installedAt,
         };
+        const existingByPluginId = db
+          .select()
+          .from(schema.pluginsTable)
+          .where(
+            and(
+              eq(schema.pluginsTable.workspaceId, plugin.workspaceId),
+              eq(schema.pluginsTable.pluginId, plugin.pluginId),
+            ),
+          )
+          .get();
+        if (existingByPluginId && existingByPluginId.id !== plugin.id) {
+          db.update(schema.pluginsTable)
+            .set({
+              sourceKind: values.sourceKind,
+              sourceUri: values.sourceUri,
+              version: values.version,
+              enabled: values.enabled,
+              manifestJson: values.manifestJson,
+              installPath: values.installPath,
+            })
+            .where(eq(schema.pluginsTable.id, existingByPluginId.id))
+            .run();
+          return {
+            ...plugin,
+            id: existingByPluginId.id,
+            installedAt: existingByPluginId.installedAt,
+          };
+        }
         db.insert(schema.pluginsTable)
           .values(values)
           .onConflictDoUpdate({
             target: schema.pluginsTable.id,
             set: {
+              sourceKind: values.sourceKind,
+              sourceUri: values.sourceUri,
               version: values.version,
               enabled: values.enabled,
               manifestJson: values.manifestJson,
@@ -918,6 +969,14 @@ function buildRepositories(
           .orderBy(asc(schema.mcpServersTable.createdAt))
           .all()
           .map(toMcpServer);
+      },
+      async getMcpServerById(id) {
+        const row = db
+          .select()
+          .from(schema.mcpServersTable)
+          .where(eq(schema.mcpServersTable.id, id))
+          .get();
+        return row ? toMcpServer(row) : null;
       },
       async upsertMcpServer(server) {
         const values = {
@@ -948,6 +1007,16 @@ function buildRepositories(
       },
       async deleteMcpServer(id) {
         db.delete(schema.mcpServersTable).where(eq(schema.mcpServersTable.id, id)).run();
+      },
+      async deleteMcpServersByPluginId(workspaceId, pluginId) {
+        db.delete(schema.mcpServersTable)
+          .where(
+            and(
+              eq(schema.mcpServersTable.workspaceId, workspaceId),
+              eq(schema.mcpServersTable.pluginId, pluginId),
+            ),
+          )
+          .run();
       },
     },
 

@@ -588,4 +588,90 @@ describe('SqliteStorageProvider', () => {
     const afterConc = await storage.repos.auditLogs.listRecent('ws_1');
     expect(afterConc.map((a) => a.id).sort()).toEqual(['aud_conc_1', 'aud_conc_2', 'aud_outer']);
   });
+
+  it('supports plugin and MCP server repository lookup and bulk plugin cleanup helpers', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'WS',
+      rootPath: '/tmp/ws',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const plugin = await storage.repos.plugins.upsertPlugin({
+      id: 'plg_1',
+      workspaceId: 'ws_1',
+      pluginId: 'acme.github',
+      sourceKind: 'local',
+      sourceUri: '/tmp/github',
+      version: '1.0.0',
+      enabled: true,
+      manifest: {
+        id: 'acme.github',
+        name: 'GitHub',
+        version: '1.0.0',
+        description: 'GitHub plugin',
+        secrets: [],
+        contributes: { mcpServers: [], skills: [], hooks: [], drivers: [], connectors: [] },
+      },
+      installPath: '/tmp/github',
+      installedAt: now,
+    });
+
+    expect((await storage.repos.plugins.getPluginById('plg_1'))?.pluginId).toBe('acme.github');
+    expect((await storage.repos.plugins.getPluginByPluginId('ws_1', 'acme.github'))?.id).toBe(
+      plugin.id,
+    );
+
+    await storage.repos.plugins.upsertMcpServer({
+      id: 'mcp_plugin_1',
+      workspaceId: 'ws_1',
+      pluginId: 'acme.github',
+      name: 'GitHub MCP',
+      config: {
+        id: 'github',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@mcp/github'],
+        env: {},
+      },
+      enabled: true,
+      lastHealth: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.plugins.upsertMcpServer({
+      id: 'mcp_standalone_1',
+      workspaceId: 'ws_1',
+      pluginId: null,
+      name: 'Standalone MCP',
+      config: {
+        id: 'standalone',
+        transport: 'http',
+        url: 'http://127.0.0.1:9999/mcp',
+        headers: {},
+      },
+      enabled: true,
+      lastHealth: { ok: true, checkedAt: now, latencyMs: 12, toolCount: 3 },
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    expect((await storage.repos.plugins.getMcpServerById('mcp_standalone_1'))?.lastHealth?.toolCount).toBe(3);
+
+    await storage.repos.plugins.deleteMcpServersByPluginId('ws_1', 'acme.github');
+    const remaining = await storage.repos.plugins.listMcpServers('ws_1');
+    expect(remaining.map((s) => s.id)).toEqual(['mcp_standalone_1']);
+  });
 });
