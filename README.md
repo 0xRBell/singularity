@@ -9,7 +9,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/0xRBell/singularity/ci.yml?branch=main&label=CI&logo=github)](https://github.com/0xRBell/singularity/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/0xRBell/singularity)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/0xRBell/singularity?include_prereleases&sort=semver)](https://github.com/0xRBell/singularity/releases)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=nodedotjs&logoColor=white)](./mise.toml)
+[![Node](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)](./mise.toml)
 [![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A510-F69220?logo=pnpm&logoColor=white)](./mise.toml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](./tsconfig.base.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
@@ -66,7 +66,7 @@ flowchart LR
 ### Prerequisites
 
 - macOS (primary target)
-- [mise](https://mise.jdx.dev) (installs the pinned Node 22 and pnpm 10)
+- [mise](https://mise.jdx.dev) (installs the pinned Node 24 and pnpm 10)
 - At least one ACP-compatible agent CLI, for example `agy`, Claude Code, or Codex
 
 ### Install and run
@@ -74,26 +74,31 @@ flowchart LR
 ```bash
 git clone https://github.com/0xRBell/singularity.git
 cd singularity
+mise trust
 mise install
-mise exec -- pnpm install
-mise exec -- pnpm dev        # starts the daemon and the desktop app
+pnpm install
+pnpm dev                     # starts the daemon and the desktop app
 ```
+
+> [!TIP]
+> If `mise` is not activated in your shell (`eval "$(mise activate zsh)"`), prefix commands with `mise exec --` (for example, `mise exec -- pnpm dev`).
 
 Pre-built releases are not available yet.
 
 ## Development
 
-All JS/TS commands run through `mise` so you use the pinned toolchain.
+All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm install` automatically builds native dependencies (`better-sqlite3`, `electron`, `esbuild`) via `onlyBuiltDependencies` in [`pnpm-workspace.yaml`](./pnpm-workspace.yaml).
 
 | Command | Description |
 | --- | --- |
-| `mise exec -- pnpm dev` | Run daemon and desktop together |
-| `mise exec -- pnpm dev:daemon` | Run only the daemon (watch mode) |
-| `mise exec -- pnpm dev:desktop` | Run only the desktop app |
-| `mise exec -- pnpm build` | Build all packages and apps |
-| `mise exec -- pnpm typecheck` | Type-check the whole workspace |
-| `mise exec -- pnpm test` | Run all Vitest suites |
-| `mise exec -- pnpm clean` | Remove build output |
+| `pnpm dev` | Run daemon and desktop together |
+| `pnpm dev:daemon` | Run only the daemon (watch mode) |
+| `pnpm dev:desktop` | Run only the desktop app |
+| `pnpm dev:kill` | Stop a running daemon on port `43010` |
+| `pnpm build` | Build all packages and apps |
+| `pnpm typecheck` | Type-check the whole workspace |
+| `pnpm test` | Run all Vitest suites |
+| `pnpm clean` | Remove build output |
 
 ### Ground rules
 
