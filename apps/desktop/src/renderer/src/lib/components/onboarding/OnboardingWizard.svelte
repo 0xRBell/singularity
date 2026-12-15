@@ -310,8 +310,8 @@
   }
 </script>
 
-<div class="flex min-h-full w-full items-center justify-center bg-base-100 p-6">
-  <div class="w-full max-w-[600px] rounded-3xl bg-base-200/75 p-7 shadow-xl ring-1 ring-base-content/8">
+<div class="flex min-h-full w-full items-center justify-center p-6 pt-12">
+  <div class="floating-panel w-full max-w-[600px] rounded-2xl border border-base-content/8 bg-base-200/92 p-7">
     <div class="flex items-start justify-between gap-4">
       <div>
         <h1 class="text-[18px] font-semibold tracking-tight text-base-content">

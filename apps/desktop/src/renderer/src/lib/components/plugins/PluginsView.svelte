@@ -29,10 +29,10 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-col bg-base-100">
-  <header class="flex min-h-13 min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 py-2.5">
+<div class="flex h-full min-h-0 min-w-0 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3">
     <div class="flex min-w-0 items-center gap-2.5">
-      <h2 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">
+      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">
         Plugins &amp; MCP
       </h2>
       {#if pluginsStore.missingRequiredSecretsCount > 0}
@@ -58,17 +58,17 @@
       <div
         role="tablist"
         aria-label="Plugins and MCP sections"
-        class="inline-flex flex-wrap items-center gap-1 rounded-2xl bg-base-200/85 p-1 ring-1 ring-base-content/6"
+        class="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-base-content/8 bg-base-200/90 p-1"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'plugins'}
           onclick={() => (activeTab = 'plugins')}
-          class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
           'plugins'
-            ? 'bg-base-100 text-base-content shadow-xs'
-            : 'text-base-content/60 hover:text-base-content'}"
+            ? 'bg-base-300/90 text-base-content'
+            : 'text-base-content/55 hover:text-base-content'}"
         >
           <Blocks class="h-3.5 w-3.5" />
           <span>Plugins</span>
@@ -80,10 +80,10 @@
           role="tab"
           aria-selected={activeTab === 'mcp'}
           onclick={() => (activeTab = 'mcp')}
-          class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
           'mcp'
-            ? 'bg-base-100 text-base-content shadow-xs'
-            : 'text-base-content/60 hover:text-base-content'}"
+            ? 'bg-base-300/90 text-base-content'
+            : 'text-base-content/55 hover:text-base-content'}"
         >
           <Plug class="h-3.5 w-3.5" />
           <span>MCP Servers</span>
@@ -97,10 +97,10 @@
           role="tab"
           aria-selected={activeTab === 'skills'}
           onclick={() => (activeTab = 'skills')}
-          class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
           'skills'
-            ? 'bg-base-100 text-base-content shadow-xs'
-            : 'text-base-content/60 hover:text-base-content'}"
+            ? 'bg-base-300/90 text-base-content'
+            : 'text-base-content/55 hover:text-base-content'}"
         >
           <BookOpen class="h-3.5 w-3.5" />
           <span>Skills &amp; Rules</span>
@@ -114,10 +114,10 @@
           role="tab"
           aria-selected={activeTab === 'secrets'}
           onclick={() => (activeTab = 'secrets')}
-          class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors {activeTab ===
           'secrets'
-            ? 'bg-base-100 text-base-content shadow-xs'
-            : 'text-base-content/60 hover:text-base-content'}"
+            ? 'bg-base-300/90 text-base-content'
+            : 'text-base-content/55 hover:text-base-content'}"
         >
           <KeyRound class="h-3.5 w-3.5" />
           <span>Secrets</span>

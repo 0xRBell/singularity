@@ -5,12 +5,16 @@
     AlertTriangle,
     ArrowDown,
     ArrowUp,
+    AtSign,
     Clock,
     FolderOpen,
     Hash,
     Pencil,
     Settings2,
+    Slash,
+    Sparkles,
     Square,
+    Terminal,
     Users,
     X,
     Zap,
@@ -23,6 +27,7 @@
     stepPromptHistory,
   } from '$lib/prompt-history';
   import { applySkillSelection, findSkillTrigger } from '$lib/skills';
+  import { buildStarterPrompts, type StarterPrompt } from '$lib/starter-prompts';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
@@ -32,7 +37,6 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
-  import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
   import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
@@ -147,25 +151,6 @@
         ? null
         : (activeBot?.defaultReasoningLevel ?? null),
   );
-  let activeSelectedProfile = $derived(
-    selectedProfileId
-      ? (workspaceStore.profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile)
-      : defaultProfile,
-  );
-  let activeSelectedModelId = $derived(
-    selectedModelId ??
-      (selectedProfileId === activeBot?.defaultProviderProfileId
-        ? activeBot?.defaultModel
-        : null) ??
-      activeSelectedProfile?.defaultModel ??
-      null,
-  );
-  let activeSelectedModelLabel = $derived.by(() => {
-    const mId = activeSelectedModelId;
-    if (!mId) return null;
-    const found = activeSelectedProfile?.modelCatalog?.models.find((m) => m.id === mId);
-    return found?.name ?? mId;
-  });
 
   let conversationApprovals = $derived(
     conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
@@ -632,127 +617,343 @@
   }
 
   let hopIncrement = $derived(workspaceStore.workspace?.maxAutonomousHops ?? 6);
+
+  let enabledBotSkills = $derived.by(() => {
+    if (!activeBot) return [];
+    return pluginsStore
+      .getSkillsForBot(activeBot.id)
+      .filter((s) => !s.shadowedBy && s.enabled && isSkillEnabledForBot(s.name, activeBot))
+      .map((s) => ({ name: s.name, description: s.description }));
+  });
+
+  let starterPrompts = $derived(
+    buildStarterPrompts({
+      isChannel,
+      bot: activeBot,
+      channelTitle: conversation?.title,
+      memberBots,
+      skills: enabledBotSkills,
+    }),
+  );
+
+  let isEmptyHero = $derived(
+    !isLoading &&
+      messages.length === 0 &&
+      unattachedApprovals.length === 0 &&
+      pausedTraces.length === 0 &&
+      queuedTurns.length === 0 &&
+      !channelSettingsOpen,
+  );
+
+  function applyStarterPrompt(item: StarterPrompt): void {
+    composerText = item.prompt;
+    cursorPos = item.prompt.length;
+    promptHistoryState = createPromptHistoryState();
+    queueMicrotask(() => {
+      if (composerTextarea) {
+        composerTextarea.focus();
+        composerTextarea.setSelectionRange(item.prompt.length, item.prompt.length);
+      }
+    });
+  }
+
+  function insertTriggerToken(token: '@' | '/'): void {
+    const needsSpace = composerText.length > 0 && !/\s$/.test(composerText);
+    const nextText = `${composerText}${needsSpace ? ' ' : ''}${token}`;
+    composerText = nextText;
+    cursorPos = nextText.length;
+    promptHistoryState = createPromptHistoryState();
+    queueMicrotask(() => {
+      if (composerTextarea) {
+        composerTextarea.focus();
+        composerTextarea.setSelectionRange(nextText.length, nextText.length);
+      }
+    });
+  }
 </script>
 
-<div class="relative flex h-full min-h-0 min-w-0 flex-col bg-base-100">
-  <header class="flex min-h-13 min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-6 py-2">
-    <div class="flex min-w-0 items-center gap-2.5">
-      {#if isChannel && conversation}
-        <div
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-base-200 text-base-content/75"
-        >
-          <Hash class="h-4 w-4" />
+{#snippet composerBox()}
+  <div class="w-full">
+    {#if queuedTurns.length > 0}
+      <div
+        class="mb-2.5 space-y-1.5 rounded-2xl border border-base-content/8 bg-base-200/85 px-3.5 py-2.5 text-[12px]"
+      >
+        <div class="flex items-center gap-1.5 text-[11px] font-medium text-base-content/50">
+          <Clock class="h-3 w-3" />
+          <span>Queued turns ({queuedTurns.length})</span>
         </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
+        {#each queuedTurns as q (q.turnId)}
+          <div class="flex items-center justify-between gap-2 rounded-xl bg-base-100/75 px-3 py-1.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="font-mono-tabular shrink-0 text-[11px] font-semibold text-primary">
+                @{botSlugById(q.botId)}
+              </span>
+              <span class="truncate text-[12px] text-base-content/75">
+                {q.promptPreview}
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={steeringTurnId === q.turnId}
+                onclick={() => handleSteerQueued(q.turnId)}
+                class="btn btn-soft btn-primary btn-xs rounded-full gap-1 px-2.5 text-[11px]"
+                title="Interrupt running turn and run this queued message now"
+              >
+                <Zap class="h-3 w-3" />
+                Steer / Interrupt
+              </button>
+              <button
+                type="button"
+                onclick={() => handleCancelQueued(q.turnId)}
+                class="btn btn-ghost btn-xs btn-circle text-base-content/45 hover:text-error"
+                title="Remove from queue"
+                aria-label="Cancel queued turn"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <MentionAutocomplete
+      candidates={mentionCandidates}
+      selectedIndex={mentionIndex}
+      onSelect={selectMention}
+      onHover={(idx) => (mentionIndex = idx)}
+    />
+
+    <SkillAutocomplete
+      candidates={skillCandidates}
+      selectedIndex={skillIndex}
+      onSelect={selectSkill}
+      onHover={(idx) => (skillIndex = idx)}
+    />
+
+    {#if sendError}
+      <div class="mb-2 px-2 text-[12px] text-error">
+        {sendError}
+      </div>
+    {/if}
+
+    <div
+      class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
+    >
+      <textarea
+        bind:this={composerTextarea}
+        rows="2"
+        bind:value={composerText}
+        oninput={handleComposerInput}
+        onclick={updateCursor}
+        onkeyup={updateCursor}
+        onkeydown={handleKeydown}
+        placeholder={composerPlaceholder}
+        disabled={!conversation}
+        aria-label={isChannel && conversation
+          ? `Message #${conversation.title}`
+          : activeBot
+            ? `Message @${activeBot.slug}`
+            : 'Message'}
+        class="w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content placeholder:text-base-content/38 focus:outline-none"
+      ></textarea>
+
+      <div class="mt-2 flex min-w-0 items-center justify-between gap-2">
+        <div class="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={!conversation}
+            onclick={() => insertTriggerToken('/')}
+            class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
+            title="Insert Skill (/)"
+            aria-label="Insert Skill"
+          >
+            <Slash class="h-3.5 w-3.5" />
+          </button>
+          {#if isChannel}
+            <button
+              type="button"
+              disabled={!conversation}
+              onclick={() => insertTriggerToken('@')}
+              class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
+              title="Mention a Bot (@)"
+              aria-label="Mention a Bot"
+            >
+              <AtSign class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+          <div class="min-w-0 shrink">
+            <ModelPicker
+              {selectedProfileId}
+              {selectedModelId}
+              {selectedReasoningLevel}
+              allowBotDefault={isChannel}
+              fallbackProfileId={activeBot?.defaultProviderProfileId ??
+                defaultResponderBot?.defaultProviderProfileId ??
+                ''}
+              fallbackModelId={activeBot?.defaultModel ?? defaultResponderBot?.defaultModel ?? null}
+              fallbackReasoningLevel={activeBot?.defaultReasoningLevel ??
+                defaultResponderBot?.defaultReasoningLevel ??
+                null}
+              minimal={true}
+              align="right"
+              disabled={!conversation}
+              onChange={handleModelSelectionChange}
+            />
+          </div>
+
+          {#if activeTurn && composerText.trim()}
+            <button
+              type="button"
+              disabled={sending}
+              onclick={() => handleSend('steer')}
+              class="btn btn-soft btn-xs shrink-0 rounded-full px-3 font-medium"
+              title="Interrupt current turn and steer with this message"
+            >
+              Steer
+            </button>
+          {/if}
+
+          {#if activeTurn}
+            <button
+              type="button"
+              disabled={cancelling}
+              onclick={handleCancelActiveTurns}
+              class="btn btn-soft btn-error btn-sm btn-circle shrink-0"
+              title="Stop active turn(s)"
+              aria-label="Stop active turn"
+            >
+              <Square class="h-3.5 w-3.5 fill-current" />
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            disabled={!composerText.trim() || sending || !conversation}
+            onclick={() => handleSend('queue')}
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
+            title={activeTurn ? 'Queue message for next turn' : 'Send message'}
+            aria-label={activeTurn ? 'Queue message' : 'Send message'}
+          >
+            {#if sending}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <ArrowUp class="h-4 w-4" />
+            {/if}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/snippet}
+
+<div
+  class="relative flex h-full min-h-0 min-w-0 flex-col {isEmptyHero
+    ? 'ambient-glow-hero'
+    : 'ambient-glow-subtle'}"
+>
+  {#if !isEmptyHero}
+    <!-- Whisper-quiet context header once conversation has messages or settings drawer open -->
+    <header
+      class="titlebar-drag flex min-h-13 min-w-0 shrink-0 items-center justify-between gap-2 py-2.5 pr-32 transition-all {uiStore.leftRailOpen
+        ? 'pl-6'
+        : 'pl-48'}"
+    >
+      <div class="titlebar-no-drag flex min-w-0 items-center gap-2">
+        {#if isChannel && conversation}
+          <button
+            type="button"
+            onclick={() => uiStore.setInspectorTab('details')}
+            class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
+            title="Inspect Channel Details"
+          >
+            <Hash class="h-4 w-4 shrink-0 text-base-content/55" />
             <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
               {conversation.title}
             </span>
-            <Badge tone="neutral">
-              <Users class="h-3 w-3" />
+            <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/40">
               {memberBots.length} {memberBots.length === 1 ? 'Bot' : 'Bots'}
+            </span>
+          </button>
+
+          {#if activeTurns.length > 0}
+            <Badge tone="accent">
+              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+              {activeTurns.length} running
             </Badge>
-            {#if activeTurns.length > 0}
-              <Badge tone="accent">
-                <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-                {activeTurns.length} running
-              </Badge>
-            {/if}
-          </div>
-          {#if conversation.topic}
-            <p class="truncate text-[11px] text-base-content/50">{conversation.topic}</p>
           {/if}
-        </div>
-      {:else if activeBot}
-        <BotAvatar
-          avatar={activeBot.avatar}
-          name={activeBot.name}
-          seed={activeBot.id}
-          status={botStatus}
-          size="md"
-          framed={true}
-        />
-        <span class="min-w-[80px] shrink-0 text-[14px] font-semibold tracking-tight text-base-content">
-          {activeBot.name}
-        </span>
-        <span class="font-mono-tabular hidden shrink-0 text-[12px] text-base-content/45 md:inline">
-          @{activeBot.slug}
-        </span>
 
-        {#if botStatus === 'thinking'}
-          <Badge tone="accent">Thinking</Badge>
-        {:else if botStatus === 'waiting_approval'}
-          <Badge tone="warn">Waiting Approval</Badge>
-        {:else if botStatus === 'error'}
-          <Badge tone="err">Error</Badge>
+          <button
+            type="button"
+            onclick={() => {
+              channelSettingsOpen = !channelSettingsOpen;
+              if (!channelSettingsOpen) {
+                confirmingDelete = false;
+                deleteError = null;
+              }
+            }}
+            disabled={deletingChannel}
+            aria-expanded={channelSettingsOpen}
+            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200/80 hover:text-base-content {channelSettingsOpen
+              ? 'bg-base-200 text-base-content'
+              : ''}"
+            title="Channel Settings"
+            aria-label="Channel Settings"
+          >
+            <Settings2 class="h-3.5 w-3.5" />
+          </button>
+        {:else if activeBot}
+          <button
+            type="button"
+            onclick={() => uiStore.setInspectorTab('details')}
+            class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
+            title="Inspect Bot Details"
+          >
+            <BotAvatar
+              avatar={activeBot.avatar}
+              name={activeBot.name}
+              seed={activeBot.id}
+              status={botStatus}
+              size="xs"
+            />
+            <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
+              {activeBot.name}
+            </span>
+          </button>
+
+          {#if botStatus === 'thinking'}
+            <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
+              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+              Thinking
+            </span>
+          {:else if botStatus === 'waiting_approval'}
+            <Badge tone="warn">Waiting Approval</Badge>
+          {:else if botStatus === 'error'}
+            <Badge tone="err">Error</Badge>
+          {/if}
+
+          <button
+            type="button"
+            onclick={() => uiStore.openEditBotModal(activeBot.id)}
+            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-200/80 hover:text-base-content"
+            title="Edit Bot settings"
+            aria-label="Edit Bot"
+          >
+            <Pencil class="h-3.5 w-3.5" />
+          </button>
         {/if}
-      {/if}
-    </div>
-
-    <div class="flex min-w-0 shrink-0 items-center gap-1.5">
-      {#if isChannel && conversation}
-        <button
-          type="button"
-          onclick={() => {
-            channelSettingsOpen = !channelSettingsOpen;
-            if (!channelSettingsOpen) {
-              confirmingDelete = false;
-              deleteError = null;
-            }
-          }}
-          disabled={deletingChannel}
-          aria-expanded={channelSettingsOpen}
-          class="btn btn-ghost btn-xs rounded-full gap-1.5 px-2.5 text-base-content/65 hover:text-base-content {channelSettingsOpen
-            ? 'bg-base-200 text-base-content'
-            : ''}"
-          title="Channel Settings"
-        >
-          <Settings2 class="h-3.5 w-3.5" />
-          <span>Settings</span>
-        </button>
-      {:else if activeSelectedProfile}
-        <Badge tone="neutral" class="max-w-[240px] truncate">
-          <ModelIcon
-            modelId={activeSelectedModelId}
-            modelName={activeSelectedModelLabel}
-            driverId={activeSelectedProfile.driverId}
-            profileName={activeSelectedProfile.name}
-            class="h-3 w-3"
-          />
-          <span class="truncate">
-            {activeSelectedModelLabel
-              ? `${activeSelectedModelLabel} · ${activeSelectedProfile.name}`
-              : activeSelectedProfile.name}
-          </span>
-        </Badge>
-      {/if}
-
-      {#if !isChannel && activeBot}
-        <button
-          type="button"
-          onclick={() => uiStore.openEditBotModal(activeBot.id)}
-          class="btn btn-ghost btn-xs rounded-full gap-1.5 px-2.5 text-base-content/65 hover:text-base-content"
-          title="Edit Bot settings, instructions, and Autonomy Policy"
-        >
-          <Pencil class="h-3.5 w-3.5" />
-          <span>Edit Bot</span>
-        </button>
-      {/if}
-
-      <button
-        type="button"
-        onclick={() => uiStore.openFilesInspector()}
-        class="btn btn-ghost btn-xs rounded-full gap-1.5 px-2.5 text-base-content/65 hover:text-base-content"
-        title="Open Workspace Files in Inspector"
-      >
-        <FolderOpen class="h-3.5 w-3.5" />
-        <span>Files</span>
-      </button>
-    </div>
-  </header>
+      </div>
+    </header>
+  {/if}
 
   {#if isChannel && conversation && channelSettingsOpen}
-    <div class="mx-6 mb-2 rounded-2xl bg-base-200/80 p-4 text-[12px] ring-1 ring-base-content/8">
+    <div
+      class="floating-panel mx-6 mb-3 rounded-2xl border border-base-content/8 bg-base-200/95 p-4 text-[12px]"
+    >
       <div class="flex items-center justify-between">
         <span class="font-semibold text-base-content">Channel Settings</span>
         <button
@@ -827,7 +1028,12 @@
               placeholder="Channel topic..."
               class="input input-xs h-8 flex-1 rounded-xl bg-base-100 text-[12px]"
             />
-            <Button variant="secondary" size="xs" disabled={savingChannel || deletingChannel} onclick={saveTopic}>
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={savingChannel || deletingChannel}
+              onclick={saveTopic}
+            >
               Save Topic
             </Button>
           </div>
@@ -835,7 +1041,10 @@
       </div>
       <div class="mt-3 space-y-2 border-t border-base-content/8 pt-3">
         {#if confirmingDelete}
-          <p>Delete <strong>#{conversation.title}</strong> and all its messages and Threads? This can’t be undone.</p>
+          <p>
+            Delete <strong>#{conversation.title}</strong> and all its messages and Threads? This
+            can’t be undone.
+          </p>
           {#if deleteError}
             <p class="text-error" role="alert">{deleteError}</p>
           {/if}
@@ -847,14 +1056,24 @@
               onclick={() => {
                 confirmingDelete = false;
                 deleteError = null;
-              }}
-            >Cancel</Button>
-            <Button variant="danger" size="xs" disabled={deletingChannel || savingChannel} onclick={deleteChannel}>
+              }}>Cancel</Button
+            >
+            <Button
+              variant="danger"
+              size="xs"
+              disabled={deletingChannel || savingChannel}
+              onclick={deleteChannel}
+            >
               {deletingChannel ? 'Deleting…' : 'Delete permanently'}
             </Button>
           </div>
         {:else}
-          <Button variant="danger" size="xs" disabled={deletingChannel || savingChannel} onclick={() => (confirmingDelete = true)}>
+          <Button
+            variant="danger"
+            size="xs"
+            disabled={deletingChannel || savingChannel}
+            onclick={() => (confirmingDelete = true)}
+          >
             Delete Channel
           </Button>
         {/if}
@@ -862,304 +1081,197 @@
     </div>
   {/if}
 
-  <div
-    bind:this={scrollContainer}
-    onscroll={handleScroll}
-    class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6 sm:px-6"
-  >
-    <div class="mx-auto max-w-3xl">
-      {#if isLoading && messages.length === 0}
-        <div class="flex items-center justify-center py-16 text-[13px] text-base-content/50">
-          <span class="loading loading-spinner loading-sm mr-2 text-primary"></span>
-          Loading conversation...
-        </div>
-      {:else if messages.length === 0}
-        <div class="flex flex-col items-center justify-center py-20 text-center">
-          {#if isChannel && conversation}
-            <div
-              class="flex h-14 w-14 items-center justify-center rounded-3xl bg-base-200 text-base-content/70 ring-1 ring-base-content/6"
-            >
-              <Hash class="h-7 w-7" />
-            </div>
-            <h2 class="mt-4 text-[18px] font-semibold tracking-tight text-base-content">
-              #{conversation.title}
-            </h2>
-            <p class="mt-1.5 max-w-md text-[13px] leading-relaxed text-base-content/55">
-              {#if memberBots.length > 0}
-                Collaborate with
-                {#each memberBots as b, i (b.id)}
-                  <span class="font-mono-tabular text-base-content/80">@{b.slug}</span>{i <
-                  memberBots.length - 1
-                    ? ', '
-                    : ''}
-                {/each}.
-                Mention <span class="font-mono-tabular text-base-content/80">@botname</span> or
-                <span class="font-mono-tabular text-base-content/80">@all</span> to wake Bots in
-                parallel.
-              {:else}
-                Add Bots via the Members button above, then mention them with @botname.
-              {/if}
+  {#if isEmptyHero}
+    <!-- Centered Hero + Centered Composer over ambient cobalt glow -->
+    <div class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
+      <div class="flex w-full max-w-[680px] flex-col items-center">
+        {#if isChannel && conversation}
+          <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
+            #{conversation.title}
+          </h1>
+          {#if conversation.topic}
+            <p class="mt-1.5 max-w-md text-center text-[13px] text-base-content/55">
+              {conversation.topic}
             </p>
-          {:else if activeBot}
+          {/if}
+          <div class="mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] text-base-content/45">
+            {#if memberBots.length > 0}
+              <span class="font-mono-tabular">
+                {memberBots.map((b) => `@${b.slug}`).join(' · ')}
+              </span>
+            {:else}
+              <span>No member Bots yet</span>
+            {/if}
+            <button
+              type="button"
+              onclick={() => (channelSettingsOpen = true)}
+              class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11.5px] text-base-content/55 transition-colors hover:bg-base-200/80 hover:text-base-content"
+            >
+              <Settings2 class="h-3 w-3" />
+              <span>Settings</span>
+            </button>
+          </div>
+        {:else if activeBot}
+          <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
+            What's on your mind?
+          </h1>
+          <div class="mt-2 flex items-center justify-center gap-2 text-[12.5px] text-base-content/50">
             <BotAvatar
               avatar={activeBot.avatar}
               name={activeBot.name}
               seed={activeBot.id}
               status={botStatus}
-              size="xl"
-              framed={true}
-            />
-            <h2 class="mt-4 text-[18px] font-semibold tracking-tight text-base-content">
-              {activeBot.name}
-            </h2>
-            <p class="mt-1.5 max-w-md text-[13px] leading-relaxed text-base-content/55">
-              Direct Chat with
-              <span class="font-mono-tabular text-base-content/75">@{activeBot.slug}</span>. Ask a
-              question or kick off a task below.
-            </p>
-          {/if}
-        </div>
-      {:else}
-        {#if hasOlderMessages && conversation}
-          <div class="mb-3 flex justify-center pt-1">
-            <Button
-              variant="ghost"
               size="xs"
-              disabled={loadingOlder}
-              onclick={() => conversationsStore.loadOlderMessages(conversation.id)}
-            >
-              {loadingOlder ? 'Loading earlier messages...' : 'Load earlier messages'}
-            </Button>
-          </div>
-        {/if}
-        {#each messages as message, idx (message.id)}
-          {@const attachedApprovals = conversationApprovals.filter(
-            (a) => a.messageId === message.id,
-          )}
-          {@const existingThread = conversation
-            ? conversationsStore.findThreadForMessage(conversation.id, message.id)
-            : undefined}
-          <TimelineEntry
-            {message}
-            approvals={attachedApprovals}
-            {existingThread}
-            onOpenThread={handleOpenThread}
-            isLast={idx === messages.length - 1 && unattachedApprovals.length === 0}
-          />
-        {/each}
-      {/if}
-
-      {#if unattachedApprovals.length > 0}
-        <div class="space-y-3 py-3">
-          {#each unattachedApprovals as approval (approval.id)}
-            <ApprovalCard {approval} inline={true} />
-          {/each}
-        </div>
-      {/if}
-
-      {#if pausedTraces.length > 0}
-        <div class="my-3 space-y-2">
-          {#each pausedTraces as trace (`${trace.traceId}:${trace.fromBotId}:${trace.targetBotId}`)}
-            <div
-              class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-warning/12 px-4 py-3 text-[12px] ring-1 ring-warning/30"
-            >
-              <div class="flex min-w-0 items-center gap-2.5">
-                <AlertTriangle class="h-4 w-4 shrink-0 text-warning" />
-                <span class="text-base-content/85">
-                  Autonomous hop limit ({trace.maxHops}) reached —
-                  <span class="font-mono-tabular font-semibold">@{trace.fromBotSlug}</span>
-                  wants to {trace.kind === 'delegation' ? 'delegate to' : 'ping'}
-                  <span class="font-mono-tabular font-semibold">@{trace.targetBotSlug}</span>
-                </span>
-              </div>
-              <div class="flex shrink-0 items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={continuingTraceId === trace.traceId}
-                  onclick={() => handleContinueTrace(trace.traceId)}
-                >
-                  Continue (+{hopIncrement} hops)
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onclick={() => handleStopTrace(trace.traceId)}
-                >
-                  Stop
-                </Button>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  </div>
-
-  {#if !pinnedToBottom && messages.length > 0}
-    <div class="pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
-      <button
-        type="button"
-        onclick={scrollToBottom}
-        class="btn btn-soft btn-xs pointer-events-auto rounded-full gap-1 px-3 shadow-md ring-1 ring-base-content/10"
-      >
-        <ArrowDown class="h-3 w-3" />
-        Jump to latest
-      </button>
-    </div>
-  {/if}
-
-  <!-- Floating Antigravity-style composer -->
-  <div class="shrink-0 px-4 pt-1 pb-5 sm:px-6">
-    <div class="mx-auto w-full max-w-3xl">
-      {#if queuedTurns.length > 0}
-        <div
-          class="mb-2 space-y-1.5 rounded-2xl bg-base-200/80 px-3.5 py-2.5 text-[12px] ring-1 ring-base-content/8"
-        >
-          <div class="flex items-center gap-1.5 text-[11px] font-medium text-base-content/55">
-            <Clock class="h-3 w-3" />
-            <span>Queued turns ({queuedTurns.length})</span>
-          </div>
-          {#each queuedTurns as q (q.turnId)}
-            <div class="flex items-center justify-between gap-2 rounded-xl bg-base-100/75 px-3 py-1.5">
-              <div class="flex min-w-0 items-center gap-2">
-                <span class="font-mono-tabular shrink-0 text-[11px] font-semibold text-primary">
-                  @{botSlugById(q.botId)}
-                </span>
-                <span class="truncate text-[12px] text-base-content/75">
-                  {q.promptPreview}
-                </span>
-              </div>
-              <div class="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={steeringTurnId === q.turnId}
-                  onclick={() => handleSteerQueued(q.turnId)}
-                  class="btn btn-soft btn-primary btn-xs rounded-full gap-1 px-2.5 text-[11px]"
-                  title="Interrupt running turn and run this queued message now"
-                >
-                  <Zap class="h-3 w-3" />
-                  Steer / Interrupt
-                </button>
-                <button
-                  type="button"
-                  onclick={() => handleCancelQueued(q.turnId)}
-                  class="btn btn-ghost btn-xs btn-circle text-base-content/45 hover:text-error"
-                  title="Remove from queue"
-                  aria-label="Cancel queued turn"
-                >
-                  <X class="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
-
-      <MentionAutocomplete
-        candidates={mentionCandidates}
-        selectedIndex={mentionIndex}
-        onSelect={selectMention}
-        onHover={(idx) => (mentionIndex = idx)}
-      />
-
-      <SkillAutocomplete
-        candidates={skillCandidates}
-        selectedIndex={skillIndex}
-        onSelect={selectSkill}
-        onHover={(idx) => (skillIndex = idx)}
-      />
-
-      {#if sendError}
-        <div class="mb-2 px-2 text-[12px] text-error">
-          {sendError}
-        </div>
-      {/if}
-
-      <div
-        class="rounded-3xl bg-base-200/90 px-4 pt-3.5 pb-2.5 shadow-lg ring-1 ring-base-content/10 transition-all focus-within:ring-primary/50"
-      >
-        <textarea
-          bind:this={composerTextarea}
-          rows="2"
-          bind:value={composerText}
-          oninput={handleComposerInput}
-          onclick={updateCursor}
-          onkeyup={updateCursor}
-          onkeydown={handleKeydown}
-          placeholder={composerPlaceholder}
-          disabled={!conversation}
-          aria-label={isChannel && conversation
-            ? `Message #${conversation.title}`
-            : activeBot
-              ? `Message @${activeBot.slug}`
-              : 'Message'}
-          class="w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content placeholder:text-base-content/40 focus:outline-none"
-        ></textarea>
-
-        <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <ModelPicker
-              {selectedProfileId}
-              {selectedModelId}
-              {selectedReasoningLevel}
-              allowBotDefault={isChannel}
-              fallbackProfileId={activeBot?.defaultProviderProfileId ?? defaultResponderBot?.defaultProviderProfileId ?? ''}
-              fallbackModelId={activeBot?.defaultModel ?? defaultResponderBot?.defaultModel ?? null}
-              fallbackReasoningLevel={activeBot?.defaultReasoningLevel ?? defaultResponderBot?.defaultReasoningLevel ?? null}
-              disabled={!conversation}
-              onChange={handleModelSelectionChange}
             />
-            <span class="hidden truncate text-[11px] text-base-content/35 lg:inline">
-              {isChannel
-                ? '@ to mention · / for Skills · ↑/↓ history · Enter to send'
-                : '/ for Skills · ↑/↓ history · Enter to send · Shift+Enter newline'}
-            </span>
-          </div>
-
-          <div class="flex shrink-0 items-center gap-1.5">
-            {#if activeTurn && composerText.trim()}
-              <button
-                type="button"
-                disabled={sending}
-                onclick={() => handleSend('steer')}
-                class="btn btn-soft btn-xs rounded-full px-3 font-medium"
-                title="Interrupt current turn and steer with this message"
-              >
-                Steer
-              </button>
-            {/if}
-
-            {#if activeTurn}
-              <button
-                type="button"
-                disabled={cancelling}
-                onclick={handleCancelActiveTurns}
-                class="btn btn-soft btn-error btn-sm btn-circle"
-                title="Stop active turn(s)"
-                aria-label="Stop active turn"
-              >
-                <Square class="h-3.5 w-3.5 fill-current" />
-              </button>
-            {/if}
-
+            <span class="text-base-content/75">{activeBot.name}</span>
+            <span class="font-mono-tabular opacity-60">@{activeBot.slug}</span>
             <button
               type="button"
-              disabled={!composerText.trim() || sending || !conversation}
-              onclick={() => handleSend('queue')}
-              class="btn btn-primary btn-sm btn-circle"
-              title={activeTurn ? 'Queue message for next turn' : 'Send message'}
-              aria-label={activeTurn ? 'Queue message' : 'Send message'}
+              onclick={() => uiStore.openEditBotModal(activeBot.id)}
+              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-base-content/45 transition-colors hover:bg-base-200/80 hover:text-base-content"
+              title="Edit Bot settings"
             >
-              {#if sending}
-                <span class="loading loading-spinner loading-xs"></span>
-              {:else}
-                <ArrowUp class="h-4 w-4" />
-              {/if}
+              <Pencil class="h-3 w-3" />
             </button>
           </div>
+        {/if}
+
+        <div class="mt-7 w-full">
+          {@render composerBox()}
         </div>
+
+        {#if starterPrompts.length > 0}
+          <div class="mt-6 w-full max-w-[640px] space-y-1">
+            {#each starterPrompts as starter (starter.id)}
+              <button
+                type="button"
+                onclick={() => applyStarterPrompt(starter)}
+                class="group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13px] text-base-content/65 transition-colors hover:bg-base-200/75 hover:text-base-content"
+              >
+                {#if starter.icon === 'folder'}
+                  <FolderOpen class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                {:else if starter.icon === 'users'}
+                  <Users class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                {:else if starter.icon === 'terminal'}
+                  <Terminal class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                {:else}
+                  <Sparkles class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                {/if}
+                <span class="truncate">{starter.label}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
-  </div>
+  {:else}
+    <!-- Active Conversation Timeline -->
+    <div
+      bind:this={scrollContainer}
+      onscroll={handleScroll}
+      class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6 sm:px-6"
+    >
+      <div class="mx-auto max-w-[740px]">
+        {#if isLoading && messages.length === 0}
+          <div class="flex items-center justify-center py-20 text-[13px] text-base-content/50">
+            <span class="loading loading-spinner loading-sm mr-2 text-primary"></span>
+            Loading conversation...
+          </div>
+        {:else}
+          {#if hasOlderMessages && conversation}
+            <div class="mb-3 flex justify-center pt-1">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={loadingOlder}
+                onclick={() => conversationsStore.loadOlderMessages(conversation.id)}
+              >
+                {loadingOlder ? 'Loading earlier messages...' : 'Load earlier messages'}
+              </Button>
+            </div>
+          {/if}
+          {#each messages as message, idx (message.id)}
+            {@const attachedApprovals = conversationApprovals.filter(
+              (a) => a.messageId === message.id,
+            )}
+            {@const existingThread = conversation
+              ? conversationsStore.findThreadForMessage(conversation.id, message.id)
+              : undefined}
+            <TimelineEntry
+              {message}
+              approvals={attachedApprovals}
+              {existingThread}
+              onOpenThread={handleOpenThread}
+              isLast={idx === messages.length - 1 && unattachedApprovals.length === 0}
+            />
+          {/each}
+        {/if}
+
+        {#if unattachedApprovals.length > 0}
+          <div class="space-y-3 py-3">
+            {#each unattachedApprovals as approval (approval.id)}
+              <ApprovalCard {approval} inline={true} />
+            {/each}
+          </div>
+        {/if}
+
+        {#if pausedTraces.length > 0}
+          <div class="my-3 space-y-2">
+            {#each pausedTraces as trace (`${trace.traceId}:${trace.fromBotId}:${trace.targetBotId}`)}
+              <div
+                class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warning/30 bg-warning/10 px-4 py-3 text-[12px]"
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <AlertTriangle class="h-4 w-4 shrink-0 text-warning" />
+                  <span class="text-base-content/85">
+                    Autonomous hop limit ({trace.maxHops}) reached —
+                    <span class="font-mono-tabular font-semibold">@{trace.fromBotSlug}</span>
+                    wants to {trace.kind === 'delegation' ? 'delegate to' : 'ping'}
+                    <span class="font-mono-tabular font-semibold">@{trace.targetBotSlug}</span>
+                  </span>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    disabled={continuingTraceId === trace.traceId}
+                    onclick={() => handleContinueTrace(trace.traceId)}
+                  >
+                    Continue (+{hopIncrement} hops)
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onclick={() => handleStopTrace(trace.traceId)}
+                  >
+                    Stop
+                  </Button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    {#if !pinnedToBottom && messages.length > 0}
+      <div class="pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
+        <button
+          type="button"
+          onclick={scrollToBottom}
+          class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-base-content/10 bg-base-200/95 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300"
+        >
+          <ArrowDown class="h-3 w-3" />
+          Jump to latest
+        </button>
+      </div>
+    {/if}
+
+    <!-- Bottom-anchored floating composer -->
+    <div class="shrink-0 px-4 pt-1 pb-5 sm:px-6">
+      <div class="mx-auto w-full max-w-[740px]">
+        {@render composerBox()}
+      </div>
+    </div>
+  {/if}
 </div>

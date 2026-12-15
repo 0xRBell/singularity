@@ -1,6 +1,6 @@
 # Desktop UI/UX Design (Electron + Svelte 5 + daisyUI v5)
 
-Singularity's desktop client (`apps/desktop`) is designed to feel like a calm, spacious, native macOS engineering workbench—inspired by the airy 3-pane Antigravity layout, Linear's restraint, and Raycast's crisp ergonomics—explicitly rejecting boxy wireframes and generic "AI wrapper" visual slop.
+Singularity's desktop client (`apps/desktop`) is designed to feel like a calm, sleek, native macOS workbench—combining obsidian dark / alabaster light surfaces, floating rounded chrome with crisp `1px` hairlines, a restrained cobalt blue focal accent, and an atmospheric deep-cobalt radial ambient glow—explicitly rejecting heavy double headers, boxy wireframes, and loud neon AI-wrapper clutter.
 
 ---
 
@@ -26,74 +26,72 @@ This ensures every human and coding agent working on `apps/desktop` has offline 
 
 ---
 
-## 2. Visual System & "Anti-AI-Slop" Craft Rules
+## 2. Visual System & Craft Rules
 
 ### Explicit Anti-Patterns (Never Ship These)
-- No purple/cyan/indigo neon gradients, glowing orbs, animated aurora backgrounds, or sparkle-emoji chrome.
-- No boxy 1px grid borders framing every pane, card, and icon button.
-- No cramped iMessage chat bubbles for long technical assistant outputs.
+- No rainbow/purple-cyan neon gradients, animated aurora orbs, or sparkle-emoji chrome (one subtle, static deep-cobalt radial ambient wash behind the canvas focal point is intentional).
+- No heavy full-width stacked top chrome bars or double headers squeezing the canvas.
+- No cramped iMessage chat bubbles for long technical assistant outputs, and no stacked pill-badge clutter repeated on every Bot reply.
 - No unrequested modal popups or giant decorative empty-state illustrations.
 
 ### Surface Hierarchy, Radii & Color System (daisyUI v5 Themes)
-Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-light`) using smooth charcoal/slate OKLCH tonal contrast to separate panes instead of heavy hairline boxes, paired with generous soft radii (`--radius-box: 1rem`, `--radius-field: 0.75rem`, `--radius-selector: 9999px`) and a refined indigo/periwinkle `--color-primary` accent:
+Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-light`) using high-craft obsidian/charcoal (dark) and alabaster/white (light) surfaces, ultra-subtle `1px` hairline borders (`base-content/8` in dark, `base-content/7` in light), generous rounded floating panes (`rounded-2xl` / `--radius-box: 1rem`, `--radius-field: 0.75rem`, `--radius-selector: 9999px`), and a crisp **cobalt blue** `--color-primary` pop of color:
 
 | Token Role | `singularity-light` Intent | `singularity-dark` Intent |
 | --- | --- | --- |
-| `bg-base-200` (Left Rail / Titlebar / Right Inspector) | Cool soft mist (`oklch(96.4% 0.004 265)`) | Deep quiet charcoal (`oklch(15.2% 0.006 265)`) |
-| `bg-base-100` (Center Canvas) | Pure paper (`oklch(99.5% 0.002 265)`) | Calm elevated slate (`oklch(18.5% 0.007 265)`) |
-| `bg-base-300` (Active pills / Hover fills / Nested chips) | Soft slate tint (`oklch(92.4% 0.007 265)`) | Soft charcoal lift (`oklch(23.8% 0.009 265)`) |
-| `text-base-content` / muted opacity scales | High-contrast ink (`base-content`, `/70`, `/50`) | Crisp off-white (`base-content`, `/70`, `/50`) |
-| `primary` & Semantic Accents | Refined indigo/periwinkle primary, emerald (`success`), amber (`warning`), rose (`error`) used via `btn-soft` / `badge-soft` | Same restrained semantic palette tuned for dark contrast |
+| `bg-base-100` (Canvas background) | Crisp alabaster (`oklch(98.4% 0.003 260)`) | Deep obsidian (`oklch(11.8% 0.005 260)`) |
+| `bg-base-200` (Floating Left Rail / Composer / Floating Inspector) | Pure elevated white (`oklch(100% 0 0)`) with whisper-light shadow & hairline | Elevated matte charcoal (`oklch(15.6% 0.006 260)`) with `1px` hairline |
+| `bg-base-300` (Active pills / Hover fills / Nested chips) | Cool whisper tint (`oklch(94.5% 0.006 260)`) | Soft charcoal lift (`oklch(21.5% 0.008 260)`) |
+| `text-base-content` / muted opacity scales | High-contrast ink (`base-content`, `/70`, `/45`) | Crisp off-white (`base-content`, `/70`, `/45`) |
+| `primary` & Semantic Accents | Vibrant cobalt blue (`oklch(54% 0.215 262)`) for send actions, active indicator dots, and subtle focal highlights; emerald (`success`), amber (`warning`), rose (`error`) | Luminous cobalt blue (`oklch(60% 0.21 262)`) with matching restrained semantic states |
+
+### Ambient Radial Glow
+- **Hero / Empty Conversations & Onboarding**: A single static, deeply restrained radial cobalt wash (`radial-gradient` softly blending cobalt blue into the canvas at low opacity) centered behind the greeting and floating composer.
+- **Active Reading & Workbench Views**: Softly dimmed (~20–30% intensity) so long technical prose, diffs, and tables remain effortlessly legible while retaining atmospheric depth.
 
 ### Typography & Motion
-- **UI & Prose**: Inter / Geist Sans (or `-apple-system` SF Pro on macOS) with disciplined hierarchy (`13px` sidebar/meta, `14px` body prose, tight tracking on headers).
+- **UI & Prose**: `-apple-system` SF Pro / Inter with disciplined hierarchy (`13px` sidebar/meta, `14px` body prose, light/regular `28px` tracking-tight hero greetings on empty views).
 - **Code, Diffs, Logs, Ports & Timestamps**: JetBrains Mono / SF Mono with `font-variant-numeric: tabular-nums` so streaming logs, cron times, and status tables never jitter.
 - **Motion**: Fast, purposeful transitions (`120ms–160ms ease-out`) for drawer toggles and focus rings—no bouncy springs or idle animations except a subtle 6px breathing pulse on actively thinking **Bots**.
 
 ### Native macOS Shell Details
-- Hidden-inset titlebar (`titleBarStyle: 'hiddenInset'`) with clean drag region and proper spacing around macOS traffic lights.
+- Hidden-inset titlebar (`titleBarStyle: 'hiddenInset'`) with **no full-width top bar**. macOS traffic lights (`trafficLightPosition: { x: 22, y: 22 }`) sit seamlessly inside the top-left corner of the floating Left Rail; when the rail is collapsed, a compact floating reopen + search pill sits cleanly beside the traffic lights, and the top edge of the canvas acts as an invisible drag region.
 - **Menu Bar Tray Icon**: Displays a tiny indicator dot when an **Approval** is waiting or a **Service** crashed; menu exposes *Open Singularity*, *Pending Approvals (N)*, *Active Services*, *Stop All Bots*, and *Quit*.
 
 ---
 
-## 3. Spatial Architecture — 3-Zone Desktop Workbench
+## 3. Spatial Architecture — Floating Streamlined Workbench
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────────┐
-│ ● ● ●   Singularity   [ ⌘K Jump / Search... ]      [● 2 Services] [■ Stop All]    │
-├────────────────────┬─────────────────────────────────────────┬────────────────────┤
-│ LEFT RAIL (240px)  │ CENTER CANVAS (flex-1, max-w editorial) │ RIGHT INSPECTOR    │
-│                    │                                         │ (340px, toggleable)│
-│  Inbox & Approvals │  # launch · 3 Bots            [Files]   │                    │
-│   └ Pending    (2) │ ─────────────────────────────────────── │  Thread / Files /  │
-│                    │                                         │  Live Service Logs │
-│  CHANNELS        + │  [You] 10:14                            │                    │
-│   # launch         │  @researcher pull competitor pricing    │  📁 ~/Singularity  │
-│   # engineering    │  and hand off summary to @writer        │   ├─ shared/       │
-│                    │                                         │   ├─ bots/         │
-│  BOTS (Direct)   + │  [R] @researcher · Antigravity   10:14  │   │  ├─ researcher/│
-│   ● Researcher     │  ▸ 3 tool calls · 1 file written        │   │  │  🔒 private/│
-│   ● Writer         │  Found 4 pricing tiers. Saved table to  │   │  └─ writer/    │
-│   ● Builder        │  shared/pricing.md. @writer ready for   │   └─ services/     │
-│                    │  the launch announcement draft.         │                    │
-│  ───────────────── │                                         │                    │
-│  Routines          │  [W] @writer · Claude Work       10:15  │                    │
-│  Services      (2) │  ┌───────────────────────────────────┐  │                    │
-│  Workspace Files   │  │ ⚠ Approval Required · Write File  │  │                    │
-│  Plugins & MCP     │  │ Write shared/launch-post.md       │  │                    │
-│  Providers         │  │ [Approve Once] [Always] [Deny]    │  │                    │
-│  Settings          │  └───────────────────────────────────┘  │                    │
-│                    │                                         │                    │
-│                    │ ─────────────────────────────────────── │                    │
-│                    │  Message #launch (@ to mention)...      │                    │
-│                    │  [⚡ Claude Work ▾] [📎]        [Send ⏎] │                    │
-└────────────────────┴─────────────────────────────────────────┴────────────────────┘
+│ ┌────────────────────┐                                            [■ Stop] [≡ ◫] │
+│ │ ● ● ●              │                                                            │
+│ │ ✦ Singularity  🔍◧ │                (Subtle cobalt radial glow)                 │
+│ │ ────────────────── │                                                            │
+│ │  Approvals     (2) │                    Welcome back — @bot                     │
+│ │  Routines          │                                                            │
+│ │  Services      (2) │       ┌────────────────────────────────────────────┐       │
+│ │  ··· More        ▸ │       │ Ask @bot anything...                       │       │
+│ │                    │       │                                            │       │
+│ │  CHANNELS        + │       │  /                    ● ModelName     [↑]  │       │
+│ │   # launch         │       └────────────────────────────────────────────┘       │
+│ │   # engineering    │                                                            │
+│ │                    │          ▸ Summarize what you can help with                │
+│ │  BOTS            + │          ▸ Inspect our Workspace files                     │
+│ │   ● Researcher     │                                                            │
+│ │   ● Writer         │                                                            │
+│ │   ● Builder        │       (Right Inspector is collapsed by default;            │
+│ │                    │        opens on demand as a matching floating card)        │
+│ │ ────────────────── │                                                            │
+│ │ ● Workspace   ⚙ ☀ │                                                            │
+│ └────────────────────┘                                                            │
+└───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Keyboard-First Ergonomics
 - `Cmd+K` — Global Command Palette (FTS5 message search, jump to **Bot** / **Channel** / **Routine** / **Service** / File, trigger actions like *"New Bot"*, *"Switch Provider"*).
-- `Cmd+B` — Toggle Left Rail.
-- `Cmd+\` — Toggle Right Inspector.
+- `Cmd+B` — Toggle Floating Left Rail.
+- `Cmd+\` — Toggle Floating Right Inspector (closed by default).
 - `Cmd+Shift+.` — **Stop All** kill switch.
 - `Cmd+1..9` — Quick-jump across pinned **Channels**, **Direct Chats**, and **Approvals Inbox**.
 
@@ -102,14 +100,15 @@ Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-lig
 ## 4. Key Views & Interaction Flows
 
 ### 4.1 Conversation Canvas (Direct Chats, Channels & Threads)
-- **Editorial Timeline**: User messages sit in clean, soft `rounded-2xl` tonal bubbles, while **Bot** replies render as airy, unboxed full-width prose (Avatar + `@handle` + subtle muted **Provider Profile** pill + timestamp) so tables, markdown, and code diffs breathe naturally.
+- **Centered Empty-State Hero**: Empty **Direct Chats** and **Channels** render zero top header chrome, centering the Bot/Channel greeting, the sleek floating composer over the ambient cobalt glow, and 2–3 understated context-aware starter prompts underneath (clicking a starter pre-fills and focuses the composer without auto-sending). Once messages exist, the layout smoothly anchors the composer to the bottom with a whisper-quiet top context title (`#channel` or `Bot Name`, clickable to open Details in the Inspector).
+- **Editorial Timeline**: User messages sit in soft, borderless elevated `rounded-2xl` tonal bubbles, while **Bot** replies render as airy, unboxed full-width prose with quiet inline muted metadata (`Bot Name · Model · 10:14`) rather than stacked pill badges on every message. Secondary actions (`Copy`, `Reply in Thread`) appear cleanly on hover (remaining visible when a Thread exists).
 - **Session Handoff Marker**: Whenever a turn switches **Provider Profiles** mid-conversation, a subtle hairline divider with a soft pill reads `Handoff → Claude Work` so interleaving is always transparent without clutter.
-- **Collapsible Execution Drawers**: Tool calls, reasoning traces, ACP plan checklists, and file diffs collapse cleanly into a single scannable pill (`▸ 4 tool calls · 2 file diffs`) that expands on click into soft `rounded-2xl` cards with structured inputs/outputs and unified diffs.
+- **Collapsible Execution Drawers**: Tool calls, reasoning traces, ACP plan checklists, and file diffs collapse cleanly into a single scannable hairline-bordered pill (`▸ 4 tool calls · 2 file diffs`) that expands on click into soft `rounded-2xl` cards with structured inputs/outputs and unified diffs.
 - **Direct Chat Inline Delegation Cards**: When `@Architect` delegates to `@Researcher` inside a 1:1 **Direct Chat**, a clean nested surface card displays `@Researcher`'s live status, collapsible tool trace, and returned answer right inside the timeline.
-- **Floating Antigravity-Style Composer**:
-  - Sleek floating `rounded-3xl` elevated surface (`bg-base-200/90 shadow-lg ring-1 ring-base-content/10 focus-within:ring-primary/50`) hovering cleanly above the bottom of the canvas with breathing room rather than a docked flat bottom bar.
-  - Compact rounded-pill **Provider Profile switcher** on the left (truncating gracefully on narrow widths), crisp circular primary **Send** and soft-error **Stop** buttons on the right, plus an explicit **Steer** pill when interrupting a running turn.
-  - `@` opens instant **Bot** autocomplete (Phase 2); `/` opens enabled **Skills** autocomplete (Phase 3).
+- **Sleek Floating Composer**:
+  - Elevated `rounded-2xl` surface (`bg-base-200`, `1px` hairline border, soft ambient shadow, cobalt `focus-within` ring) with zero keyboard-hint clutter.
+  - Minimal `/` (Skills) and `@` (Mentions in Channels) quick triggers on the left; compact `● ModelName` picker pill (subtle cobalt dot + model name + reasoning tag) right beside the circular cobalt **Send** button on the right, plus `Steer` / `Stop` controls only while a turn is active.
+  - `@` opens instant **Bot** autocomplete; `/` opens enabled **Skills** autocomplete.
 - **Interrupted & Loop-Guard Banners**:
   - Crashed turn → inline banner with **Resume** and **Retry Turn**.
   - Autonomous hop budget reached → inline banner showing which **Bot** wants to ping whom, with **Continue (+6 hops)** and **Stop**.

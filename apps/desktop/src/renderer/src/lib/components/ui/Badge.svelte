@@ -13,11 +13,11 @@
   let { tone = 'neutral', class: className = '', children }: Props = $props();
 
   const toneClasses: Record<Tone, string> = {
-    neutral: 'bg-base-300/75 text-base-content/70 border-0',
-    ok: 'badge-soft badge-success',
-    warn: 'badge-soft badge-warning',
-    err: 'badge-soft badge-error',
-    accent: 'badge-soft badge-primary',
+    neutral: 'bg-base-300/70 text-base-content/70 border border-base-content/7',
+    ok: 'badge-soft badge-success border border-success/20',
+    warn: 'badge-soft badge-warning border border-warning/20',
+    err: 'badge-soft badge-error border border-error/20',
+    accent: 'badge-soft badge-primary border border-primary/25',
   };
 </script>
 

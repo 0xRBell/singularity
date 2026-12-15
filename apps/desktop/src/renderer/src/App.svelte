@@ -1,6 +1,12 @@
 <script lang="ts">
-  import { Moon, OctagonX, PanelLeft, PanelRight, RefreshCw, Search, Sun } from 'lucide-svelte';
-  import horizonIcon from './assets/horizon-icon.png';
+  import {
+    FolderOpen,
+    OctagonX,
+    PanelLeft,
+    PanelRight,
+    RefreshCw,
+    Search,
+  } from 'lucide-svelte';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -46,30 +52,31 @@
             : null)),
   );
 
-  let statusLabel = $derived(
-    uiStore.connectionState === 'online'
-      ? uiStore.wsState === 'connected'
-        ? `Online · ${workspaceStore.health?.storageAdapter ?? 'sqlite'}`
-        : `WS ${uiStore.wsState}`
-      : uiStore.connectionState === 'connecting'
-        ? 'Connecting...'
-        : 'Offline',
-  );
-
-  let statusDotClass = $derived(
-    uiStore.connectionState === 'online'
-      ? uiStore.wsState === 'connected'
-        ? 'bg-success'
-        : 'bg-warning'
-      : uiStore.connectionState === 'connecting'
-        ? 'bg-warning animate-pulse'
-        : 'bg-error',
-  );
+  let totalActiveTurns = $derived.by(() => {
+    let count = 0;
+    const seen = new Set<string>();
+    for (const [convId, list] of Object.entries(conversationsStore.activeTurnsByConversation)) {
+      if (list && list.length > 0) {
+        count += list.length;
+        seen.add(convId);
+      }
+    }
+    for (const [convId, single] of Object.entries(conversationsStore.activeTurnByConversation)) {
+      if (single && !seen.has(convId)) {
+        count += 1;
+      }
+    }
+    return count;
+  });
 
   let needsOnboarding = $derived(
     uiStore.connectionState === 'online' &&
       workspaceStore.hydratedOnce &&
       (!workspaceStore.initialized || workspaceStore.bots.length === 0),
+  );
+
+  let isChatView = $derived(
+    uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot),
   );
 
   $effect(() => {
@@ -281,185 +288,188 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="flex h-full flex-col bg-base-100 text-base-content select-none">
-  <header
-    class="titlebar-drag flex h-12 shrink-0 items-center justify-between gap-3 bg-base-200/80 px-4 pl-20 text-[13px]"
-  >
-    <div class="flex shrink-0 items-center gap-2 font-semibold tracking-tight">
-      <img
-        src={horizonIcon}
-        alt="Horizon"
-        class="h-6 w-6 shrink-0 object-contain"
-        draggable="false"
-      />
-      <span>Singularity</span>
-      <span class="font-mono-tabular text-[11px] font-normal text-base-content/40">v0.1.0</span>
-    </div>
-
-    {#if uiStore.connectionState === 'online' && !needsOnboarding}
-      <button
-        type="button"
-        onclick={() => uiStore.openCommandPalette()}
-        class="titlebar-no-drag flex w-full max-w-xs items-center justify-between gap-2 rounded-full bg-base-100/80 px-3 py-1.5 text-[12px] text-base-content/55 ring-1 ring-base-content/8 transition-colors hover:bg-base-100 hover:text-base-content/80"
-        title="Command Palette & Global Search (Cmd+K)"
+<div class="relative flex h-full w-full overflow-hidden bg-base-100 text-base-content select-none">
+  {#if uiStore.connectionState === 'offline'}
+    <div class="titlebar-drag pointer-events-none absolute inset-x-0 top-0 z-20 h-10"></div>
+    <main class="ambient-glow-hero flex min-w-0 flex-1 items-center justify-center p-8">
+      <div
+        class="floating-panel w-full max-w-md rounded-2xl border border-base-content/8 bg-base-200/95 p-7"
       >
-        <span class="flex min-w-0 items-center gap-2">
-          <Search class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
-          <span class="truncate">Jump / Search...</span>
-        </span>
-        <kbd
-          class="font-mono-tabular shrink-0 rounded bg-base-200 px-1.5 py-0.5 text-[10px] text-base-content/55"
-        >
-          ⌘K
-        </kbd>
-      </button>
-    {/if}
-
-    <div class="titlebar-no-drag flex shrink-0 items-center gap-2 text-[12px]">
-      <span
-        class="inline-flex items-center gap-1.5 rounded-full bg-base-300/55 px-2.5 py-1 text-[11px] text-base-content/70"
+        <h1 class="text-[16px] font-semibold tracking-tight">Local Daemon Offline</h1>
+        <p class="mt-2 text-[13px] leading-relaxed text-base-content/60">
+          Could not connect to <span class="font-mono-tabular">apps/daemon</span> on
+          <span class="font-mono-tabular">127.0.0.1:43010</span>. Start the daemon and retry.
+        </p>
+        {#if workspaceStore.error}
+          <p class="font-mono-tabular mt-2.5 text-[11px] text-error">
+            {workspaceStore.error}
+          </p>
+        {/if}
+        <div class="mt-5">
+          <Button variant="primary" size="md" onclick={bootstrap}>
+            <RefreshCw class="h-3.5 w-3.5" />
+            Retry Connection
+          </Button>
+        </div>
+      </div>
+    </main>
+  {:else if uiStore.connectionState === 'connecting' && !workspaceStore.health}
+    <div class="titlebar-drag pointer-events-none absolute inset-x-0 top-0 z-20 h-10"></div>
+    <main
+      class="ambient-glow-hero flex min-w-0 flex-1 items-center justify-center p-8 text-[13px] text-base-content/55"
+    >
+      <span class="loading loading-spinner loading-sm mr-2.5 text-primary"></span>
+      Connecting to Singularity daemon...
+    </main>
+  {:else if needsOnboarding}
+    <div class="titlebar-drag pointer-events-none absolute inset-x-0 top-0 z-20 h-10"></div>
+    <main class="ambient-glow-hero min-w-0 flex-1 overflow-y-auto">
+      <OnboardingWizard />
+    </main>
+  {:else}
+    {#if uiStore.leftRailOpen}
+      <div class="flex h-full shrink-0 p-2.5 pr-0">
+        <LeftRail />
+      </div>
+    {:else}
+      <!-- Floating reopen + search pill cleared past macOS traffic lights when Left Rail is collapsed -->
+      <div
+        class="titlebar-no-drag floating-pill absolute top-3 left-24 z-30 flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
       >
-        <span class="inline-block h-1.5 w-1.5 rounded-full {statusDotClass}"></span>
-        <span class="font-mono-tabular">{statusLabel}</span>
-      </span>
-
-      {#if uiStore.connectionState === 'online' && !needsOnboarding}
-        <button
-          type="button"
-          onclick={() => uiStore.setView('services')}
-          class="inline-flex items-center gap-1.5 rounded-full bg-base-300/55 px-2.5 py-1 text-[11px] text-base-content/75 transition-colors hover:bg-base-300 hover:text-base-content"
-          title="Open Services Workbench"
-        >
-          <span
-            class="inline-block h-1.5 w-1.5 rounded-full {servicesStore.crashedCount > 0
-              ? 'bg-error'
-              : servicesStore.runningCount > 0
-                ? 'bg-success'
-                : 'bg-base-content/35'}"
-          ></span>
-          <span class="font-mono-tabular">
-            {#if servicesStore.crashedCount > 0}
-              {servicesStore.crashedCount} Crashed
-            {:else}
-              {servicesStore.runningCount} Service{servicesStore.runningCount === 1 ? '' : 's'}
-            {/if}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onclick={handleStopAll}
-          class="btn btn-soft btn-error btn-xs rounded-full gap-1 px-2.5 font-medium"
-          title="Stop All Active Turns (Cmd+Shift+.)"
-        >
-          <OctagonX class="h-3 w-3" />
-          <span>Stop All</span>
-        </button>
-
         <button
           type="button"
           onclick={() => uiStore.toggleLeftRail()}
-          class="btn btn-ghost btn-sm btn-circle {uiStore.leftRailOpen
-            ? 'text-base-content'
-            : 'text-base-content/45'}"
-          title="Toggle Left Rail (Cmd+B)"
-          aria-label="Toggle Left Rail"
+          class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/65 transition-colors hover:bg-base-300/75 hover:text-base-content"
+          title="Open Sidebar (Cmd+B)"
+          aria-label="Open Sidebar"
         >
-          <PanelLeft class="h-4 w-4" />
+          <PanelLeft class="h-3.5 w-3.5" />
         </button>
-
         <button
           type="button"
-          onclick={() => uiStore.toggleInspector()}
-          class="btn btn-ghost btn-sm btn-circle {uiStore.inspectorOpen
-            ? 'text-base-content'
-            : 'text-base-content/45'}"
-          title="Toggle Inspector (Cmd+\)"
-          aria-label="Toggle Inspector"
+          onclick={() => uiStore.openCommandPalette()}
+          class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/65 transition-colors hover:bg-base-300/75 hover:text-base-content"
+          title="Jump / Search (Cmd+K)"
+          aria-label="Jump or Search"
         >
-          <PanelRight class="h-4 w-4" />
+          <Search class="h-3.5 w-3.5" />
         </button>
-      {/if}
-
-      <button
-        type="button"
-        onclick={() => uiStore.toggleTheme()}
-        class="btn btn-ghost btn-sm btn-circle text-base-content/60 hover:text-base-content"
-        title="Switch Theme"
-        aria-label="Switch Theme"
-      >
-        {#if uiStore.theme === 'singularity-dark'}
-          <Sun class="h-4 w-4" />
-        {:else}
-          <Moon class="h-4 w-4" />
-        {/if}
-      </button>
-    </div>
-  </header>
-
-  <div class="flex min-h-0 flex-1">
-    {#if uiStore.connectionState === 'offline'}
-      <main class="flex min-w-0 flex-1 items-center justify-center bg-base-100 p-8">
-        <div class="w-full max-w-md rounded-3xl bg-base-200/80 p-7 shadow-lg ring-1 ring-base-content/8">
-          <h1 class="text-[16px] font-semibold tracking-tight">Local Daemon Offline</h1>
-          <p class="mt-2 text-[13px] leading-relaxed text-base-content/65">
-            Could not connect to <span class="font-mono-tabular">apps/daemon</span> on
-            <span class="font-mono-tabular">127.0.0.1:43010</span>. Start the daemon and retry.
-          </p>
-          {#if workspaceStore.error}
-            <p class="font-mono-tabular mt-2.5 text-[11px] text-error">
-              {workspaceStore.error}
-            </p>
-          {/if}
-          <div class="mt-5">
-            <Button variant="primary" size="md" onclick={bootstrap}>
-              <RefreshCw class="h-3.5 w-3.5" />
-              Retry Connection
-            </Button>
-          </div>
-        </div>
-      </main>
-    {:else if uiStore.connectionState === 'connecting' && !workspaceStore.health}
-      <main class="flex min-w-0 flex-1 items-center justify-center bg-base-100 p-8 text-[13px] text-base-content/55">
-        <span class="loading loading-spinner loading-sm mr-2.5 text-primary"></span>
-        Connecting to Singularity daemon...
-      </main>
-    {:else if needsOnboarding}
-      <main class="min-w-0 flex-1 overflow-y-auto bg-base-100">
-        <OnboardingWizard />
-      </main>
-    {:else}
-      {#if uiStore.leftRailOpen}
-        <LeftRail />
-      {/if}
-
-      <main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-base-100">
-        {#if uiStore.activeView === 'approvals'}
-          <ApprovalsInbox />
-        {:else if uiStore.activeView === 'routines'}
-          <RoutinesView />
-        {:else if uiStore.activeView === 'services'}
-          <ServicesView />
-        {:else if uiStore.activeView === 'plugins'}
-          <PluginsView />
-        {:else if uiStore.activeView === 'providers'}
-          <ProvidersView />
-        {:else if uiStore.activeView === 'settings'}
-          <SettingsView />
-        {:else if selectedConversation || selectedBot}
-          <ConversationView conversation={selectedConversation} bot={selectedBot} />
-        {:else}
-          <div class="flex flex-1 items-center justify-center text-[13px] text-base-content/50">
-            Select a Channel or Bot from the left rail to start collaborating.
-          </div>
-        {/if}
-      </main>
-
-      {#if uiStore.inspectorOpen}
-        <RightInspector />
-      {/if}
+      </div>
     {/if}
-  </div>
+
+    <main
+      class="relative flex min-w-0 flex-1 flex-col overflow-hidden {!isChatView
+        ? 'ambient-glow-subtle'
+        : ''}"
+    >
+      <!-- Invisible macOS window drag strip along the top edge of the canvas -->
+      <div class="titlebar-drag pointer-events-none absolute inset-x-0 top-0 z-10 h-11"></div>
+
+      <!-- Minimal floating top-right pill cluster -->
+      <div
+        class="titlebar-no-drag pointer-events-none absolute top-3 right-4 z-30 flex items-center gap-2"
+      >
+        {#if uiStore.wsState !== 'connected'}
+          <span
+            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-warning/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-warning backdrop-blur-md"
+          >
+            <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-warning"></span>
+            <span class="font-mono-tabular">WS {uiStore.wsState}</span>
+          </span>
+        {/if}
+
+        {#if servicesStore.crashedCount > 0}
+          <button
+            type="button"
+            onclick={() => uiStore.setView('services')}
+            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-error/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/12"
+            title="Inspect crashed Services"
+          >
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-error"></span>
+            <span class="font-mono-tabular">{servicesStore.crashedCount} Crashed</span>
+          </button>
+        {/if}
+
+        {#if totalActiveTurns > 0}
+          <button
+            type="button"
+            onclick={handleStopAll}
+            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-error/30 bg-base-200/90 px-3 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/15"
+            title="Stop All Active Turns (Cmd+Shift+.)"
+          >
+            <OctagonX class="h-3.5 w-3.5" />
+            <span>Stop All</span>
+          </button>
+        {/if}
+
+        <div
+          class="floating-pill pointer-events-auto flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
+        >
+          <button
+            type="button"
+            onclick={() => uiStore.openFilesInspector()}
+            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {uiStore.inspectorOpen &&
+            uiStore.inspectorTab === 'files'
+              ? 'bg-primary/15 text-primary'
+              : 'text-base-content/60 hover:bg-base-300/75 hover:text-base-content'}"
+            title="Workspace Files"
+            aria-label="Open Workspace Files"
+          >
+            <FolderOpen class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onclick={() => uiStore.toggleInspector()}
+            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {uiStore.inspectorOpen
+              ? 'bg-primary/15 text-primary'
+              : 'text-base-content/60 hover:bg-base-300/75 hover:text-base-content'}"
+            title="Toggle Inspector (Cmd+\)"
+            aria-label="Toggle Inspector"
+          >
+            <PanelRight class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {#if uiStore.activeView === 'approvals'}
+        <ApprovalsInbox />
+      {:else if uiStore.activeView === 'routines'}
+        <RoutinesView />
+      {:else if uiStore.activeView === 'services'}
+        <ServicesView />
+      {:else if uiStore.activeView === 'plugins'}
+        <PluginsView />
+      {:else if uiStore.activeView === 'providers'}
+        <ProvidersView />
+      {:else if uiStore.activeView === 'settings'}
+        <SettingsView />
+      {:else if selectedConversation || selectedBot}
+        <ConversationView conversation={selectedConversation} bot={selectedBot} />
+      {:else}
+        <div
+          class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
+        >
+          <h2 class="text-[24px] font-normal tracking-tight text-base-content">
+            Ready when you are
+          </h2>
+          <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
+            Select a Channel or Bot from the sidebar, or press
+            <kbd
+              class="font-mono-tabular mx-1 rounded-md border border-base-content/10 bg-base-200 px-1.5 py-0.5 text-[11px] text-base-content/70"
+              >⌘K</kbd
+            >
+            to jump anywhere.
+          </p>
+        </div>
+      {/if}
+    </main>
+
+    {#if uiStore.inspectorOpen}
+      <div class="flex h-full shrink-0 p-2.5 pl-0">
+        <RightInspector />
+      </div>
+    {/if}
+  {/if}
 
   {#if uiStore.commandPaletteOpen}
     <CommandPalette onStopAll={handleStopAll} />

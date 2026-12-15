@@ -109,9 +109,9 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col bg-base-100">
-  <header class="flex h-13 shrink-0 items-center justify-between px-6">
-    <h2 class="text-[15px] font-semibold tracking-tight">Workspace Settings</h2>
+<div class="flex h-full min-h-0 flex-col">
+  <header class="flex shrink-0 items-center justify-between px-6 pt-16 pb-3">
+    <h2 class="text-[18px] font-semibold tracking-tight">Workspace Settings</h2>
     {#if savedFlash}
       <Badge tone="ok">
         <Check class="h-3 w-3" />
@@ -128,7 +128,7 @@
         </div>
       {/if}
 
-      <div class="space-y-4 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+      <div class="floating-panel space-y-4 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
         <div>
           <label class="block text-[12px] font-medium text-base-content/80" for="settings-ws-name">
             Workspace Name
@@ -191,7 +191,7 @@
         </div>
       </div>
 
-      <div class="space-y-3 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+      <div class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
         <label class="flex cursor-pointer items-center justify-between gap-4 text-[13px]">
           <span>
             <span class="block font-medium text-base-content">OS Execution Isolation</span>
@@ -246,7 +246,7 @@
       </div>
 
       {#if daemonStatus}
-        <div class="space-y-3 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6">
+        <div class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div class="flex items-center gap-2 text-[13px] font-semibold text-base-content">

@@ -158,9 +158,9 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-col bg-base-100">
-  <header class="flex min-h-13 min-w-0 shrink-0 flex-wrap items-center justify-between gap-2.5 px-6 py-2">
-    <h2 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">
+<div class="flex h-full min-h-0 min-w-0 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2.5 px-6 pt-16 pb-3">
+    <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">
       Providers &amp; Drivers
     </h2>
     <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -195,7 +195,7 @@
       {/if}
 
       {#if showCustomForm}
-        <div class="space-y-3.5 rounded-3xl bg-base-200/80 p-5 ring-1 ring-primary/25">
+        <div class="floating-panel space-y-3.5 rounded-2xl border border-primary/25 bg-base-200/90 p-5">
           <div class="text-[13px] font-semibold">Add Custom ACP Provider Profile</div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>

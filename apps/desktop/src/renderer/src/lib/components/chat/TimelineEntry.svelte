@@ -179,7 +179,7 @@
   {#if isHuman}
     <div class="flex flex-col items-end">
       <div
-        class="{compact ? 'max-w-[92%] px-3 py-2 text-[13px]' : 'max-w-[82%] px-4 py-2.5 text-[14px]'} rounded-2xl bg-base-200/95 leading-relaxed text-base-content ring-1 ring-base-content/8 select-text"
+        class="{compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl bg-base-200/95 leading-relaxed text-base-content select-text"
       >
         <p class="whitespace-pre-wrap break-words">{message.contentMd}</p>
       </div>
@@ -203,7 +203,11 @@
           </button>
         {/if}
         {#if timeLabel}
-          <span class="font-mono-tabular text-[10px] text-base-content/35">
+          <span
+            class="font-mono-tabular text-[10px] text-base-content/35 transition-opacity {existingThread
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100'}"
+          >
             {timeLabel}
           </span>
         {/if}
@@ -223,10 +227,10 @@
       />
 
       <div class="min-w-0 flex-1 select-text">
-        <div class="flex flex-wrap items-center gap-2 select-none">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 select-none">
           <span class="text-[13px] font-semibold text-base-content">
             {#if bot}
-              @{bot.slug}
+              {bot.name}
             {:else}
               {message.actor.displayName ?? message.actor.id}
             {/if}
@@ -238,31 +242,26 @@
             <Badge tone="neutral">Delegated reply</Badge>
           {/if}
 
-          {#if profile}
-            <Badge tone="neutral">
+          {#if profile || modelLabel}
+            <span class="inline-flex items-center gap-1 text-[11.5px] text-base-content/42">
               <ModelIcon
                 modelId={message.model}
                 modelName={modelLabel}
-                driverId={profile.driverId}
-                profileName={profile.name}
-                class="h-3 w-3"
+                driverId={profile?.driverId}
+                profileName={profile?.name}
+                class="h-3 w-3 opacity-75"
               />
-              <span>{modelLabel ? `${modelLabel} · ${profile.name}` : profile.name}</span>
-            </Badge>
-          {:else if modelLabel}
-            <Badge tone="neutral">
-              <ModelIcon modelId={message.model} modelName={modelLabel} class="h-3 w-3" />
-              <span>{modelLabel}</span>
-            </Badge>
+              <span>
+                {modelLabel ?? profile?.name}{#if reasoningLabel} · {reasoningLabel}{/if}
+              </span>
+            </span>
           {/if}
 
-          {#if reasoningLabel}
-            <Badge tone="neutral">{reasoningLabel}</Badge>
+          {#if timeLabel}
+            <span class="font-mono-tabular text-[11px] text-base-content/32">
+              {timeLabel}
+            </span>
           {/if}
-
-          <span class="font-mono-tabular text-[11px] text-base-content/40">
-            {timeLabel}
-          </span>
 
           {#if message.status === 'streaming'}
             <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
@@ -315,14 +314,14 @@
         {/if}
 
         {#if canCopyResponse}
-          <div class="mt-2 flex items-center gap-1.5 select-none">
+          <div class="mt-1.5 flex items-center gap-1.5 select-none">
             <button
               type="button"
               onclick={copyResponseText}
               data-testid="copy-response-btn"
-              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all {copiedResponse
+              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-opacity {copiedResponse
                 ? 'bg-success/12 text-success opacity-100'
-                : 'text-base-content/45 opacity-75 group-hover:opacity-100 hover:bg-base-200 hover:text-base-content focus-visible:opacity-100'}"
+                : 'text-base-content/45 opacity-0 group-hover:opacity-100 hover:bg-base-200 hover:text-base-content focus-visible:opacity-100'}"
               title={copiedResponse ? 'Copied response' : 'Copy response'}
               aria-label={copiedResponse ? 'Copied response' : 'Copy response'}
             >

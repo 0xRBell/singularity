@@ -61,11 +61,11 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="flex h-full min-h-0 min-w-0 flex-col bg-base-100">
-  <header class="flex min-h-13 min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-6 py-2">
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <h2 class="shrink-0 text-[15px] font-semibold tracking-tight">Approvals Inbox</h2>
-      <span class="font-mono-tabular shrink-0 text-[12px] text-base-content/50">
+<div class="flex h-full min-h-0 min-w-0 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-6 pt-16 pb-3">
+    <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+      <h2 class="shrink-0 text-[18px] font-semibold tracking-tight">Approvals Inbox</h2>
+      <span class="font-mono-tabular shrink-0 text-[12px] text-base-content/45">
         {approvalsStore.pendingCount} pending
       </span>
       {#if items.length > 0}
@@ -75,12 +75,14 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1 rounded-full bg-base-200/90 p-1 text-[12px]">
+    <div
+      class="flex shrink-0 items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 text-[12px]"
+    >
       <button
         type="button"
         onclick={() => (filter = 'pending')}
         class="rounded-full px-3 py-1 font-medium transition-colors {filter === 'pending'
-          ? 'bg-base-100 text-base-content shadow-xs'
+          ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
         Pending ({approvalsStore.pendingCount})
@@ -89,7 +91,7 @@
         type="button"
         onclick={() => (filter = 'all')}
         class="rounded-full px-3 py-1 font-medium transition-colors {filter === 'all'
-          ? 'bg-base-100 text-base-content shadow-xs'
+          ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
         All ({approvalsStore.approvals.length})
@@ -97,11 +99,11 @@
     </div>
   </header>
 
-  <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+  <div class="min-h-0 flex-1 overflow-y-auto px-6 py-3 pb-8">
     <div class="mx-auto max-w-3xl space-y-3.5">
       {#if items.length === 0}
         <div
-          class="flex flex-col items-center justify-center rounded-3xl bg-base-200/60 py-16 text-center ring-1 ring-base-content/6"
+          class="floating-panel flex flex-col items-center justify-center rounded-2xl border border-base-content/8 bg-base-200/85 py-16 text-center"
         >
           <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50">
             <ShieldCheck class="h-6 w-6" />

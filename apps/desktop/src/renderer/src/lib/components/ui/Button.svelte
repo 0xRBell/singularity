@@ -30,11 +30,11 @@
   };
 
   const variantClasses: Record<Variant, string> = {
-    primary: 'btn-primary',
-    secondary: 'btn-soft',
-    outline: 'btn-outline border-base-content/15 hover:bg-base-300/60 hover:border-base-content/25',
-    ghost: 'btn-ghost text-base-content/70 hover:text-base-content',
-    danger: 'btn-soft btn-error',
+    primary: 'btn-primary shadow-sm',
+    secondary: 'bg-base-300/75 text-base-content border border-base-content/8 hover:bg-base-300',
+    outline: 'btn-outline border-base-content/14 hover:bg-base-300/60 hover:border-base-content/25',
+    ghost: 'btn-ghost text-base-content/65 hover:bg-base-300/55 hover:text-base-content',
+    danger: 'btn-soft btn-error border border-error/20',
   };
 </script>
 

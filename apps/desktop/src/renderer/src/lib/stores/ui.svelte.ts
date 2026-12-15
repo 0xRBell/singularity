@@ -38,7 +38,8 @@ class UiStore {
   theme = $state<AppTheme>(loadInitialTheme());
   activeView = $state<MainView>('chat');
   leftRailOpen = $state(true);
-  inspectorOpen = $state(true);
+  leftRailMoreOpen = $state(false);
+  inspectorOpen = $state(false);
   inspectorTab = $state<InspectorTab>('details');
   selectedBotId = $state<string | null>(null);
   selectedConversationId = $state<string | null>(null);
@@ -198,6 +199,13 @@ class UiStore {
 
   setView(view: MainView): void {
     this.activeView = view;
+    if (view === 'plugins' || view === 'providers') {
+      this.leftRailMoreOpen = true;
+    }
+  }
+
+  toggleLeftRailMore(): void {
+    this.leftRailMoreOpen = !this.leftRailMoreOpen;
   }
 
   openRoutine(routineId?: string): void {

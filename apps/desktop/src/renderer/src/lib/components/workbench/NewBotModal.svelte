@@ -313,7 +313,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+  class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
   onclick={(e) => {
     if (e.target === e.currentTarget) close();
   }}
@@ -322,7 +322,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="bot-modal-title"
-    class="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl bg-base-200 shadow-2xl ring-1 ring-base-content/10"
+    class="floating-panel flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/95"
   >
     <div class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
       <div class="flex items-center gap-2">

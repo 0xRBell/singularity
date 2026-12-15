@@ -197,10 +197,10 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-col bg-base-100">
-  <header class="flex min-h-13 min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 py-2.5">
+<div class="flex h-full min-h-0 min-w-0 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3">
     <div class="flex min-w-0 items-center gap-2.5">
-      <h2 class="min-w-0 truncate text-[15px] font-semibold tracking-tight">Routines</h2>
+      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Routines</h2>
       <Badge tone={routinesStore.enabledCount > 0 ? 'accent' : 'neutral'}>
         <span class="font-mono-tabular">{routinesStore.enabledCount}</span> active
       </Badge>
@@ -228,7 +228,7 @@
 
       {#if routinesStore.routines.length === 0 && !routinesStore.loading}
         <div
-          class="flex flex-col items-center justify-center rounded-3xl bg-base-200/60 py-14 text-center ring-1 ring-base-content/6"
+          class="floating-panel flex flex-col items-center justify-center rounded-2xl border border-base-content/8 bg-base-200/85 py-14 text-center"
         >
           <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50">
             <Clock class="h-6 w-6" />
@@ -246,7 +246,7 @@
         </div>
       {:else}
         <!-- Routines List -->
-        <div class="overflow-hidden rounded-3xl bg-base-200/55 ring-1 ring-base-content/6">
+        <div class="floating-panel overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/85">
           <div class="divide-y divide-base-content/6">
             {#each routinesStore.routines as routine (routine.id)}
               {@const isSelected = selectedRoutine?.id === routine.id}

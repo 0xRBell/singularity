@@ -177,11 +177,11 @@ function createWindow(): BrowserWindow {
     show: false,
     title: 'Singularity',
     ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161618' : '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0d11' : '#f9fafc',
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 16, y: 14 },
+          trafficLightPosition: { x: 22, y: 22 },
         }
       : {}),
     webPreferences: {

@@ -756,14 +756,14 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[11vh]"
+  class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 px-4 pt-[11vh] backdrop-blur-xs"
   onclick={handleBackdropClick}
 >
   <div
     role="dialog"
     aria-modal="true"
     aria-label="Command Palette"
-    class="flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-base-200 shadow-2xl ring-1 ring-base-content/12"
+    class="floating-panel flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/95"
   >
     <!-- Search Input Header -->
     <div class="flex items-center gap-2.5 border-b border-base-content/8 bg-base-100/75 px-4 py-3">

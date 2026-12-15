@@ -19,6 +19,8 @@
     fallbackModelId?: string | null;
     fallbackReasoningLevel?: string | null;
     compact?: boolean;
+    minimal?: boolean;
+    align?: 'left' | 'right';
     disabled?: boolean;
     onChange: (next: ModelSelectionValue) => void;
   }
@@ -32,6 +34,8 @@
     fallbackModelId = null,
     fallbackReasoningLevel = null,
     compact = false,
+    minimal = false,
+    align = 'left',
     disabled = false,
     onChange,
   }: Props = $props();
@@ -278,11 +282,15 @@
       aria-expanded={modelMenuOpen}
       aria-label="Model and Provider"
       title={buttonSubLabel ? `${buttonLabel} via ${buttonSubLabel}` : buttonLabel}
-      class="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-base-300/70 transition-colors hover:bg-base-300 focus:outline-none disabled:opacity-50 {compact
-        ? 'sm:max-w-[165px] px-2.5 py-1 text-[10px]'
-        : 'sm:max-w-[260px] px-3 py-1 text-[11px]'} font-medium text-base-content/85"
+      class="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
+        ? 'max-w-[140px] sm:max-w-[190px] px-2.5 py-1 text-[12px] font-medium text-base-content/85 hover:bg-base-300/65 hover:text-base-content'
+        : compact
+          ? 'sm:max-w-[165px] bg-base-300/70 px-2.5 py-1 text-[10px] font-medium text-base-content/85 hover:bg-base-300'
+          : 'sm:max-w-[260px] bg-base-300/70 px-3 py-1 text-[11px] font-medium text-base-content/85 hover:bg-base-300'}"
     >
-      {#if allowBotDefault && !selectedProfileId}
+      {#if minimal}
+        <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+      {:else if allowBotDefault && !selectedProfileId}
         <Cpu class="h-3 w-3 shrink-0 text-primary/80" />
       {:else}
         <ModelIcon
@@ -294,25 +302,28 @@
         />
       {/if}
       <span class="truncate">{buttonLabel}</span>
-      {#if buttonSubLabel && !compact}
+      {#if buttonSubLabel && !compact && !minimal}
         <span class="hidden shrink-0 text-[10px] font-normal text-base-content/45 sm:inline">
           · {buttonSubLabel}
         </span>
       {/if}
-      <ChevronDown
-        class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {modelMenuOpen
-          ? 'rotate-180'
-          : ''}"
-      />
+      {#if !minimal}
+        <ChevronDown
+          class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {modelMenuOpen
+            ? 'rotate-180'
+            : ''}"
+        />
+      {/if}
     </button>
 
     {#if modelMenuOpen}
       <div
         role="listbox"
         aria-label="Available models across connected providers"
-        class="absolute bottom-full left-0 z-40 mb-2 flex flex-col overflow-hidden rounded-2xl bg-base-200 shadow-2xl ring-1 ring-base-content/12 {compact
-          ? 'w-72'
-          : 'w-80'}"
+        class="floating-panel absolute bottom-full z-40 mb-2 flex flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 {align ===
+        'right'
+          ? 'right-0'
+          : 'left-0'} {compact ? 'w-72' : 'w-80'}"
       >
         <div class="flex items-center justify-between gap-2 border-b border-base-content/8 px-3 py-2">
           {#if totalModelsCount > 5}
@@ -514,26 +525,33 @@
         aria-expanded={reasoningMenuOpen}
         aria-label={reasoningLabel}
         title="{reasoningLabel}: {activeReasoningOption?.name ?? effectiveReasoningLevel ?? 'Default'}"
-        class="inline-flex items-center gap-1 rounded-full bg-base-300/55 transition-colors hover:bg-base-300 focus:outline-none disabled:opacity-50 {compact
-          ? 'px-2 py-1 text-[10px]'
-          : 'px-2.5 py-1 text-[11px]'} font-medium text-base-content/75"
+        class="inline-flex items-center gap-1 rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
+          ? 'px-2 py-1 text-[11px] font-medium text-base-content/55 hover:bg-base-300/65 hover:text-base-content'
+          : compact
+            ? 'bg-base-300/55 px-2 py-1 text-[10px] font-medium text-base-content/75 hover:bg-base-300'
+            : 'bg-base-300/55 px-2.5 py-1 text-[11px] font-medium text-base-content/75 hover:bg-base-300'}"
       >
-        <Brain class="h-3 w-3 shrink-0 text-base-content/55" />
+        <Brain class="h-3 w-3 shrink-0 text-base-content/50" />
         <span class="max-w-[90px] truncate">
           {activeReasoningOption?.name ?? effectiveReasoningLevel ?? 'Default'}
         </span>
-        <ChevronDown
-          class="h-2.5 w-2.5 shrink-0 text-base-content/45 transition-transform {reasoningMenuOpen
-            ? 'rotate-180'
-            : ''}"
-        />
+        {#if !minimal}
+          <ChevronDown
+            class="h-2.5 w-2.5 shrink-0 text-base-content/45 transition-transform {reasoningMenuOpen
+              ? 'rotate-180'
+              : ''}"
+          />
+        {/if}
       </button>
 
       {#if reasoningMenuOpen}
         <div
           role="listbox"
           aria-label={reasoningLabel}
-          class="absolute bottom-full left-0 z-40 mb-2 w-52 overflow-hidden rounded-2xl bg-base-200 p-1.5 shadow-2xl ring-1 ring-base-content/12"
+          class="floating-panel absolute bottom-full z-40 mb-2 w-52 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {align ===
+          'right'
+            ? 'right-0'
+            : 'left-0'}"
         >
           <div
             class="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold tracking-wider text-base-content/45 uppercase"

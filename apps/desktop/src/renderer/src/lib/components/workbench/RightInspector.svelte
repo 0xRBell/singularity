@@ -9,6 +9,7 @@
     Pencil,
     Shield,
     Users,
+    X,
   } from 'lucide-svelte';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -59,43 +60,59 @@
   });
 </script>
 
-<aside class="flex w-84 shrink-0 flex-col bg-base-200/60 p-4 text-[13px]">
-  <div class="mb-3 flex items-center gap-1 rounded-2xl bg-base-300/55 p-1">
+<aside
+  class="floating-panel flex h-full w-[296px] xl:w-[336px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
+>
+  <div class="mb-3 flex items-center gap-1.5">
+    <div
+      class="flex flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
+    >
+      <button
+        type="button"
+        onclick={() => uiStore.setInspectorTab('details')}
+        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        'details'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        <Info class="h-3 w-3" />
+        <span>Details</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => uiStore.setInspectorTab('thread')}
+        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        'thread'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        <MessageSquare class="h-3 w-3" />
+        <span>Thread</span>
+        {#if activeThread}
+          <span class="inline-block h-1.5 w-1.5 rounded-full bg-primary"></span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        onclick={() => uiStore.setInspectorTab('files')}
+        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        'files'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        <FolderOpen class="h-3 w-3" />
+        <span>Files</span>
+      </button>
+    </div>
+
     <button
       type="button"
-      onclick={() => uiStore.setInspectorTab('details')}
-      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
-      'details'
-        ? 'bg-base-100 text-base-content shadow-xs'
-        : 'text-base-content/60 hover:text-base-content'}"
+      onclick={() => uiStore.toggleInspector()}
+      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+      title="Close Inspector (Cmd+\)"
+      aria-label="Close Inspector"
     >
-      <Info class="h-3 w-3" />
-      <span>Details</span>
-    </button>
-    <button
-      type="button"
-      onclick={() => uiStore.setInspectorTab('thread')}
-      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
-      'thread'
-        ? 'bg-base-100 text-base-content shadow-xs'
-        : 'text-base-content/60 hover:text-base-content'}"
-    >
-      <MessageSquare class="h-3 w-3" />
-      <span>Thread</span>
-      {#if activeThread}
-        <span class="inline-block h-1.5 w-1.5 rounded-full bg-primary"></span>
-      {/if}
-    </button>
-    <button
-      type="button"
-      onclick={() => uiStore.setInspectorTab('files')}
-      class="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
-      'files'
-        ? 'bg-base-100 text-base-content shadow-xs'
-        : 'text-base-content/60 hover:text-base-content'}"
-    >
-      <FolderOpen class="h-3 w-3" />
-      <span>Files</span>
+      <X class="h-3.5 w-3.5" />
     </button>
   </div>
 
@@ -106,9 +123,9 @@
       <ThreadView thread={activeThread} />
     {:else}
       <div class="flex flex-1 flex-col justify-between">
-        <div class="space-y-3 overflow-y-auto">
+        <div class="space-y-2.5 overflow-y-auto">
           {#if conversationThreads.length > 0}
-            <div class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+            <div class="px-1 text-[11px] font-medium tracking-wide text-base-content/45">
               Active Threads
             </div>
             {#each conversationThreads as t (t.id)}
@@ -118,7 +135,7 @@
                   await conversationsStore.openConversation(t.id);
                   uiStore.openThread(t.id);
                 }}
-                class="flex w-full items-center gap-2 rounded-2xl bg-base-100/80 px-3 py-2.5 text-left text-[12px] ring-1 ring-base-content/6 transition-colors hover:bg-base-100"
+                class="flex w-full items-center gap-2 rounded-xl border border-base-content/7 bg-base-100/80 px-3 py-2.5 text-left text-[12px] transition-colors hover:bg-base-100"
               >
                 <MessageSquare class="h-3.5 w-3.5 shrink-0 text-primary" />
                 <span class="truncate text-base-content">{t.title}</span>
@@ -127,7 +144,7 @@
           {:else}
             <p class="px-1 pt-2 text-[12px] leading-relaxed text-base-content/50">
               Hover any message in a Channel or Direct Chat and click
-              <span class="font-medium text-base-content/75">Reply in Thread</span> to branch a
+              <span class="font-medium text-base-content/80">Reply in Thread</span> to branch a
               focused sub-conversation here.
             </p>
           {/if}
@@ -135,13 +152,13 @@
       </div>
     {/if}
   {:else if selectedConversation?.kind === 'channel' && uiStore.activeView === 'chat'}
-    <div class="space-y-4 overflow-y-auto">
-      <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+    <div class="space-y-3.5 overflow-y-auto">
+      <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
         <div class="flex items-center gap-3">
           <div
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-base-200 text-base-content/75"
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-base-200 text-base-content/75 ring-1 ring-base-content/6"
           >
-            <Hash class="h-5 w-5" />
+            <Hash class="h-4.5 w-4.5" />
           </div>
           <div class="min-w-0">
             <div class="truncate text-[14px] font-semibold text-base-content">
@@ -153,9 +170,9 @@
           </div>
         </div>
 
-        <div class="mt-4 space-y-2 border-t border-base-content/6 pt-3 text-[12px]">
+        <div class="mt-3.5 space-y-2 border-t border-base-content/6 pt-3 text-[12px]">
           <div class="flex items-center justify-between">
-            <span class="text-base-content/55">Addressing</span>
+            <span class="text-base-content/50">Addressing</span>
             <Badge tone="neutral">
               {selectedConversation.defaultResponderBotId
                 ? `Default @${workspaceStore.bots.find((b) => b.id === selectedConversation.defaultResponderBotId)?.slug ?? 'bot'}`
@@ -163,15 +180,15 @@
             </Badge>
           </div>
           <div class="flex items-center justify-between">
-            <span class="text-base-content/55">Threads</span>
+            <span class="text-base-content/50">Threads</span>
             <span class="font-mono-tabular text-base-content/75">{conversationThreads.length}</span>
           </div>
         </div>
       </div>
 
-      <div class="rounded-2xl bg-base-100/75 p-4 ring-1 ring-base-content/6">
+      <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
         <div
-          class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+          class="flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-base-content/45"
         >
           <Users class="h-3 w-3" />
           Member Bots ({channelMembers.length})
@@ -205,8 +222,8 @@
       </div>
     </div>
   {:else if selectedBot && uiStore.activeView === 'chat'}
-    <div class="space-y-4 overflow-y-auto">
-      <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+    <div class="space-y-3.5 overflow-y-auto">
+      <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
         <div class="flex min-w-0 items-center gap-3">
           <BotAvatar
             avatar={selectedBot.avatar}
@@ -232,13 +249,13 @@
           </p>
         {/if}
 
-        <div class="mt-4 space-y-2.5 border-t border-base-content/6 pt-3.5 text-[12px]">
+        <div class="mt-3.5 space-y-2 border-t border-base-content/6 pt-3 text-[12px]">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">Autonomy</span>
+            <span class="text-base-content/50">Autonomy</span>
             <Badge tone="accent">{selectedBot.autonomyPolicy.mode}</Badge>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">Provider</span>
+            <span class="text-base-content/50">Provider</span>
             <Badge tone="neutral">
               {selectedBotProfile?.name ?? selectedBot.defaultProviderProfileId}
             </Badge>
@@ -248,8 +265,8 @@
               (m) => m.id === selectedBot.defaultModel,
             )}
             <div class="flex items-center justify-between gap-2">
-              <span class="text-base-content/55">Default Model</span>
-              <span class="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-base-content/75">
+              <span class="text-base-content/50">Default Model</span>
+              <span class="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-base-content/80">
                 <ModelIcon
                   modelId={selectedBot.defaultModel}
                   modelName={botModelObj?.name}
@@ -265,31 +282,31 @@
           {/if}
           {#if selectedBot.defaultReasoningLevel}
             <div class="flex items-center justify-between gap-2">
-              <span class="text-base-content/55">Reasoning</span>
+              <span class="text-base-content/50">Reasoning</span>
               <Badge tone="neutral">{selectedBot.defaultReasoningLevel}</Badge>
             </div>
           {/if}
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">Base Prompt</span>
+            <span class="text-base-content/50">Base Prompt</span>
             <Badge tone={selectedBot.overrideBasePrompt ? 'warn' : 'neutral'}>
               {selectedBot.overrideBasePrompt ? 'Overridden' : 'Inherited'}
             </Badge>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">Isolation</span>
+            <span class="text-base-content/50">Isolation</span>
             <Badge tone={selectedBot.isolationEnabled ? 'ok' : 'neutral'}>
               <Shield class="h-3 w-3" />
               {selectedBot.isolationEnabled ? 'Enabled' : 'Disabled'}
             </Badge>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">MCP Servers</span>
+            <span class="text-base-content/50">MCP Servers</span>
             <span class="font-mono-tabular text-base-content/75">
               {selectedBotActiveMcpCount} active
             </span>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-base-content/55">Skills</span>
+            <span class="text-base-content/50">Skills</span>
             <span class="font-mono-tabular text-base-content/75">
               {selectedBotActiveSkillsCount} enabled
             </span>
@@ -300,7 +317,7 @@
           <button
             type="button"
             onclick={() => uiStore.openEditBotModal(selectedBot.id)}
-            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300/70 hover:text-base-content"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-base-content/8 bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300/75 hover:text-base-content"
           >
             <Pencil class="h-3.5 w-3.5" />
             <span>Edit Bot Settings</span>
@@ -308,7 +325,7 @@
           <button
             type="button"
             onclick={() => uiStore.setView('plugins')}
-            class="flex w-full items-center justify-center gap-1.5 rounded-xl bg-base-200/60 px-3 py-1.5 text-[11px] font-medium text-base-content/70 transition-colors hover:bg-base-300/70 hover:text-base-content"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium text-base-content/60 transition-colors hover:bg-base-300/60 hover:text-base-content"
           >
             <Blocks class="h-3.5 w-3.5" />
             <span>Manage Plugins &amp; MCP</span>
@@ -317,23 +334,23 @@
       </div>
 
       {#if selectedBot.instructions}
-        <div class="rounded-2xl bg-base-100/70 p-4 ring-1 ring-base-content/6">
+        <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
           <div
-            class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+            class="flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-base-content/45"
           >
             <FileText class="h-3 w-3" />
             Instructions
           </div>
-          <p class="mt-2.5 text-[12px] leading-relaxed text-base-content/75">
+          <p class="mt-2 text-[12px] leading-relaxed text-base-content/75">
             {selectedBot.instructions}
           </p>
         </div>
       {/if}
     </div>
   {:else if workspaceStore.workspace}
-    <div class="rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+    <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
       <div class="text-[13px] font-semibold">{workspaceStore.workspace.name}</div>
-      <div class="font-mono-tabular mt-1.5 break-all text-[11px] text-base-content/55">
+      <div class="font-mono-tabular mt-1.5 break-all text-[11px] text-base-content/50">
         {workspaceStore.workspace.rootPath}
       </div>
     </div>
