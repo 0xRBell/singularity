@@ -22,7 +22,7 @@ export interface RoutineRoutesOptions {
   webhookServer?: WebhookReceiverServer;
 }
 
-async function validateRoutineDefinition(
+export async function validateRoutineDefinition(
   storage: StorageProvider,
   workspaceId: string,
   routine: Routine,
@@ -82,7 +82,7 @@ async function validateRoutineDefinition(
   return null;
 }
 
-function resolveOverlapPolicy(
+export function resolveOverlapPolicy(
   explicit: RoutineOverlapPolicy | undefined,
   trigger: Routine['trigger'],
   fallback: RoutineOverlapPolicy = 'skip',

@@ -8,6 +8,12 @@ import { assertPathWithin, type StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken } from './auth.js';
 import type { ServiceManager } from './automation/service-manager.js';
+import {
+  CONTROL_PLANE_TOOL_DEFINITIONS,
+  executeControlPlaneTool,
+  isControlPlaneTool,
+  type HarnessControlPlaneDependencies,
+} from './harness-control-plane.js';
 
 export interface HarnessSessionContext {
   workspaceId: string;
@@ -66,6 +72,7 @@ export interface HarnessMcpServerOptions {
   callbacks?: HarnessOrchestratorCallbacks;
   approvalGate?: ApprovalGate;
   serviceManager?: ServiceManager;
+  controlPlane?: Partial<Omit<HarnessControlPlaneDependencies, 'storage'>>;
 }
 
 interface JsonRpcIncoming {
@@ -217,6 +224,7 @@ const HARNESS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  ...CONTROL_PLANE_TOOL_DEFINITIONS,
 ] as const;
 
 export class HarnessMcpServer {
@@ -224,11 +232,15 @@ export class HarnessMcpServer {
   private callbacks?: HarnessOrchestratorCallbacks;
   private approvalGate?: ApprovalGate;
   private serviceManager?: ServiceManager;
+  private controlPlaneDeps: Partial<Omit<HarnessControlPlaneDependencies, 'storage'>> = {};
 
   constructor(private readonly options: HarnessMcpServerOptions) {
     this.callbacks = options.callbacks;
     this.approvalGate = options.approvalGate;
     this.serviceManager = options.serviceManager;
+    if (options.controlPlane) {
+      this.controlPlaneDeps = { ...options.controlPlane };
+    }
   }
 
   public setCallbacks(callbacks: HarnessOrchestratorCallbacks): void {
@@ -241,6 +253,20 @@ export class HarnessMcpServer {
   }): void {
     this.approvalGate = deps.approvalGate;
     this.serviceManager = deps.serviceManager;
+    this.controlPlaneDeps.approvalGate = deps.approvalGate;
+    this.controlPlaneDeps.serviceManager = deps.serviceManager;
+  }
+
+  public setControlPlaneDependencies(
+    deps: Partial<Omit<HarnessControlPlaneDependencies, 'storage'>>,
+  ): void {
+    this.controlPlaneDeps = { ...this.controlPlaneDeps, ...deps };
+    if (deps.approvalGate) {
+      this.approvalGate = deps.approvalGate;
+    }
+    if (deps.serviceManager) {
+      this.serviceManager = deps.serviceManager;
+    }
   }
 
   public issueToken(context: HarnessSessionContext): string {
@@ -306,6 +332,20 @@ export class HarnessMcpServer {
           data = await this.execProposeService(session, args);
           break;
         default:
+          if (isControlPlaneTool(toolName)) {
+            data = await executeControlPlaneTool(
+              {
+                storage: this.options.storage,
+                approvalGate: this.approvalGate,
+                serviceManager: this.serviceManager,
+                ...this.controlPlaneDeps,
+              },
+              session,
+              toolName,
+              args,
+            );
+            break;
+          }
           return {
             isError: true,
             content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],
@@ -759,6 +799,7 @@ export class HarnessMcpServer {
         manifest,
         requestedSecrets: manifest.secrets,
       },
+      forceAsk: true,
     });
 
     if (decision === 'deny') {

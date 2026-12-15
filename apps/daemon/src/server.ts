@@ -190,6 +190,18 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   });
   schedulerRef = routineScheduler;
 
+  harnessMcp.setControlPlaneDependencies({
+    wsHub,
+    approvalGate,
+    pluginManager,
+    serviceManager,
+    routineEngine,
+    routineScheduler,
+    runtime,
+    onInvalidateSessions: (botId) => orchestrator.invalidateWarmSessions(botId),
+    onCloseBotSessions: (botId) => orchestrator.closeSessionsForBot(botId),
+  });
+
   const resolvedWebhookPort =
     options.webhookPort ?? (options.port === 0 ? 0 : 43020);
   const webhookServer = new WebhookReceiverServer({

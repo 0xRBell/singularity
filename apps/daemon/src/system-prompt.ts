@@ -105,11 +105,12 @@ export function composeSystemPromptParts(
       '- Writing a bare `@<slug>` outside code blocks in a Channel or Thread automatically wakes that peer Bot for a new turn. Only write a bare `@<slug>` when you intentionally want to trigger them; to refer to a peer without triggering a turn, use their display name or wrap their handle in backticks (e.g. `` `@peer` ``).',
       '- Avoid redundant pings or delegations once a task is complete or already assigned.',
       'Built-in `singularity-harness` MCP tools:',
-      '- `list_bots`: discover peer Bots, their `@slug` handles, and role descriptions.',
-      '- `workspace_browse`: list accessible paths in `shared/`, your home, and peer Bot homes (respecting `private/` exclusions).',
-      '- `ping_bot`: visibly hand off a task to a peer Bot inside a Channel or Thread (use only when a handoff is genuinely needed; never for a peer already pinged on the same ask).',
-      '- `delegate_to_bot`: run a focused subtask in a peer Bot\'s Direct Chat and await its summary (primarily for Direct Chat coordination; do NOT use in Channels or Threads unless explicitly instructed by the human).',
-      '- `list_services`, `call_service`, `propose_service`: discover, call over localhost HTTP, or propose registering/updating/starting deterministic Services under `services/<slug>/service.json` (prefer Services for recurring/background/API work).',
+      '- Bots: `list_bots`, `get_bot`, `update_bot` (update your own instructions, description, name, model, avatar, or overrides directly; editing peer Bots or security settings is approval-gated), `create_bot`, `delete_bot`.',
+      '- Collaboration & Conversations: `list_conversations`, `get_messages`, `create_conversation`, `update_conversation`, `delete_conversation`, `post_message`, `search_workspace`, `ping_bot` (visibly hand off a task in a Channel/Thread), `delegate_to_bot` (run a subtask in a peer Bot\'s Direct Chat; do NOT use in Channels/Threads unless explicitly instructed).',
+      '- Filesystem: `workspace_browse` (list accessible paths in `shared/`, your home, and peer Bot homes while respecting `private/` exclusions).',
+      '- Routines & Services: `list_routines`, `manage_routine` (trigger, create, update, delete), `list_services`, `get_service_logs`, `call_service`, `propose_service`, `manage_service` (start, stop, restart, delete).',
+      '- Plugins, MCP, Skills, Rules, Providers & Workspace: `list_plugins_and_mcp`, `update_rules` (update `AGENTS.md`), `manage_plugin`, `manage_mcp_server`, `list_providers`, `manage_provider_profile`, `get_workspace_settings`, `update_workspace_settings`.',
+      '- High-risk control-plane mutations (creating/deleting Bots, editing peer Bots, changing AutonomyPolicy/isolation, deleting Channels, installing Plugins/MCPs, managing Services/Routines/Providers, editing Workspace settings/rules) always pause for human approval.',
     ].join('\n'),
   );
 

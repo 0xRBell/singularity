@@ -10,6 +10,7 @@ import type {
 } from '@singularity/contracts';
 import { checkPathAccess, type IsolationPolicy } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
+import { CONTROL_PLANE_READ_ONLY_TOOL_NAMES } from './harness-control-plane.js';
 import type { WsHub } from './ws-hub.js';
 
 export interface ApprovalRequestInput {
@@ -218,10 +219,11 @@ const UNSAFE_GIT_MUTATING_FLAGS = new Set([
   '--sign',
 ]);
 
-const SAFE_READ_ONLY_HARNESS_TOOLS = new Set([
+const SAFE_READ_ONLY_HARNESS_TOOLS = new Set<string>([
   'list_bots',
   'workspace_browse',
   'list_services',
+  ...CONTROL_PLANE_READ_ONLY_TOOL_NAMES,
 ]);
 
 function tokenizeShellCommand(command: string): string[] | null {
