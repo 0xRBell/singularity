@@ -4,20 +4,21 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=22.0.0",
+    "node": ">=24.0.0",
     "pnpm": ">=10.0.0"
   },
   "scripts": {
     "dev": "pnpm --parallel --filter @singularity/daemon --filter @singularity/desktop dev",
     "dev:daemon": "pnpm --filter @singularity/daemon dev",
     "dev:desktop": "pnpm --filter @singularity/desktop dev",
+    "dev:kill": "lsof -ti :43010 | xargs -r kill -TERM",
     "build": "pnpm -r --workspace-concurrency=1 build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "clean": "pnpm -r clean"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^24.0.0",
     "typescript": "^5.7.3",
     "vitest": "^3.0.5"
   }

@@ -7,7 +7,7 @@
 - Always inspect existing code across `packages/*` and `apps/*` and extend established abstractions rather than duplicating them.
 
 ## Toolchain & Commands
-This repo manages Node 22 and pnpm 10 via [`mise.toml`](./mise.toml). Always run JS/TS commands through `mise`:
+This repo manages Node 24 and pnpm 10 via [`mise.toml`](./mise.toml). Always run JS/TS commands through `mise`:
 
 ```bash
 mise exec -- pnpm install
