@@ -7,161 +7,101 @@ import {
   type HorizonAvatarVariant,
 } from '@singularity/contracts';
 
-export type HorizonAccessory =
-  | 'none'
-  | 'antenna'
-  | 'sensors'
-  | 'headset'
-  | 'twin_antennae'
-  | 'visor_band'
-  | 'crest'
-  | 'tuft';
+export type SingularityGlyphShape =
+  | 'orb'
+  | 'squircle'
+  | 'dome'
+  | 'hex'
+  | 'diamond'
+  | 'octagon'
+  | 'star'
+  | 'capsule';
 
 export interface HorizonVariantDefinition {
   id: HorizonAvatarVariant;
   name: string;
   tagline: string;
-  body: string;
-  bodyShade: string;
-  plate: string;
-  visor: string;
-  temple: string;
+  shape: SingularityGlyphShape;
+  fill: string;
   eye: string;
-  eyeHighlight: string;
-  stroke: string;
-  seam: string;
-  accessory: HorizonAccessory;
-  accessoryColor: string;
+  orbit: string;
+  /** Optional adaptive light-mode surface override (used for Pearl so it stays crisp on white) */
+  adaptiveNeutral?: boolean;
 }
 
 export const HORIZON_VARIANT_LIST: readonly HorizonVariantDefinition[] = [
   {
     id: 'classic',
-    name: 'Horizon',
-    tagline: 'Original pearl & amber',
-    body: '#F7F8FA',
-    bodyShade: '#DDE3EC',
-    plate: '#B0BAC7',
-    visor: '#262C36',
-    temple: '#5C6675',
-    eye: '#F6A623',
-    eyeHighlight: '#FDE09B',
-    stroke: '#262B35',
-    seam: '#8E98A8',
-    accessory: 'none',
-    accessoryColor: '#F6A623',
+    name: 'Pearl',
+    tagline: 'Minimalist orb · adaptive neutral',
+    shape: 'orb',
+    fill: '#F2F4F8',
+    eye: '#12141B',
+    orbit: '#3B6CFF',
+    adaptiveNeutral: true,
   },
   {
     id: 'cobalt',
     name: 'Cobalt',
-    tagline: 'Titanium & sky antenna',
-    body: '#EFF4FE',
-    bodyShade: '#D3E0F9',
-    plate: '#6370E8',
-    visor: '#1E2538',
-    temple: '#4D5C82',
-    eye: '#38BDF8',
-    eyeHighlight: '#BAE6FD',
-    stroke: '#21283B',
-    seam: '#7E90B8',
-    accessory: 'antenna',
-    accessoryColor: '#38BDF8',
+    tagline: 'Architectural squircle · electric cobalt',
+    shape: 'squircle',
+    fill: '#3B6CFF',
+    eye: '#0B1024',
+    orbit: '#93B4FF',
   },
   {
     id: 'sage',
-    name: 'Sage',
-    tagline: 'Mint ceramic & sensors',
-    body: '#EEF8F4',
-    bodyShade: '#CFEADF',
-    plate: '#369A7B',
-    visor: '#1C2C29',
-    temple: '#496D65',
-    eye: '#34D399',
-    eyeHighlight: '#A7F3D0',
-    stroke: '#1F2E2B',
-    seam: '#72A396',
-    accessory: 'sensors',
-    accessoryColor: '#34D399',
+    name: 'Mint',
+    tagline: 'Horizon arch dome · fresh mint',
+    shape: 'dome',
+    fill: '#22D3A6',
+    eye: '#082019',
+    orbit: '#8CF4D8',
   },
   {
     id: 'ember',
     name: 'Ember',
-    tagline: 'Warm cream & headset',
-    body: '#FDF5EE',
-    bodyShade: '#F0DDD0',
-    plate: '#DA6E50',
-    visor: '#2E2325',
-    temple: '#6E5558',
-    eye: '#FB923C',
-    eyeHighlight: '#FED7AA',
-    stroke: '#2E2224',
-    seam: '#B59287',
-    accessory: 'headset',
-    accessoryColor: '#DA6E50',
+    tagline: 'Precision hex · vivid coral',
+    shape: 'hex',
+    fill: '#FF6B42',
+    eye: '#260D06',
+    orbit: '#FFB099',
   },
   {
     id: 'nebula',
-    name: 'Nebula',
-    tagline: 'Lilac & twin antennae',
-    body: '#F4F2FC',
-    bodyShade: '#DDD8F6',
-    plate: '#7D6DF0',
-    visor: '#242038',
-    temple: '#5C5482',
-    eye: '#A78BFA',
-    eyeHighlight: '#DDD6FE',
-    stroke: '#252138',
-    seam: '#948BB8',
-    accessory: 'twin_antennae',
-    accessoryColor: '#A78BFA',
+    name: 'Violet',
+    tagline: 'Cushion diamond · luminous violet',
+    shape: 'diamond',
+    fill: '#8E7BFF',
+    eye: '#171130',
+    orbit: '#CBC2FF',
   },
   {
     id: 'midnight',
-    name: 'Midnight',
-    tagline: 'Obsidian & glacier cyan',
-    body: '#3C4454',
-    bodyShade: '#2D3442',
-    plate: '#7F8CA1',
-    visor: '#151922',
-    temple: '#556075',
-    eye: '#67E8F9',
-    eyeHighlight: '#CFFAFE',
-    stroke: '#707D94',
-    seam: '#6A768C',
-    accessory: 'visor_band',
-    accessoryColor: '#67E8F9',
+    name: 'Emerald',
+    tagline: 'Chamfered octagon · crisp emerald',
+    shape: 'octagon',
+    fill: '#23C972',
+    eye: '#072214',
+    orbit: '#86F0B6',
   },
   {
     id: 'solar',
     name: 'Solar',
-    tagline: 'Ivory & gold crest',
-    body: '#FCF8EC',
-    bodyShade: '#EFE5C8',
-    plate: '#D69E33',
-    visor: '#2C271F',
-    temple: '#6D6250',
-    eye: '#FBBF24',
-    eyeHighlight: '#FEF08A',
-    stroke: '#2C261E',
-    seam: '#B4A27D',
-    accessory: 'crest',
-    accessoryColor: '#D69E33',
+    tagline: 'Orbital cushion · warm amber',
+    shape: 'star',
+    fill: '#F7B538',
+    eye: '#261A04',
+    orbit: '#FDE09B',
   },
   {
     id: 'rose',
     name: 'Blossom',
-    tagline: 'Porcelain & rose fin',
-    body: '#FCF2F5',
-    bodyShade: '#F0D7E0',
-    plate: '#CE6D8B',
-    visor: '#2D2028',
-    temple: '#6E5061',
-    eye: '#FB7185',
-    eyeHighlight: '#FECDD3',
-    stroke: '#2D2027',
-    seam: '#B48899',
-    accessory: 'tuft',
-    accessoryColor: '#CE6D8B',
+    tagline: 'Vertical capsule · punchy rose',
+    shape: 'capsule',
+    fill: '#F65A8A',
+    eye: '#280A14',
+    orbit: '#FCA6C0',
   },
 ] as const;
 
@@ -231,7 +171,9 @@ export function resolveHorizonVariantId(
   return 'classic';
 }
 
-export function pickDefaultHorizonVariant(existingBots: readonly Pick<Bot, 'avatar' | 'id'>[]): HorizonAvatarVariant {
+export function pickDefaultHorizonVariant(
+  existingBots: readonly Pick<Bot, 'avatar' | 'id'>[],
+): HorizonAvatarVariant {
   const used = new Set<HorizonAvatarVariant>();
   for (const bot of existingBots) {
     if (bot.avatar.kind !== 'image') {
@@ -241,7 +183,9 @@ export function pickDefaultHorizonVariant(existingBots: readonly Pick<Bot, 'avat
   for (const variant of HORIZON_AVATAR_VARIANTS) {
     if (!used.has(variant)) return variant;
   }
-  return HORIZON_AVATAR_VARIANTS[existingBots.length % HORIZON_AVATAR_VARIANTS.length] ?? 'classic';
+  return (
+    HORIZON_AVATAR_VARIANTS[existingBots.length % HORIZON_AVATAR_VARIANTS.length] ?? 'classic'
+  );
 }
 
 export function getHorizonVariant(id: HorizonAvatarVariant): HorizonVariantDefinition {
@@ -279,7 +223,6 @@ export async function normalizeImageToAvatarDataUrl(
 ): Promise<string> {
   const rawUrl = typeof source === 'string' ? source : await readBlobAsDataUrl(source);
 
-  // Keep already-sanitized compact generated SVG data URLs crisp as vector when passed as string
   if (
     typeof source === 'string' &&
     rawUrl.startsWith('data:image/svg+xml;base64,') &&
@@ -334,7 +277,7 @@ export function buildLocalFallbackAvatarDataUrl(
 ): string {
   const seed = hashString(`${prompt}|${style}|${botName ?? ''}|${Date.now()}`);
   const variant = HORIZON_VARIANT_LIST[seed % HORIZON_VARIANT_LIST.length]!;
-  const initial = (botName?.trim() || prompt.trim() || 'H')
+  const initial = (botName?.trim() || prompt.trim() || 'S')
     .slice(0, 1)
     .toUpperCase()
     .replace(/[<>&"']/g, '');
@@ -342,18 +285,17 @@ export function buildLocalFallbackAvatarDataUrl(
   const svg =
     style === 'minimalist'
       ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="56" fill="${variant.visor}"/>
-  <circle cx="128" cy="128" r="76" fill="none" stroke="${variant.eye}" stroke-width="10"/>
-  <text x="128" y="148" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="72" font-weight="700" fill="${variant.body}">${initial}</text>
+  <rect width="256" height="256" rx="128" fill="#14161D"/>
+  <circle cx="128" cy="128" r="78" fill="none" stroke="${variant.fill}" stroke-width="12"/>
+  <circle cx="196" cy="60" r="16" fill="${variant.fill}"/>
+  <text x="128" y="148" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="72" font-weight="600" fill="#F3F5F9">${initial}</text>
 </svg>`
       : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="56" fill="${variant.visor}"/>
-  <circle cx="128" cy="128" r="92" fill="${variant.plate}" opacity="0.22"/>
-  <path d="M58 128 C58 76 86 50 128 50 C170 50 198 76 198 128 C198 184 176 212 128 212 C80 212 58 184 58 128 Z" fill="${variant.body}" stroke="${variant.stroke}" stroke-width="5"/>
-  <rect x="66" y="88" width="124" height="68" rx="32" fill="${variant.visor}" stroke="${variant.stroke}" stroke-width="5"/>
-  <rect x="94" y="112" width="16" height="24" rx="8" fill="${variant.eye}"/>
-  <rect x="146" y="112" width="16" height="24" rx="8" fill="${variant.eye}"/>
-  <path d="M114 136 Q128 146 142 136" fill="none" stroke="${variant.eye}" stroke-width="5" stroke-linecap="round"/>
+  <rect width="256" height="256" rx="128" fill="#11131A"/>
+  <rect x="44" y="44" width="168" height="168" rx="64" fill="${variant.fill}"/>
+  <rect x="86" y="104" width="28" height="36" rx="12" fill="${variant.eye}"/>
+  <rect x="142" y="104" width="28" height="36" rx="12" fill="${variant.eye}"/>
+  <circle cx="206" cy="50" r="18" fill="${variant.orbit}"/>
 </svg>`;
 
   const bytes = new TextEncoder().encode(svg);

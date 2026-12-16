@@ -47,6 +47,12 @@ describe('avatars helper', () => {
     expect(isSafeImageAvatarUrl(null)).toBe(false);
   });
 
+  it('assigns 8 distinct geometric glyph shapes across all built-in variants', () => {
+    const shapes = new Set(HORIZON_VARIANT_LIST.map((v) => v.shape));
+    expect(HORIZON_VARIANT_LIST).toHaveLength(8);
+    expect(shapes.size).toBe(8);
+  });
+
   it('builds a valid local fallback SVG data URL', () => {
     const url = buildLocalFallbackAvatarDataUrl('friendly coder', 'mascot', 'Builder');
     expect(isSafeImageAvatarUrl(url)).toBe(true);

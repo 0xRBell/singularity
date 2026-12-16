@@ -302,8 +302,8 @@
           uiStore.theme === 'singularity-dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme',
         subtitle:
           uiStore.theme === 'singularity-dark'
-            ? 'Use crisp paper surfaces (singularity-light)'
-            : 'Use deep charcoal surfaces (singularity-dark)',
+            ? 'Use crisp alabaster surfaces (singularity-light)'
+            : 'Use deep obsidian surfaces (singularity-dark)',
         iconKind: 'theme',
         run: () => uiStore.toggleTheme(),
       },

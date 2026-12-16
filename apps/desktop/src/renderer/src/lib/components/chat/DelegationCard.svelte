@@ -95,7 +95,7 @@
   }
 </script>
 
-<div class="my-2.5 overflow-hidden rounded-2xl bg-base-200/75 ring-1 ring-base-content/8">
+<div class="my-2.5 overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/80">
   <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
     <button
       type="button"

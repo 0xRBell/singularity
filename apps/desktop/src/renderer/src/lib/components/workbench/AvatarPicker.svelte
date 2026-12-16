@@ -178,7 +178,7 @@
           ? 'bg-base-100 text-base-content shadow-xs'
           : 'text-base-content/60 hover:text-base-content'}"
       >
-        Horizon
+        Glyphs
       </button>
       <button
         type="button"
@@ -299,7 +299,7 @@
       {/each}
     </div>
     <p class="text-[11px] text-base-content/45">
-      Horizon variations animate automatically whenever the Bot is actively working.
+      Singularity glyphs gently pulse their orbital dot whenever the Bot is actively working.
     </p>
   {:else if activeTab === 'upload'}
     <input
@@ -349,7 +349,7 @@
               activeTab = 'horizon';
             }}
           >
-            Use Horizon Instead
+            Use Glyph Instead
           </Button>
         {/if}
       </div>

@@ -1115,7 +1115,12 @@
           <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
             What's on your mind?
           </h1>
-          <div class="mt-2 flex items-center justify-center gap-2 text-[12.5px] text-base-content/50">
+          <button
+            type="button"
+            onclick={() => uiStore.openEditBotModal(activeBot.id)}
+            class="group mt-2.5 inline-flex items-center gap-2 rounded-full border border-transparent px-3 py-1 text-[12.5px] text-base-content/55 transition-colors hover:border-base-content/8 hover:bg-base-200/75 hover:text-base-content"
+            title="Edit Bot settings"
+          >
             <BotAvatar
               avatar={activeBot.avatar}
               name={activeBot.name}
@@ -1123,17 +1128,10 @@
               status={botStatus}
               size="xs"
             />
-            <span class="text-base-content/75">{activeBot.name}</span>
-            <span class="font-mono-tabular opacity-60">@{activeBot.slug}</span>
-            <button
-              type="button"
-              onclick={() => uiStore.openEditBotModal(activeBot.id)}
-              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-base-content/45 transition-colors hover:bg-base-200/80 hover:text-base-content"
-              title="Edit Bot settings"
-            >
-              <Pencil class="h-3 w-3" />
-            </button>
-          </div>
+            <span class="font-medium text-base-content/80">{activeBot.name}</span>
+            <span class="font-mono-tabular text-[11.5px] opacity-60">@{activeBot.slug}</span>
+            <Pencil class="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-65" />
+          </button>
         {/if}
 
         <div class="mt-7 w-full">

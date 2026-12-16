@@ -19,7 +19,6 @@
     Settings,
     Sun,
   } from 'lucide-svelte';
-  import horizonIcon from '../../../assets/horizon-icon.png';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -27,6 +26,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import SingularityMark from '$lib/components/ui/SingularityMark.svelte';
 
   let connectionDotClass = $derived(
     uiStore.connectionState === 'online'
@@ -64,12 +64,7 @@
   <!-- Brand + Search + Collapse Header -->
   <div class="titlebar-drag flex items-center justify-between gap-2 px-3.5 pb-2.5">
     <div class="flex min-w-0 items-center gap-2">
-      <img
-        src={horizonIcon}
-        alt="Singularity"
-        class="h-5 w-5 shrink-0 object-contain"
-        draggable="false"
-      />
+      <SingularityMark class="h-5 w-5 text-base-content" />
       <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
         Singularity
       </span>

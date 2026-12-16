@@ -93,7 +93,7 @@
   {/if}
 
   {#if filesStore.selectedPath}
-    <div class="flex min-h-0 flex-1 flex-col rounded-2xl bg-base-100/85 ring-1 ring-base-content/8">
+    <div class="flex min-h-0 flex-1 flex-col rounded-xl border border-base-content/7 bg-base-100/80">
       <div class="flex items-center justify-between gap-2 border-b border-base-content/6 px-3 py-2">
         <button
           type="button"
@@ -191,7 +191,7 @@
       {/if}
     </div>
   {:else}
-    <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl bg-base-100/75 p-2 ring-1 ring-base-content/6">
+    <div class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-base-content/7 bg-base-100/75 p-2">
       {#if filesStore.loadingTree && filesStore.entries.length === 0}
         <div class="flex items-center justify-center py-8 text-[12px] text-base-content/50">
           <span class="loading loading-spinner loading-xs mr-2 text-primary"></span>

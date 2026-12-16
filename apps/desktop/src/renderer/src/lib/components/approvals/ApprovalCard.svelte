@@ -51,9 +51,9 @@
 </script>
 
 <div
-  class="rounded-2xl bg-base-200/85 p-4 shadow-sm ring-1 transition-all {approval.status === 'pending'
-    ? 'ring-warning/35'
-    : 'ring-base-content/8'} {inline ? 'mt-3' : ''}"
+  class="floating-panel rounded-2xl border bg-base-200/90 p-4 transition-all {approval.status === 'pending'
+    ? 'border-warning/35'
+    : 'border-base-content/8'} {inline ? 'mt-3' : ''}"
 >
   <div class="flex items-start justify-between gap-3">
     <div class="flex min-w-0 items-start gap-2.5">
@@ -103,7 +103,7 @@
 
   {#if payloadPreview}
     <pre
-      class="font-mono-tabular mt-3 max-h-44 overflow-auto rounded-xl bg-base-100/80 p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-base-content/85 ring-1 ring-base-content/6"
+      class="font-mono-tabular mt-3 max-h-44 overflow-auto rounded-xl border border-base-content/7 bg-base-100/85 p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-base-content/85"
     >{payloadPreview}</pre>
   {/if}
 

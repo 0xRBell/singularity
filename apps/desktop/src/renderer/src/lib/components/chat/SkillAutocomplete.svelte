@@ -35,7 +35,7 @@
   <div
     role="listbox"
     aria-label="Skill suggestions"
-    class="mb-2 max-h-56 overflow-y-auto rounded-2xl bg-base-200/95 p-1.5 shadow-xl ring-1 ring-base-content/12"
+    class="floating-panel mb-2 max-h-56 overflow-y-auto rounded-2xl border border-base-content/10 bg-base-200/95 p-1.5"
   >
     {#each candidates as item, idx (item.name)}
       <button

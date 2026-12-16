@@ -457,7 +457,7 @@
     </div>
 
     <div
-      class="rounded-2xl bg-base-100/95 px-3 pt-2.5 pb-2 shadow-sm ring-1 ring-base-content/10 focus-within:ring-primary/50"
+      class="rounded-2xl border border-base-content/10 bg-base-100/95 px-3 pt-2.5 pb-2 transition-all focus-within:border-primary/50"
     >
       <textarea
         bind:this={textareaEl}

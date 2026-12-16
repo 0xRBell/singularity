@@ -61,9 +61,9 @@
 <div class="space-y-3 text-[14px] leading-relaxed text-base-content/92">
   {#each blocks as block, idx (idx)}
     {#if block.kind === 'code'}
-      <div class="overflow-hidden rounded-2xl bg-base-200/85 ring-1 ring-base-content/8">
+      <div class="overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/90">
         <div
-          class="flex items-center justify-between bg-base-300/45 px-3.5 py-1.5 text-[11px] text-base-content/55"
+          class="flex items-center justify-between border-b border-base-content/6 bg-base-300/35 px-3.5 py-1.5 text-[11px] text-base-content/55"
         >
           <span class="font-mono-tabular">{block.lang || 'text'}</span>
           <button
