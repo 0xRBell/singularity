@@ -155,20 +155,28 @@ function dispatchTrayAction(action: TrayAction): void {
   }
 }
 
-function resolveAppIconPath(): string | undefined {
+function resolveBundledIcon(filename: string): string | undefined {
   const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
   const candidates = [
-    ...(resourcesPath ? [path.join(resourcesPath, 'icon.png')] : []),
-    path.resolve(__dirname, '../../build/icon.png'),
-    path.resolve(process.cwd(), 'build/icon.png'),
-    path.resolve(process.cwd(), 'apps/desktop/build/icon.png'),
+    ...(resourcesPath ? [path.join(resourcesPath, filename)] : []),
+    path.resolve(__dirname, '../../build', filename),
+    path.resolve(process.cwd(), 'build', filename),
+    path.resolve(process.cwd(), 'apps/desktop/build', filename),
   ];
   return candidates.find((p) => fs.existsSync(p));
 }
 
+function resolveAppIconPath(): string | undefined {
+  return resolveBundledIcon('icon.png');
+}
+
+function resolveTitleBarIconPath(): string | undefined {
+  return resolveBundledIcon('titlebar.png') ?? resolveAppIconPath();
+}
+
 function createWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin';
-  const iconPath = resolveAppIconPath();
+  const iconPath = resolveTitleBarIconPath();
   const win = new BrowserWindow({
     width: 1280,
     height: 820,

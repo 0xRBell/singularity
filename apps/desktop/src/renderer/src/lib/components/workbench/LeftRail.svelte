@@ -25,6 +25,7 @@
   import { servicesStore } from '$lib/stores/services.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import titlebarIcon from '../../../assets/titlebar-icon.png';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   let connectionDotClass = $derived(
@@ -62,8 +63,11 @@
 
   <!-- Brand Wordmark + Search + Collapse Header -->
   <div class="titlebar-drag flex items-center justify-between gap-2 px-3.5 pb-2.5">
-    <span class="truncate pl-0.5 text-[15px] font-semibold tracking-tight text-base-content">
-      Singularity
+    <span class="flex min-w-0 items-center gap-1.5 pl-0.5">
+      <img src={titlebarIcon} alt="" class="h-6 w-6 shrink-0 object-contain" />
+      <span class="truncate text-[15px] font-semibold tracking-tight text-base-content">
+        Singularity
+      </span>
     </span>
 
     <div class="titlebar-no-drag flex shrink-0 items-center gap-0.5">

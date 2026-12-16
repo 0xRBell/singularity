@@ -9,6 +9,7 @@ build/
 !apps/desktop/build/
 apps/desktop/build/*
 !apps/desktop/build/icon.*
+!apps/desktop/build/titlebar.png
 *.tsbuildinfo
 
 # Local runtime & database artifacts
