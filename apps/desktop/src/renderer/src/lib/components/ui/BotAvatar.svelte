@@ -59,36 +59,31 @@
 
   const sizeStyles: Record<
     AvatarSize,
-    { box: string; radius: string; mascotPad: string; badge: string }
+    { box: string; radius: string; badge: string }
   > = {
     xs: {
       box: 'h-5 w-5',
-      radius: 'rounded-full',
-      mascotPad: 'p-0',
+      radius: 'rounded-[6px]',
       badge: 'h-1.5 w-1.5 -right-0.5 -bottom-0.5',
     },
     sm: {
       box: 'h-6 w-6',
-      radius: 'rounded-full',
-      mascotPad: 'p-0',
+      radius: 'rounded-lg',
       badge: 'h-2 w-2 -right-0.5 -bottom-0.5',
     },
     md: {
-      box: 'h-8 w-8',
-      radius: 'rounded-full',
-      mascotPad: 'p-0.5',
+      box: 'h-7 w-7',
+      radius: 'rounded-lg',
       badge: 'h-2 w-2 -right-0.5 -bottom-0.5',
     },
     lg: {
       box: 'h-10 w-10',
-      radius: 'rounded-full',
-      mascotPad: 'p-1',
+      radius: 'rounded-xl',
       badge: 'h-2.5 w-2.5 right-0 bottom-0',
     },
     xl: {
-      box: 'h-14 w-14',
-      radius: 'rounded-full',
-      mascotPad: 'p-1.5',
+      box: 'h-12 w-12',
+      radius: 'rounded-2xl',
       badge: 'h-3 w-3 right-0.5 bottom-0.5',
     },
   };
@@ -115,18 +110,6 @@
         onerror={() => {
           imageFailed = true;
         }}
-      />
-    </span>
-  {:else if framed}
-    <span
-      class="flex h-full w-full items-center justify-center rounded-full border border-base-content/7 bg-base-200/85 {dims.mascotPad}"
-    >
-      <HorizonMascot
-        variantId={horizonVariant}
-        working={isWorking}
-        mood={mascotMood}
-        label={name}
-        class="h-full w-full"
       />
     </span>
   {:else}

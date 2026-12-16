@@ -47,10 +47,10 @@ describe('avatars helper', () => {
     expect(isSafeImageAvatarUrl(null)).toBe(false);
   });
 
-  it('assigns 8 distinct geometric glyph shapes across all built-in variants', () => {
-    const shapes = new Set(HORIZON_VARIANT_LIST.map((v) => v.shape));
+  it('defines 8 distinct flat color variants across all built-in Bot icons', () => {
+    const fills = new Set(HORIZON_VARIANT_LIST.map((v) => v.fill));
     expect(HORIZON_VARIANT_LIST).toHaveLength(8);
-    expect(shapes.size).toBe(8);
+    expect(fills.size).toBe(8);
   });
 
   it('builds a valid local fallback SVG data URL', () => {

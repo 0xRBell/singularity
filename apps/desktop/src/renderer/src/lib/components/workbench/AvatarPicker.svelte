@@ -178,7 +178,7 @@
           ? 'bg-base-100 text-base-content shadow-xs'
           : 'text-base-content/60 hover:text-base-content'}"
       >
-        Glyphs
+        Colors
       </button>
       <button
         type="button"
@@ -299,7 +299,7 @@
       {/each}
     </div>
     <p class="text-[11px] text-base-content/45">
-      Singularity glyphs gently pulse their orbital dot whenever the Bot is actively working.
+      Clean flat colors with minimal eyes that gently blink while the Bot is working.
     </p>
   {:else if activeTab === 'upload'}
     <input
@@ -349,7 +349,7 @@
               activeTab = 'horizon';
             }}
           >
-            Use Glyph Instead
+            Use Color Icon Instead
           </Button>
         {/if}
       </div>

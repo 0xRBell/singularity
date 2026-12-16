@@ -26,7 +26,6 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
-  import SingularityMark from '$lib/components/ui/SingularityMark.svelte';
 
   let connectionDotClass = $derived(
     uiStore.connectionState === 'online'
@@ -61,14 +60,11 @@
   <!-- Top drag strip housing macOS traffic lights (x:22, y:22) -->
   <div class="titlebar-drag h-8 shrink-0"></div>
 
-  <!-- Brand + Search + Collapse Header -->
+  <!-- Brand Wordmark + Search + Collapse Header -->
   <div class="titlebar-drag flex items-center justify-between gap-2 px-3.5 pb-2.5">
-    <div class="flex min-w-0 items-center gap-2">
-      <SingularityMark class="h-5 w-5 text-base-content" />
-      <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
-        Singularity
-      </span>
-    </div>
+    <span class="truncate pl-0.5 text-[15px] font-semibold tracking-tight text-base-content">
+      Singularity
+    </span>
 
     <div class="titlebar-no-drag flex shrink-0 items-center gap-0.5">
       <button

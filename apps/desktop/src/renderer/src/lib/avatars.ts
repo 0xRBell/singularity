@@ -7,25 +7,13 @@ import {
   type HorizonAvatarVariant,
 } from '@singularity/contracts';
 
-export type SingularityGlyphShape =
-  | 'orb'
-  | 'squircle'
-  | 'dome'
-  | 'hex'
-  | 'diamond'
-  | 'octagon'
-  | 'star'
-  | 'capsule';
-
 export interface HorizonVariantDefinition {
   id: HorizonAvatarVariant;
   name: string;
   tagline: string;
-  shape: SingularityGlyphShape;
   fill: string;
   eye: string;
-  orbit: string;
-  /** Optional adaptive light-mode surface override (used for Pearl so it stays crisp on white) */
+  /** Adaptive neutral flips cleanly between Dark and Light modes */
   adaptiveNeutral?: boolean;
 }
 
@@ -33,75 +21,59 @@ export const HORIZON_VARIANT_LIST: readonly HorizonVariantDefinition[] = [
   {
     id: 'classic',
     name: 'Pearl',
-    tagline: 'Minimalist orb · adaptive neutral',
-    shape: 'orb',
-    fill: '#F2F4F8',
-    eye: '#12141B',
-    orbit: '#3B6CFF',
+    tagline: 'Adaptive neutral',
+    fill: '#E8ECF4',
+    eye: '#11131A',
     adaptiveNeutral: true,
   },
   {
     id: 'cobalt',
     name: 'Cobalt',
-    tagline: 'Architectural squircle · electric cobalt',
-    shape: 'squircle',
-    fill: '#3B6CFF',
-    eye: '#0B1024',
-    orbit: '#93B4FF',
+    tagline: 'Signature cobalt blue',
+    fill: '#5686FF',
+    eye: '#0B1020',
   },
   {
     id: 'sage',
     name: 'Mint',
-    tagline: 'Horizon arch dome · fresh mint',
-    shape: 'dome',
-    fill: '#22D3A6',
-    eye: '#082019',
-    orbit: '#8CF4D8',
+    tagline: 'Clean mint teal',
+    fill: '#34D3A8',
+    eye: '#0A1C17',
   },
   {
     id: 'ember',
-    name: 'Ember',
-    tagline: 'Precision hex · vivid coral',
-    shape: 'hex',
-    fill: '#FF6B42',
-    eye: '#260D06',
-    orbit: '#FFB099',
+    name: 'Coral',
+    tagline: 'Warm matte coral',
+    fill: '#FF7857',
+    eye: '#210D08',
   },
   {
     id: 'nebula',
     name: 'Violet',
-    tagline: 'Cushion diamond · luminous violet',
-    shape: 'diamond',
-    fill: '#8E7BFF',
-    eye: '#171130',
-    orbit: '#CBC2FF',
+    tagline: 'Soft periwinkle violet',
+    fill: '#9E88FF',
+    eye: '#140F26',
   },
   {
     id: 'midnight',
     name: 'Emerald',
-    tagline: 'Chamfered octagon · crisp emerald',
-    shape: 'octagon',
-    fill: '#23C972',
-    eye: '#072214',
-    orbit: '#86F0B6',
+    tagline: 'Crisp emerald green',
+    fill: '#36CE7E',
+    eye: '#091E12',
   },
   {
     id: 'solar',
-    name: 'Solar',
-    tagline: 'Orbital cushion · warm amber',
-    shape: 'star',
-    fill: '#F7B538',
-    eye: '#261A04',
-    orbit: '#FDE09B',
+    name: 'Amber',
+    tagline: 'Warm golden amber',
+    fill: '#F5B83D',
+    eye: '#221705',
   },
   {
     id: 'rose',
-    name: 'Blossom',
-    tagline: 'Vertical capsule · punchy rose',
-    shape: 'capsule',
-    fill: '#F65A8A',
-    eye: '#280A14',
-    orbit: '#FCA6C0',
+    name: 'Rose',
+    tagline: 'Clean coral rose',
+    fill: '#FA6B94',
+    eye: '#240A13',
   },
 ] as const;
 
@@ -285,17 +257,13 @@ export function buildLocalFallbackAvatarDataUrl(
   const svg =
     style === 'minimalist'
       ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="128" fill="#14161D"/>
-  <circle cx="128" cy="128" r="78" fill="none" stroke="${variant.fill}" stroke-width="12"/>
-  <circle cx="196" cy="60" r="16" fill="${variant.fill}"/>
-  <text x="128" y="148" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="72" font-weight="600" fill="#F3F5F9">${initial}</text>
+  <rect width="256" height="256" rx="76" fill="${variant.fill}"/>
+  <text x="128" y="152" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="96" font-weight="600" fill="${variant.eye}">${initial}</text>
 </svg>`
       : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="128" fill="#11131A"/>
-  <rect x="44" y="44" width="168" height="168" rx="64" fill="${variant.fill}"/>
-  <rect x="86" y="104" width="28" height="36" rx="12" fill="${variant.eye}"/>
-  <rect x="142" y="104" width="28" height="36" rx="12" fill="${variant.eye}"/>
-  <circle cx="206" cy="50" r="18" fill="${variant.orbit}"/>
+  <rect width="256" height="256" rx="76" fill="${variant.fill}"/>
+  <circle cx="96" cy="128" r="17" fill="${variant.eye}"/>
+  <circle cx="160" cy="128" r="17" fill="${variant.eye}"/>
 </svg>`;
 
   const bytes = new TextEncoder().encode(svg);
