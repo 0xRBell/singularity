@@ -150,6 +150,68 @@ body,
   box-shadow: var(--pill-shadow);
 }
 
+/* Composer text and the skill highlight mirror must share metrics so the caret stays on the glyphs. */
+.composer-input,
+.composer-mirror {
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.625;
+  letter-spacing: normal;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  tab-size: 4;
+  scrollbar-gutter: stable;
+}
+
+textarea.composer-input {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: auto;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--color-base-content);
+  outline: none;
+}
+
+textarea.composer-input::placeholder {
+  color: color-mix(in oklch, var(--color-base-content) 38%, transparent);
+}
+
+textarea.composer-input::selection {
+  background: color-mix(in oklch, var(--color-primary) 28%, transparent);
+  color: transparent;
+}
+
+.composer-mirror {
+  overflow: auto;
+  color: var(--color-base-content);
+  pointer-events: none;
+  user-select: none;
+  scrollbar-color: transparent transparent;
+}
+
+.composer-mirror::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+
+.composer-skill-token {
+  color: var(--color-primary);
+  background-color: color-mix(in oklch, var(--color-primary) 14%, transparent);
+  border-radius: 4px;
+  box-shadow:
+    -2px 0 0 color-mix(in oklch, var(--color-primary) 14%, transparent),
+    2px 0 0 color-mix(in oklch, var(--color-primary) 14%, transparent);
+}
+
 /* Discreet native-feeling scrollbars */
 * {
   scrollbar-width: thin;

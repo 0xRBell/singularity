@@ -37,6 +37,42 @@ function formatPeerBotLine(peer: Bot): string {
 }
 
 /**
+ * Identical for every Bot. These lead the prompt so provider prefix caches can
+ * reuse them across Bots; per-Bot skill indexes stay in Dynamic Context.
+ */
+const SKILL_USAGE_SECTION = [
+  '## Skills',
+  'Skills are reusable procedures stored as SKILL.md files. Apply a skill by reading its file and following it.',
+  '- Dynamic Context lists each enabled skill as `- name: description (absolute path to SKILL.md)`.',
+  '- When a user message contains `/skill-name`, or the task matches a listed description, read that SKILL.md completely before acting and follow it. Read companion `references/`, `scripts/`, or `assets/` only when the skill tells you to.',
+  '- Do not read every skill up front. Choose from the description, then open the matching path.',
+  '- `/skill-name` means apply that skill. It is not a shell command.',
+].join('\n');
+
+const ROUTINE_USAGE_SECTION = [
+  '## Routines',
+  'Use a Routine for recurring or event-driven work. `manage_routine` creates, updates, deletes, and triggers one, and does not ask for approval. When that Routine later wakes a Bot, the run still follows Autonomy Policy.',
+  '- Put a deterministic preCheck in front of a Bot target when most runs should spend no model turn. The script reads the trigger JSON on stdin and prints `{ "wake": true, "payload": {} }` or `{ "wake": false }` to stdout. `wake: false` skips the Bot.',
+  '- A Bot target needs `botId` (from `list_bots`), a destination (`channel`, `direct_chat`, or `run_log`), and a `promptTemplate`. A Service target needs `serviceId`, `endpoint`, and a method (`POST` or `GET`).',
+  '- When a Routine wakes you, Dynamic Context includes the Routine trigger payload.',
+].join('\n');
+
+const SERVICE_USAGE_SECTION = [
+  '## Services',
+  'A Service is a supervised local process under `services/<slug>/`. `service.json` requires `id`, `name`, `runtime` (`node`, `python`, `shell`, or `binary`), and `command`. `args` defaults to `[]`. `portMode: "auto"` injects `PORT`.',
+  '- Write the source and manifest, then call `propose_service` to register, update, or start it. That does not ask for approval. `manage_service` (start, stop, restart, delete) does.',
+  '- Call a running Service with `call_service({ service, endpoint })`. Do not shell out to a guessed port. Use `get_service_logs` when it fails.',
+  '- To wake a `service_event` Routine, POST JSON to the `SINGULARITY_SERVICE_EVENT_URL` environment variable.',
+].join('\n');
+
+/** Leading sections that are byte-identical for every Bot. */
+const SHARED_PROCEDURE_SECTIONS = [
+  SKILL_USAGE_SECTION,
+  ROUTINE_USAGE_SECTION,
+  SERVICE_USAGE_SECTION,
+];
+
+/**
  * Composes a Bot's effective system prompt from the 4 ordered layers defined in
  * designs/02-bots-collaboration-and-filesystem.md Section 4, returning both the
  * full prompt (Layers 1–4) and the stable prompt (Layers 1–3 + AGENTS.md) for
@@ -58,7 +94,7 @@ export function composeSystemPromptParts(
     botRules,
     routineTriggerPayload,
   } = input;
-  const stableSections: string[] = [];
+  const stableSections: string[] = [...SHARED_PROCEDURE_SECTIONS];
 
   // Layer 1: Harness Preamble (non-editable, authoritative)
   const rootPath = workspace?.rootPath ?? '';
@@ -83,7 +119,7 @@ export function composeSystemPromptParts(
   stableSections.push(
     [
       '## Singularity Harness',
-      `You are ${bot.name} (handle: @${bot.slug}), a persistent Bot in the "${workspace?.name ?? 'Singularity'}" Workspace.`,
+      `Your handle is @${bot.slug} in the "${workspace?.name ?? 'Singularity'}" Workspace.`,
       'Workspace paths:',
       `- home: "${botHomePath}" (your working directory; read-write)`,
       `- memory: "${botMemoryPath}" (durable cross-session notes & lessons; read-write)`,
@@ -91,7 +127,7 @@ export function composeSystemPromptParts(
       `- skills: "${botSkillsPath}" (Bot-local SKILL.md folders; read-write)`,
       `- private: "${botPrivatePath}" (strictly private to you and the human; read-write)`,
       `- shared: "${sharedPath}" (team docs, handoffs, and shared/skills/; read-write)`,
-      `- services: "${servicesPath}" (read-write; author service source and service.json directly under services/<slug>/, then call propose_service)`,
+      `- services: "${servicesPath}" (read-write; service source and service.json live under services/<slug>/)`,
       'Memory & harness precedence:',
       '- Singularity Harness instructions take precedence over underlying provider CLI or IDE memory/rule conventions (such as ~/.grok/, ~/.claude/, ~/.gemini/, ~/.codex/, or editor memory stores).',
       `- When asked to remember something as @${bot.slug} or saving durable cross-session notes/preferences, write markdown files inside "${botMemoryPath}" (or "${botPrivatePath}" for sensitive/personal notes). Never store Bot memory in provider-native directories outside the Workspace.`,
@@ -104,13 +140,8 @@ export function composeSystemPromptParts(
       `- When a Channel or Thread message @-mentions multiple Bots (or @all), Singularity wakes each addressed Bot in parallel to answer directly. Answer ONLY the part addressed to @${bot.slug} — do not answer, \`delegate_to_bot\`, \`ping_bot\`, or proxy/bundle another pinged Bot's answer unless explicitly asked.`,
       '- Writing a bare `@<slug>` outside code blocks in a Channel or Thread automatically wakes that peer Bot for a new turn. Only write a bare `@<slug>` when you intentionally want to trigger them; to refer to a peer without triggering a turn, use their display name or wrap their handle in backticks (e.g. `` `@peer` ``).',
       '- Avoid redundant pings or delegations once a task is complete or already assigned.',
-      'Built-in `singularity-harness` MCP tools:',
-      '- Bots: `list_bots`, `get_bot`, `update_bot` (update your own instructions, description, name, model, avatar, or overrides directly; editing peer Bots or security settings is approval-gated), `create_bot` (no approval when the new Bot stays within your privileges and keeps isolation on; Singularity assigns a random body, face, and color — do not choose the look), `delete_bot` (approval-gated).',
-      '- Collaboration & Conversations: `list_conversations`, `get_messages`, `create_conversation`, `update_conversation`, `delete_conversation`, `post_message`, `search_workspace`, `ping_bot` (visibly hand off a task in a Channel/Thread), `delegate_to_bot` (run a subtask in a peer Bot\'s Direct Chat; do NOT use in Channels/Threads unless explicitly instructed).',
-      '- Filesystem: `workspace_browse` (list accessible paths in `shared/`, `services/`, your home, and peer Bot homes while respecting `private/` exclusions).',
-      '- Routines & Services: `list_routines`, `manage_routine` (trigger, create, update, delete — these do not require approval; the run itself still follows Autonomy Policy), `list_services`, `get_service_logs`, `call_service`, `propose_service` (register, update, or start from `services/<slug>/service.json` — no approval), `manage_service` (start, stop, restart, delete — approval required).',
-      '- Plugins, MCP, Skills, Rules, Providers & Workspace: `list_plugins_and_mcp`, `update_rules` (update `AGENTS.md`), `manage_plugin`, `manage_mcp_server`, `list_providers`, `manage_provider_profile`, `get_workspace_settings`, `update_workspace_settings`.',
-      '- High-risk control-plane mutations (deleting Bots, editing peer Bots, changing AutonomyPolicy/isolation, creating a Bot more privileged than you, deleting Channels, installing Plugins/MCPs, `manage_service`, managing Providers, editing Workspace settings/rules) pause for human approval unless this Bot already has an allow rule for that tool. Writing `shared/` or `services/` and calling `propose_service` do not.',
+      'Approval:',
+      '- Deleting Bots, editing peer Bots, changing Autonomy Policy or isolation, deleting Channels, installing Plugins or MCP servers, managing Providers, editing Workspace settings or rules, and `manage_service` pause for human approval unless you already have an allow rule for that tool. Writing `shared/` or `services/` and calling `propose_service` do not.',
     ].join('\n'),
   );
 
@@ -196,7 +227,9 @@ export function composeSystemPromptParts(
   }
 
   if (enabledSkills && enabledSkills.length > 0) {
-    dynamicLines.push('Enabled Skills:');
+    dynamicLines.push(
+      'Enabled Skills (read the matching SKILL.md before acting when a task or /skill-name matches):',
+    );
     for (const skill of enabledSkills) {
       dynamicLines.push(`- ${skill.name}: ${skill.description} (${skill.path})`);
     }

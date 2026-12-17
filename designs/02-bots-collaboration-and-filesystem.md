@@ -96,6 +96,11 @@ Singularity composes every **Bot**'s effective system prompt from four ordered l
 
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
+│ Shared prefix (identical for every Bot)                            │
+│  - How to apply `/skill-name` and when to read SKILL.md            │
+│  - When to use a Routine, preCheck, and target fields              │
+│  - How to author, register, and call a Service                     │
+├────────────────────────────────────────────────────────────────────┤
 │ Layer 1: Harness Preamble (non-editable, minimal)                  │
 │  - Your handle (@slug), workspace paths (home, private, shared)    │
 │  - @botname syntax, delegation tool conventions, privacy boundary  │

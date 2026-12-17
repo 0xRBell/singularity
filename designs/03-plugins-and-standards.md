@@ -113,7 +113,8 @@ If a specific ACP **Driver** does not advertise HTTP MCP transport support (`sup
 
 ### 4.2 Progressive Disclosure
 To avoid bloating every **Session**'s context window:
-- Only each enabled **Skill**'s `name`, short `description`, and resolved file path are injected into Layer 4 (Dynamic Context) of the **Bot**'s prompt.
+- A short, identical Skill-usage section leads the system prompt, followed by the same kind of Routine and Service procedures, so every **Bot** shares that cache prefix. It tells the **Bot** that `/skill-name` means read and follow that `SKILL.md` before acting, and that descriptions are how to choose which skill applies.
+- Only each enabled **Skill**'s `name`, short `description`, and resolved file path are injected into Layer 4 (Dynamic Context), after the prompt has already diverged per **Bot**.
 - When a task matches a **Skill**, the **Bot** reads the full `SKILL.md` (and any companion `references/` or `scripts/`) on demand.
 
 ### 4.3 `AGENTS.md` & Rule Synchronization

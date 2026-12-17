@@ -178,7 +178,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'call_service',
     description:
-      'Invoke a running deterministic Service over its localhost HTTP endpoint without spawning a shell.',
+      'Invoke a running Service by slug or id and HTTP path. Do not curl or guess its port.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -206,18 +206,20 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'propose_service',
     description:
-      'Register, update, or start a Bot-authored Service from services/<slug>/service.json. This does not require approval. manage_service still asks before start, stop, restart, or delete.',
+      'Register, update, or start a Service from services/<slug>/service.json. This does not require approval. manage_service still asks before start, stop, restart, or delete. The manifest requires id, name, runtime (node | python | shell | binary), and command. args defaults to []. portMode "auto" injects PORT.',
     inputSchema: {
       type: 'object',
       properties: {
         slug: {
           type: 'string',
-          description: 'Service directory slug under services/<slug>/service.json.',
+          description:
+            'Service directory slug. The manifest must already exist at services/<slug>/service.json.',
         },
         action: {
           type: 'string',
           enum: ['register', 'update', 'start'],
-          description: 'Lifecycle action to perform once approved.',
+          description:
+            'register records the manifest. update refreshes it. start registers if needed and starts the process. None of these require approval.',
         },
       },
       required: ['slug', 'action'],

@@ -79,16 +79,26 @@ describe('4-layer System Prompt Composition', () => {
       peerBots: [bot, peerBot],
     });
 
+    const idxSkills = prompt.indexOf('## Skills');
+    const idxRoutines = prompt.indexOf('## Routines');
+    const idxServices = prompt.indexOf('## Services');
     const idxHarness = prompt.indexOf('## Singularity Harness');
     const idxBase = prompt.indexOf('## Workspace Base Instructions');
     const idxBot = prompt.indexOf('## Bot Instructions');
     const idxDynamic = prompt.indexOf('## Dynamic Context');
 
-    expect(idxHarness).toBeGreaterThanOrEqual(0);
+    expect(idxSkills).toBe(0);
+    expect(idxRoutines).toBeGreaterThan(idxSkills);
+    expect(idxServices).toBeGreaterThan(idxRoutines);
+    expect(idxHarness).toBeGreaterThan(idxServices);
     expect(idxBase).toBeGreaterThan(idxHarness);
     expect(idxBot).toBeGreaterThan(idxBase);
     expect(idxDynamic).toBeGreaterThan(idxBot);
 
+    expect(prompt).toContain('read that SKILL.md completely before acting');
+    expect(prompt).toContain('`/skill-name` means apply that skill');
+    expect(prompt).toContain('Your handle is @architect');
+    expect(prompt).not.toContain('You are Architect');
     expect(prompt).toContain('@architect');
     expect(prompt).toContain('/tmp/Singularity/bots/architect/memory');
     expect(prompt).toContain('/tmp/Singularity/bots/architect/artifacts');
@@ -97,13 +107,15 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('/tmp/Singularity/shared');
     expect(prompt).toContain('/tmp/Singularity/services');
     expect(prompt).toContain(
-      'services: "/tmp/Singularity/services" (read-write; author service source and service.json directly under services/<slug>/, then call propose_service)',
+      'services: "/tmp/Singularity/services" (read-write; service source and service.json live under services/<slug>/)',
     );
+    expect(prompt).toContain('`wake: false` skips the Bot');
+    expect(prompt).toContain('Do not shell out to a guessed port');
+    expect(prompt).not.toContain('Built-in `singularity-harness` MCP tools');
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
     expect(prompt).toContain('wrap their handle in backticks');
-    expect(prompt).toContain('list_services');
     expect(prompt).toContain('call_service');
     expect(prompt).toContain('propose_service');
     expect(prompt).toContain(DEFAULT_APP_BASE_PROMPT);
@@ -158,6 +170,47 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain(
       '- pr-review: Review PRs carefully (/tmp/Singularity/shared/skills/pr-review/SKILL.md)',
     );
+    expect(prompt.indexOf('## Skills')).toBeLessThan(prompt.indexOf('Enabled Skills'));
+  });
+
+  it('shares an identical leading Skills prefix across Bots while keeping skill indexes out of stableText', () => {
+    const coder = composeSystemPromptParts({
+      workspace,
+      bot: peerBot,
+      conversation: channel,
+      enabledSkills: [
+        {
+          name: 'ship-it',
+          description: 'Ship the change',
+          path: '/tmp/Singularity/bots/coder/skills/ship-it/SKILL.md',
+        },
+      ],
+    });
+    const architect = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      enabledSkills: [
+        {
+          name: 'pr-review',
+          description: 'Review PRs carefully',
+          path: '/tmp/Singularity/shared/skills/pr-review/SKILL.md',
+        },
+      ],
+    });
+
+    const coderSkillEnd = coder.fullText.indexOf('\n## Singularity Harness');
+    const architectSkillEnd = architect.fullText.indexOf('\n## Singularity Harness');
+    expect(coderSkillEnd).toBeGreaterThan(0);
+    expect(coder.fullText.slice(0, coderSkillEnd)).toBe(
+      architect.fullText.slice(0, architectSkillEnd),
+    );
+    expect(coder.fullText.slice(0, coderSkillEnd)).toContain('## Routines');
+    expect(coder.fullText.slice(0, coderSkillEnd)).toContain('## Services');
+    expect(coder.fullText.slice(0, coderSkillEnd)).not.toContain('@coder');
+    expect(coder.stableText).toContain('## Skills');
+    expect(coder.stableText).not.toContain('ship-it');
+    expect(architect.stableText).not.toContain('pr-review');
   });
 
   it('separates stableText (Layers 1–3) from fullText and includes Channel roster + Bot memory index in Dynamic Context', () => {

@@ -335,7 +335,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'manage_routine',
     description:
-      'Create, update, delete, or manually trigger a Routine. These actions do not require approval. When the Routine later wakes a Bot, that run still follows the Bot\'s Autonomy Policy.',
+      'Create, update, delete, or manually trigger a Routine. These actions do not require approval. Create requires name, trigger, and target. When the Routine later wakes a Bot, that run still follows the Bot\'s Autonomy Policy. A preCheck that prints { "wake": false } skips the target.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -348,16 +348,30 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Routine ID (required for update, delete, trigger).',
         },
-        name: { type: 'string', description: 'Routine name.' },
+        name: { type: 'string', description: 'Routine name. Required for create.' },
         enabled: { type: 'boolean', description: 'Whether the Routine is enabled.' },
-        trigger: { type: 'object', description: 'Routine trigger definition (cron, interval, webhook, file_watch, service_event).' },
-        preCheck: { type: ['object', 'null'], description: 'Optional deterministic preCheck.' },
-        target: { type: 'object', description: 'Routine target (bot with promptTemplate, or service).' },
+        trigger: {
+          type: 'object',
+          description:
+            'One of: { kind: "cron", expression, timezone?: "UTC", overlapPolicy?: "skip" | "queue" | "cancel_previous" }; { kind: "interval", intervalMs, overlapPolicy? }; { kind: "webhook", slug, authMode: "hmac-sha256" | "bearer", secretRef, providerPreset?: "singularity" | "github" | "stripe" }; { kind: "file_watch", path, events: ("create" | "modify" | "delete")[], debounceMs? }; { kind: "service_event", serviceId, eventType }.',
+        },
+        preCheck: {
+          type: ['object', 'null'],
+          description:
+            'Optional check run before the target: { runtime: "node" | "python" | "shell", scriptPath, timeoutMs?: 15000 }. The script reads the trigger JSON on stdin and prints { wake: boolean, payload?: unknown } to stdout. wake false skips the target.',
+        },
+        target: {
+          type: 'object',
+          description:
+            'Bot: { kind: "bot", botId, destination: { kind: "channel" | "direct_chat" | "run_log", id? }, promptTemplate, providerProfileId? }. Service: { kind: "service", serviceId, endpoint, method?: "POST" | "GET" }.',
+        },
         overlapPolicy: { type: 'string', enum: ['skip', 'queue', 'cancel_previous'] },
         retryPolicy: { type: 'object', description: 'Optional retry policy.' },
         unattendedApprovalMode: {
           type: 'string',
-          enum: ['deny_on_timeout', 'wait_indefinitely', 'scoped_allowlist'],
+          enum: ['pause_and_notify', 'deny_on_timeout', 'scoped_allowlist'],
+          description:
+            'What to do when a run needs approval and nobody is present. Defaults to pause_and_notify.',
         },
         approvalTimeoutMs: { type: ['number', 'null'] },
         scopedAllowlist: { type: 'array', items: { type: 'object' } },

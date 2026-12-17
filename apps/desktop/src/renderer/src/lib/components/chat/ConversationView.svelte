@@ -40,6 +40,7 @@
   import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
   import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
+  import SkillComposerMirror from './SkillComposerMirror.svelte';
   import TimelineEntry from './TimelineEntry.svelte';
 
   interface Props {
@@ -60,6 +61,8 @@
   let sendError = $state<string | null>(null);
   let scrollContainer = $state<HTMLDivElement | null>(null);
   let composerTextarea = $state<HTMLTextAreaElement | null>(null);
+  let composerScrollTop = $state(0);
+  let skillPointer = $state<{ offset: number; x: number; y: number } | null>(null);
   let pinnedToBottom = $state(true);
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
@@ -209,9 +212,7 @@
       ? null
       : findSkillTrigger(composerText, cursorPos),
   );
-  let skillCandidates = $derived.by((): SkillCandidate[] => {
-    if (!skillTrigger) return [];
-    const q = skillTrigger.query;
+  let availableSkills = $derived.by((): SkillCandidate[] => {
     const rawSkills = activeBot
       ? pluginsStore.getSkillsForBot(activeBot.id)
       : pluginsStore.skills;
@@ -219,20 +220,27 @@
     for (const skill of rawSkills) {
       if (skill.shadowedBy || !skill.enabled) continue;
       if (activeBot && !isSkillEnabledForBot(skill.name, activeBot)) continue;
-      if (
-        !q ||
-        skill.name.toLowerCase().includes(q) ||
-        skill.description.toLowerCase().includes(q)
-      ) {
-        list.push({
-          name: skill.name,
-          description: skill.description,
-          sourceLayer: skill.sourceLayer,
-          pluginId: skill.pluginId,
-        });
-      }
+      list.push({
+        name: skill.name,
+        description: skill.description,
+        sourceLayer: skill.sourceLayer,
+        pluginId: skill.pluginId,
+      });
     }
-    return list.slice(0, 8);
+    return list;
+  });
+
+  let skillCandidates = $derived.by((): SkillCandidate[] => {
+    if (!skillTrigger) return [];
+    const q = skillTrigger.query;
+    return availableSkills
+      .filter(
+        (skill) =>
+          !q ||
+          skill.name.toLowerCase().includes(q) ||
+          skill.description.toLowerCase().includes(q),
+      )
+      .slice(0, 8);
   });
 
   $effect(() => {
@@ -337,6 +345,47 @@
     cursorPos = el.selectionStart ?? composerText.length;
   }
 
+  function caretOffsetFromPoint(
+    textarea: HTMLTextAreaElement,
+    x: number,
+    y: number,
+  ): number | null {
+    const doc = textarea.ownerDocument as Document & {
+      caretPositionFromPoint?: (
+        x: number,
+        y: number,
+      ) => { offsetNode: Node; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    const belongs = (node: Node): boolean => node === textarea || textarea.contains(node);
+    const position = doc.caretPositionFromPoint?.(x, y);
+    if (position && belongs(position.offsetNode)) return position.offset;
+    const range = doc.caretRangeFromPoint?.(x, y);
+    if (range && belongs(range.startContainer)) return range.startOffset;
+    return null;
+  }
+
+  function handleComposerMouseMove(e: MouseEvent): void {
+    const el = e.currentTarget as HTMLTextAreaElement;
+    const host = el.parentElement;
+    const offset = caretOffsetFromPoint(el, e.clientX, e.clientY);
+    if (!host || offset == null) {
+      skillPointer = null;
+      return;
+    }
+    const box = host.getBoundingClientRect();
+    skillPointer = {
+      offset,
+      x: e.clientX - box.left,
+      y: e.clientY - box.top,
+    };
+  }
+
+  function handleComposerScroll(e: Event): void {
+    const el = e.currentTarget as HTMLTextAreaElement;
+    composerScrollTop = el.scrollTop;
+  }
+
   function handleComposerInput(e: Event): void {
     promptHistoryState = createPromptHistoryState();
     updateCursor(e);
@@ -396,6 +445,8 @@
       });
       composerText = '';
       cursorPos = 0;
+      composerScrollTop = 0;
+      skillPointer = null;
       promptHistoryState = createPromptHistoryState();
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send message';
@@ -747,23 +798,35 @@
     <div
       class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
     >
-      <textarea
-        bind:this={composerTextarea}
-        rows="2"
-        bind:value={composerText}
-        oninput={handleComposerInput}
-        onclick={updateCursor}
-        onkeyup={updateCursor}
-        onkeydown={handleKeydown}
-        placeholder={composerPlaceholder}
-        disabled={!conversation}
-        aria-label={isChannel && conversation
-          ? `Message #${conversation.title}`
-          : activeBot
-            ? `Message @${activeBot.slug}`
-            : 'Message'}
-        class="w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content placeholder:text-base-content/38 focus:outline-none"
-      ></textarea>
+      <SkillComposerMirror
+        text={composerText}
+        skills={availableSkills}
+        excludeStart={skillTrigger?.startIndex}
+        excludeEnd={skillTrigger?.endIndex}
+        scrollTop={composerScrollTop}
+        pointer={skillPointer}
+      >
+        <textarea
+          bind:this={composerTextarea}
+          rows="2"
+          bind:value={composerText}
+          oninput={handleComposerInput}
+          onclick={updateCursor}
+          onkeyup={updateCursor}
+          onkeydown={handleKeydown}
+          onmousemove={handleComposerMouseMove}
+          onmouseleave={() => (skillPointer = null)}
+          onscroll={handleComposerScroll}
+          placeholder={composerPlaceholder}
+          disabled={!conversation}
+          aria-label={isChannel && conversation
+            ? `Message #${conversation.title}`
+            : activeBot
+              ? `Message @${activeBot.slug}`
+              : 'Message'}
+          class="composer-input relative z-[1]"
+        ></textarea>
+      </SkillComposerMirror>
 
       <div class="mt-2 flex min-w-0 items-center justify-between gap-2">
         <div class="flex shrink-0 items-center gap-1">
