@@ -71,6 +71,31 @@ function expandCanonicalPaths(dirs: string[]): string[] {
   return Array.from(unique);
 }
 
+/**
+ * Personal / credential trees a Node ACP agent does not need in order to boot.
+ * Do not deny $HOME itself: Node realpath/module resolution lstats every
+ * ancestor of cwd, including the home directory node.
+ */
+function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] } {
+  const home = os.homedir();
+  return {
+    subpaths: [
+      path.join(home, '.ssh'),
+      path.join(home, '.gnupg'),
+      path.join(home, '.aws'),
+      path.join(home, '.kube'),
+      path.join(home, 'Documents'),
+      path.join(home, 'Desktop'),
+      path.join(home, 'Downloads'),
+      path.join(home, 'Pictures'),
+      path.join(home, 'Movies'),
+      path.join(home, 'Library', 'Keychains'),
+      path.join(home, 'Library', 'Cookies'),
+    ],
+    literals: [path.join(home, '.netrc')],
+  };
+}
+
 export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   const lines: string[] = [
     '(version 1)',
@@ -129,6 +154,34 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   const denyWriteDirs = expandCanonicalPaths(policy.otherBotHomes);
   for (const resolved of denyWriteDirs) {
     lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Host-wide default still allows most of $HOME (agents must lstat it to boot).
+  // Deny only credential/personal trees, then re-allow Workspace + granted paths
+  // in case the Workspace lives under one of those trees.
+  const sensitive = sensitiveHostReadDenyPaths();
+  for (const resolved of expandCanonicalPaths(sensitive.subpaths)) {
+    lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const lit of ['/etc/passwd', '/etc/master.passwd', '/etc/shadow', '/etc/sudoers']) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(lit)}"))`);
+  }
+
+  const reallowReadSubpaths = expandCanonicalPaths([
+    policy.workspaceRoot,
+    policy.botHomeDir,
+    policy.botPrivateDir,
+    policy.sharedDir,
+    workspaceServicesDir(policy),
+    ...policy.otherBotHomes,
+    ...policy.extraReadWritePaths,
+    ...(policy.sandboxRuntimeWritePaths ?? []),
+  ]);
+  for (const resolved of reallowReadSubpaths) {
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   return `${lines.join('\n')}\n`;
@@ -381,4 +434,65 @@ export function checkPathAccess(
   }
 
   return { allowed: true, resolvedPath: resolved };
+}
+
+export class PathAccessDeniedError extends Error {
+  readonly resolvedPath: string;
+
+  constructor(result: PathAccessResult) {
+    super(result.reason ?? 'Path access denied by isolation policy');
+    this.name = 'PathAccessDeniedError';
+    this.resolvedPath = result.resolvedPath;
+  }
+}
+
+export function sliceTextFileLines(raw: string, line?: number, limit?: number): string {
+  if (line === undefined && limit === undefined) return raw;
+  const lines = raw.split('\n');
+  const start = Math.max(0, (line ?? 1) - 1);
+  const end = limit !== undefined ? start + limit : lines.length;
+  return lines.slice(start, end).join('\n');
+}
+
+function resolveGuardedPath(
+  targetPath: string,
+  mode: 'read' | 'write',
+  baseDir: string,
+  policy?: IsolationPolicy,
+): string {
+  if (!policy) {
+    return path.resolve(baseDir, targetPath);
+  }
+  const check = checkPathAccess(targetPath, mode, policy, baseDir);
+  if (!check.allowed) {
+    throw new PathAccessDeniedError(check);
+  }
+  return check.resolvedPath;
+}
+
+export async function readGuardedTextFile(params: {
+  targetPath: string;
+  baseDir: string;
+  policy?: IsolationPolicy;
+  line?: number;
+  limit?: number;
+}): Promise<{ content: string; resolvedPath: string }> {
+  const resolvedPath = resolveGuardedPath(params.targetPath, 'read', params.baseDir, params.policy);
+  const raw = await fs.promises.readFile(resolvedPath, 'utf8');
+  return {
+    content: sliceTextFileLines(raw, params.line, params.limit),
+    resolvedPath,
+  };
+}
+
+export async function writeGuardedTextFile(params: {
+  targetPath: string;
+  baseDir: string;
+  content: string;
+  policy?: IsolationPolicy;
+}): Promise<{ resolvedPath: string }> {
+  const resolvedPath = resolveGuardedPath(params.targetPath, 'write', params.baseDir, params.policy);
+  await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
+  await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
+  return { resolvedPath };
 }

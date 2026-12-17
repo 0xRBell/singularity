@@ -9,8 +9,12 @@ import {
   detectSeatbeltDenial,
   MacOsSeatbeltIsolator,
   NoopIsolator,
+  PathAccessDeniedError,
+  readGuardedTextFile,
   resolveRealPathSafe,
+  sliceTextFileLines,
   SymlinkLoopError,
+  writeGuardedTextFile,
   type IsolationPolicy,
 } from '../isolator.js';
 
@@ -101,6 +105,16 @@ describe('ExecutionIsolator & Path ACL', () => {
       `(deny file-read* file-write* (subpath "${realBetaPrivate}"))`,
     );
     expect(profileText).toContain(`(deny file-write* (subpath "${realBetaHome}"))`);
+    expect(profileText).not.toContain(
+      `(deny file-read* (subpath "${fs.realpathSync(os.homedir())}"))`,
+    );
+    expect(profileText).toContain(
+      `(deny file-read* (subpath "${path.resolve(os.homedir(), '.ssh')}"))`,
+    );
+    expect(profileText).toContain(
+      `(allow file-read* (subpath "${fs.realpathSync(policy.workspaceRoot)}"))`,
+    );
+    expect(profileText).toContain('(deny file-read* (literal "/etc/passwd"))');
 
     // Control characters in paths must be rejected to prevent SBPL injection
     expect(() =>
@@ -275,5 +289,46 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(checkPathAccess(path.join(runtimeDir, 'auth.json'), 'read', policyWithRuntime).allowed).toBe(
       false,
     );
+  });
+
+  it('readGuardedTextFile / writeGuardedTextFile enforce IsolationPolicy and slice lines', async () => {
+    const { policy } = makeTempWorkspace();
+    const notes = path.join(policy.botHomeDir, 'notes.md');
+    fs.writeFileSync(notes, 'a\nb\nc\nd\n', 'utf8');
+
+    const sliced = await readGuardedTextFile({
+      targetPath: notes,
+      baseDir: policy.botHomeDir,
+      policy,
+      line: 2,
+      limit: 2,
+    });
+    expect(sliced.content).toBe('b\nc');
+    expect(sliceTextFileLines('a\nb\nc', 1, 2)).toBe('a\nb');
+
+    await writeGuardedTextFile({
+      targetPath: path.join(policy.sharedDir, 'out.md'),
+      baseDir: policy.botHomeDir,
+      content: 'hello',
+      policy,
+    });
+    expect(fs.readFileSync(path.join(policy.sharedDir, 'out.md'), 'utf8')).toBe('hello');
+
+    await expect(
+      readGuardedTextFile({
+        targetPath: '/etc/passwd',
+        baseDir: policy.botHomeDir,
+        policy,
+      }),
+    ).rejects.toBeInstanceOf(PathAccessDeniedError);
+
+    await expect(
+      writeGuardedTextFile({
+        targetPath: path.join(policy.otherBotHomes[0]!, 'stolen.md'),
+        baseDir: policy.botHomeDir,
+        content: 'nope',
+        policy,
+      }),
+    ).rejects.toBeInstanceOf(PathAccessDeniedError);
   });
 });

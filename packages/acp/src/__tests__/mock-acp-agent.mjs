@@ -352,6 +352,42 @@ rl.on('line', async (line) => {
       return;
     }
 
+    if (text === 'trigger-native-read-escape') {
+      const perm = await requestClient('session/request_permission', {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-native-read',
+          title: 'Read file',
+          kind: 'read',
+          rawInput: { path: process.env.MOCK_FORBIDDEN_PATH },
+        },
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'deny-1', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: `native-read-outcome=${perm?.outcome?.outcome}:${perm?.outcome?.optionId ?? ''}`,
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
     // Standard streaming + tool call + approval flow
     send({
       jsonrpc: '2.0',

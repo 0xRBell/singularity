@@ -1,7 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type {
   ApprovalCategory,
   ApprovalDecision,
@@ -17,6 +15,9 @@ import type {
 import {
   checkPathAccess,
   detectSeatbeltDenial,
+  PathAccessDeniedError,
+  readGuardedTextFile,
+  writeGuardedTextFile,
   type IsolationPolicy,
 } from './isolator.js';
 import {
@@ -100,6 +101,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'singularity-harness__list_bots',
   'singularity-harness__workspace_browse',
   'singularity-harness__list_services',
+  'singularity-harness__read_text_file',
 ]);
 
 const MUTATION_KEYWORDS_RE =
@@ -131,7 +133,7 @@ export function isReadOnlyToolCall(toolCall?: AcpRequestPermissionParams['toolCa
   if (READ_ONLY_TOOL_NAMES.has(rawName)) return true;
 
   // Match mcp-prefixed harness read-only tools like "mcp__singularity-harness__list_bots"
-  for (const suffix of ['list_bots', 'workspace_browse', 'list_services']) {
+  for (const suffix of ['list_bots', 'workspace_browse', 'list_services', 'read_text_file']) {
     if (rawName.endsWith(`__${suffix}`) || rawName.endsWith(`.${suffix}`) || rawName.endsWith(`/${suffix}`)) {
       return true;
     }
@@ -280,6 +282,21 @@ export function normalizePermissionPayload(params: {
     ...(rawInput !== undefined ? { rawInput } : {}),
     ...(toolCall?.locations ? { locations: toolCall.locations } : {}),
   };
+}
+
+/**
+ * Isolated Bots may only touch the filesystem through ACP `fs/*` or harness
+ * `read_text_file` / `write_text_file`, both of which run `checkPathAccess`.
+ * Native Read/Write that resolved outside the IsolationPolicy is hard-denied
+ * here so AutonomyPolicy (including `full_auto`) cannot approve an escape.
+ */
+export function shouldHardDenyIsolatedFilesystemAccess(
+  payload: Record<string, unknown>,
+  category: ApprovalCategory,
+): boolean {
+  if (category === 'shell') return false;
+  if (payload.outsideWorkspace !== true) return false;
+  return category === 'file_write' || payload.readOnly === true;
 }
 
 export function inferApprovalCategory(
@@ -889,6 +906,10 @@ export class AcpSessionRuntime {
       isolationPolicy: this.isolationPolicy,
     });
 
+    if (this.isolationPolicy && shouldHardDenyIsolatedFilesystemAccess(payload, category)) {
+      return selectPermissionOption(options, 'deny');
+    }
+
     this.emit({
       type: 'approval.requested',
       turnId,
@@ -966,26 +987,24 @@ export class AcpSessionRuntime {
       );
     }
 
-    let targetPath = path.resolve(this.cwd, params.path);
-    if (this.isolationPolicy) {
-      const check = checkPathAccess(params.path, 'read', this.isolationPolicy, this.cwd);
-      if (!check.allowed) {
+    try {
+      const { content } = await readGuardedTextFile({
+        targetPath: params.path,
+        baseDir: this.cwd,
+        policy: this.isolationPolicy,
+        line: params.line,
+        limit: params.limit,
+      });
+      return { content };
+    } catch (err) {
+      if (err instanceof PathAccessDeniedError) {
         throw new JsonRpcLocalError(
           JSON_RPC_ERROR_CODES.SERVER_ERROR,
-          check.reason ?? 'Path read denied by isolation policy',
+          err.message,
         );
       }
-      targetPath = check.resolvedPath;
+      throw err;
     }
-
-    const raw = await fs.readFile(targetPath, 'utf8');
-    if (params.line !== undefined || params.limit !== undefined) {
-      const lines = raw.split('\n');
-      const start = Math.max(0, (params.line ?? 1) - 1);
-      const end = params.limit !== undefined ? start + params.limit : lines.length;
-      return { content: lines.slice(start, end).join('\n') };
-    }
-    return { content: raw };
   }
 
   private async handleFsWrite(
@@ -1003,21 +1022,23 @@ export class AcpSessionRuntime {
       );
     }
 
-    let targetPath = path.resolve(this.cwd, params.path);
-    if (this.isolationPolicy) {
-      const check = checkPathAccess(params.path, 'write', this.isolationPolicy, this.cwd);
-      if (!check.allowed) {
+    try {
+      await writeGuardedTextFile({
+        targetPath: params.path,
+        baseDir: this.cwd,
+        content: params.content,
+        policy: this.isolationPolicy,
+      });
+      return {};
+    } catch (err) {
+      if (err instanceof PathAccessDeniedError) {
         throw new JsonRpcLocalError(
           JSON_RPC_ERROR_CODES.SERVER_ERROR,
-          check.reason ?? 'Path write denied by isolation policy',
+          err.message,
         );
       }
-      targetPath = check.resolvedPath;
+      throw err;
     }
-
-    await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    await fs.writeFile(targetPath, params.content, 'utf8');
-    return {};
   }
 }
 

@@ -550,4 +550,49 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       'Nightly Check',
     );
   });
+
+  it('routes read_text_file / write_text_file through IsolationPolicy and blocks outside-workspace paths', async () => {
+    const botHome = path.join(workspaceRoot, 'bots', autoBot.slug);
+    await fs.mkdir(path.join(botHome, 'memory'), { recursive: true });
+    await fs.writeFile(path.join(botHome, 'memory', 'notes.md'), 'line1\nline2\nline3\n', 'utf8');
+
+    const readRes = await ctx.harnessMcp.callTool(autoToken, 'read_text_file', {
+      path: 'memory/notes.md',
+      line: 2,
+      limit: 1,
+    });
+    expect(readRes.isError).toBeUndefined();
+    expect((readRes.structured as { content: string }).content).toBe('line2');
+
+    const writeRes = await ctx.harnessMcp.callTool(autoToken, 'write_text_file', {
+      path: path.join(workspaceRoot, 'shared', 'handoff.md'),
+      content: 'from builder',
+    });
+    expect(writeRes.isError).toBeUndefined();
+    expect(await fs.readFile(path.join(workspaceRoot, 'shared', 'handoff.md'), 'utf8')).toBe(
+      'from builder',
+    );
+
+    const outside = await ctx.harnessMcp.callTool(autoToken, 'read_text_file', {
+      path: '/etc/passwd',
+    });
+    expect(outside.isError).toBe(true);
+    expect(outside.content[0]?.text).toMatch(/Read access denied outside Workspace/i);
+
+    const peerPrivateDir = path.join(workspaceRoot, 'bots', peerBot.slug, 'private');
+    await fs.mkdir(peerPrivateDir, { recursive: true });
+    await fs.writeFile(path.join(peerPrivateDir, 'secret.md'), 'peer-secret', 'utf8');
+    const peerPriv = await ctx.harnessMcp.callTool(autoToken, 'read_text_file', {
+      path: path.join(peerPrivateDir, 'secret.md'),
+    });
+    expect(peerPriv.isError).toBe(true);
+    expect(peerPriv.content[0]?.text).toMatch(/private directory/i);
+
+    const peerWrite = await ctx.harnessMcp.callTool(autoToken, 'write_text_file', {
+      path: path.join(workspaceRoot, 'bots', peerBot.slug, 'stolen.md'),
+      content: 'nope',
+    });
+    expect(peerWrite.isError).toBe(true);
+    expect(peerWrite.content[0]?.text).toMatch(/Write access denied/i);
+  });
 });

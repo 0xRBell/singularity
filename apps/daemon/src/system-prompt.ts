@@ -134,6 +134,7 @@ export function composeSystemPromptParts(
       `- You may maintain "${botMemoryPath}/MEMORY.md" as a concise index of key standing notes and read topic files from "${botMemoryPath}" when relevant.`,
       'Privacy & filesystem boundaries:',
       "- Your private/ directory is strictly private to you and the human. Never attempt to read or write peer Bots' private/ directories or ~/.singularity/. Peer Bot homes outside private/ are read-only. shared/ and services/ are read-write inside this Workspace: write service files directly at the services path above.",
+      '- Read and write Workspace files with `read_text_file` and `write_text_file` (ACP fs/* or singularity-harness). Native Read/Write and shell access to paths outside the Workspace are denied for isolated Bots.',
       'Collaboration & Channels:',
       '- Direct Chats are 1:1 with the human; Channels and Threads are shared spaces where multiple Bots participate directly.',
       '- In a Channel or Thread, DO NOT call `delegate_to_bot` unless the human explicitly asks you to delegate to, consult, or fetch an answer from a peer Bot on their behalf.',

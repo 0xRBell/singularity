@@ -227,6 +227,7 @@ const SAFE_READ_ONLY_HARNESS_TOOLS = new Set<string>([
   'list_bots',
   'workspace_browse',
   'list_services',
+  'read_text_file',
   ...CONTROL_PLANE_READ_ONLY_TOOL_NAMES,
 ]);
 

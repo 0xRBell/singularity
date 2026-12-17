@@ -3,7 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { ServiceManifestSchema, ServiceSlugSchema } from '@singularity/contracts';
-import { checkPathAccess, resolveRealPathSafe, type IsolationPolicy } from '@singularity/acp';
+import {
+  checkPathAccess,
+  readGuardedTextFile,
+  resolveRealPathSafe,
+  writeGuardedTextFile,
+  type IsolationPolicy,
+} from '@singularity/acp';
 import { assertPathWithin, type StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken } from './auth.js';
@@ -166,6 +172,52 @@ const HARNESS_TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'read_text_file',
+    description:
+      'Read a UTF-8 text file inside the Workspace. Relative paths resolve from your Bot home. Peer homes outside private/ are readable. Paths outside the Workspace, peer private/, and ~/.singularity/ are denied. Prefer this over native Read.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute path or path relative to your Bot home.',
+        },
+        line: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional 1-based start line.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional maximum number of lines to return.',
+        },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'write_text_file',
+    description:
+      'Write a UTF-8 text file inside permitted Workspace paths (your home, shared/, services/). Peer homes are read-only. Paths outside the Workspace, peer private/, and ~/.singularity/ are denied. Prefer this over native Write.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute path or path relative to your Bot home.',
+        },
+        content: {
+          type: 'string',
+          description: 'Full file contents to write.',
+        },
+      },
+      required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'list_services',
     description:
       'List supervised deterministic Services registered in the Workspace, including their runtime status and localhost port.',
@@ -323,6 +375,12 @@ export class HarnessMcpServer {
           break;
         case 'workspace_browse':
           data = await this.execWorkspaceBrowse(session, args);
+          break;
+        case 'read_text_file':
+          data = await this.execReadTextFile(session, args);
+          break;
+        case 'write_text_file':
+          data = await this.execWriteTextFile(session, args);
           break;
         case 'list_services':
           data = await this.execListServices(session);
@@ -544,10 +602,11 @@ export class HarnessMcpServer {
     });
   }
 
-  private async execWorkspaceBrowse(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async isolationPolicyFor(session: HarnessSessionContext): Promise<{
+    policy: IsolationPolicy;
+    cwd: string;
+    realWsRoot: string;
+  }> {
     const ws = await this.options.storage.repos.workspaces.getById(session.workspaceId);
     if (!ws?.rootPath) {
       throw new Error('Workspace root path is not initialized');
@@ -560,18 +619,82 @@ export class HarnessMcpServer {
     const otherBots = allBots.filter((b) => b.id !== session.botId);
     const botHomeDir = path.join(realWsRoot, 'bots', session.botSlug);
 
-    const policy: IsolationPolicy = {
-      workspaceRoot: realWsRoot,
-      appInternalRoot: this.options.appInternalRoot,
-      botHomeDir,
-      botPrivateDir: path.join(botHomeDir, 'private'),
-      otherBotHomes: otherBots.map((b) => path.join(realWsRoot, 'bots', b.slug)),
-      otherBotPrivateDirs: otherBots.map((b) =>
-        path.join(realWsRoot, 'bots', b.slug, 'private'),
-      ),
-      sharedDir: path.join(realWsRoot, 'shared'),
-      extraReadWritePaths: [],
+    return {
+      policy: {
+        workspaceRoot: realWsRoot,
+        appInternalRoot: this.options.appInternalRoot,
+        botHomeDir,
+        botPrivateDir: path.join(botHomeDir, 'private'),
+        otherBotHomes: otherBots.map((b) => path.join(realWsRoot, 'bots', b.slug)),
+        otherBotPrivateDirs: otherBots.map((b) =>
+          path.join(realWsRoot, 'bots', b.slug, 'private'),
+        ),
+        sharedDir: path.join(realWsRoot, 'shared'),
+        extraReadWritePaths: [],
+      },
+      cwd: botHomeDir,
+      realWsRoot,
     };
+  }
+
+  private async execReadTextFile(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    const filePath = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!filePath) {
+      throw new Error('read_text_file requires a non-empty path');
+    }
+    const line = args.line;
+    const limit = args.limit;
+    if (
+      line !== undefined &&
+      (typeof line !== 'number' || !Number.isInteger(line) || line < 1)
+    ) {
+      throw new Error('read_text_file line must be a positive integer');
+    }
+    if (
+      limit !== undefined &&
+      (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0)
+    ) {
+      throw new Error('read_text_file limit must be a non-negative integer');
+    }
+
+    const { policy, cwd } = await this.isolationPolicyFor(session);
+    const result = await readGuardedTextFile({
+      targetPath: filePath,
+      baseDir: cwd,
+      policy,
+      ...(typeof line === 'number' ? { line } : {}),
+      ...(typeof limit === 'number' ? { limit } : {}),
+    });
+    return { path: result.resolvedPath, content: result.content };
+  }
+
+  private async execWriteTextFile(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    const filePath = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!filePath || typeof args.content !== 'string') {
+      throw new Error('write_text_file requires a non-empty path and string content');
+    }
+
+    const { policy, cwd } = await this.isolationPolicyFor(session);
+    const result = await writeGuardedTextFile({
+      targetPath: filePath,
+      baseDir: cwd,
+      content: args.content,
+      policy,
+    });
+    return { path: result.resolvedPath };
+  }
+
+  private async execWorkspaceBrowse(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    const { policy, realWsRoot } = await this.isolationPolicyFor(session);
 
     const scope =
       args.scope === 'shared' ||
@@ -618,10 +741,11 @@ export class HarnessMcpServer {
         });
       }
       if (scope === 'peers' || scope === 'all') {
-        for (const peer of otherBots) {
+        for (const peerHome of policy.otherBotHomes) {
+          const peerSlug = path.basename(peerHome);
           rootsToInspect.push({
-            label: `bots/${peer.slug}`,
-            dir: path.join(realWsRoot, 'bots', peer.slug),
+            label: `bots/${peerSlug}`,
+            dir: peerHome,
             access: 'ro',
           });
         }

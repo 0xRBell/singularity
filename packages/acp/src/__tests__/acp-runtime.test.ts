@@ -13,7 +13,11 @@ import {
 } from '../driver.js';
 import type { AcpTurnEvent } from '../events.js';
 import { NoopIsolator, type IsolationPolicy } from '../isolator.js';
-import { inferApprovalCategory, normalizePermissionPayload } from '../session.js';
+import {
+  inferApprovalCategory,
+  normalizePermissionPayload,
+  shouldHardDenyIsolatedFilesystemAccess,
+} from '../session.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = path.join(__dirname, 'mock-acp-agent.mjs');
@@ -198,6 +202,31 @@ describe('ACP Session Runtime & Driver Integration', () => {
 
     // Reading without kind="read" (title-based heuristic "Read file ...")
     expect(inferApprovalCategory(undefined, 'Read file README.md')).toBe('mcp_tool');
+
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        { readOnly: true, outsideWorkspace: true, path: '/etc/passwd' },
+        'mcp_tool',
+      ),
+    ).toBe(true);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        { readOnly: true, outsideWorkspace: false, path: path.join(policy.workspaceRoot, 'AGENTS.md') },
+        'mcp_tool',
+      ),
+    ).toBe(false);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        { command: 'echo hi' },
+        'shell',
+      ),
+    ).toBe(false);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        { outsideWorkspace: true, path: '/tmp/out.md' },
+        'file_write',
+      ),
+    ).toBe(true);
   });
 
   it('testConnection detects auth_required and handles ENOENT/startup crashes safely', async () => {
@@ -494,6 +523,61 @@ describe('ACP Session Runtime & Driver Integration', () => {
       expect(msgDelta.delta).toContain('Access denied to app internal directory');
       expect(msgDelta.delta).toContain('invalid=-32602');
       expect(msgDelta.delta).toContain('notfound=-32601');
+    }
+  });
+
+  it('hard-denies native Read of isolated-out-of-policy paths without asking AutonomyPolicy', async () => {
+    const root = makeTempDir();
+    const appInternalRoot = path.join(root, '.singularity');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    const sharedDir = path.join(root, 'workspace', 'shared');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+
+    const forbiddenFile = path.join(appInternalRoot, 'secret.txt');
+    fs.writeFileSync(forbiddenFile, 'top-secret', 'utf8');
+
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir,
+      extraReadWritePaths: [],
+    };
+
+    let permissionHandlerCalls = 0;
+    const driver = new CustomAcpDriver();
+    const events: AcpTurnEvent[] = [];
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: new NoopIsolator(),
+      isolationPolicy: policy,
+      env: { MOCK_FORBIDDEN_PATH: forbiddenFile },
+      onEvent: (ev) => events.push(ev),
+      onPermissionRequest: async () => {
+        permissionHandlerCalls += 1;
+        return { decision: 'approve_once' };
+      },
+    });
+
+    await handle.prompt('trigger-native-read-escape', 'turn-native-read');
+    await handle.close();
+
+    expect(permissionHandlerCalls).toBe(0);
+    expect(events.some((e) => e.type === 'approval.requested')).toBe(false);
+    const msgDelta = events.find((e) => e.type === 'message.delta');
+    expect(msgDelta?.type).toBe('message.delta');
+    if (msgDelta?.type === 'message.delta') {
+      expect(msgDelta.delta).toContain('native-read-outcome=selected:deny-1');
     }
   });
 

@@ -559,6 +559,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
               'ping_bot',
               'delegate_to_bot',
               'workspace_browse',
+              'read_text_file',
+              'write_text_file',
             ]),
           );
 

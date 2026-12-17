@@ -115,6 +115,7 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
+    expect(prompt).toContain('Read and write Workspace files with `read_text_file` and `write_text_file`');
     expect(prompt).toContain('wrap their handle in backticks');
     expect(prompt).toContain('call_service');
     expect(prompt).toContain('propose_service');

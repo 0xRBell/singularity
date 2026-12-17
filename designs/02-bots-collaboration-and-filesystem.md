@@ -67,6 +67,7 @@ Singularity models three conversation surfaces, all sharing one canonical messag
      - `delegate_to_bot({ botSlug, task, providerProfileId? })` — invoke a peer **Bot** for a focused subtask and await its structured response.
      - `list_services()` / `call_service(...)` / `propose_service(...)` — interact with deterministic **Services** ([`04-routines-and-services.md`](./04-routines-and-services.md)).
      - `workspace_browse({ scope })` — list accessible paths in `shared/` and peer **Bot** homes (respecting `private/` exclusions).
+     - `read_text_file({ path, line?, limit? })` / `write_text_file({ path, content })` — ACL-guarded file IO (same `checkPathAccess` matrix as ACP `fs/*`). Isolated **Bots** must use these (or ACP `fs/*`) instead of native Read/Write.
 
 ### 3.2 Direct Chat Inline Delegation
 
@@ -212,9 +213,9 @@ export interface ExecutionIsolator {
 ```
 
 ### Two-Layer Enforcement
-1. **ACP `fs/*` & Harness MCP Guard (Always On)**: Every `fs/read_text_file`, `fs/write_text_file`, and `singularity-harness` file call resolves symlinks (`fs.realpath`) and checks the path against `IsolationPolicy`. This has zero UX friction and works identically on all OSes.
+1. **ACP `fs/*` & Harness MCP Guard (Always On)**: Every ACP `fs/read_text_file` / `fs/write_text_file` and `singularity-harness` `read_text_file` / `write_text_file` / `workspace_browse` call resolves symlinks (`fs.realpath`) and checks the path against `IsolationPolicy`. Isolated **Bots** must use these tools; native Read/Write that resolves outside the policy is hard-denied at `session/request_permission` even in `full_auto`.
 2. **OS Subprocess Sandbox (`MacOsSeatbeltIsolator`, Toggleable)**:
-   - On macOS, generates a temporary Seatbelt `.sb` profile for `sandbox-exec` that allows standard execution + network + reading system libs/CLI auth caches, allows RW inside `botHomeDir`, `sharedDir`, `/tmp`, and `extraReadWritePaths`, allows RO on `otherBotHomes`, and explicitly adds `(deny file-read* file-write* (subpath "<otherBotPrivateDir>"))` and `(deny file-read* file-write* (subpath "~/.singularity"))`.
+   - On macOS, generates a temporary Seatbelt `.sb` profile for `sandbox-exec` that allows standard execution + network + reading system libs/CLI auth caches (including `lstat` of `$HOME`, which Node module resolution requires), denies `file-read*` of credential/personal trees (`~/.ssh`, `~/Documents`, `~/Library/Keychains`, `/etc/passwd`, …) then re-allows `workspaceRoot` / `extraReadWritePaths` / `sandboxRuntimeWritePaths`, allows RW inside `botHomeDir`, `sharedDir`, `/tmp`, and `extraReadWritePaths`, allows RO on `otherBotHomes`, and explicitly adds `(deny file-read* file-write* (subpath "<otherBotPrivateDir>"))` and `(deny file-read* file-write* (subpath "~/.singularity"))`.
    - **Escape Hatches**:
      - Per-Bot toggle (`bot.isolationEnabled = false`) switches that **Bot** to `NoopIsolator`.
      - Global Settings toggle disables OS sandboxing workspace-wide while retaining Layer 1 (`fs/*` + MCP ACLs).

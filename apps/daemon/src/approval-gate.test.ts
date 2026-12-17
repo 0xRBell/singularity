@@ -398,6 +398,15 @@ describe('ApprovalGate', () => {
         ctx,
       ),
     ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__read_text_file', readOnly: true, outsideWorkspace: false },
+        'read_text_file',
+        ctx,
+      ),
+    ).toBe('allow');
     // Safe harness creates auto-approve in workspace_auto, including prefixed names.
     expect(
       gate.evaluatePolicy(
