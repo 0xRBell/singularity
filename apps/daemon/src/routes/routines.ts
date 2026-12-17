@@ -13,6 +13,7 @@ import { validateCronExpression } from '../automation/cron.js';
 import type { RoutineEngine } from '../automation/routine-engine.js';
 import type { RoutineScheduler } from '../automation/scheduler.js';
 import type { WebhookReceiverServer } from '../automation/webhook-server.js';
+import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
 export interface RoutineRoutesOptions {
@@ -20,6 +21,7 @@ export interface RoutineRoutesOptions {
   engine: RoutineEngine;
   scheduler: RoutineScheduler;
   webhookServer?: WebhookReceiverServer;
+  wsHub?: WsHub;
 }
 
 export async function validateRoutineDefinition(
@@ -182,6 +184,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       createdAt: now,
     });
 
+    options.wsHub?.broadcast(workspaceId, 'routine.upserted', { routine: synced });
     return c.json(synced, 201);
   });
 
@@ -261,6 +264,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       createdAt: now,
     });
 
+    options.wsHub?.broadcast(workspaceId, 'routine.upserted', { routine: synced });
     return c.json(synced);
   });
 
@@ -285,6 +289,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       createdAt: new Date().toISOString(),
     });
 
+    options.wsHub?.broadcast(workspaceId, 'routine.deleted', { routineId: existing.id });
     return c.json({ ok: true, id: existing.id });
   });
 

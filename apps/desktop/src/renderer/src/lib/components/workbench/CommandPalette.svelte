@@ -206,7 +206,7 @@
               subtitle: `Route via ${profile.name} (${profile.driverId}) for this conversation`,
               iconKind: 'provider',
               run: () => {
-                uiStore.setConversationModelSelection(convId, {
+                void conversationsStore.setModelSelection(convId, {
                   providerProfileId: profile.id,
                   modelId: model.id,
                   reasoningLevel: null,
@@ -222,7 +222,11 @@
             subtitle: `Use ${profile.driverId} for the next turn in this conversation`,
             iconKind: 'provider',
             run: () => {
-              uiStore.setConversationProviderOverride(convId, profile.id);
+              void conversationsStore.setModelSelection(convId, {
+                providerProfileId: profile.id,
+                modelId: null,
+                reasoningLevel: null,
+              });
             },
           });
         }

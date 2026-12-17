@@ -32,6 +32,7 @@ describe('ExecutionIsolator & Path ACL', () => {
 
     fs.mkdirSync(appInternalRoot, { recursive: true });
     fs.mkdirSync(sharedDir, { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, 'services'), { recursive: true });
     fs.mkdirSync(botPrivateDir, { recursive: true });
     fs.mkdirSync(betaPrivate, { recursive: true });
     fs.mkdirSync(extraDir, { recursive: true });
@@ -88,6 +89,9 @@ describe('ExecutionIsolator & Path ACL', () => {
       `(allow file-write* (subpath "${fs.realpathSync(policy.sharedDir)}"))`,
     );
     expect(profileText).toContain(
+      `(allow file-write* (subpath "${fs.realpathSync(path.join(policy.workspaceRoot, 'services'))}"))`,
+    );
+    expect(profileText).toContain(
       `(allow file-write* (subpath "${fs.realpathSync(policy.extraReadWritePaths[0]!)}"))`,
     );
     expect(profileText).toContain(
@@ -128,6 +132,20 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(
       checkPathAccess(path.join(policy.sharedDir, 'plan.md'), 'write', policy).allowed,
     ).toBe(true);
+    expect(
+      checkPathAccess(
+        path.join(policy.workspaceRoot, 'services', 'workspace-pulse', 'service.json'),
+        'write',
+        policy,
+      ).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(policy.workspaceRoot, 'AGENTS.md'), 'write', policy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(policy.workspaceRoot, 'services-extra', 'x.txt'), 'write', policy)
+        .allowed,
+    ).toBe(false);
     expect(
       checkPathAccess(path.join(policy.extraReadWritePaths[0]!, 'code.ts'), 'write', policy)
         .allowed,

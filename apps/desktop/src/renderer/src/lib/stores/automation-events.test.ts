@@ -129,6 +129,29 @@ describe('automation-events reducers', () => {
     expect(next2.runsByRoutine['rtn_1']![0]!.status).toBe('succeeded');
   });
 
+  it('adds and removes routines from catalog events', () => {
+    const created = applyRoutineWsEvent(
+      { routines: [], runsByRoutine: {} },
+      {
+        seq: 1,
+        ts: '2026-01-01T00:00:01.000Z',
+        workspaceId: 'ws_1',
+        type: 'routine.upserted',
+        payload: { routine: sampleRoutine },
+      },
+    );
+    expect(created.routines.map((routine) => routine.id)).toEqual(['rtn_1']);
+
+    const removed = applyRoutineWsEvent(created, {
+      seq: 2,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'routine.deleted',
+      payload: { routineId: 'rtn_1' },
+    });
+    expect(removed.routines).toEqual([]);
+  });
+
   it('patches service status and deduplicates/caps streaming log chunks', () => {
     const statusEvent: WsEventEnvelope = {
       seq: 20,

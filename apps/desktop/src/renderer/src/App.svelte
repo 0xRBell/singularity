@@ -78,6 +78,9 @@
   let isChatView = $derived(
     uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot),
   );
+  // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
+  // the old header padding, and grow when status pills sit beside the toggle.
+  let topRightChromeWidth = $state(0);
 
   $effect(() => {
     document.documentElement.dataset.theme = uiStore.theme;
@@ -361,17 +364,26 @@
       class="relative flex min-w-0 flex-1 flex-col overflow-hidden {!isChatView
         ? 'ambient-glow-subtle'
         : ''}"
+      style:--top-right-chrome="{Math.max(topRightChromeWidth, 128)}px"
     >
-      <!-- Invisible macOS window drag strip along the top edge of the canvas -->
-      <div class="titlebar-drag pointer-events-none absolute inset-x-0 top-0 z-10 h-11"></div>
+      <!-- Drag rect stops before the floating controls. The conversation header
+           excludes the same gutters; a drag box that includes them swallows clicks. -->
+      <div class="absolute inset-x-0 top-0 z-10 flex h-11">
+        {#if !uiStore.leftRailOpen}
+          <div class="pointer-events-none w-48 shrink-0"></div>
+        {/if}
+        <div class="titlebar-drag pointer-events-none min-w-0 flex-1"></div>
+        <div class="pointer-events-none shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+      </div>
 
       <!-- Minimal floating top-right pill cluster -->
       <div
-        class="titlebar-no-drag pointer-events-none absolute top-3 right-4 z-30 flex items-center gap-2"
+        class="titlebar-no-drag pointer-events-auto absolute top-3 right-0 z-30 flex items-center gap-2 pr-4"
+        bind:clientWidth={topRightChromeWidth}
       >
         {#if uiStore.wsState !== 'connected'}
           <span
-            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-warning/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-warning backdrop-blur-md"
+            class="floating-pill inline-flex items-center gap-1.5 rounded-full border border-warning/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-warning backdrop-blur-md"
           >
             <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-warning"></span>
             <span class="font-mono-tabular">WS {uiStore.wsState}</span>
@@ -382,7 +394,7 @@
           <button
             type="button"
             onclick={() => uiStore.setView('services')}
-            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-error/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/12"
+            class="floating-pill inline-flex items-center gap-1.5 rounded-full border border-error/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/12"
             title="Inspect crashed Services"
           >
             <span class="inline-block h-1.5 w-1.5 rounded-full bg-error"></span>
@@ -394,7 +406,7 @@
           <button
             type="button"
             onclick={handleStopAll}
-            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-error/30 bg-base-200/90 px-3 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/15"
+            class="floating-pill inline-flex items-center gap-1.5 rounded-full border border-error/30 bg-base-200/90 px-3 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/15"
             title="Stop All Active Turns (Cmd+Shift+.)"
           >
             <OctagonX class="h-3.5 w-3.5" />
@@ -403,7 +415,7 @@
         {/if}
 
         <div
-          class="floating-pill pointer-events-auto flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
+          class="floating-pill flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
         >
           <button
             type="button"

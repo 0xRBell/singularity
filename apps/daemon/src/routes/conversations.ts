@@ -15,6 +15,12 @@ import type { TurnOrchestrator } from '../orchestrator.js';
 import type { ProviderRuntimeAdapter } from './providers.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
+function normalizeSelectionId(value: string | null): string | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export interface ConversationRoutesOptions {
   storage: StorageProvider;
   runtime: ProviderRuntimeAdapter;
@@ -289,6 +295,18 @@ export function createConversationRoutes(
         body.data.defaultResponderBotId !== undefined
           ? body.data.defaultResponderBotId
           : existing.defaultResponderBotId,
+      selectedProviderProfileId:
+        body.data.selectedProviderProfileId !== undefined
+          ? normalizeSelectionId(body.data.selectedProviderProfileId)
+          : (existing.selectedProviderProfileId ?? null),
+      selectedModelId:
+        body.data.selectedModelId !== undefined
+          ? normalizeSelectionId(body.data.selectedModelId)
+          : (existing.selectedModelId ?? null),
+      selectedReasoningLevel:
+        body.data.selectedReasoningLevel !== undefined
+          ? normalizeSelectionId(body.data.selectedReasoningLevel)
+          : (existing.selectedReasoningLevel ?? null),
       archivedAt:
         body.data.archivedAt !== undefined
           ? body.data.archivedAt

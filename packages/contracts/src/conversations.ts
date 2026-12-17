@@ -13,6 +13,10 @@ export const ConversationSchema = z.object({
   parentConversationId: z.string().nullable().default(null),
   parentMessageId: z.string().nullable().default(null),
   defaultResponderBotId: z.string().nullable().default(null),
+  /** Human's model picker override for this conversation. Null follows the Bot default. */
+  selectedProviderProfileId: z.string().nullable().optional(),
+  selectedModelId: z.string().nullable().optional(),
+  selectedReasoningLevel: z.string().nullable().optional(),
   archivedAt: z.string().datetime().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -131,6 +135,9 @@ export const UpdateConversationInputSchema = z.object({
   topic: z.string().optional(),
   defaultResponderBotId: z.string().nullable().optional(),
   memberBotIds: z.array(z.string().min(1)).optional(),
+  selectedProviderProfileId: z.string().nullable().optional(),
+  selectedModelId: z.string().nullable().optional(),
+  selectedReasoningLevel: z.string().nullable().optional(),
   archivedAt: z.string().datetime().nullable().optional(),
 });
 export type UpdateConversationInput = z.infer<typeof UpdateConversationInputSchema>;

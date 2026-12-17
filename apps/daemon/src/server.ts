@@ -376,6 +376,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       engine: routineEngine,
       scheduler: routineScheduler,
       webhookServer,
+      wsHub,
     }),
   );
 

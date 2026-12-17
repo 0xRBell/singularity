@@ -109,6 +109,8 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Native drag rect. z-index does not override it, and no-drag only
+   excludes descendants — never a control painted on top of the rect. */
 .titlebar-drag {
   -webkit-app-region: drag;
 }

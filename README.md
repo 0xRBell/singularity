@@ -77,7 +77,7 @@ cd singularity
 mise trust
 mise install
 pnpm install
-pnpm dev                     # starts the daemon and the desktop app
+pnpm dev                     # builds the daemon, then starts it with the desktop app
 ```
 
 > [!TIP]
@@ -91,7 +91,7 @@ All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm
 
 | Command | Description |
 | --- | --- |
-| `pnpm dev` | Run daemon and desktop together |
+| `pnpm dev` | Build the daemon, then run it with the desktop app |
 | `pnpm dev:daemon` | Run only the daemon (watch mode) |
 | `pnpm dev:desktop` | Run only the desktop app |
 | `pnpm dev:kill` | Stop a running daemon on port `43010` |

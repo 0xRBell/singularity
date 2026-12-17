@@ -306,6 +306,15 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE messages ADD COLUMN reasoning_level TEXT;
     `,
   },
+  {
+    version: 5,
+    name: '0005_conversation_model_selection',
+    sql: `
+      ALTER TABLE conversations ADD COLUMN selected_provider_profile_id TEXT;
+      ALTER TABLE conversations ADD COLUMN selected_model_id TEXT;
+      ALTER TABLE conversations ADD COLUMN selected_reasoning_level TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

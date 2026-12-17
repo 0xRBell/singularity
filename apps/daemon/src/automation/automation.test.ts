@@ -707,7 +707,7 @@ process.stdout.write(JSON.stringify({ wake: true, payload: { attemptSeen: count 
     expect((await storage.repos.routines.listRuns(bearerRoutine.id))[0]?.status).toBe('succeeded');
   });
 
-  it('supervises Services: lifecycle, port allocation, secret scoping & redaction, WS log streaming, service events, crash-loop backoff, and approval-gated MCP tools', async () => {
+  it('supervises Services: lifecycle, port allocation, secret scoping & redaction, WS log streaming, service events, crash-loop backoff, and propose_service without approval', async () => {
     await api('PUT', '/api/v1/secrets/SVC_API_KEY', { value: 'svc-secret-value-xyz' });
     await api('PUT', '/api/v1/secrets/UNDECLARED_SECRET', { value: 'must-not-leak-999' });
 
@@ -874,7 +874,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     );
     expect(svcTargetRun.status).toBe('succeeded');
 
-    // 5. Harness MCP tools: list_services, call_service, propose_service (approval-gated!)
+    // 5. Harness MCP tools: list_services, call_service, propose_service (no approval)
     const wsDefault = await storage.repos.workspaces.getDefault();
     const mcpToken = daemon.harnessMcp.issueToken({
       workspaceId: wsDefault!.id,
@@ -902,7 +902,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     expect(callTool.isError).toBeUndefined();
     expect((callTool.structured as { body: { pong: boolean } }).body.pong).toBe(true);
 
-    // Bot writes a new service manifest and calls propose_service -> pauses for human Approval!
+    // Bot writes a new service manifest and calls propose_service. Registration does not ask.
     const botSvcDir = path.join(workspaceRoot, 'services', 'bot-helper');
     await fs.mkdir(botSvcDir, { recursive: true });
     await fs.writeFile(
@@ -918,26 +918,16 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
       'utf8',
     );
 
-    const proposePromise = daemon.harnessMcp.callTool(mcpToken, 'propose_service', {
+    const proposeRes = await daemon.harnessMcp.callTool(mcpToken, 'propose_service', {
       slug: 'bot-helper',
       action: 'register',
     });
-
-    const pendingApproval = await waitFor(async () => {
-      const list = await storage.repos.approvals.list(wsDefault!.id, { status: 'pending' });
-      return list.find((a) => a.category === 'service_lifecycle') ?? false;
-    });
-    expect(pendingApproval.title).toContain('Bot Helper Service');
-
-    await daemon.approvalGate.resolveApproval(
-      pendingApproval.id,
-      'approve_once',
-      'human_1',
-      'Looks safe',
-    );
-    const proposeRes = await proposePromise;
     expect(proposeRes.isError).toBeUndefined();
-    expect((proposeRes.structured as { status: string }).status).toBe('approved');
+    expect((proposeRes.structured as { status: string }).status).toBe('ok');
+    const pendingAfterPropose = await storage.repos.approvals.list(wsDefault!.id, {
+      status: 'pending',
+    });
+    expect(pendingAfterPropose.some((a) => a.category === 'service_lifecycle')).toBe(false);
     expect(await storage.repos.services.getBySlug(wsDefault!.id, 'bot-helper')).toBeTruthy();
 
     // 6. Stop service cleanly

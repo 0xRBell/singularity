@@ -2,7 +2,9 @@ import type { WsEventEnvelope } from '@singularity/contracts';
 import type {
   Routine,
   RoutineRun,
+  RoutineDeletedPayload,
   RoutineRunUpdatedPayload,
+  RoutineUpsertedPayload,
   RoutineTrigger,
   ServiceLogChunkPayload,
   ServiceLogEntry,
@@ -48,6 +50,26 @@ export function applyRoutineWsEvent(
   state: RoutineEventState,
   event: WsEventEnvelope,
 ): RoutineEventState {
+  if (event.type === 'routine.upserted') {
+    const payload = event.payload as RoutineUpsertedPayload;
+    if (!payload?.routine) return state;
+    return {
+      ...state,
+      routines: upsertRoutineInList(state.routines, payload.routine),
+    };
+  }
+
+  if (event.type === 'routine.deleted') {
+    const payload = event.payload as RoutineDeletedPayload;
+    if (!payload?.routineId) return state;
+    const runsByRoutine = { ...state.runsByRoutine };
+    delete runsByRoutine[payload.routineId];
+    return {
+      routines: state.routines.filter((routine) => routine.id !== payload.routineId),
+      runsByRoutine,
+    };
+  }
+
   if (event.type !== 'routine.run_updated') {
     return state;
   }

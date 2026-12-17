@@ -99,12 +99,12 @@ To guarantee that external webhooks can never reach Singularity's internal contr
 - **Log Capture & Streaming**: Captures `stdout` and `stderr` into a rotating file (`~/.singularity/logs/services/<slug>.log`, capped e.g. 10 MB per service) plus an in-memory ring buffer streamed live over WebSocket to the UI Inspector.
 - **Service-to-Routine Events**: A running **Service** can POST structured JSON events to `SINGULARITY_SERVICE_EVENT_URL` (authenticated with an ephemeral per-process token) to trigger `service_event` **Routines**.
 
-### 2.3 Bot-Authored Service Lifecycle (Approval-Gated)
+### 2.3 Bot-Authored Service Lifecycle
 
-1. A **Bot** writes the service source code and `service.json` under `~/Singularity/services/<slug>/`.
-2. The **Bot** calls the `singularity-harness` MCP tool `propose_service({ slug, action: 'register' | 'update' | 'start' })`.
-3. Unless explicitly pre-authorized by the **Bot**'s **Autonomy Policy**, the daemon creates a high-visibility **Approval** card showing the service manifest, exact command, requested secrets, and file diff.
-4. Once approved by the human, the Supervisor registers and starts the **Service**. Any **Bot** or **Routine** can now discover and invoke it deterministically via `list_services()` / `call_service(...)` or direct localhost HTTP.
+1. A **Bot** writes the service source code and `service.json` under `~/Singularity/services/<slug>/`. Writes under `shared/` and `services/` do not raise an **Approval**.
+2. The **Bot** calls the `singularity-harness` MCP tool `propose_service({ slug, action: 'register' | 'update' | 'start' })`. This does not raise an **Approval**.
+3. The Supervisor registers the **Service** and, when the action is `start`, starts it. Any **Bot** or **Routine** can then discover and invoke it deterministically via `list_services()` / `call_service(...)` or direct localhost HTTP.
+4. `manage_service` (start, stop, restart, delete of an already registered **Service**) still raises an **Approval**.
 
 ---
 
@@ -116,8 +116,8 @@ Because **Bots** act both interactively (in **Direct Chats** and **Channels**) a
 
 | Policy Mode | Auto-Approved Actions | Requires Human **Approval** |
 | --- | --- | --- |
-| `ask` | Read-only operations inside permitted **Workspace** paths. | File writes, shell commands, external MCP mutations, **Service** registration/starts, sending external **Connector** messages. |
-| `workspace_auto` *(recommended default)* | Reads/writes inside the **Bot**'s own home dir & `shared/`, read-only browsing of peer **Bot** homes, safe read-only MCP tools. | Shell commands outside allowlist, writes outside **Workspace**, destructive actions, **Service** lifecycle changes, external writes. |
+| `ask` | Read-only operations inside permitted **Workspace** paths. Writes under `shared/` and `services/`. `propose_service`. | Other file writes, shell commands, external MCP mutations, `manage_service`, sending external **Connector** messages. |
+| `workspace_auto` *(recommended default)* | Reads/writes inside the **Bot**'s own home dir, `shared/`, and `services/`. `propose_service`. Read-only browsing of peer **Bot** homes, safe read-only MCP tools. | Shell commands outside allowlist, writes outside **Workspace**, destructive actions, `manage_service`, external writes. |
 | `full_auto` | Everything except explicit deny rules (and `~/.singularity` / peer `private/` boundaries). | Only actions matching explicit deny/escalate rules or security Lifecycle Hooks. |
 
 ### 3.2 Scoped Allow/Deny Rules

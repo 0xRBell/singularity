@@ -168,6 +168,40 @@ class ConversationsStore {
     return updated;
   }
 
+  private modelSelectionGeneration: Record<string, number> = {};
+
+  /**
+   * Persist the composer's model and effort for a conversation.
+   * Applies locally first so the picker doesn't snap back while the daemon saves.
+   */
+  async setModelSelection(
+    conversationId: string,
+    selection: {
+      providerProfileId: string;
+      modelId: string | null;
+      reasoningLevel: string | null;
+    },
+  ): Promise<Conversation> {
+    const patch: UpdateConversationInput = {
+      selectedProviderProfileId: selection.providerProfileId.trim() || null,
+      selectedModelId: selection.modelId?.trim() || null,
+      selectedReasoningLevel: selection.reasoningLevel?.trim() || null,
+    };
+    const generation = (this.modelSelectionGeneration[conversationId] ?? 0) + 1;
+    this.modelSelectionGeneration[conversationId] = generation;
+    this.conversations = this.conversations.map((c) =>
+      c.id === conversationId ? { ...c, ...patch } : c,
+    );
+    const updated = await daemonClient.updateConversation(conversationId, patch);
+    if (this.modelSelectionGeneration[conversationId] !== generation) {
+      return updated;
+    }
+    this.conversations = this.conversations.map((c) =>
+      c.id === conversationId ? updated : c,
+    );
+    return updated;
+  }
+
   async openOrCreateThread(
     parentConversation: Conversation,
     parentMessage?: Message,

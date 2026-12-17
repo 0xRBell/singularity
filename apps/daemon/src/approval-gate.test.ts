@@ -135,6 +135,48 @@ describe('ApprovalGate', () => {
     expect(decision).toBe('approve_once');
   });
 
+  it('honors approve_always rules even when forceAsk would otherwise ignore autonomy mode', async () => {
+    const fullAuto: Bot = {
+      ...bot,
+      id: 'bot_full_auto',
+      slug: 'auto',
+      autonomyPolicy: { mode: 'full_auto', rules: [] },
+    };
+    await storage.repos.bots.upsert(fullAuto);
+
+    const firstPerm = gate.requestPermission({
+      workspaceId: 'ws_1',
+      bot: fullAuto,
+      conversationId: 'conv_1',
+      messageId: 'msg_1',
+      turnId: 'turn_force',
+      category: 'mcp_tool',
+      title: 'Create Bot @ops (Ops)',
+      payload: { toolName: 'create_bot' },
+      forceAsk: true,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const pending = await storage.repos.approvals.list('ws_1', { status: 'pending' });
+    const created = pending.find((approval) => approval.title.includes('@ops'));
+    expect(created).toBeTruthy();
+    await gate.resolveApproval(created!.id, 'approve_always', 'local-owner', undefined, 'ws_1');
+    expect(await firstPerm).toBe('approve_always');
+
+    const second = await gate.requestPermission({
+      workspaceId: 'ws_1',
+      bot: fullAuto,
+      conversationId: 'conv_1',
+      messageId: 'msg_2',
+      turnId: 'turn_force_2',
+      category: 'mcp_tool',
+      title: 'singularity-harness__create_bot',
+      payload: { toolName: 'singularity-harness__create_bot' },
+      forceAsk: true,
+    });
+    expect(second).toBe('approve_once');
+    expect(gate.pendingCount).toBe(0);
+  });
+
   it('persists approve_always rules and applies them immediately to subsequent calls', async () => {
     const firstPerm = gate.requestPermission({
       workspaceId: 'ws_1',
@@ -356,6 +398,77 @@ describe('ApprovalGate', () => {
         ctx,
       ),
     ).toBe('allow');
+    // Safe harness creates auto-approve in workspace_auto, including prefixed names.
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__create_bot' },
+        'create_bot',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(bot, 'mcp_tool', { toolName: 'create_bot' }, 'create_bot', ctx),
+    ).toBe('ask');
+    // Routine records are app-native and never ask, including in ask mode.
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__manage_routine' },
+        'Create Routine',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'mcp_tool',
+        { toolName: 'manage_routine' },
+        'Delete Routine',
+        ctx,
+      ),
+    ).toBe('allow');
+    // Registering a Service is app-native and never asks, including in ask mode.
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__propose_service' },
+        'Register service',
+        ctx,
+      ),
+    ).toBe('allow');
+    // Writes under shared/ and services/ are native Workspace edits in every mode.
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'file_write',
+        { path: '/tmp/test-ws/shared/notes.md' },
+        'Write shared note',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'file_write',
+        { path: '/tmp/test-ws/services/pulse/service.json' },
+        'Write service manifest',
+        ctx,
+      ),
+    ).toBe('allow');
+    // ask mode still asks for writes in the Bot home.
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'file_write',
+        { path: '/tmp/test-ws/bots/ws-auto-reads/notes.md' },
+        'Write home note',
+        ctx,
+      ),
+    ).toBe('ask');
     expect(
       gate.evaluatePolicy(
         wsAutoBot,

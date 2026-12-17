@@ -127,26 +127,29 @@
         : workspaceStore.profiles[0],
   );
 
-  let storedSelection = $derived(
-    conversation ? uiStore.modelSelectionByConversation[conversation.id] : undefined,
+  let hasModelOverride = $derived(
+    !!conversation &&
+      (conversation.selectedProviderProfileId != null ||
+        conversation.selectedModelId != null ||
+        conversation.selectedReasoningLevel != null),
   );
   let selectedProfileId = $derived(
-    storedSelection !== undefined
-      ? storedSelection.providerProfileId
+    hasModelOverride
+      ? (conversation?.selectedProviderProfileId ?? '')
       : isChannel
         ? ''
         : (activeBot?.defaultProviderProfileId ?? ''),
   );
   let selectedModelId = $derived(
-    storedSelection !== undefined
-      ? storedSelection.modelId
+    hasModelOverride
+      ? (conversation?.selectedModelId ?? null)
       : isChannel
         ? null
         : (activeBot?.defaultModel ?? null),
   );
   let selectedReasoningLevel = $derived(
-    storedSelection !== undefined
-      ? storedSelection.reasoningLevel
+    hasModelOverride
+      ? (conversation?.selectedReasoningLevel ?? null)
       : isChannel
         ? null
         : (activeBot?.defaultReasoningLevel ?? null),
@@ -367,7 +370,10 @@
 
   function handleModelSelectionChange(next: ModelSelectionValue): void {
     if (!conversation) return;
-    uiStore.setConversationModelSelection(conversation.id, next);
+    void conversationsStore.setModelSelection(conversation.id, next).catch((err) => {
+      uiStore.globalError =
+        err instanceof Error ? err.message : 'Failed to save model selection';
+    });
   }
 
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
@@ -858,11 +864,15 @@
 >
   {#if !isEmptyHero}
     <!-- Whisper-quiet context header once conversation has messages or settings drawer open -->
-    <header
-      class="titlebar-drag flex min-h-13 min-w-0 shrink-0 items-center justify-between gap-2 py-2.5 pr-32 transition-all {uiStore.leftRailOpen
-        ? 'pl-6'
-        : 'pl-48'}"
-    >
+    <header class="flex min-h-13 min-w-0 shrink-0 items-stretch">
+      {#if !uiStore.leftRailOpen}
+        <div class="w-48 shrink-0"></div>
+      {/if}
+      <div
+        class="titlebar-drag flex min-w-0 flex-1 items-center py-2.5 {uiStore.leftRailOpen
+          ? 'pl-6'
+          : ''}"
+      >
       <div class="titlebar-no-drag flex min-w-0 items-center gap-2">
         {#if isChannel && conversation}
           <button
@@ -947,6 +957,8 @@
           </button>
         {/if}
       </div>
+      </div>
+      <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
     </header>
   {/if}
 

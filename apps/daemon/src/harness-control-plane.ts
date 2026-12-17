@@ -93,7 +93,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'create_bot',
     description:
-      'Create a new Bot in the Workspace (always requires human approval). Singularity assigns a random body, face, and color; do not choose or pass a look.',
+      'Create a new Bot in the Workspace. A create that keeps isolation on, does not raise Autonomy Policy above yours, adds no extra allow rules, and keeps the Workspace base prompt follows your Autonomy Policy (no approval card in workspace_auto or full_auto). Creating a more privileged Bot still requires approval. Singularity assigns a random body, face, and color; do not choose or pass a look.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -335,7 +335,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'manage_routine',
     description:
-      'Create, update, delete, or manually trigger a Routine. Triggering follows AutonomyPolicy; create, update, and delete always require human approval.',
+      'Create, update, delete, or manually trigger a Routine. These actions do not require approval. When the Routine later wakes a Bot, that run still follows the Bot\'s Autonomy Policy.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -645,6 +645,41 @@ async function resolveTargetBot(
   throw new Error('Bot not found');
 }
 
+function autonomyRank(mode: string | undefined): number {
+  if (mode === 'ask') return 0;
+  if (mode === 'full_auto') return 2;
+  return 1;
+}
+
+/**
+ * A new Bot is an escalation when it can do more than the Bot that created it:
+ * isolation off, a higher autonomy mode, extra allow rules, or dropping the
+ * Workspace base prompt. Ordinary creates are not escalations.
+ */
+function createBotEscalatesPrivileges(
+  requester: Bot,
+  input: {
+    overrideBasePrompt?: boolean;
+    isolationEnabled?: boolean;
+    autonomyPolicy?: { mode?: string; rules?: readonly unknown[] };
+  },
+): boolean {
+  if (input.overrideBasePrompt === true && requester.overrideBasePrompt !== true) {
+    return true;
+  }
+  if (input.isolationEnabled === false && requester.isolationEnabled) {
+    return true;
+  }
+  const requestedMode = input.autonomyPolicy?.mode ?? 'workspace_auto';
+  if (autonomyRank(requestedMode) > autonomyRank(requester.autonomyPolicy.mode)) {
+    return true;
+  }
+  if ((input.autonomyPolicy?.rules?.length ?? 0) > 0) {
+    return true;
+  }
+  return false;
+}
+
 async function requestControlPlaneApproval(
   deps: HarnessControlPlaneDependencies,
   session: HarnessSessionContext,
@@ -750,7 +785,10 @@ export async function executeControlPlaneTool(
           autonomyPolicy: parsed.data.autonomyPolicy,
           isolationEnabled: parsed.data.isolationEnabled ?? true,
         },
-        forceAsk: true,
+        // Ordinary creates follow Autonomy Policy. Only privilege escalation
+        // (weaker isolation, higher autonomy, extra allow rules, dropping the
+        // base prompt) forces a card, and an explicit allow rule still wins.
+        forceAsk: createBotEscalatesPrivileges(requester, parsed.data),
       });
       if (!approval.approved) {
         return { status: 'denied', action: 'create_bot', slug: parsed.data.slug };
@@ -1580,7 +1618,7 @@ export async function executeControlPlaneTool(
           category: 'mcp_tool',
           title: `Create Routine "${routine.name}" (${routine.trigger.kind})`,
           payload: { action: 'create', routine },
-          forceAsk: true,
+          forceAsk: false,
         });
         if (!approval.approved) {
           return { status: 'denied', action: 'create', name: routine.name };
@@ -1598,6 +1636,7 @@ export async function executeControlPlaneTool(
           detail: { name: synced.name, triggerKind: synced.trigger.kind },
           createdAt: now,
         });
+        deps.wsHub?.broadcast(session.workspaceId, 'routine.upserted', { routine: synced });
         return { status: 'ok', routine: synced };
       }
 
@@ -1660,7 +1699,7 @@ export async function executeControlPlaneTool(
           category: 'mcp_tool',
           title: `Update Routine "${existing.name}"`,
           payload: { action: 'update', routineId: existing.id, patch: parsed.data },
-          forceAsk: true,
+          forceAsk: false,
         });
         if (!approval.approved) {
           return { status: 'denied', action: 'update', routineId: existing.id };
@@ -1678,6 +1717,7 @@ export async function executeControlPlaneTool(
           detail: { enabled: synced.enabled, name: synced.name },
           createdAt: now,
         });
+        deps.wsHub?.broadcast(session.workspaceId, 'routine.upserted', { routine: synced });
         return { status: 'ok', routine: synced };
       }
 
@@ -1693,7 +1733,7 @@ export async function executeControlPlaneTool(
         category: 'mcp_tool',
         title: `Delete Routine "${existing.name}"`,
         payload: { action: 'delete', routineId: existing.id, name: existing.name },
-        forceAsk: true,
+        forceAsk: false,
       });
       if (!approval.approved) {
         return { status: 'denied', action: 'delete', routineId: existing.id };
@@ -1710,6 +1750,7 @@ export async function executeControlPlaneTool(
         detail: { name: existing.name },
         createdAt: new Date().toISOString(),
       });
+      deps.wsHub?.broadcast(session.workspaceId, 'routine.deleted', { routineId: existing.id });
       return { status: 'ok', deleted: true, id: existing.id };
     }
 

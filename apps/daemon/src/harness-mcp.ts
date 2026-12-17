@@ -148,7 +148,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'workspace_browse',
     description:
-      'List accessible paths in shared/, your Bot home (memory/, artifacts/, skills/, private/), and peer Bot homes while strictly respecting private/ exclusions.',
+      'List accessible paths in shared/, services/, your Bot home (memory/, artifacts/, skills/, private/), and peer Bot homes while strictly respecting private/ exclusions.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -206,7 +206,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'propose_service',
     description:
-      'Propose registering, updating, or starting a Bot-authored Service under services/<slug>/service.json (approval-gated).',
+      'Register, update, or start a Bot-authored Service from services/<slug>/service.json. This does not require approval. manage_service still asks before start, stop, restart, or delete.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -601,6 +601,13 @@ export class HarnessMcpServer {
       if (scope === 'shared' || scope === 'all') {
         rootsToInspect.push({ label: 'shared', dir: policy.sharedDir, access: 'rw' });
       }
+      if (scope === 'all') {
+        rootsToInspect.push({
+          label: 'services',
+          dir: path.join(realWsRoot, 'services'),
+          access: 'rw',
+        });
+      }
       if (scope === 'self' || scope === 'all') {
         rootsToInspect.push({
           label: `bots/${session.botSlug}`,
@@ -735,8 +742,8 @@ export class HarnessMcpServer {
     session: HarnessSessionContext,
     args: Record<string, unknown>,
   ) {
-    if (!this.serviceManager || !this.approvalGate) {
-      throw new Error('Service lifecycle approval dependencies are not attached');
+    if (!this.serviceManager) {
+      throw new Error('ServiceManager is not attached to harness MCP server');
     }
     const rawSlug = typeof args.slug === 'string' ? args.slug.trim() : '';
     const slugParsed = ServiceSlugSchema.safeParse(rawSlug);
@@ -785,31 +792,6 @@ export class HarnessMcpServer {
       );
     }
 
-    const decision = await this.approvalGate.requestPermission({
-      workspaceId: session.workspaceId,
-      bot,
-      conversationId: session.conversationId,
-      messageId: session.messageId,
-      category: 'service_lifecycle',
-      title: `Service ${action}: ${manifest.name} (${manifest.id})`,
-      payload: {
-        action: `${action}:${manifest.id}`,
-        service: manifest.id,
-        command: `${manifest.command} ${manifest.args.join(' ')}`.trim(),
-        manifest,
-        requestedSecrets: manifest.secrets,
-      },
-      forceAsk: true,
-    });
-
-    if (decision === 'deny') {
-      return {
-        status: 'denied',
-        slug: manifest.id,
-        action,
-      };
-    }
-
     const actor = { kind: 'bot' as const, id: bot.id, displayName: bot.name };
     const existing = await this.options.storage.repos.services.getBySlug(
       session.workspaceId,
@@ -824,14 +806,14 @@ export class HarnessMcpServer {
           { manifest },
           actor,
         );
-        return { status: 'approved', action, service: updated?.service ?? existing };
+        return { status: 'ok', action, service: updated?.service ?? existing };
       }
       const created = await this.serviceManager.createService(
         session.workspaceId,
         { manifest },
         actor,
       );
-      return { status: 'approved', action, service: created.service };
+      return { status: 'ok', action, service: created.service };
     }
 
     if (action === 'update') {
@@ -841,7 +823,7 @@ export class HarnessMcpServer {
           { manifest },
           actor,
         );
-        return { status: 'approved', action, service: created.service };
+        return { status: 'ok', action, service: created.service };
       }
       const updated = await this.serviceManager.updateService(
         session.workspaceId,
@@ -849,7 +831,7 @@ export class HarnessMcpServer {
         { manifest },
         actor,
       );
-      return { status: 'approved', action, service: updated?.service ?? existing };
+      return { status: 'ok', action, service: updated?.service ?? existing };
     }
 
     // action === 'start'
@@ -867,6 +849,6 @@ export class HarnessMcpServer {
       targetService.id,
       actor,
     );
-    return { status: 'approved', action, service: started };
+    return { status: 'ok', action, service: started };
   }
 }

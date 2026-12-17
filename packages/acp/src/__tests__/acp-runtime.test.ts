@@ -626,6 +626,21 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(insideWrite.outsideWorkspace).toBe(false);
     expect(insideWrite.path).toBe(path.join(fs.realpathSync(botHomeDir), 'notes.md'));
 
+    const servicesWrite = normalizePermissionPayload({
+      category: 'file_write',
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+      toolCall: {
+        toolCallId: 't-write-svc',
+        title: 'Write service.json',
+        kind: 'edit',
+        rawInput: {
+          file_path: path.join(path.join(root, 'workspace'), 'services', 'pulse', 'service.json'),
+        },
+      },
+    });
+    expect(servicesWrite.outsideWorkspace).toBe(false);
+
     // File write outside workspace (or peer bot home) -> outsideWorkspace: true
     const outsideWrite = normalizePermissionPayload({
       category: 'file_write',

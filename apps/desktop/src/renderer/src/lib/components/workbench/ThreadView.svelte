@@ -111,10 +111,9 @@
     return list.slice(0, 6);
   });
 
-  let storedSelection = $derived(uiStore.modelSelectionByConversation[thread.id]);
-  let selectedProfileId = $derived(storedSelection?.providerProfileId ?? '');
-  let selectedModelId = $derived(storedSelection?.modelId ?? null);
-  let selectedReasoningLevel = $derived(storedSelection?.reasoningLevel ?? null);
+  let selectedProfileId = $derived(thread.selectedProviderProfileId ?? '');
+  let selectedModelId = $derived(thread.selectedModelId ?? null);
+  let selectedReasoningLevel = $derived(thread.selectedReasoningLevel ?? null);
 
   // Reset local state when switching between Threads
   $effect(() => {
@@ -192,7 +191,10 @@
   }
 
   function handleModelSelectionChange(next: ModelSelectionValue): void {
-    uiStore.setConversationModelSelection(thread.id, next);
+    void conversationsStore.setModelSelection(thread.id, next).catch((err) => {
+      uiStore.globalError =
+        err instanceof Error ? err.message : 'Failed to save model selection';
+    });
   }
 
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {

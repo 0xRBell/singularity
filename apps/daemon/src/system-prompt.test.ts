@@ -96,6 +96,9 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('/tmp/Singularity/bots/architect/private');
     expect(prompt).toContain('/tmp/Singularity/shared');
     expect(prompt).toContain('/tmp/Singularity/services');
+    expect(prompt).toContain(
+      'services: "/tmp/Singularity/services" (read-write; author service source and service.json directly under services/<slug>/, then call propose_service)',
+    );
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');

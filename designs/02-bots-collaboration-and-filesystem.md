@@ -175,7 +175,7 @@ User-chosen during onboarding; plain files inspectable in Finder, VS Code, or Gi
 | `shared/**` | Read / Write | Read / Write | Read / Write |
 | `bots/A/**` (outside `private/`) | Read / Write | **Read-Only** | Read / Write |
 | `bots/A/private/**` | Read / Write | **Denied** | Read / Write |
-| `services/**` | Policy-gated RW | Policy-gated RW | Read / Write |
+| `services/**` | Read / Write | Read / Write | Read / Write |
 | `~/.singularity/**` | **Denied** | **Denied** | Read / Write |
 
 ---

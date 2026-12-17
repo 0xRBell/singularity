@@ -942,4 +942,57 @@ describe('SqliteStorageProvider', () => {
     expect(reloaded?.providerProfileId).toBe('prof_2');
     expect(await storage.repos.messages.getByTurnId('conv_active', 'turn_initial')).toBeNull();
   });
+
+  it('persists conversation model and effort selection across reloads', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_model',
+      name: 'Model Workspace',
+      rootPath: '/tmp/singularity-model',
+      baseSystemPrompt: '',
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.conversations.upsert({
+      id: 'conv_model',
+      workspaceId: 'ws_model',
+      kind: 'direct_chat',
+      title: 'Builder',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      selectedProviderProfileId: 'prof_1',
+      selectedModelId: 'grok-4',
+      selectedReasoningLevel: 'high',
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const loaded = await storage.repos.conversations.getById('conv_model');
+    expect(loaded?.selectedProviderProfileId).toBe('prof_1');
+    expect(loaded?.selectedModelId).toBe('grok-4');
+    expect(loaded?.selectedReasoningLevel).toBe('high');
+
+    await storage.repos.conversations.upsert({
+      ...loaded!,
+      title: 'Builder renamed',
+      updatedAt: now,
+    });
+    const renamed = await storage.repos.conversations.getById('conv_model');
+    expect(renamed?.title).toBe('Builder renamed');
+    expect(renamed?.selectedModelId).toBe('grok-4');
+    expect(renamed?.selectedReasoningLevel).toBe('high');
+  });
 });

@@ -310,17 +310,14 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       'New peer instructions.',
     );
 
-    // 3. Creating a new Bot -> forced approval
-    const createPromise = ctx.harnessMcp.callTool(autoToken, 'create_bot', {
+    // 3. Creating a Bot within the caller's privileges does not ask.
+    const approvalsBeforeCreate = await storage.repos.approvals.list(workspaceId);
+    const createRes = await ctx.harnessMcp.callTool(autoToken, 'create_bot', {
       slug: 'ops',
       name: 'Ops Bot',
       instructions: 'Monitor deployments.',
       avatar: { kind: 'horizon', value: 'classic' },
     });
-    const appr3 = await waitForPendingApproval(storage, workspaceId);
-    expect(appr3.title).toContain('Create Bot @ops');
-    await ctx.approvalGate.resolveApproval(appr3.id, 'approve_once', 'human');
-    const createRes = await createPromise;
     const createdBot = (createRes.structured as { status: string; bot: Bot }).bot;
     expect(createdBot.slug).toBe('ops');
     expect(createdBot.avatar.kind).toBe('horizon');
@@ -328,17 +325,50 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     expect(createdBot.avatar.value).toMatch(
       /^(classic|cube|antenna|catear|headphones|pill|hex|halo):(happy|focused|upbeat|curious|wink|chill|starry|thinking):(pearl|cobalt|mint|coral|violet|emerald|amber|rose)$/,
     );
+    expect(await storage.repos.approvals.list(workspaceId)).toHaveLength(
+      approvalsBeforeCreate.length,
+    );
 
-    // 4. Deleting a Bot -> forced approval
+    // 3b. A more privileged Bot (isolation off) still requires approval.
+    const escalatePromise = ctx.harnessMcp.callTool(autoToken, 'create_bot', {
+      slug: 'root',
+      name: 'Root Bot',
+      isolationEnabled: false,
+    });
+    const apprEscalate = await waitForPendingApproval(storage, workspaceId);
+    expect(apprEscalate.title).toContain('Create Bot @root');
+    await ctx.approvalGate.resolveApproval(apprEscalate.id, 'approve_once', 'human');
+    const escalateRes = await escalatePromise;
+    expect((escalateRes.structured as { status: string; bot: Bot }).bot.isolationEnabled).toBe(
+      false,
+    );
+
+    // 4. Deleting a Bot -> forced approval. Approve Always must cover the next delete.
     const deletePromise = ctx.harnessMcp.callTool(autoToken, 'delete_bot', {
       botId: createdBot.id,
     });
     const appr4 = await waitForPendingApproval(storage, workspaceId);
     expect(appr4.title).toContain('Delete Bot @ops');
-    await ctx.approvalGate.resolveApproval(appr4.id, 'approve_once', 'human');
+    await ctx.approvalGate.resolveApproval(appr4.id, 'approve_always', 'human');
     const deleteRes = await deletePromise;
     expect((deleteRes.structured as { status: string; deleted: boolean }).deleted).toBe(true);
     expect(await storage.repos.bots.getById(createdBot.id)).toBeNull();
+
+    const secondCreate = await ctx.harnessMcp.callTool(autoToken, 'create_bot', {
+      slug: 'ops2',
+      name: 'Ops Two',
+    });
+    const secondBot = (secondCreate.structured as { status: string; bot: Bot }).bot;
+    const pendingBeforeSecondDelete = (
+      await storage.repos.approvals.list(workspaceId, { status: 'pending' })
+    ).length;
+    const secondDelete = await ctx.harnessMcp.callTool(autoToken, 'delete_bot', {
+      botId: secondBot.id,
+    });
+    expect((secondDelete.structured as { status: string; deleted: boolean }).deleted).toBe(true);
+    expect(
+      (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length,
+    ).toBe(pendingBeforeSecondDelete);
 
     const sock = new CapturingSocket();
     ctx.wsHub.handleConnection(sock as unknown as WebSocket, workspaceId, 0);
@@ -478,8 +508,11 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
         .baseSystemPrompt,
     ).toBe('Updated workspace base prompt.');
 
-    // Create Routine -> high-risk (forced approval)
-    const createRoutinePromise = ctx.harnessMcp.callTool(autoToken, 'manage_routine', {
+    // Create Routine is an app record and does not require approval.
+    const pendingBeforeRoutine = (
+      await storage.repos.approvals.list(workspaceId, { status: 'pending' })
+    ).length;
+    const routineRes = await ctx.harnessMcp.callTool(autoToken, 'manage_routine', {
       action: 'create',
       name: 'Nightly Check',
       enabled: true,
@@ -492,11 +525,22 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       },
       unattendedApprovalMode: 'deny_on_timeout',
     });
-    const apprRoutine = await waitForPendingApproval(storage, workspaceId);
-    await ctx.approvalGate.resolveApproval(apprRoutine.id, 'approve_once', 'human');
-    const routineRes = await createRoutinePromise;
+    expect(
+      (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length,
+    ).toBe(pendingBeforeRoutine);
     const routineId = (routineRes.structured as { routine: { id: string } }).routine.id;
     expect(routineId).toMatch(/^rtn_/);
+    const sock = new CapturingSocket();
+    ctx.wsHub.handleConnection(sock as unknown as WebSocket, workspaceId, 0);
+    const routineEvents = sock.sent.map(
+      (raw) => JSON.parse(raw) as { type: string; payload?: { routine?: { name: string } } },
+    );
+    expect(
+      routineEvents.some(
+        (event) =>
+          event.type === 'routine.upserted' && event.payload?.routine?.name === 'Nightly Check',
+      ),
+    ).toBe(true);
 
     const listRoutines = await ctx.harnessMcp.callTool(autoToken, 'list_routines', {
       routineId,

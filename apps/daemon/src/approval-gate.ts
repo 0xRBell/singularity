@@ -8,7 +8,7 @@ import type {
   PolicyRule,
   UnattendedApprovalMode,
 } from '@singularity/contracts';
-import { checkPathAccess, type IsolationPolicy } from '@singularity/acp';
+import { checkPathAccess, resolveRealPathSafe, type IsolationPolicy } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
 import { CONTROL_PLANE_READ_ONLY_TOOL_NAMES } from './harness-control-plane.js';
 import type { WsHub } from './ws-hub.js';
@@ -26,7 +26,11 @@ export interface ApprovalRequestInput {
   /** Optional isolation policy & cwd for verifying workspace-scoped shell/read paths. */
   isolationPolicy?: IsolationPolicy;
   cwd?: string;
-  /** Forces human approval even if Bot AutonomyPolicy would otherwise auto-allow (e.g. before_tool escalate hook). */
+  /**
+   * Suppresses mode-based auto-allow (`full_auto`, `workspace_auto`) so a human is asked.
+   * Explicit Autonomy Policy rules still apply, so Approve Always keeps working.
+   * Used for security-boundary tools and `before_tool` escalate hooks.
+   */
   forceAsk?: boolean;
   /** Unattended approval posture for Routine-initiated turns. */
   unattendedApprovalMode?: UnattendedApprovalMode;
@@ -225,6 +229,81 @@ const SAFE_READ_ONLY_HARNESS_TOOLS = new Set<string>([
   'list_services',
   ...CONTROL_PLANE_READ_ONLY_TOOL_NAMES,
 ]);
+
+/**
+ * Built-in harness mutations that stay inside the Workspace and do not cross a
+ * security boundary. `workspace_auto` treats them like in-workspace file writes.
+ * Privilege-escalating calls still pass `forceAsk` and are not covered here.
+ */
+const WORKSPACE_AUTO_HARNESS_TOOLS = new Set<string>(['create_bot']);
+
+/**
+ * App-native tools that never raise an approval card.
+ * A Routine run still goes through the Bot's Autonomy Policy when it wakes.
+ * `propose_service` registers or starts a Service from files already written
+ * under `services/`; `manage_service` still asks before start, stop, restart, or delete.
+ */
+const ALWAYS_ALLOWED_HARNESS_TOOLS = new Set<string>(['manage_routine', 'propose_service']);
+
+export function canonicalMcpToolName(toolName: string): string {
+  const trimmed = toolName.trim().toLowerCase();
+  const segments = trimmed.split('__').filter((part) => part.length > 0);
+  return segments[segments.length - 1] ?? trimmed;
+}
+
+export function isWorkspaceAutoHarnessTool(toolName: string | undefined): boolean {
+  if (!toolName) return false;
+  return WORKSPACE_AUTO_HARNESS_TOOLS.has(canonicalMcpToolName(toolName));
+}
+
+export function isAlwaysAllowedHarnessTool(toolName: string | undefined): boolean {
+  if (!toolName) return false;
+  return ALWAYS_ALLOWED_HARNESS_TOOLS.has(canonicalMcpToolName(toolName));
+}
+
+function isPathInside(candidate: string, parentDir: string): boolean {
+  let parent: string;
+  try {
+    parent = resolveRealPathSafe(parentDir);
+  } catch {
+    return false;
+  }
+  const norm = (value: string) =>
+    process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
+  const normalizedParent = norm(parent);
+  const normalizedChild = norm(candidate);
+  if (normalizedChild === normalizedParent) return true;
+  const prefix = normalizedParent.endsWith(path.sep)
+    ? normalizedParent
+    : `${normalizedParent}${path.sep}`;
+  return normalizedChild.startsWith(prefix);
+}
+
+/** Writes under `shared/` or `services/` are native Workspace edits, not approvals. */
+function isSharedOrServicesWrite(
+  payload: Record<string, unknown>,
+  policy: IsolationPolicy | undefined,
+): boolean {
+  if (!policy?.workspaceRoot || !policy.sharedDir) return false;
+  const rawPath = typeof payload.path === 'string' ? payload.path : '';
+  if (!rawPath) return false;
+  const check = checkPathAccess(rawPath, 'write', policy);
+  if (!check.allowed) return false;
+  return (
+    isPathInside(check.resolvedPath, policy.sharedDir) ||
+    isPathInside(check.resolvedPath, path.join(policy.workspaceRoot, 'services'))
+  );
+}
+
+function mcpToolRuleMatches(pattern: string, targetText: string): boolean {
+  if (!pattern || !targetText) return false;
+  if (targetText === pattern) return true;
+  if (globToRegExp(pattern).test(targetText)) return true;
+  const canonicalTarget = canonicalMcpToolName(targetText);
+  const canonicalPattern = canonicalMcpToolName(pattern);
+  if (canonicalPattern === canonicalTarget) return true;
+  return globToRegExp(pattern).test(canonicalTarget);
+}
 
 function tokenizeShellCommand(command: string): string[] | null {
   const tokens: string[] = [];
@@ -467,6 +546,10 @@ export class ApprovalGate {
       }
     }
 
+    if (category === 'mcp_tool' && isAlwaysAllowedHarnessTool(extracted.toolName)) {
+      return 'allow';
+    }
+
     if (policy.mode === 'full_auto') {
       return 'allow';
     }
@@ -477,12 +560,24 @@ export class ApprovalGate {
       return 'allow';
     }
 
+    // shared/ and services/ are native Workspace trees. Writing there is not an
+    // approval, in any autonomy mode. Bot-home writes still follow the mode.
+    if (
+      category === 'file_write' &&
+      isSharedOrServicesWrite(payload, context?.isolationPolicy)
+    ) {
+      return 'allow';
+    }
+
     if (policy.mode === 'workspace_auto') {
       if (category === 'file_write') {
         // Fail CLOSED: only auto-allow file_write when explicitly verified inside workspace.
         return payload.outsideWorkspace === false ? 'allow' : 'ask';
       }
       if (category === 'mcp_tool' && isSafeReadOnlyMcpTool(extracted.toolName)) {
+        return 'allow';
+      }
+      if (category === 'mcp_tool' && isWorkspaceAutoHarnessTool(extracted.toolName)) {
         return 'allow';
       }
       if (
@@ -510,18 +605,29 @@ export class ApprovalGate {
       input.payload,
       input.title,
     );
-    const policyOutcome = input.forceAsk
-      ? 'ask'
-      : this.evaluatePolicy(
-          latestBot,
-          input.category,
-          normalizedPayload,
-          input.title,
-          {
-            isolationPolicy: input.isolationPolicy,
-            cwd: input.cwd,
-          },
-        );
+    const explicitRule = this.firstMatchingRuleEffect(
+      latestBot.autonomyPolicy.rules,
+      input.category,
+      normalizedPayload,
+      input.title,
+    );
+    // forceAsk blocks mode-based auto-allow (full_auto / workspace_auto) but must
+    // still honor an explicit allow or deny rule. Otherwise Approve Always persists
+    // a rule that the next call ignores.
+    const policyOutcome = explicitRule
+      ? explicitRule
+      : input.forceAsk
+        ? 'ask'
+        : this.evaluatePolicy(
+            latestBot,
+            input.category,
+            normalizedPayload,
+            input.title,
+            {
+              isolationPolicy: input.isolationPolicy,
+              cwd: input.cwd,
+            },
+          );
 
     let effectiveOutcome = policyOutcome;
     if (
@@ -817,6 +923,21 @@ export class ApprovalGate {
     return count;
   }
 
+  private firstMatchingRuleEffect(
+    rules: PolicyRule[],
+    category: ApprovalCategory,
+    payload: Record<string, unknown>,
+    title: string,
+  ): 'allow' | 'deny' | 'ask' | null {
+    const { targetText } = extractApprovalFields(category, payload, title);
+    for (const rule of rules) {
+      if (this.ruleMatches(rule, category, targetText)) {
+        return rule.effect;
+      }
+    }
+    return null;
+  }
+
   private ruleMatches(
     rule: PolicyRule,
     category: ApprovalCategory,
@@ -829,10 +950,7 @@ export class ApprovalGate {
       return targetText === pattern || targetText.startsWith(`${pattern} `);
     }
     if (rule.category === 'mcp_tool' && category === 'mcp_tool') {
-      return (
-        targetText === rule.pattern ||
-        globToRegExp(rule.pattern).test(targetText)
-      );
+      return mcpToolRuleMatches(rule.pattern, targetText);
     }
     if (rule.category === 'path_glob' && category === 'file_write') {
       return globToRegExp(rule.pattern).test(targetText);

@@ -29,6 +29,8 @@ export const WsEventTypeSchema = z.enum([
   'approval.resolved',
   'trace.hop_limit_reached',
   'trace.continued',
+  'routine.upserted',
+  'routine.deleted',
   'routine.run_updated',
   'service.status_changed',
   'service.log_chunk',
@@ -219,6 +221,16 @@ export const ApprovalResolvedPayloadSchema = z.object({
 });
 export type ApprovalResolvedPayload = z.infer<typeof ApprovalResolvedPayloadSchema>;
 
+export const RoutineUpsertedPayloadSchema = z.object({
+  routine: RoutineSchema,
+});
+export type RoutineUpsertedPayload = z.infer<typeof RoutineUpsertedPayloadSchema>;
+
+export const RoutineDeletedPayloadSchema = z.object({
+  routineId: z.string().min(1),
+});
+export type RoutineDeletedPayload = z.infer<typeof RoutineDeletedPayloadSchema>;
+
 export const RoutineRunUpdatedPayloadSchema = z.object({
   routineId: z.string().min(1),
   run: RoutineRunSchema,
@@ -287,6 +299,8 @@ export interface WsEventPayloadMap {
   'approval.resolved': ApprovalResolvedPayload;
   'trace.hop_limit_reached': TraceHopLimitReachedPayload;
   'trace.continued': TraceContinuedPayload;
+  'routine.upserted': RoutineUpsertedPayload;
+  'routine.deleted': RoutineDeletedPayload;
   'routine.run_updated': RoutineRunUpdatedPayload;
   'service.status_changed': ServiceStatusChangedPayload;
   'service.log_chunk': ServiceLogChunkPayload;

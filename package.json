@@ -8,7 +8,7 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @singularity/daemon --filter @singularity/desktop dev",
+    "dev": "pnpm --filter @singularity/daemon... build && pnpm --filter @singularity/desktop dev",
     "dev:daemon": "pnpm --filter @singularity/daemon dev",
     "dev:desktop": "pnpm --filter @singularity/desktop dev",
     "dev:kill": "lsof -ti :43010 | xargs -r kill -TERM",

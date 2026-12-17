@@ -93,6 +93,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     policy.botHomeDir,
     policy.botPrivateDir,
     policy.sharedDir,
+    workspaceServicesDir(policy),
     ...policy.extraReadWritePaths,
     ...(policy.sandboxRuntimeWritePaths ?? []),
   ]);
@@ -263,6 +264,12 @@ function normalizeForComparison(p: string): string {
   return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
 }
 
+/** `<workspaceRoot>/services`, the read-write Service tree beside `shared/` and `bots/`. */
+function workspaceServicesDir(policy: IsolationPolicy): string {
+  if (!policy.workspaceRoot) return '';
+  return path.join(policy.workspaceRoot, 'services');
+}
+
 function isSubpath(candidate: string, parentDir: string): boolean {
   const resolvedParent = normalizeForComparison(resolveRealPathSafe(parentDir));
   const normCandidate = normalizeForComparison(candidate);
@@ -340,6 +347,7 @@ export function checkPathAccess(
       policy.botHomeDir,
       policy.botPrivateDir,
       policy.sharedDir,
+      workspaceServicesDir(policy),
       ...policy.extraReadWritePaths,
     ].filter(Boolean);
 
@@ -348,7 +356,7 @@ export function checkPathAccess(
       return {
         allowed: false,
         resolvedPath: resolved,
-        reason: `Write access denied outside bot home, shared directory, and granted paths: ${resolved}`,
+        reason: `Write access denied outside bot home, shared directory, services directory, and granted paths: ${resolved}`,
       };
     }
     return { allowed: true, resolvedPath: resolved };
