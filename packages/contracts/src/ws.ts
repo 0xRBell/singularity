@@ -6,7 +6,7 @@ import {
   ServiceLogEntrySchema,
   ServiceRecordSchema,
 } from './automation.js';
-import { BotRuntimeStatusSchema } from './bots.js';
+import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
 import { ActorRefSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
 import { ProviderProfileSchema } from './providers.js';
@@ -22,6 +22,8 @@ export const WsEventTypeSchema = z.enum([
   'turn.failed',
   'session.handoff',
   'provider.updated',
+  'bot.upserted',
+  'bot.deleted',
   'bot.status_changed',
   'approval.created',
   'approval.resolved',
@@ -188,6 +190,16 @@ export const ProviderUpdatedPayloadSchema = z.object({
 });
 export type ProviderUpdatedPayload = z.infer<typeof ProviderUpdatedPayloadSchema>;
 
+export const BotUpsertedPayloadSchema = z.object({
+  bot: BotSchema,
+});
+export type BotUpsertedPayload = z.infer<typeof BotUpsertedPayloadSchema>;
+
+export const BotDeletedPayloadSchema = z.object({
+  botId: z.string().min(1),
+});
+export type BotDeletedPayload = z.infer<typeof BotDeletedPayloadSchema>;
+
 export const BotStatusChangedPayloadSchema = z.object({
   botId: z.string().min(1),
   conversationId: z.string().nullable().optional(),
@@ -268,6 +280,8 @@ export interface WsEventPayloadMap {
   'turn.failed': TurnFailedPayload;
   'session.handoff': SessionHandoffPayload;
   'provider.updated': ProviderUpdatedPayload;
+  'bot.upserted': BotUpsertedPayload;
+  'bot.deleted': BotDeletedPayload;
   'bot.status_changed': BotStatusChangedPayload;
   'approval.created': ApprovalCreatedPayload;
   'approval.resolved': ApprovalResolvedPayload;

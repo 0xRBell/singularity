@@ -12,6 +12,7 @@ import {
 import type { SecretStore } from '@singularity/plugins';
 import { initBotHomeDirectory, type StorageProvider } from '@singularity/storage';
 import { generateBotAvatar } from '../avatar-generator.js';
+import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 import type { ProviderRuntimeAdapter } from './providers.js';
 
@@ -26,6 +27,7 @@ export interface BotRoutesOptions {
     workspaceId: string,
     profile: ProviderProfile,
   ) => Promise<Record<string, string>>;
+  wsHub?: WsHub;
   onBotCreated?: (botId: string) => Promise<void>;
   onBotUpdated?: (botId: string) => Promise<void>;
   onBotDeleted?: (botId: string) => Promise<void>;
@@ -123,6 +125,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     if (options.onBotCreated) {
       await options.onBotCreated(saved.id);
     }
+    options.wsHub?.broadcast(workspaceId, 'bot.upserted', { bot: saved });
     return c.json(saved, 201);
   });
 
@@ -201,6 +204,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     if (options.onBotUpdated) {
       await options.onBotUpdated(saved.id);
     }
+    options.wsHub?.broadcast(workspaceId, 'bot.upserted', { bot: saved });
     return c.json(saved);
   });
 
@@ -223,10 +227,12 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
         archivedAt: now,
         updatedAt: now,
       });
+      options.wsHub?.broadcast(workspaceId, 'bot.upserted', { bot: archived });
       return c.json({ ok: true, id, bot: archived });
     }
 
     await options.storage.repos.bots.delete(id);
+    options.wsHub?.broadcast(workspaceId, 'bot.deleted', { botId: id });
     return c.json({ ok: true, id });
   });
 

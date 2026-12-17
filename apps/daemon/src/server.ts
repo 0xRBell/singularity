@@ -291,6 +291,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     '/api/v1/bots',
     createBotRoutes({
       storage: options.storage,
+      wsHub,
       runtime,
       isolator: options.isolator,
       appInternalRoot,

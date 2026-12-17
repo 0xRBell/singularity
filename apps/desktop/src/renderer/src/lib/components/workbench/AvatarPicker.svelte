@@ -1,18 +1,22 @@
 <script lang="ts">
-  import type {
-    AvatarGenerationStyle,
-    BotAvatar,
-    HorizonAvatarVariant,
-  } from '@singularity/contracts';
+  import type { AvatarGenerationStyle, BotAvatar } from '@singularity/contracts';
   import { ImagePlus, Play, RefreshCw, Sparkles, Square, Upload } from 'lucide-svelte';
   import { DaemonApiError, daemonClient } from '$lib/api/client';
   import {
-    HORIZON_VARIANT_LIST,
+    MASCOT_COLORS,
+    MASCOT_EXPRESSIONS,
+    MASCOT_SHAPES,
     buildLocalFallbackAvatarDataUrl,
-    getHorizonVariant,
+    encodeHorizonSelection,
+    getMascotColor,
+    getMascotExpression,
+    getMascotShape,
     isSafeImageAvatarUrl,
     normalizeImageToAvatarDataUrl,
-    resolveHorizonVariantId,
+    resolveHorizonLook,
+    type MascotColor,
+    type MascotExpression,
+    type MascotShape,
   } from '$lib/avatars';
   import BotAvatarView from '$lib/components/ui/BotAvatar.svelte';
   import HorizonMascot from '$lib/components/ui/HorizonMascot.svelte';
@@ -38,7 +42,7 @@
 
   let activeTab = $state<PickerTab>('horizon');
   let syncedInitialKind = false;
-  let hoveredVariant = $state<HorizonAvatarVariant | null>(null);
+  let hoveredShape = $state<MascotShape | null>(null);
   let previewWorking = $state(false);
 
   // Upload state
@@ -63,8 +67,10 @@
   ];
 
   let isCustomImage = $derived(value.kind === 'image' && isSafeImageAvatarUrl(value.value));
-  let currentHorizonId = $derived(resolveHorizonVariantId(value, botName || 'horizon'));
-  let currentHorizonDef = $derived(getHorizonVariant(currentHorizonId));
+  let currentLook = $derived(resolveHorizonLook(value, botName || 'horizon'));
+  let currentShape = $derived(getMascotShape(currentLook.shape));
+  let currentExpression = $derived(getMascotExpression(currentLook.expression));
+  let currentColor = $derived(getMascotColor(currentLook.color));
 
   $effect(() => {
     if (!syncedInitialKind) {
@@ -73,10 +79,10 @@
     }
   });
 
-  function selectHorizon(variantId: HorizonAvatarVariant): void {
+  function selectLook(shape: MascotShape, expression: MascotExpression, color: MascotColor): void {
     uploadError = null;
     genError = null;
-    onChange({ kind: 'horizon', value: variantId });
+    onChange({ kind: 'horizon', value: encodeHorizonSelection(shape, expression, color) });
   }
 
   async function processUploadedFile(file: File | undefined | null): Promise<void> {
@@ -178,7 +184,7 @@
           ? 'bg-base-100 text-base-content shadow-xs'
           : 'text-base-content/60 hover:text-base-content'}"
       >
-        Colors
+        Mascot
       </button>
       <button
         type="button"
@@ -209,7 +215,7 @@
     </div>
   </div>
 
-  <!-- Live Avatar Preview + Side Pane Preview -->
+  <!-- Live Avatar Preview -->
   <div
     class="flex items-center justify-between gap-3 rounded-2xl bg-base-100/80 px-3.5 py-2.5 ring-1 ring-base-content/6"
   >
@@ -218,33 +224,16 @@
         avatar={value}
         name={botName || 'Bot'}
         working={previewWorking}
-        size="lg"
+        size="xl"
         framed={!isCustomImage}
         showStatusBadge={false}
       />
-      <div class="min-w-0">
-        <div class="truncate text-[12px] font-semibold text-base-content">
-          {#if isCustomImage}
-            {genEngine ? `Generated · ${genEngine}` : 'Custom Photo'}
-          {:else}
-            {currentHorizonDef.name} · {currentHorizonDef.tagline}
-          {/if}
-        </div>
-        <div class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/50">
-          <span>Side pane:</span>
-          <span
-            class="inline-flex items-center gap-1.5 rounded-lg bg-base-200/90 px-2 py-0.5 text-[11px] text-base-content/80"
-          >
-            <BotAvatarView
-              avatar={value}
-              name={botName || 'Bot'}
-              working={previewWorking}
-              size="xs"
-              showStatusBadge={false}
-            />
-            <span class="max-w-[110px] truncate">{botName.trim() || 'New Bot'}</span>
-          </span>
-        </div>
+      <div class="min-w-0 truncate text-[12px] font-semibold text-base-content">
+        {#if isCustomImage}
+          {genEngine ? `Generated · ${genEngine}` : 'Custom Photo'}
+        {:else}
+          {currentShape.name} · {currentExpression.name} · {currentColor.name}
+        {/if}
       </div>
     </div>
 
@@ -267,24 +256,28 @@
   </div>
 
   {#if activeTab === 'horizon'}
-    <div class="grid grid-cols-4 gap-2">
-      {#each HORIZON_VARIANT_LIST as item (item.id)}
-        {@const selected = !isCustomImage && currentHorizonId === item.id}
+    <div class="grid grid-cols-4 gap-2" role="listbox" aria-label="Mascot body">
+      {#each MASCOT_SHAPES as item (item.id)}
+        {@const selected = !isCustomImage && currentLook.shape === item.id}
         <button
           type="button"
-          onclick={() => selectHorizon(item.id)}
-          onmouseenter={() => (hoveredVariant = item.id)}
+          role="option"
+          aria-selected={selected}
+          onclick={() => selectLook(item.id, currentLook.expression, currentLook.color)}
+          onmouseenter={() => (hoveredShape = item.id)}
           onmouseleave={() => {
-            if (hoveredVariant === item.id) hoveredVariant = null;
+            if (hoveredShape === item.id) hoveredShape = null;
           }}
           class="flex flex-col items-center gap-1 rounded-2xl px-2 py-2.5 text-center transition-all {selected
             ? 'bg-primary/12 ring-2 ring-primary'
             : 'bg-base-100/85 ring-1 ring-base-content/6 hover:bg-base-300/50'}"
-          title="{item.name} — {item.tagline}"
+          title={item.name}
         >
           <HorizonMascot
-            variantId={item.id}
-            working={hoveredVariant === item.id || (selected && previewWorking)}
+            color={currentLook.color}
+            shape={item.id}
+            expression={currentLook.expression}
+            working={hoveredShape === item.id || (selected && previewWorking)}
             label={item.name}
             class="h-9 w-9"
           />
@@ -298,8 +291,49 @@
         </button>
       {/each}
     </div>
+    <div class="space-y-1.5">
+      <span class="px-0.5 text-[11px] font-medium text-base-content/55">Face</span>
+      <div class="grid grid-cols-4 gap-1.5" role="listbox" aria-label="Mascot face">
+        {#each MASCOT_EXPRESSIONS as item (item.id)}
+          {@const selected = !isCustomImage && currentLook.expression === item.id}
+          <button
+            type="button"
+            role="option"
+            aria-selected={selected}
+            title={item.name}
+            onclick={() => selectLook(currentLook.shape, item.id, currentLook.color)}
+            class="rounded-full px-2 py-1 text-[11px] leading-tight transition-all {selected
+              ? 'bg-primary/12 font-semibold text-base-content ring-2 ring-primary'
+              : 'bg-base-100/85 font-medium text-base-content/70 ring-1 ring-base-content/6 hover:bg-base-300/50'}"
+          >
+            {item.name}
+          </button>
+        {/each}
+      </div>
+    </div>
+    <div class="flex items-center justify-between gap-3 px-0.5">
+      <span class="text-[11px] font-medium text-base-content/55">Color</span>
+      <div class="flex items-center gap-1.5" role="listbox" aria-label="Mascot color">
+        {#each MASCOT_COLORS as swatch (swatch.id)}
+          {@const selected = !isCustomImage && currentLook.color === swatch.id}
+          {@const swatchColor = getMascotColor(swatch.id)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={selected}
+            aria-label={swatch.name}
+            title={swatch.name}
+            onclick={() => selectLook(currentLook.shape, currentLook.expression, swatch.id)}
+            class="h-5 w-5 rounded-full ring-1 ring-base-content/15 transition-shadow {selected
+              ? 'ring-2 ring-primary ring-offset-2 ring-offset-base-200'
+              : 'hover:ring-base-content/35'}"
+            style="background: {swatchColor.fill}"
+          ></button>
+        {/each}
+      </div>
+    </div>
     <p class="text-[11px] text-base-content/45">
-      Clean flat colors with minimal eyes that gently blink while the Bot is working.
+      Pick a body, a face, and a color. The eyes blink while the Bot is working.
     </p>
   {:else if activeTab === 'upload'}
     <input
@@ -345,11 +379,11 @@
             variant="ghost"
             size="xs"
             onclick={() => {
-              selectHorizon(currentHorizonId);
+              selectLook(currentLook.shape, currentLook.expression, currentLook.color);
               activeTab = 'horizon';
             }}
           >
-            Use Color Icon Instead
+            Use Mascot Instead
           </Button>
         {/if}
       </div>

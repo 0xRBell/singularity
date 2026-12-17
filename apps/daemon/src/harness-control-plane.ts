@@ -9,6 +9,7 @@ import {
   InstallPluginInputSchema,
   ProviderModelCatalogSchema,
   RoutineRetryPolicySchema,
+  randomMascotHorizonAvatar,
   UpdateBotInputSchema,
   UpdateMcpServerInputSchema,
   UpdateProviderProfileInputSchema,
@@ -92,7 +93,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'create_bot',
     description:
-      'Create a new Bot in the Workspace (always requires human approval).',
+      'Create a new Bot in the Workspace (always requires human approval). Singularity assigns a random body, face, and color; do not choose or pass a look.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -112,10 +113,6 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         overrideBasePrompt: {
           type: 'boolean',
           description: 'Whether to omit Workspace Base Instructions.',
-        },
-        avatar: {
-          type: 'object',
-          description: 'Optional avatar object ({ kind: "horizon" | "icon" | "emoji" | "image", value: string }).',
         },
         autonomyPolicy: {
           type: 'object',
@@ -711,7 +708,8 @@ export async function executeControlPlaneTool(
       const { bot: requester, actor } = await getRequestingBot(deps, session);
       const rawInput = {
         ...args,
-        avatar: args.avatar ?? { kind: 'horizon', value: 'classic' },
+        // A caller-supplied avatar is ignored so spawned Bots do not reuse one look.
+        avatar: randomMascotHorizonAvatar(),
         defaultProviderProfileId:
           typeof args.defaultProviderProfileId === 'string' &&
           args.defaultProviderProfileId.trim().length > 0
@@ -797,6 +795,7 @@ export async function executeControlPlaneTool(
         createdAt: now,
       });
       await deps.onInvalidateSessions?.();
+      deps.wsHub?.broadcast(session.workspaceId, 'bot.upserted', { bot: saved });
       return { status: 'ok', bot: saved };
     }
 
@@ -934,6 +933,7 @@ export async function executeControlPlaneTool(
         createdAt: now,
       });
       await deps.onInvalidateSessions?.(saved.id);
+      deps.wsHub?.broadcast(session.workspaceId, 'bot.upserted', { bot: saved });
       return { status: 'ok', bot: saved };
     }
 
@@ -983,6 +983,7 @@ export async function executeControlPlaneTool(
           detail: { slug: target.slug },
           createdAt: now,
         });
+        deps.wsHub?.broadcast(session.workspaceId, 'bot.upserted', { bot: archivedBot });
         return { status: 'ok', archived: true, bot: archivedBot };
       }
 
@@ -997,6 +998,7 @@ export async function executeControlPlaneTool(
         detail: { slug: target.slug },
         createdAt: now,
       });
+      deps.wsHub?.broadcast(session.workspaceId, 'bot.deleted', { botId: target.id });
       return { status: 'ok', deleted: true, id: target.id };
     }
 

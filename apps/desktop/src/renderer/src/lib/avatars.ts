@@ -116,8 +116,165 @@ function hashString(input: string): number {
   return h >>> 0;
 }
 
+export const MASCOT_SHAPES = [
+  { id: 'classic', name: 'Classic' },
+  { id: 'cube', name: 'Cube' },
+  { id: 'antenna', name: 'Antenna' },
+  { id: 'catear', name: 'Cat Ears' },
+  { id: 'headphones', name: 'Headphones' },
+  { id: 'pill', name: 'Pill' },
+  { id: 'hex', name: 'Hex' },
+  { id: 'halo', name: 'Halo' },
+] as const;
+
+export type MascotShape = (typeof MASCOT_SHAPES)[number]['id'];
+
+export const MASCOT_EXPRESSIONS = [
+  { id: 'happy', name: 'Happy' },
+  { id: 'focused', name: 'Focused' },
+  { id: 'upbeat', name: 'Upbeat' },
+  { id: 'curious', name: 'Curious' },
+  { id: 'wink', name: 'Wink' },
+  { id: 'chill', name: 'Chill' },
+  { id: 'starry', name: 'Starry' },
+  { id: 'thinking', name: 'Thinking' },
+] as const;
+
+export type MascotExpression = (typeof MASCOT_EXPRESSIONS)[number]['id'];
+
+export const MASCOT_COLORS = [
+  { id: 'pearl', name: 'Pearl', variantId: 'classic' },
+  { id: 'cobalt', name: 'Cobalt', variantId: 'cobalt' },
+  { id: 'mint', name: 'Mint', variantId: 'sage' },
+  { id: 'coral', name: 'Coral', variantId: 'ember' },
+  { id: 'violet', name: 'Violet', variantId: 'nebula' },
+  { id: 'emerald', name: 'Emerald', variantId: 'midnight' },
+  { id: 'amber', name: 'Amber', variantId: 'solar' },
+  { id: 'rose', name: 'Rose', variantId: 'rose' },
+] as const satisfies ReadonlyArray<{
+  id: string;
+  name: string;
+  variantId: HorizonAvatarVariant;
+}>;
+
+export type MascotColor = (typeof MASCOT_COLORS)[number]['id'];
+
+export interface HorizonLook {
+  shape: MascotShape;
+  expression: MascotExpression;
+  color: MascotColor;
+  variantId: HorizonAvatarVariant;
+}
+
+/** Body used when an older avatar stored only a face and a color. */
+const EXPRESSION_SHAPE: Record<MascotExpression, MascotShape> = {
+  happy: 'classic',
+  focused: 'cube',
+  upbeat: 'antenna',
+  curious: 'catear',
+  wink: 'headphones',
+  chill: 'pill',
+  starry: 'halo',
+  thinking: 'hex',
+};
+
+const VARIANT_TO_COLOR = Object.fromEntries(
+  MASCOT_COLORS.map((color) => [color.variantId, color.id]),
+) as Record<HorizonAvatarVariant, MascotColor>;
+
+const COLOR_TO_VARIANT = Object.fromEntries(
+  MASCOT_COLORS.map((color) => [color.id, color.variantId]),
+) as Record<MascotColor, HorizonAvatarVariant>;
+
+const SHAPE_IDS = new Set<string>(MASCOT_SHAPES.map((item) => item.id));
+const EXPRESSION_IDS = new Set<string>(MASCOT_EXPRESSIONS.map((item) => item.id));
+const COLOR_IDS = new Set<string>(MASCOT_COLORS.map((item) => item.id));
+
 export function isHorizonVariantId(value: string): value is HorizonAvatarVariant {
   return (HORIZON_AVATAR_VARIANTS as readonly string[]).includes(value);
+}
+
+export function isMascotShape(value: string): value is MascotShape {
+  return SHAPE_IDS.has(value);
+}
+
+export function isMascotExpression(value: string): value is MascotExpression {
+  return EXPRESSION_IDS.has(value);
+}
+
+export function isMascotColor(value: string): value is MascotColor {
+  return COLOR_IDS.has(value);
+}
+
+export function encodeHorizonSelection(
+  shape: MascotShape,
+  expression: MascotExpression,
+  color: MascotColor,
+): string {
+  return `${shape}:${expression}:${color}`;
+}
+
+export function getMascotShape(id: MascotShape): (typeof MASCOT_SHAPES)[number] {
+  return MASCOT_SHAPES.find((item) => item.id === id) ?? MASCOT_SHAPES[0];
+}
+
+export function getMascotExpression(id: MascotExpression): (typeof MASCOT_EXPRESSIONS)[number] {
+  return MASCOT_EXPRESSIONS.find((item) => item.id === id) ?? MASCOT_EXPRESSIONS[0];
+}
+
+export function getMascotColor(id: MascotColor): (typeof MASCOT_COLORS)[number] & {
+  fill: string;
+} {
+  const color = MASCOT_COLORS.find((item) => item.id === id) ?? MASCOT_COLORS[0];
+  return { ...color, fill: getHorizonVariant(color.variantId).fill };
+}
+
+function parseHorizonValue(
+  value: string,
+): Pick<HorizonLook, 'shape' | 'expression' | 'color'> | null {
+  const parts = value.split(':');
+  if (parts.length === 3) {
+    const [shape, expression, color] = parts;
+    if (
+      shape &&
+      expression &&
+      color &&
+      isMascotShape(shape) &&
+      isMascotExpression(expression) &&
+      isMascotColor(color)
+    ) {
+      return { shape, expression, color };
+    }
+  }
+  if (parts.length === 2) {
+    const [expression, color] = parts;
+    if (expression && color && isMascotExpression(expression) && isMascotColor(color)) {
+      return { shape: EXPRESSION_SHAPE[expression], expression, color };
+    }
+  }
+  if (isHorizonVariantId(value)) {
+    return { shape: 'classic', expression: 'happy', color: VARIANT_TO_COLOR[value] };
+  }
+  return null;
+}
+
+export function resolveHorizonLook(avatar?: BotAvatar | null, seed?: string): HorizonLook {
+  if (avatar?.kind === 'horizon') {
+    const parsed = parseHorizonValue(avatar.value);
+    if (parsed) {
+      return {
+        ...parsed,
+        variantId: COLOR_TO_VARIANT[parsed.color],
+      };
+    }
+  }
+  const variantId = resolveHorizonVariantId(avatar, seed);
+  return {
+    shape: 'classic',
+    expression: 'happy',
+    color: VARIANT_TO_COLOR[variantId],
+    variantId,
+  };
 }
 
 export function isSafeImageAvatarUrl(value: string | null | undefined): value is string {
@@ -129,8 +286,9 @@ export function resolveHorizonVariantId(
   avatar?: BotAvatar | null,
   seed?: string,
 ): HorizonAvatarVariant {
-  if (avatar?.kind === 'horizon' && isHorizonVariantId(avatar.value)) {
-    return avatar.value;
+  if (avatar?.kind === 'horizon') {
+    const parsed = parseHorizonValue(avatar.value);
+    if (parsed) return COLOR_TO_VARIANT[parsed.color];
   }
   if (avatar && (avatar.kind === 'emoji' || avatar.kind === 'icon')) {
     const mapped = LEGACY_VALUE_TO_VARIANT[avatar.value.trim()];

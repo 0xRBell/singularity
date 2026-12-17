@@ -54,6 +54,62 @@ export const BotAvatarSchema = z
   });
 export type BotAvatar = z.infer<typeof BotAvatarSchema>;
 
+/** Body silhouettes stored as the first segment of a horizon avatar value. */
+export const MASCOT_BODY_IDS = [
+  'classic',
+  'cube',
+  'antenna',
+  'catear',
+  'headphones',
+  'pill',
+  'hex',
+  'halo',
+] as const;
+export type MascotBodyId = (typeof MASCOT_BODY_IDS)[number];
+
+/** Visor expressions stored as the second segment of a horizon avatar value. */
+export const MASCOT_FACE_IDS = [
+  'happy',
+  'focused',
+  'upbeat',
+  'curious',
+  'wink',
+  'chill',
+  'starry',
+  'thinking',
+] as const;
+export type MascotFaceId = (typeof MASCOT_FACE_IDS)[number];
+
+/** Sprite colors stored as the third segment of a horizon avatar value. */
+export const MASCOT_COLOR_IDS = [
+  'pearl',
+  'cobalt',
+  'mint',
+  'coral',
+  'violet',
+  'emerald',
+  'amber',
+  'rose',
+] as const;
+export type MascotColorId = (typeof MASCOT_COLOR_IDS)[number];
+
+function pickMascotId<T extends string>(items: readonly T[], rng: () => number): T {
+  const index = Math.min(items.length - 1, Math.max(0, Math.floor(rng() * items.length)));
+  const picked = items[index];
+  if (picked === undefined) {
+    throw new Error('Cannot pick a mascot id from an empty list');
+  }
+  return picked;
+}
+
+/** Random `body:face:color` horizon avatar used when a Bot is created without a chosen look. */
+export function randomMascotHorizonAvatar(rng: () => number = Math.random): BotAvatar {
+  return {
+    kind: 'horizon',
+    value: `${pickMascotId(MASCOT_BODY_IDS, rng)}:${pickMascotId(MASCOT_FACE_IDS, rng)}:${pickMascotId(MASCOT_COLOR_IDS, rng)}`,
+  };
+}
+
 export const AvatarGenerationStyleSchema = z.enum([
   'illustrated',
   'mascot',

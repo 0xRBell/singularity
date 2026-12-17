@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BotAvatar, BotRuntimeStatus } from '@singularity/contracts';
-  import { isSafeImageAvatarUrl, resolveHorizonVariantId } from '$lib/avatars';
+  import { isSafeImageAvatarUrl, resolveHorizonLook } from '$lib/avatars';
   import HorizonMascot from './HorizonMascot.svelte';
 
   type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -45,7 +45,7 @@
   });
 
   let useImage = $derived(Boolean(imageSrc && !imageFailed));
-  let horizonVariant = $derived(resolveHorizonVariantId(avatar, seed || name));
+  let horizonLook = $derived(resolveHorizonLook(avatar, seed || name));
   let isWorking = $derived(working || status === 'thinking');
   let mascotMood = $derived<'idle' | 'working' | 'waiting' | 'error'>(
     isWorking
@@ -114,7 +114,9 @@
     </span>
   {:else}
     <HorizonMascot
-      variantId={horizonVariant}
+      color={horizonLook.color}
+      shape={horizonLook.shape}
+      expression={horizonLook.expression}
       working={isWorking}
       mood={mascotMood}
       label={name}

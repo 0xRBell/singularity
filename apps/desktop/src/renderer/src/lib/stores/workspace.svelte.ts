@@ -1,5 +1,7 @@
 import type {
   Bot,
+  BotDeletedPayload,
+  BotUpsertedPayload,
   CreateBotInput,
   CreateProviderProfileInput,
   ProviderProfile,
@@ -205,13 +207,13 @@ class WorkspaceStore {
 
   async createBot(input: CreateBotInput): Promise<Bot> {
     const bot = await daemonClient.createBot(input);
-    this.bots = [...this.bots, bot];
+    this.upsertBot(bot);
     return bot;
   }
 
   async updateBot(id: string, patch: UpdateBotInput): Promise<Bot> {
     const updated = await daemonClient.updateBot(id, patch);
-    this.bots = this.bots.map((b) => (b.id === id ? updated : b));
+    this.upsertBot(updated);
     return updated;
   }
 
@@ -229,7 +231,28 @@ class WorkspaceStore {
           ? this.profiles.map((p) => (p.id === payload.profile.id ? payload.profile : p))
           : [...this.profiles, payload.profile];
       }
+      return;
     }
+    if (event.type === 'bot.upserted') {
+      const payload = event.payload as BotUpsertedPayload;
+      if (payload?.bot) this.upsertBot(payload.bot);
+      return;
+    }
+    if (event.type === 'bot.deleted') {
+      const payload = event.payload as BotDeletedPayload;
+      if (payload?.botId) {
+        this.bots = this.bots.filter((b) => b.id !== payload.botId);
+      }
+    }
+  }
+
+  private upsertBot(bot: Bot): void {
+    if (bot.archivedAt) {
+      this.bots = this.bots.filter((b) => b.id !== bot.id);
+      return;
+    }
+    const exists = this.bots.some((b) => b.id === bot.id);
+    this.bots = exists ? this.bots.map((b) => (b.id === bot.id ? bot : b)) : [...this.bots, bot];
   }
 
   async stopAll(): Promise<void> {

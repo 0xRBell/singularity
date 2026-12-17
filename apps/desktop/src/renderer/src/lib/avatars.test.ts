@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   HORIZON_VARIANT_LIST,
   buildLocalFallbackAvatarDataUrl,
+  encodeHorizonSelection,
   isSafeImageAvatarUrl,
   pickDefaultHorizonVariant,
+  resolveHorizonLook,
   resolveHorizonVariantId,
 } from './avatars';
 
@@ -45,6 +47,39 @@ describe('avatars helper', () => {
     expect(isSafeImageAvatarUrl('https://example.com/a.png')).toBe(false);
     expect(isSafeImageAvatarUrl('')).toBe(false);
     expect(isSafeImageAvatarUrl(null)).toBe(false);
+  });
+
+  it('stores a mascot body, face, and color, and still reads older values', () => {
+    expect(encodeHorizonSelection('halo', 'wink', 'coral')).toBe('halo:wink:coral');
+    expect(resolveHorizonLook({ kind: 'horizon', value: 'halo:wink:coral' })).toMatchObject({
+      shape: 'halo',
+      expression: 'wink',
+      color: 'coral',
+      variantId: 'ember',
+    });
+    expect(resolveHorizonLook({ kind: 'horizon', value: 'wink:coral' })).toMatchObject({
+      shape: 'headphones',
+      expression: 'wink',
+      color: 'coral',
+      variantId: 'ember',
+    });
+    expect(resolveHorizonLook({ kind: 'horizon', value: 'nebula' })).toMatchObject({
+      shape: 'classic',
+      expression: 'happy',
+      color: 'violet',
+      variantId: 'nebula',
+    });
+    expect(
+      resolveHorizonVariantId({ kind: 'horizon', value: 'starry:cobalt' }, 'ignored'),
+    ).toBe('cobalt');
+    expect(
+      resolveHorizonVariantId({ kind: 'horizon', value: 'cube:thinking:rose' }, 'ignored'),
+    ).toBe('rose');
+    expect(
+      pickDefaultHorizonVariant([
+        { id: 'b1', avatar: { kind: 'horizon', value: 'headphones:wink:cobalt' } },
+      ]),
+    ).toBe('classic');
   });
 
   it('defines 8 distinct flat color variants across all built-in Bot icons', () => {

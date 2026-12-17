@@ -320,7 +320,7 @@
               onclick={() => selectBot(bot)}
               class="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-1.5 text-left"
             >
-              <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="xs" />
+              <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="xl" />
               <span class="truncate">{bot.name}</span>
             </button>
             <button

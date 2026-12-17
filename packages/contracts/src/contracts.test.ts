@@ -19,6 +19,10 @@ import {
   DiscoveredSkillSchema,
   GenerateBotAvatarInputSchema,
   GenerateBotAvatarResponseSchema,
+  MASCOT_BODY_IDS,
+  MASCOT_COLOR_IDS,
+  MASCOT_FACE_IDS,
+  randomMascotHorizonAvatar,
   HookDecisionSchema,
   ImportMcpJsonInputSchema,
   InitializeWorkspaceInputSchema,
@@ -138,6 +142,14 @@ describe('@singularity/contracts Phase 1 schemas', () => {
 
   it('validates Horizon, safe image data URLs, and avatar generation contracts', () => {
     expect(BotAvatarSchema.safeParse({ kind: 'horizon', value: 'cobalt' }).success).toBe(true);
+    const rolls = [0, 0.99, 0.5];
+    let roll = 0;
+    const randomLook = randomMascotHorizonAvatar(() => rolls[roll++] ?? 0);
+    expect(randomLook).toEqual({ kind: 'horizon', value: 'classic:thinking:violet' });
+    expect(MASCOT_BODY_IDS).toContain('halo');
+    expect(MASCOT_FACE_IDS).toContain('wink');
+    expect(MASCOT_COLOR_IDS).toContain('rose');
+    expect(BotAvatarSchema.safeParse(randomLook).success).toBe(true);
     expect(
       BotAvatarSchema.safeParse({
         kind: 'image',

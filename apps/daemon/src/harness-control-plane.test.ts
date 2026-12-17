@@ -1,7 +1,9 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { WebSocket } from 'ws';
 import {
   ProviderModelCatalogSchema,
   WorkspaceSettingsSchema,
@@ -29,6 +31,21 @@ async function waitForPendingApproval(
     await new Promise((r) => setTimeout(r, 15));
   }
   throw new Error('Timed out waiting for pending approval');
+}
+
+class CapturingSocket extends EventEmitter {
+  readonly OPEN = 1;
+  readyState = 1;
+  readonly sent: string[] = [];
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.emit('close');
+  }
 }
 
 describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
@@ -298,6 +315,7 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       slug: 'ops',
       name: 'Ops Bot',
       instructions: 'Monitor deployments.',
+      avatar: { kind: 'horizon', value: 'classic' },
     });
     const appr3 = await waitForPendingApproval(storage, workspaceId);
     expect(appr3.title).toContain('Create Bot @ops');
@@ -305,6 +323,11 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     const createRes = await createPromise;
     const createdBot = (createRes.structured as { status: string; bot: Bot }).bot;
     expect(createdBot.slug).toBe('ops');
+    expect(createdBot.avatar.kind).toBe('horizon');
+    expect(createdBot.avatar.value).not.toBe('classic');
+    expect(createdBot.avatar.value).toMatch(
+      /^(classic|cube|antenna|catear|headphones|pill|hex|halo):(happy|focused|upbeat|curious|wink|chill|starry|thinking):(pearl|cobalt|mint|coral|violet|emerald|amber|rose)$/,
+    );
 
     // 4. Deleting a Bot -> forced approval
     const deletePromise = ctx.harnessMcp.callTool(autoToken, 'delete_bot', {
@@ -316,6 +339,22 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     const deleteRes = await deletePromise;
     expect((deleteRes.structured as { status: string; deleted: boolean }).deleted).toBe(true);
     expect(await storage.repos.bots.getById(createdBot.id)).toBeNull();
+
+    const sock = new CapturingSocket();
+    ctx.wsHub.handleConnection(sock as unknown as WebSocket, workspaceId, 0);
+    const events = sock.sent.map(
+      (raw) => JSON.parse(raw) as { type: string; payload?: { bot?: Bot; botId?: string } },
+    );
+    expect(
+      events.some(
+        (event) => event.type === 'bot.upserted' && event.payload?.bot?.slug === 'ops',
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) => event.type === 'bot.deleted' && event.payload?.botId === createdBot.id,
+      ),
+    ).toBe(true);
   });
 
   it('supports conversation management and enforces peer Direct Chat & private/ isolation', async () => {
