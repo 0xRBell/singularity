@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { Bot } from '@singularity/contracts';
-  import { BookOpen, Check, FileText, Layers, RefreshCw } from 'lucide-svelte';
+  import { BookOpen, Check, FileText, Layers, RefreshCw } from '@lucide/svelte';
   import type { DiscoveredSkill, RulesDocument } from '$lib/api/types';
   import { isSkillEnabledForBot, nextBotSkillOverrides } from '$lib/plugins-helpers';
   import { pluginsStore } from '$lib/stores/plugins.svelte';

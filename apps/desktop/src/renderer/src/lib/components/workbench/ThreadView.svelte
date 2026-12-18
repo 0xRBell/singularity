@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { Bot, Conversation } from '@singularity/contracts';
-  import { AlertTriangle, ArrowUp, Clock, MessageSquare, Square, X, Zap } from 'lucide-svelte';
+  import { AlertTriangle, ArrowUp, Clock, MessageSquare, Square, X, Zap } from '@lucide/svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import {
     createPromptHistoryState,

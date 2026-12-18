@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Hash, X } from 'lucide-svelte';
+  import { Hash, X } from '@lucide/svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';

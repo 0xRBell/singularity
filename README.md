@@ -10,7 +10,7 @@
 [![License](https://img.shields.io/github/license/0xRBell/singularity)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/0xRBell/singularity?include_prereleases&sort=semver)](https://github.com/0xRBell/singularity/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A524.24.0-339933?logo=nodedotjs&logoColor=white)](./mise.toml)
-[![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A510-F69220?logo=pnpm&logoColor=white)](./mise.toml)
+[![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A512.30.1-F69220?logo=pnpm&logoColor=white)](./mise.toml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.1-3178C6?logo=typescript&logoColor=white)](./tsconfig.base.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 [![Stars](https://img.shields.io/github/stars/0xRBell/singularity?style=flat&logo=github)](https://github.com/0xRBell/singularity/stargazers)
@@ -66,7 +66,7 @@ flowchart LR
 ### Prerequisites
 
 - macOS (primary target)
-- [mise](https://mise.jdx.dev) (installs the pinned Node 24 and pnpm 10)
+- [mise](https://mise.jdx.dev) (installs the pinned Node 24 and pnpm 12)
 - At least one ACP-compatible agent CLI, for example `agy`, Claude Code, or Codex
 
 ### Install and run

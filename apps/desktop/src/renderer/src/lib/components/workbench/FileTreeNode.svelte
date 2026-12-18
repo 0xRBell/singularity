@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { FileTreeEntry } from '@singularity/contracts';
-  import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Lock } from 'lucide-svelte';
+  import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Lock } from '@lucide/svelte';
   import FileTreeNode from './FileTreeNode.svelte';
 
   interface Props {

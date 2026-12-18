@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ShieldCheck } from 'lucide-svelte';
+  import { ShieldCheck } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import ApprovalCard from './ApprovalCard.svelte';

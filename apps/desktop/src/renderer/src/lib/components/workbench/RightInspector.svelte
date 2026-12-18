@@ -10,7 +10,7 @@
     Shield,
     Users,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';

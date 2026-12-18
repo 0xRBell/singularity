@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Approval, Conversation, Message } from '@singularity/contracts';
-  import { AlertTriangle, Check, Copy, MessageSquare, Play, RotateCcw } from 'lucide-svelte';
+  import { AlertTriangle, Check, Copy, MessageSquare, Play, RotateCcw } from '@lucide/svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';

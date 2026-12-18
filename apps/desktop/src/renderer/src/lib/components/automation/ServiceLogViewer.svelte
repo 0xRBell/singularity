@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Pause, Play, RefreshCw, Search, Trash2 } from 'lucide-svelte';
+  import { Pause, Play, RefreshCw, Search, Trash2 } from '@lucide/svelte';
   import type { ServiceLogStream } from '$lib/api/types';
   import { servicesStore } from '$lib/stores/services.svelte';
 

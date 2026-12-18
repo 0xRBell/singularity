@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, KeyRound, Lock, ShieldCheck, Trash2 } from 'lucide-svelte';
+  import { Check, KeyRound, Lock, ShieldCheck, Trash2 } from '@lucide/svelte';
   import type { SecretMetadata, SecretUsage } from '$lib/api/types';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';

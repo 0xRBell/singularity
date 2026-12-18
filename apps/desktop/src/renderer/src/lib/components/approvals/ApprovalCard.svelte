@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Approval, ApprovalDecision } from '@singularity/contracts';
-  import { AlertTriangle, Check, ShieldCheck, X } from 'lucide-svelte';
+  import { AlertTriangle, Check, ShieldCheck, X } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';

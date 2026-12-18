@@ -2,7 +2,17 @@ packages:
   - "apps/*"
   - "packages/*"
 
-onlyBuiltDependencies:
-  - better-sqlite3
-  - electron
-  - esbuild
+autoInstallPeers: true
+strictPeerDependencies: false
+nodeLinker: isolated
+
+allowBuilds:
+  better-sqlite3: true
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+minimumReleaseAgeExclude:
+  - electron@45.8.2
+  - svelte2tsx@0.7.67
+  - typescript@7.1.2
+  - "@typescript/*@7.1.2"

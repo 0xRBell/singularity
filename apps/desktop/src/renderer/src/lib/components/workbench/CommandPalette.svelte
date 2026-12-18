@@ -21,7 +21,7 @@
     ShieldCheck,
     Sun,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type {
     GlobalSearchResponse,
     SearchBotHit,

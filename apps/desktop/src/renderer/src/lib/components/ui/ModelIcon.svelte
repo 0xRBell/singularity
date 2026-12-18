@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Cpu } from 'lucide-svelte';
+  import { Cpu } from '@lucide/svelte';
   import {
     MODEL_BRAND_LABELS,
     resolveModelBrand,

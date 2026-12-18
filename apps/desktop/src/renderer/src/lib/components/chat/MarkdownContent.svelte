@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy } from 'lucide-svelte';
+  import { Check, Copy } from '@lucide/svelte';
   import { parseMarkdownBlocks, type InlineSpan } from '$lib/markdown';
 
   interface Props {

@@ -111,7 +111,7 @@ export const RoutineSchema = z.object({
   preCheck: RoutinePreCheckSchema.nullable().default(null),
   target: RoutineTargetSchema,
   overlapPolicy: RoutineOverlapPolicySchema.default('skip'),
-  retryPolicy: RoutineRetryPolicySchema.default({}),
+  retryPolicy: RoutineRetryPolicySchema.prefault({}),
   unattendedApprovalMode: UnattendedApprovalModeSchema.default('pause_and_notify'),
   approvalTimeoutMs: z.number().int().min(1000).nullable().default(null),
   scopedAllowlist: z.array(PolicyRuleSchema).default([]),
@@ -194,7 +194,7 @@ export const ServiceManifestSchema = z.object({
   autostart: z.boolean().default(false),
   portMode: z.enum(['auto', 'none']).default('auto'),
   healthCheck: ServiceHealthCheckSchema.optional(),
-  restartPolicy: ServiceRestartPolicySchema.default({}),
+  restartPolicy: ServiceRestartPolicySchema.prefault({}),
   secrets: z.array(z.string()).default([]),
 });
 export type ServiceManifest = z.infer<typeof ServiceManifestSchema>;

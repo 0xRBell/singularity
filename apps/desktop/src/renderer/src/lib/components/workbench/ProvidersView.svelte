@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
+  import { Check, Copy, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';

@@ -161,7 +161,7 @@ export const BotSchema = z.object({
   defaultReasoningLevel: z.string().nullable().optional(),
   instructions: z.string().default(''),
   overrideBasePrompt: z.boolean().default(false),
-  autonomyPolicy: AutonomyPolicySchema.default({}),
+  autonomyPolicy: AutonomyPolicySchema.prefault({}),
   isolationEnabled: z.boolean().default(true),
   mcpOverrides: z.record(z.string(), z.boolean()).default({}),
   skillOverrides: z.record(z.string(), z.boolean()).default({}),

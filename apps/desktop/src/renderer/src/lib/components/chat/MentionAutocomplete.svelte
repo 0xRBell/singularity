@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BotAvatar as BotAvatarType } from '@singularity/contracts';
-  import { Users } from 'lucide-svelte';
+  import { Users } from '@lucide/svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   export interface MentionCandidate {

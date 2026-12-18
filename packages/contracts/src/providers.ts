@@ -59,7 +59,7 @@ export const ProviderProfileSchema = z.object({
   defaultModel: z.string().nullable().default(null),
   defaultReasoningLevel: z.string().nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).default({}),
-  capabilities: DriverCapabilitiesSchema.default({}),
+  capabilities: DriverCapabilitiesSchema.prefault({}),
   modelCatalog: ProviderModelCatalogSchema.optional(),
   authStatus: AuthStatusSchema.default('unknown'),
   createdAt: z.string().datetime(),

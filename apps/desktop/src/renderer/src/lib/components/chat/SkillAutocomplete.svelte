@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen } from 'lucide-svelte';
+  import { BookOpen } from '@lucide/svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
 
   export interface SkillCandidate {

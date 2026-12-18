@@ -13,7 +13,7 @@ Singularity's desktop client (`apps/desktop`) is designed to feel like a calm, s
 | **Component System** | **daisyUI v5** (Tailwind CSS v4 plugin) + optional headless `bits-ui` later | Semantic daisyUI theme tokens (`singularity-dark`, `singularity-light`), soft pill buttons/badges/inputs, plus lightweight local Svelte 5 wrappers in `src/renderer/src/lib/components/ui/` |
 | **Embedded PTY** | `xterm.js` (minimal theme) | Used strictly inside onboarding/provider login drawers and Service terminal inspection |
 | **Markdown & Diffs** | Safe deterministic Markdown + Shiki/unified diff renderer | Clean monospace code & diff drawers matching light/dark surface tokens |
-| **Icons** | `lucide-svelte` (1.5px stroke) | Crisp, consistent iconography for navigation and Bot avatars |
+| **Icons** | `@lucide/svelte` (1.5px stroke) | Crisp, consistent iconography for navigation and Bot avatars |
 
 ### Vendored Svelte 5 Reference (`llms.txt`)
 During Phase 0 scaffolding, fetch and commit Svelte 5's official LLM documentation from `https://svelte.dev/docs/svelte/llms.txt` to:

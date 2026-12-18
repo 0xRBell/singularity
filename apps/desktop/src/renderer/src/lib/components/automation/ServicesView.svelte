@@ -13,7 +13,7 @@
     Square,
     Terminal,
     Trash2,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type { ServiceRecord, ServiceRuntime, ServiceRuntimeStatus } from '$lib/api/types';
   import { formatRelativeTime } from '$lib/stores/automation-events';
   import { pluginsStore } from '$lib/stores/plugins.svelte';

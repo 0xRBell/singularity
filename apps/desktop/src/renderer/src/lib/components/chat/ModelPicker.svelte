@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ProviderProfile } from '@singularity/contracts';
-  import { Brain, Check, ChevronDown, Cpu, RefreshCw, Search } from 'lucide-svelte';
+  import { Brain, Check, ChevronDown, Cpu, RefreshCw, Search } from '@lucide/svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
 

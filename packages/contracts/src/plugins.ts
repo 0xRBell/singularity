@@ -87,7 +87,7 @@ export const PluginManifestSchema = z.object({
         )
         .default([]),
     })
-    .default({}),
+    .prefault({}),
 });
 export type PluginManifest = z.infer<typeof PluginManifestSchema>;
 

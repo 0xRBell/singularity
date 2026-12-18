@@ -15,7 +15,7 @@
     Terminal,
     Trash2,
     Webhook,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type { Routine, RoutineRun, RoutineRunStatus } from '$lib/api/types';
   import {
     describeRoutineTrigger,

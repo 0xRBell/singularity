@@ -12,15 +12,15 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude '**/dist/**' --exclude '**/out/**'",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@singularity/contracts": "workspace:*",
-    "better-sqlite3": "^11.8.1",
-    "drizzle-orm": "^0.39.3"
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12"
+    "@types/better-sqlite3": "^9.6.0"
   }
 }

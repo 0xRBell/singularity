@@ -6,7 +6,7 @@
     PanelRight,
     RefreshCw,
     Search,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';

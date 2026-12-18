@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AutonomyMode, BotAvatar, PolicyRule } from '@singularity/contracts';
-  import { Check, ChevronDown, Copy, Trash2, X } from 'lucide-svelte';
+  import { Check, ChevronDown, Copy, Trash2, X } from '@lucide/svelte';
   import { pickDefaultHorizonVariant, resolveHorizonVariantId } from '$lib/avatars';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';

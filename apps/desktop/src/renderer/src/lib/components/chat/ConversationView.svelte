@@ -18,7 +18,7 @@
     Users,
     X,
     Zap,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import { isSkillEnabledForBot } from '$lib/plugins-helpers';
   import {

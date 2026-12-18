@@ -9,7 +9,7 @@
     ShieldCheck,
     Terminal,
     Webhook,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type { CapabilityReview } from '$lib/api/types';
   import { formatPluginFormatLabel, formatSourceKindLabel } from '$lib/plugins-helpers';
   import Badge from '$lib/components/ui/Badge.svelte';

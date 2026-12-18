@@ -7,7 +7,7 @@
     Plus,
     Trash2,
     XCircle,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type { Bot } from '@singularity/contracts';
   import type { McpServerConfig, McpServerRecord } from '$lib/api/types';
   import {

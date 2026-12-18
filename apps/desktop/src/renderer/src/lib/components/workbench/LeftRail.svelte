@@ -18,7 +18,7 @@
     Server,
     Settings,
     Sun,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Power, RotateCw } from 'lucide-svelte';
+  import { Check, Power, RotateCw } from '@lucide/svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';

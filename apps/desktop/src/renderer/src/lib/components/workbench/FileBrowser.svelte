@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Check, Edit3, FolderOpen, Lock, RefreshCw, Save } from 'lucide-svelte';
+  import { ArrowLeft, Check, Edit3, FolderOpen, Lock, RefreshCw, Save } from '@lucide/svelte';
   import { filesStore } from '$lib/stores/files.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';

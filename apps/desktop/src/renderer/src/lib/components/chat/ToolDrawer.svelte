@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { MessageBlock } from '@singularity/contracts';
-  import { ChevronDown, ChevronRight, FileDiff, ListChecks, Wrench } from 'lucide-svelte';
+  import { ChevronDown, ChevronRight, FileDiff, ListChecks, Wrench } from '@lucide/svelte';
 
   interface Props {
     blocks: MessageBlock[];

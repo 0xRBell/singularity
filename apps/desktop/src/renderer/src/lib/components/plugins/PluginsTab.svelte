@@ -8,7 +8,7 @@
     RefreshCw,
     Search,
     Trash2,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import type {
     CapabilityReview,
     PluginCatalog,

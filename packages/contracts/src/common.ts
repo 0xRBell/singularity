@@ -57,7 +57,7 @@ export const WorkspaceSchema = z.object({
   baseSystemPrompt: z.string().default(DEFAULT_APP_BASE_PROMPT),
   maxAutonomousHops: z.number().int().min(1).max(50).default(6),
   isolationGlobalEnabled: z.boolean().default(true),
-  settings: WorkspaceSettingsSchema.default({}),
+  settings: WorkspaceSettingsSchema.prefault({}),
   initialized: z.boolean().default(false),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -100,7 +100,7 @@ export const StorageConfigSchema = z.object({
     .object({
       path: SafePathStringSchema.default('~/.singularity/singularity.db'),
     })
-    .default({}),
+    .prefault({}),
 });
 export type StorageConfig = z.infer<typeof StorageConfigSchema>;
 
@@ -108,6 +108,6 @@ export const DaemonConfigSchema = z.object({
   host: z.string().min(1).default('127.0.0.1'),
   port: z.number().int().min(1024).max(65535).default(43010),
   workspaceRoot: SafePathStringSchema.optional(),
-  storage: StorageConfigSchema.default({}),
+  storage: StorageConfigSchema.prefault({}),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;

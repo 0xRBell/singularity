@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AutonomyMode, BotAvatar, HorizonAvatarVariant } from '@singularity/contracts';
-  import { Check, Copy, FolderOpen, Plus, RefreshCw, ShieldCheck } from 'lucide-svelte';
+  import { Check, Copy, FolderOpen, Plus, RefreshCw, ShieldCheck } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import { conversationsStore } from '$lib/stores/conversations.svelte';

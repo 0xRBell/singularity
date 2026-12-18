@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { MessageBlock } from '@singularity/contracts';
-  import { ArrowUpRight, ChevronDown, ChevronRight, Wrench } from 'lucide-svelte';
+  import { ArrowUpRight, ChevronDown, ChevronRight, Wrench } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';

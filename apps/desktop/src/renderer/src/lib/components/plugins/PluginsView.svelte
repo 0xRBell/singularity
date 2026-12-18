@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Blocks, BookOpen, KeyRound, Plug, RefreshCw } from 'lucide-svelte';
+  import { Blocks, BookOpen, KeyRound, Plug, RefreshCw } from '@lucide/svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';

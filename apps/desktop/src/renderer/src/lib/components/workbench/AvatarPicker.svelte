@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AvatarGenerationStyle, BotAvatar } from '@singularity/contracts';
-  import { ImagePlus, Play, RefreshCw, Sparkles, Square, Upload } from 'lucide-svelte';
+  import { ImagePlus, Play, RefreshCw, Sparkles, Square, Upload } from '@lucide/svelte';
   import { DaemonApiError, daemonClient } from '$lib/api/client';
   import {
     MASCOT_COLORS,
