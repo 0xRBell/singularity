@@ -4,12 +4,17 @@
     "composite": true,
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "verbatimModuleSyntax": true,
-    "baseUrl": ".",
     "paths": {
-      "$lib": ["src/renderer/src/lib"],
-      "$lib/*": ["src/renderer/src/lib/*"]
+      "$lib": ["./src/renderer/src/lib"],
+      "$lib/*": ["./src/renderer/src/lib/*"]
     }
   },
+  "contentMappers": [
+    {
+      "package": "@sveltejs/ts-content-mapper",
+      "include": ["src/renderer/src/**/*"]
+    }
+  ],
   "include": [
     "src/renderer/src/**/*.ts",
     "src/renderer/src/**/*.svelte",

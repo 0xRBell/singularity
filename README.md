@@ -9,9 +9,9 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/0xRBell/singularity/ci.yml?branch=main&label=CI&logo=github)](https://github.com/0xRBell/singularity/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/0xRBell/singularity)](./LICENSE)
 [![Release](https://img.shields.io/github/v/release/0xRBell/singularity?include_prereleases&sort=semver)](https://github.com/0xRBell/singularity/releases)
-[![Node](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)](./mise.toml)
+[![Node](https://img.shields.io/badge/node-%E2%89%A524.24.0-339933?logo=nodedotjs&logoColor=white)](./mise.toml)
 [![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A510-F69220?logo=pnpm&logoColor=white)](./mise.toml)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](./tsconfig.base.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.1-3178C6?logo=typescript&logoColor=white)](./tsconfig.base.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 [![Stars](https://img.shields.io/github/stars/0xRBell/singularity?style=flat&logo=github)](https://github.com/0xRBell/singularity/stargazers)
 
