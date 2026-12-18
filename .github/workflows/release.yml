@@ -145,30 +145,26 @@ jobs:
           name: release-artifacts-${{ matrix.platform }}
           path: release-artifacts/*
 
-  release:
-    needs: [prepare, package]
+  create-release:
+    needs: [prepare, verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: release-artifacts-*
-          merge-multiple: true
-          path: dist-assets
-
-      - name: Generate SHA-256 checksums
-        working-directory: dist-assets
-        run: sha256sum * > SHA256SUMS.txt
-
-      - name: Create GitHub Release
+      - name: Create GitHub Release with generated notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; leaving notes and metadata unchanged."
+            exit 0
+          fi
+
           ARGS=(
             release create "$TAG"
             --title "$TAG"
@@ -178,4 +174,33 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             ARGS+=(--prerelease)
           fi
-          gh "${ARGS[@]}" dist-assets/*
+          gh "${ARGS[@]}"
+
+  publish-release:
+    needs: [prepare, verify, create-release, package]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.create-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: release-artifacts-*
+          merge-multiple: true
+          path: dist-assets
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if [ ! -d dist-assets ] || [ -z "$(ls -A dist-assets 2>/dev/null)" ]; then
+            echo "No release artifacts to upload (package job may have failed on all platforms)." >&2
+            exit 1
+          fi
+
+          (
+            cd dist-assets
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          gh release upload "$TAG" dist-assets/* --clobber
