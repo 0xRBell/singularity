@@ -89,7 +89,7 @@ Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-lig
 ```
 
 ### Keyboard-First Ergonomics
-- `Cmd+K` — Global Command Palette (FTS5 message search, jump to **Bot** / **Channel** / **Project** / **Code Session** / **Routine** / **Service** / File, trigger actions like *"New Bot"*, *"Switch Provider"*). The **Bots** / **Code** rail switch and the Code canvas are specified in [`07-code-sessions.md`](./07-code-sessions.md).
+- `Cmd+K` — Global Command Palette (FTS5 message search, jump to **Bot** / **Channel** / **Project** / **Code Session** / **Routine** / **Service** / File, trigger actions like *"New Bot"*, *"Switch Provider"*). The **Bots** / **Code** rail switch and the Code canvas are specified in [`07-code-sessions.md`](./07-code-sessions.md). Nested children, the **Brief** editor, and the split **Approval** are specified in [`08-orchestration.md`](./08-orchestration.md).
 - `Cmd+B` — Toggle Floating Left Rail.
 - `Cmd+\` — Toggle Floating Right Inspector (closed by default).
 - `Cmd+Shift+.` — **Stop All** kill switch.

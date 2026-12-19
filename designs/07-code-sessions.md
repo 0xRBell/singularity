@@ -1,6 +1,8 @@
 # Code Sessions
 
-A **Code Session** is durable coding work on one or more **Worktrees**, executed by an ACP **Provider Profile**. Singularity owns the **Project**, the **Worktree**, and the **Code Session**. The provider owns the live tool loop. Nesting, **Briefs**, and the orchestration pattern are specified in [`08-orchestration.md`](./08-orchestration.md).
+A **Code Session** is durable coding work on one or more **Worktrees**, executed by an ACP **Provider Profile**. Singularity owns the **Project**, the **Worktree**, and the **Code Session**. The provider owns the live tool loop.
+
+This document is the Phase 6 spec. Nesting, **Briefs**, and the orchestration pattern are Phase 7 in [`08-orchestration.md`](./08-orchestration.md). Phase 6 implements root **Code Sessions** only, and leaves the schema seams in §10 so Phase 7 can add the tree without rewriting storage.
 
 This follows [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md) and [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md). Vocabulary is [`GLOSSARY.md`](../GLOSSARY.md).
 
@@ -26,7 +28,7 @@ A person starts a **Code Session** from the Code surface. A **Bot** in a **Direc
 │ │  PROJECTS        + │   └──────────────────────────────────────────┘   │
 │ │   singularity      │                                                   │
 │ │     ● fix-auth     │   Inspector: selected Worktree                    │
-│ │       ○ add-tests  │   files · diff · PR status                        │
+│ │     ○ add-tests    │   files · diff · PR status                        │
 │ │     ○ Archived     │                                                   │
 │ │   other-repo       │                                                   │
 │ └────────────────────┘                                                   │
@@ -34,6 +36,8 @@ A person starts a **Code Session** from the Code surface. A **Bot** in a **Direc
 ```
 
 `Cmd+K` lists **Projects** and **Code Sessions** alongside **Bots**, **Channels**, **Routines**, and **Services**.
+
+The Code surface follows [`06-ui-ux-design.md`](./06-ui-ux-design.md): floating rail, hairline borders, no second title bar, Light and Dark. The transcript reuses the conversation canvas patterns for prose, tool drawers, diffs, composer, and inline **Approvals**.
 
 ---
 
@@ -71,7 +75,7 @@ A new managed **Worktree**:
 
 A **Worktree** has at most one **Code Session** mounted as the writer. Any number of **Code Sessions** may mount it read-only. A second writer is refused while the first holds the lock. Finishing a turn releases the lock. Nobody else takes it automatically.
 
-Giving a child the primary checkout is explicit. The write lock moves to that child until the child finishes or is archived.
+Phase 6 mounts are on root **Code Sessions**. Giving a child a **Worktree**, including the primary checkout, is Phase 7 in [`08-orchestration.md`](./08-orchestration.md).
 
 ### 3.3 Archive, delete, reopen
 
@@ -80,9 +84,8 @@ Archive keeps the transcript and removes managed **Worktrees** the **Code Sessio
 - Local branch, remote branch, and the GitHub pull request stay. Removal is `git worktree remove` only.
 - A dirty managed **Worktree** asks once. The confirmation lists every dirty managed **Worktree** in the set.
 - Removal waits while another **Code Session** still has that **Worktree** mounted.
-- Archiving or deleting a parent does the same to every descendant.
-- A child can be archived alone. The parent stays.
-- A parent may archive a descendant whose managed **Worktree** is clean, with no further prompt.
+
+Write archive and delete so a later parent walk can reuse them. Phase 6 has no children. Descendant archive, child-only archive, and parent archive of a clean descendant are Phase 7 in [`08-orchestration.md`](./08-orchestration.md).
 
 An archived **Code Session** leaves the active rail and appears in an Archived group under each **Project** it mounted. Reopen restores the transcript and moves it back to the active list. Managed **Worktrees** are created again from branches that still exist. A missing branch leaves that mount empty until you add a **Worktree**. A checkout you mounted yourself is mounted again when the path is still on disk.
 
@@ -109,7 +112,7 @@ While it is running, a **Session** is the live **Provider Profile** process unde
 
 ### 4.1 Model, effort, and handoff
 
-Model and effort can change at any time, with no **Approval**. **Session Handoff** to another **Provider Profile** is also unrestricted and needs no **Approval**. None of these changes propagate to children. Children keep the profile, model, and effort they were given. Handoff of one **Code Session** does not hand off its children.
+Model and effort can change at any time, with no **Approval**. **Session Handoff** to another **Provider Profile** is also unrestricted and needs no **Approval**.
 
 When the **Driver** supports Code Mode, the **Code Session** shows a switch, default off. **Drivers** without it show nothing. v1 does not add a Singularity script runner that batches tools for every provider. Claude Code Mode remains that **Driver**'s capability ([ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md)).
 
@@ -125,7 +128,7 @@ Secrets stay in the **Provider Profile**'s existing CLI login and `SecretStore` 
 
 ## 5. Autonomy Policy
 
-A **Code Session** has its own **Autonomy Policy**. The linked **Bot**'s policy decides whether that **Bot** may launch or steer. It does not replace the session policy. Loosening a parent does not loosen its children.
+A **Code Session** has its own **Autonomy Policy**. The linked **Bot**'s policy decides whether that **Bot** may launch or steer. It does not replace the session policy.
 
 The same **Approval** inbox as [`04-routines-and-services.md`](./04-routines-and-services.md) is used. Cards also render in the **Code Session** transcript and, when a **Bot** launched the root, on the card in that conversation.
 
@@ -134,7 +137,7 @@ The same **Approval** inbox as [`04-routines-and-services.md`](./04-routines-and
 | `code_default` | Reads and edits inside mounted **Worktrees**. | Shell, network, and any path outside those **Worktrees**. |
 | `code_loose` | Shell, commit, push, and opening or updating a pull request inside mounted **Worktrees**, plus everything `code_default` allows. | Paths outside those **Worktrees**, force-push, and pushing the default branch. |
 
-`code_default` is the starting posture. You flip a session control to `code_loose`. A **Bot** cannot. Spawn grants in [`08-orchestration.md`](./08-orchestration.md) are narrower exceptions on top of `code_default`, not a switch to `code_loose`.
+`code_default` is the starting posture. You flip a session control to `code_loose`. A **Bot** cannot. Spawn grants are Phase 7. They are narrower exceptions on top of `code_default`, not a switch to `code_loose`.
 
 ---
 
@@ -154,13 +157,15 @@ Icons cover draft, open, merged, and closed, plus review and checks. Refresh hap
 
 ## 7. The Bot card
 
-When a **Bot** launches a **Code Session**, the **Direct Chat**, **Channel**, or **Thread** shows one card rooted at that session. Children appear nested on the card with each **Worktree**'s pull-request status and a running / waiting indicator. Pending **Approvals** for the tree show on the card.
+When a **Bot** launches a **Code Session**, the **Direct Chat**, **Channel**, or **Thread** shows one card rooted at that session. The card shows the **Worktree**'s pull-request status, a running / waiting indicator, and pending **Approvals** for that session.
 
-The **Bot** steers any session in the tree through the harness tool in §8. Steering sends a **Bot** message into that **Code Session** and starts a turn. It does not change that session's **Provider Profile**, model, effort, or **Autonomy Policy**.
+The **Bot** steers that root through the harness tool in §8. Steering sends a **Bot** message into that **Code Session** and starts a turn. It does not change that session's **Provider Profile**, model, effort, or **Autonomy Policy**.
 
 Your message in the conversation goes to the **Bot**. The **Bot** decides whether to steer. Text you type in a **Code Session** composer goes only to that **Code Session**. The Code surface is where you watch and intervene. The conversation is where you talk to the **Bot**.
 
-Opening a child shows its full transcript, including tool calls. The card does not inline the tool stream.
+Opening the card shows the full transcript, including tool calls. The card does not inline the tool stream.
+
+Nested children on the card, and steering any session in the tree, are Phase 7 in [`08-orchestration.md`](./08-orchestration.md).
 
 ---
 
@@ -172,18 +177,22 @@ Opening a child shows its full transcript, including tool calls. The card does n
 | --- | --- | --- |
 | `register_project` | **Bot** | Raises an **Approval** to register a git checkout. |
 | `launch_code_session` | **Bot** | Creates a root **Code Session** with the fields in §4. |
-| `steer_code_session` | **Bot** | Appends a **Bot** message to one **Code Session** in a tree that **Bot** launched, and starts a turn. |
-| `read_code_session` | **Bot** | Returns status, **Brief**, latest parent/child messages, and pull-request status. Does not return the child's tool stream. |
+| `steer_code_session` | **Bot** | Appends a **Bot** message to the root **Code Session** that **Bot** launched, and starts a turn. |
+| `read_code_session` | **Bot** | Returns status and pull-request status. Does not return the tool stream. |
+
+Phase 7 extends `steer_code_session` to any session in a tree that **Bot** launched, and extends `read_code_session` with the **Brief** and latest parent/child messages.
 
 ---
 
 ## 9. Canvas
 
-The Code rail lists **Projects**. Under each **Project** are the active **Code Sessions** that mount one of its **Worktrees**, children nested under their parent. A session mounted on two **Projects** appears under both. Archived sessions sit in an Archived group under each of those **Projects**.
+The Code rail lists **Projects**. Under each **Project** are the active root **Code Sessions** that mount one of its **Worktrees**. A session mounted on two **Projects** appears under both. Archived sessions sit in an Archived group under each of those **Projects**.
 
-The canvas is the selected **Code Session**: transcript, mounted **Worktrees** and their pull-request status, and its children. The inspector shows the selected **Worktree**'s file tree and diff. Commands the provider ran appear in the transcript. v1 has no embedded terminal.
+The canvas is the selected **Code Session**: transcript, and mounted **Worktrees** with their pull-request status. The inspector shows the selected **Worktree**'s file tree and diff. Commands the provider ran appear in the transcript. v1 has no embedded terminal.
 
-Stop in one **Code Session** stops that session's turn. **Stop children** cancels descendant turns and leaves the parent running. **Stop All** (`Cmd+Shift+.`) cancels every live **Bot** turn and every live **Code Session** turn in the **Workspace**.
+Stop in one **Code Session** stops that session's turn. **Stop All** (`Cmd+Shift+.`) cancels every live **Bot** turn and every live **Code Session** turn in the **Workspace**.
+
+Build the rail, canvas, and archive paths so a child can nest under its parent in Phase 7. Nested rows, the children strip on the canvas, and **Stop children** are specified in [`08-orchestration.md`](./08-orchestration.md).
 
 ---
 
@@ -195,13 +204,13 @@ These extend the schema in [`05-persistence-and-daemon-api.md`](./05-persistence
 | --- | --- | --- |
 | `projects` | `id`, `name`, `primary_worktree_id`, `default_branch`, `created_at` | One row per registered repository. |
 | `worktrees` | `id`, `project_id`, `origin` (`mounted` \| `managed`), `path`, `branch`, `created_by_code_session_id?` | Managed `path` is under `~/.singularity/worktrees/`. |
-| `code_sessions` | `id`, `parent_code_session_id?`, `title`, `slug`, `lifecycle` (`collaborative` \| `consult`), `provider_profile_id`, `model`, `effort`, `autonomy_policy`, `code_mode` (`off` \| `on` \| `unsupported`), `status` (`active` \| `archived`), `brief_json?`, `linked_conversation_id?`, `linked_bot_id?` | Root sessions have a null parent. `linked_*` is set on the root a **Bot** launched. |
-| `code_session_mounts` | `code_session_id`, `worktree_id`, `role` (`writer` \| `reader`) | One `writer` row per **Worktree** across all sessions. |
-| `code_messages` | `id`, `code_session_id`, `counterpart_code_session_id?`, `author_kind` (`human` \| `bot` \| `provider`), `author_id?`, `content_md`, `blocks_json`, `created_at` | Provider rows have a null `author_id`. A parent/child message sets `counterpart_code_session_id` and appears in both transcripts. |
+| `code_sessions` | `id`, `parent_code_session_id?`, `title`, `slug`, `lifecycle` (`collaborative` \| `consult`), `provider_profile_id`, `model`, `effort`, `autonomy_policy`, `code_mode` (`off` \| `on` \| `unsupported`), `status` (`active` \| `archived`), `brief_json?`, `linked_conversation_id?`, `linked_bot_id?` | Phase 6 writes root rows: parent is null, `lifecycle` is `collaborative`, `brief_json` is null. `linked_*` is set on the root a **Bot** launched. Phase 7 uses parent, `consult`, and `brief_json`. |
+| `code_session_mounts` | `code_session_id`, `worktree_id`, `role` (`writer` \| `reader`) | One `writer` row per **Worktree** across all sessions. Phase 6 uses both roles. Phase 7 mounts a **Consult** as a reader. |
+| `code_messages` | `id`, `code_session_id`, `counterpart_code_session_id?`, `author_kind` (`human` \| `bot` \| `provider`), `author_id?`, `content_md`, `blocks_json`, `created_at` | Provider rows have a null `author_id`. Phase 6 leaves `counterpart_code_session_id` null. Phase 7 sets it on a parent/child message and shows that message in both transcripts. |
 
 `sessions.bot_id` becomes nullable. A **Session** for a **Code Session** uses `context_type = code_session` and `context_id = code_sessions.id`.
 
-`approvals` gains nullable `code_session_id`. `workspaces.settings_json` gains `codeSpawnPause` (default `8`) and optional `consultProviderProfileId` / `consultModel`.
+`approvals` gains nullable `code_session_id`. Phase 7 adds `workspaces.settings_json.codeSpawnPause` (default `8`) and optional `consultProviderProfileId` / `consultModel`.
 
 ---
 
@@ -213,3 +222,32 @@ These extend the schema in [`05-persistence-and-daemon-api.md`](./05-persistence
 - No embedded terminal.
 - No stored pull-request row, and no GitHub client other than `gh`.
 - No second full-width title bar.
+
+---
+
+## 12. Phase 6
+
+Implement this document. Leave [`08-orchestration.md`](./08-orchestration.md) for Phase 7.
+
+**Depends on:** Phases 1–3. `Cmd+K` from Phase 5 lists **Projects** and **Code Sessions**.
+
+**Read:** this document, [`05-persistence-and-daemon-api.md`](./05-persistence-and-daemon-api.md), [`06-ui-ux-design.md`](./06-ui-ux-design.md), [`01-acp-and-providers.md`](./01-acp-and-providers.md), [`03-plugins-and-standards.md`](./03-plugins-and-standards.md), [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md).
+
+**Out of scope:** child **Code Sessions**, **Consults**, **Briefs**, `spawn_code_session`, `message_code_session`, split **Approvals**, nested rail or **Bot** card, **Stop children**, descendant archive, combined pull requests, `codeSpawnPause`.
+
+### 12.1 Milestones
+
+Run these in order. A later milestone starts after the previous one is usable.
+
+1. **Records, Projects, and Worktrees.** Register a git **Project**. Create a managed **Worktree** with `.worktreeinclude`. Enforce one writer. Archive, delete, and reopen a root session, including the dirty-**Worktree** confirmation.
+2. **A root Code Session can run.** A person starts a session from the Code surface. The provider receives mounted **Worktree** instructions, **MCP Servers**, and **Skills**. The isolator allows those **Worktrees** and temp. Turns stream into `code_messages`. `code_default` and `code_loose` gate shell, network, commit, push, and pull request. Model, effort, and **Session Handoff** work on that session.
+3. **Code surface craft.** **Bots** / **Code** rail switch, **Projects** list, new-session control, canvas, inspector file tree and diff, archive/reopen, pull-request status from `gh`, `Cmd+K`, **Stop**, and **Stop All**. Light and Dark.
+4. **Bot launch and steer.** `register_project`, `launch_code_session`, `steer_code_session`, and `read_code_session` for a root. The conversation shows one card. Opening the card opens that **Code Session**.
+
+### 12.2 Done when
+
+- A person can register a **Project**, start a root **Code Session**, complete a turn, inspect the diff, and see pull-request status when `gh` is available.
+- A **Bot** can request **Project** registration, launch a root **Code Session**, and steer it from the conversation card.
+- Archive removes managed **Worktrees** and leaves branches and pull requests. Reopen restores the transcript.
+- Schema seams in §10 exist. Phase 6 writes root rows and leaves parent, **Brief**, consult lifecycle, and counterpart messages unused.
+- `mise exec -- pnpm build`, `mise exec -- pnpm typecheck`, and `mise exec -- pnpm test` pass. UI changes are checked in Light and Dark against [`06-ui-ux-design.md`](./06-ui-ux-design.md).
