@@ -7,12 +7,12 @@ A local-first collaborative workbench where a human works alongside a team of pe
 ### Actors & Conversations
 
 **Workspace**:
-The top-level environment containing all **Bots**, **Channels**, **Direct Chats**, **Routines**, **Services**, and shared files.
+The top-level environment containing all **Bots**, **Channels**, **Direct Chats**, **Projects**, **Worktrees**, **Code Sessions**, **Routines**, **Services**, and shared files.
 _Avoid_: Project, vault, organization
 
 **Actor**:
-Any participant capable of sending messages, triggering actions, or authoring records—specifically a human, **Bot**, **Routine**, **Service**, or **Connector**.
-_Avoid_: Sender, principal, entity
+A human, **Bot**, **Routine**, **Service**, or **Connector** that can send messages, trigger actions, or author records.
+_Avoid_: Code Session, sender, principal, entity
 
 **Bot**:
 A persistent AI teammate with its own identity, instructions, **Autonomy Policy**, home directory, and default **Provider Profile**.
@@ -30,6 +30,28 @@ _Avoid_: Room, group chat, space
 A focused sub-conversation branched off a message inside a **Channel** or **Direct Chat**.
 _Avoid_: Sub-chat, reply chain
 
+### Code
+
+**Project**:
+A git repository registered in a **Workspace**, with one or more **Worktrees**.
+_Avoid_: Workspace, code workspace, folder
+
+**Worktree**:
+A working directory of a **Project** checked out at a single HEAD.
+_Avoid_: Workspace, checkout, working copy
+
+**Code Session**:
+Durable coding work executed by a **Provider Profile** and mounting any number of **Worktrees**. It is linked to a **Bot** only when that **Bot** starts or steers it, and it may be a child of another **Code Session**.
+_Avoid_: Session, thread, chat
+
+**Consult**:
+A child **Code Session** whose run ends by returning one result to its parent. The **Code Session** remains until it is archived.
+_Avoid_: Sub-agent, subagent
+
+**Brief**:
+The instructions a parent **Code Session** writes for one child **Code Session** when it spawns that child.
+_Avoid_: Handoff, handoff doc, task, plan doc
+
 ### Providers
 
 **Driver**:
@@ -37,12 +59,12 @@ The integration layer for a specific underlying coding-agent runtime or protocol
 _Avoid_: Adapter, backend, engine
 
 **Provider Profile**:
-A configured account or subscription instance of a **Driver** that a **Bot** can run on.
+A configured account or subscription instance of a **Driver** that a **Bot** or **Code Session** can run on.
 _Avoid_: Account, provider instance, connection
 
 **Session**:
-An active runtime conversation state binding a **Bot** and a **Provider Profile** to a specific **Direct Chat**, **Channel**, **Thread**, or **Routine** run.
-_Avoid_: Context window, run, process
+The live process of a **Provider Profile** executing one **Direct Chat**, **Channel**, **Thread**, **Routine** run, or **Code Session**.
+_Avoid_: Code Session, context window, run
 
 **Session Handoff**:
 The transition of an ongoing conversation from one **Provider Profile** to another by rehydrating a fresh **Session** from the canonical conversation history.
@@ -55,11 +77,11 @@ An installable, versioned bundle that contributes any combination of **MCP Serve
 _Avoid_: Extension, add-on, module
 
 **MCP Server**:
-An external tool or resource server shared at the app level and made available to **Bots**.
+An external tool or resource server shared at the app level and made available to **Bots** and **Code Sessions**.
 _Avoid_: Tool server, integration
 
 **Skill**:
-A reusable instruction or procedure package that **Bots** can discover and follow.
+A reusable instruction or procedure package that **Bots** and **Code Sessions** can discover and follow.
 _Avoid_: Playbook, prompt template, workflow
 
 **Connector**:
@@ -77,9 +99,9 @@ A supervised, always-on deterministic local process that **Bots** can create, mo
 _Avoid_: Daemon, background job, microservice
 
 **Autonomy Policy**:
-A **Bot**'s permission posture governing which actions execute automatically and which require human **Approval**.
+A permission posture on a **Bot** or **Code Session** governing which actions run automatically and which require an **Approval**.
 _Avoid_: Permission mode, trust level, safety setting
 
 **Approval**:
-A pending human decision authorizing or denying a sensitive action requested by a **Bot**.
+A pending human decision authorizing or denying a sensitive action requested by a **Bot** or a **Code Session**.
 _Avoid_: Confirmation, action card, permission prompt

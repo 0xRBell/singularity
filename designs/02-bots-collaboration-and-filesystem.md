@@ -2,6 +2,8 @@
 
 This document specifies how **Bots** are modeled, how human-to-bot and bot-to-bot collaboration works across **Direct Chats**, **Channels**, and **Threads**, how system prompts are layered, and how the **Workspace** filesystem enforces `home/private` boundaries through a toggleable isolation seam.
 
+Coding work on a repository is a **Code Session**, not a **Bot** turn. See [`07-code-sessions.md`](./07-code-sessions.md) and [`08-orchestration.md`](./08-orchestration.md).
+
 ---
 
 ## 1. Bot Identity & Configuration Model

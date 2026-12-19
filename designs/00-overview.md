@@ -153,7 +153,9 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 | [`03-plugins-and-standards.md`](./03-plugins-and-standards.md) | **Plugins**, **MCP Servers**, **Skills** (`SKILL.md`), `AGENTS.md`, Lifecycle Hooks, **Connectors**, `SecretStore` |
 | [`04-routines-and-services.md`](./04-routines-and-services.md) | **Routines** (cron/webhook/events), tunnel ingress, **Services** Process Supervisor, **Autonomy Policies** & **Approval** Queue |
 | [`05-persistence-and-daemon-api.md`](./05-persistence-and-daemon-api.md) | Swappable Storage Repositories, SQLite (Drizzle/WAL/FTS5) schema, local HTTP/WS control plane |
-| [`06-ui-ux-design.md`](./06-ui-ux-design.md) | Electron + Svelte 5 + `shadcn-svelte` workbench, visual system, wireframes, key flows, Svelte 5 `llms.txt` setup |
+| [`06-ui-ux-design.md`](./06-ui-ux-design.md) | Electron + Svelte 5 + daisyUI v5 workbench, visual system, wireframes, key flows, Svelte 5 `llms.txt` setup |
+| [`07-code-sessions.md`](./07-code-sessions.md) | **Projects**, **Worktrees**, **Code Sessions**, **Autonomy Policy**, pull-request status, and the **Bot** card |
+| [`08-orchestration.md`](./08-orchestration.md) | Parent/child **Code Sessions**, **Briefs**, **Consults**, spawn **Approvals**, and pull requests |
 
 ---
 
@@ -165,3 +167,4 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 4. **Phase 3 — Plugins & Harness Standards**: Implement `packages/plugins` (`singularity-plugin.json` + `.agents`/Claude compatibility loader), app-level **MCP Server** injection with `SecretStore`, **Skills** (`SKILL.md`), `AGENTS.md` + `systemPrompt` layering, and Lifecycle Hooks.
 5. **Phase 4 — Routines, Services & Connectors**: Build cron/webhook/event **Routine** engine with deterministic pre-checks, optional tunnel ingress, always-on **Service** Process Supervisor with live logs, tray lifecycle/`launchd`, and initial **Connector** SDK.
 6. **Phase 5 — Polish & Hardening**: Keyboard-first `Cmd+K` palette, FTS5 global search, crash-recovery polish, performance profiling, and UX refinement.
+7. **Phase 6 — Code Sessions & Orchestration**: **Projects**, managed **Worktrees**, the Code surface, **Bot**-launched **Code Sessions**, and the parent/child tree in [`07-code-sessions.md`](./07-code-sessions.md) and [`08-orchestration.md`](./08-orchestration.md). Depends on Phases 1–3.
