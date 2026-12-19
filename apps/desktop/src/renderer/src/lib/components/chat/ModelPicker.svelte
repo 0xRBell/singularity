@@ -288,9 +288,7 @@
           ? 'sm:max-w-[165px] bg-base-300/70 px-2.5 py-1 text-[10px] font-medium text-base-content/85 hover:bg-base-300'
           : 'sm:max-w-[260px] bg-base-300/70 px-3 py-1 text-[11px] font-medium text-base-content/85 hover:bg-base-300'}"
     >
-      {#if minimal}
-        <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
-      {:else if allowBotDefault && !selectedProfileId}
+      {#if allowBotDefault && !selectedProfileId}
         <Cpu class="h-3 w-3 shrink-0 text-primary/80" />
       {:else}
         <ModelIcon
@@ -298,7 +296,7 @@
           modelName={activeModelOption?.name}
           driverId={activeProfile?.driverId}
           profileName={activeProfile?.name}
-          class={compact ? 'h-3 w-3' : 'h-3.5 w-3.5'}
+          class={compact || minimal ? 'h-3 w-3' : 'h-3.5 w-3.5'}
         />
       {/if}
       <span class="truncate">{buttonLabel}</span>
