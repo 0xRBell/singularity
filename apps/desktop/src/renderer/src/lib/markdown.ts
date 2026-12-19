@@ -1,148 +1,292 @@
-export type InlineSpan =
+import { lexer, type Token, type Tokens } from 'marked';
+
+export type TableAlign = 'left' | 'center' | 'right' | null;
+
+export type InlineNode =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
-  | { kind: 'bold'; text: string }
-  | { kind: 'italic'; text: string }
-  | { kind: 'link'; text: string; href: string };
+  | { kind: 'bold'; children: InlineNode[] }
+  | { kind: 'italic'; children: InlineNode[] }
+  | { kind: 'strikethrough'; children: InlineNode[] }
+  | { kind: 'link'; href: string; children: InlineNode[] }
+  | { kind: 'break' };
+
+export type MarkdownListItem = {
+  checked: boolean | null;
+  blocks: MarkdownBlock[];
+};
 
 export type MarkdownBlock =
   | { kind: 'code'; lang: string; code: string }
-  | { kind: 'heading'; level: 1 | 2 | 3; spans: InlineSpan[] }
-  | { kind: 'blockquote'; spans: InlineSpan[] }
-  | { kind: 'list'; items: InlineSpan[][] }
-  | { kind: 'paragraph'; spans: InlineSpan[] };
-
-const INLINE_PATTERN =
-  /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\)|\*[^*\n]+\*)/g;
-const FENCE_START = /^```([a-zA-Z0-9_+-]*)\s*$/;
-const HEADING = /^(#{1,3})\s+(.+)$/;
-
-export function parseInlineSpans(text: string): InlineSpan[] {
-  const spans: InlineSpan[] = [];
-  let cursor = 0;
-
-  for (const match of text.matchAll(INLINE_PATTERN)) {
-    const index = match.index ?? 0;
-    if (index > cursor) {
-      spans.push({ kind: 'text', text: text.slice(cursor, index) });
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; spans: InlineNode[] }
+  | { kind: 'blockquote'; blocks: MarkdownBlock[] }
+  | { kind: 'list'; ordered: boolean; start: number; items: MarkdownListItem[] }
+  | { kind: 'paragraph'; spans: InlineNode[] }
+  | {
+      kind: 'table';
+      align: TableAlign[];
+      header: InlineNode[][];
+      rows: InlineNode[][][];
     }
+  | { kind: 'thematicBreak' };
 
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      spans.push({ kind: 'code', text: token.slice(1, -1) });
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      spans.push({ kind: 'bold', text: token.slice(2, -2) });
-    } else if (token.startsWith('[') && match[2]) {
-      const closeBracket = token.indexOf('](');
-      const label = closeBracket > 1 ? token.slice(1, closeBracket) : match[2];
-      spans.push({ kind: 'link', text: label, href: match[2] });
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      spans.push({ kind: 'italic', text: token.slice(1, -1) });
-    } else {
-      spans.push({ kind: 'text', text: token });
-    }
-
-    cursor = index + token.length;
-  }
-
-  if (cursor < text.length) {
-    spans.push({ kind: 'text', text: text.slice(cursor) });
-  }
-
-  return spans;
-}
+const LEXER_OPTIONS = { gfm: true, breaks: false } as const;
 
 export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
   if (!input) return [];
+  return mapBlocks(lexer(input, LEXER_OPTIONS));
+}
 
-  const lines = input.replace(/\r\n/g, '\n').split('\n');
+function mapBlocks(tokens: Token[]): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
-  let i = 0;
+  for (const token of tokens) {
+    const mapped = mapBlock(token);
+    if (mapped) blocks.push(...mapped);
+  }
+  return blocks;
+}
 
-  while (i < lines.length) {
-    const line = lines[i] ?? '';
-
-    // Fenced code block (handles unclosed fences gracefully while streaming)
-    const fenceMatch = line.match(FENCE_START);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] ?? '';
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !(lines[i] ?? '').match(/^```\s*$/)) {
-        codeLines.push(lines[i] ?? '');
-        i += 1;
+function mapBlock(token: Token): MarkdownBlock[] | null {
+  switch (token.type) {
+    case 'space':
+    case 'def':
+      return null;
+    case 'hr':
+      return [{ kind: 'thematicBreak' }];
+    case 'heading': {
+      const heading = token as Tokens.Heading;
+      return [
+        {
+          kind: 'heading',
+          level: clampHeadingLevel(heading.depth),
+          spans: mapInlineTokens(heading.tokens ?? []),
+        },
+      ];
+    }
+    case 'code': {
+      const code = token as Tokens.Code;
+      return [{ kind: 'code', lang: languageLabel(code.lang), code: code.text }];
+    }
+    case 'blockquote': {
+      const quote = token as Tokens.Blockquote;
+      return [{ kind: 'blockquote', blocks: mapBlocks(quote.tokens ?? []) }];
+    }
+    case 'list': {
+      const list = token as Tokens.List;
+      return [
+        {
+          kind: 'list',
+          ordered: list.ordered,
+          start: typeof list.start === 'number' ? list.start : 1,
+          items: list.items.map(mapListItem),
+        },
+      ];
+    }
+    case 'table': {
+      const table = token as Tokens.Table;
+      return [
+        {
+          kind: 'table',
+          align: table.align.map(normalizeAlign),
+          header: table.header.map((cell) => mapInlineTokens(cell.tokens ?? [])),
+          rows: table.rows.map((row) => row.map((cell) => mapInlineTokens(cell.tokens ?? []))),
+        },
+      ];
+    }
+    case 'paragraph': {
+      const paragraph = token as Tokens.Paragraph;
+      return [{ kind: 'paragraph', spans: mapInlineTokens(paragraph.tokens ?? []) }];
+    }
+    case 'text': {
+      const text = token as Tokens.Text;
+      if (text.tokens?.length) {
+        return [{ kind: 'paragraph', spans: mapInlineTokens(text.tokens) }];
       }
-      if (i < lines.length) {
-        i += 1; // consume closing ```
+      return [{ kind: 'paragraph', spans: [{ kind: 'text', text: text.text }] }];
+    }
+    case 'html': {
+      const html = token as Tokens.HTML;
+      return [{ kind: 'paragraph', spans: [{ kind: 'text', text: html.text || html.raw }] }];
+    }
+    default:
+      if ('text' in token && typeof token.text === 'string' && token.text.length > 0) {
+        return [{ kind: 'paragraph', spans: [{ kind: 'text', text: token.text }] }];
       }
-      blocks.push({ kind: 'code', lang, code: codeLines.join('\n') });
-      continue;
-    }
-
-    // Blank line
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-
-    // Headings
-    const headingMatch = line.match(HEADING);
-    if (headingMatch) {
-      const level = headingMatch[1]!.length as 1 | 2 | 3;
-      blocks.push({
-        kind: 'heading',
-        level,
-        spans: parseInlineSpans(headingMatch[2]!),
-      });
-      i += 1;
-      continue;
-    }
-
-    // Blockquote
-    if (/^\s*>\s?/.test(line)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i] ?? '')) {
-        quoteLines.push((lines[i] ?? '').replace(/^\s*>\s?/, ''));
-        i += 1;
+      if (token.raw) {
+        return [{ kind: 'paragraph', spans: [{ kind: 'text', text: token.raw }] }];
       }
-      blocks.push({
-        kind: 'blockquote',
-        spans: parseInlineSpans(quoteLines.join('\n')),
-      });
+      return null;
+  }
+}
+
+function mapListItem(item: Tokens.ListItem): MarkdownListItem {
+  return {
+    checked: item.task ? Boolean(item.checked) : null,
+    blocks: mapListItemBlocks(item.tokens ?? []),
+  };
+}
+
+function mapListItemBlocks(tokens: Token[]): MarkdownBlock[] {
+  const blocks: MarkdownBlock[] = [];
+  let inlineBuffer: InlineNode[] = [];
+
+  const flushInlines = () => {
+    if (inlineBuffer.length === 0) return;
+    blocks.push({ kind: 'paragraph', spans: mergeTextNodes(inlineBuffer) });
+    inlineBuffer = [];
+  };
+
+  for (const token of tokens) {
+    if (token.type === 'checkbox' || token.type === 'space' || token.type === 'def') {
       continue;
     }
-
-    // Bullet list
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: InlineSpan[][] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? '')) {
-        const itemText = (lines[i] ?? '').replace(/^\s*[-*]\s+/, '');
-        items.push(parseInlineSpans(itemText));
-        i += 1;
-      }
-      blocks.push({ kind: 'list', items });
+    if (isInlineToken(token)) {
+      inlineBuffer.push(...mapInlineToken(token));
       continue;
     }
-
-    // Consume the current line before looking ahead for the next block.
-    const paraLines = [line];
-    i += 1;
-    while (
-      i < lines.length &&
-      (lines[i] ?? '').trim() !== '' &&
-      !FENCE_START.test(lines[i] ?? '') &&
-      !HEADING.test(lines[i] ?? '') &&
-      !/^\s*>\s?/.test(lines[i] ?? '') &&
-      !/^\s*[-*]\s+/.test(lines[i] ?? '')
-    ) {
-      paraLines.push(lines[i] ?? '');
-      i += 1;
-    }
-    blocks.push({
-      kind: 'paragraph',
-      spans: parseInlineSpans(paraLines.join('\n')),
-    });
+    flushInlines();
+    const mapped = mapBlock(token);
+    if (mapped) blocks.push(...mapped);
   }
 
+  flushInlines();
   return blocks;
+}
+
+function mapInlineTokens(tokens: Token[]): InlineNode[] {
+  const nodes: InlineNode[] = [];
+  for (const token of tokens) {
+    nodes.push(...mapInlineToken(token));
+  }
+  return mergeTextNodes(nodes);
+}
+
+function mapInlineToken(token: Token): InlineNode[] {
+  switch (token.type) {
+    case 'text': {
+      const text = token as Tokens.Text;
+      if (text.tokens?.length) return mapInlineTokens(text.tokens);
+      return [{ kind: 'text', text: text.text }];
+    }
+    case 'escape': {
+      const escape = token as Tokens.Escape;
+      return [{ kind: 'text', text: escape.text }];
+    }
+    case 'codespan': {
+      const code = token as Tokens.Codespan;
+      return [{ kind: 'code', text: code.text }];
+    }
+    case 'strong': {
+      const strong = token as Tokens.Strong;
+      return [{ kind: 'bold', children: mapInlineTokens(strong.tokens ?? []) }];
+    }
+    case 'em': {
+      const em = token as Tokens.Em;
+      return [{ kind: 'italic', children: mapInlineTokens(em.tokens ?? []) }];
+    }
+    case 'del': {
+      const del = token as Tokens.Del;
+      return [{ kind: 'strikethrough', children: mapInlineTokens(del.tokens ?? []) }];
+    }
+    case 'br':
+      return [{ kind: 'break' }];
+    case 'link': {
+      const link = token as Tokens.Link;
+      const children = mapInlineTokens(link.tokens ?? []);
+      if (!isSafeHref(link.href)) {
+        return children.length > 0 ? children : [{ kind: 'text', text: link.text }];
+      }
+      return [{ kind: 'link', href: link.href, children }];
+    }
+    case 'image': {
+      const image = token as Tokens.Image;
+      const alt = image.text || flattenInlineText(mapInlineTokens(image.tokens ?? []));
+      return alt ? [{ kind: 'text', text: alt }] : [];
+    }
+    case 'html': {
+      const html = token as Tokens.HTML | Tokens.Tag;
+      return [{ kind: 'text', text: html.text || html.raw }];
+    }
+    case 'checkbox':
+      return [];
+    default:
+      if ('text' in token && typeof token.text === 'string') {
+        return [{ kind: 'text', text: token.text }];
+      }
+      return token.raw ? [{ kind: 'text', text: token.raw }] : [];
+  }
+}
+
+function isInlineToken(token: Token): boolean {
+  switch (token.type) {
+    case 'text':
+    case 'escape':
+    case 'codespan':
+    case 'strong':
+    case 'em':
+    case 'del':
+    case 'br':
+    case 'link':
+    case 'image':
+    case 'html':
+    case 'checkbox':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isSafeHref(href: string): boolean {
+  try {
+    const url = new URL(href);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function languageLabel(lang: string | undefined): string {
+  return (lang ?? '').trim().split(/\s+/, 1)[0] ?? '';
+}
+
+function clampHeadingLevel(depth: number): 1 | 2 | 3 | 4 | 5 | 6 {
+  if (depth <= 1) return 1;
+  if (depth >= 6) return 6;
+  return depth as 2 | 3 | 4 | 5;
+}
+
+function normalizeAlign(align: TableAlign | undefined): TableAlign {
+  return align ?? null;
+}
+
+function mergeTextNodes(nodes: InlineNode[]): InlineNode[] {
+  const merged: InlineNode[] = [];
+  for (const node of nodes) {
+    const prev = merged[merged.length - 1];
+    if (node.kind === 'text' && prev?.kind === 'text') {
+      prev.text += node.text;
+      continue;
+    }
+    merged.push(node);
+  }
+  return merged;
+}
+
+function flattenInlineText(nodes: InlineNode[]): string {
+  return nodes
+    .map((node) => {
+      switch (node.kind) {
+        case 'text':
+        case 'code':
+          return node.text;
+        case 'break':
+          return '\n';
+        case 'bold':
+        case 'italic':
+        case 'strikethrough':
+        case 'link':
+          return flattenInlineText(node.children);
+      }
+    })
+    .join('');
 }

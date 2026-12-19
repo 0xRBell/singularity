@@ -1,6 +1,12 @@
 <script lang="ts">
   import { Check, Copy } from '@lucide/svelte';
-  import { parseMarkdownBlocks, type InlineSpan } from '$lib/markdown';
+  import {
+    parseMarkdownBlocks,
+    type InlineNode,
+    type MarkdownBlock,
+    type MarkdownListItem,
+    type TableAlign,
+  } from '$lib/markdown';
 
   interface Props {
     content: string;
@@ -10,14 +16,14 @@
   let { content, streaming = false }: Props = $props();
 
   let blocks = $derived(parseMarkdownBlocks(content));
-  let copiedBlockIdx = $state<number | null>(null);
+  let copiedKey = $state<string | null>(null);
 
-  async function copyCode(code: string, idx: number): Promise<void> {
+  async function copyCode(code: string, key: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(code);
-      copiedBlockIdx = idx;
+      copiedKey = key;
       setTimeout(() => {
-        if (copiedBlockIdx === idx) copiedBlockIdx = null;
+        if (copiedKey === key) copiedKey = null;
       }, 1500);
     } catch {
       // Clipboard unavailable
@@ -30,90 +36,214 @@
       void window.singularity.openExternal(href);
     }
   }
+
+  function alignClass(align: TableAlign): string {
+    if (align === 'center') return 'text-center';
+    if (align === 'right') return 'text-right';
+    return 'text-left';
+  }
+
+  function headingClass(level: 1 | 2 | 3 | 4 | 5 | 6): string {
+    if (level === 1) return 'pt-1 text-[16px] font-semibold tracking-tight text-base-content';
+    if (level === 2) return 'pt-1 text-[15px] font-semibold tracking-tight text-base-content';
+    return 'pt-0.5 text-[14px] font-semibold text-base-content';
+  }
+
+  function isTightParagraphItem(item: MarkdownListItem): boolean {
+    return item.blocks.length === 1 && item.blocks[0]?.kind === 'paragraph';
+  }
 </script>
 
-{#snippet renderSpans(spans: InlineSpan[])}
-  {#each spans as span, spanIdx (spanIdx)}
-    {#if span.kind === 'code'}
+{#snippet renderInlines(nodes: InlineNode[])}
+  {#each nodes as node, nodeIdx (nodeIdx)}
+    {#if node.kind === 'code'}
       <code class="font-mono-tabular rounded-md bg-base-200 px-1.5 py-0.5 text-[12px] text-base-content/90">
-        {span.text}
+        {node.text}
       </code>
-    {:else if span.kind === 'bold'}
-      <strong class="font-semibold text-base-content">{span.text}</strong>
-    {:else if span.kind === 'italic'}
-      <em class="italic">{span.text}</em>
-    {:else if span.kind === 'link'}
+    {:else if node.kind === 'bold'}
+      <strong class="font-semibold text-base-content">{@render renderInlines(node.children)}</strong>
+    {:else if node.kind === 'italic'}
+      <em class="italic">{@render renderInlines(node.children)}</em>
+    {:else if node.kind === 'strikethrough'}
+      <del class="text-base-content/70">{@render renderInlines(node.children)}</del>
+    {:else if node.kind === 'link'}
       <a
-        href={span.href}
+        href={node.href}
         target="_blank"
         rel="noopener noreferrer"
-        onclick={(e) => handleLinkClick(e, span.href)}
+        onclick={(e) => handleLinkClick(e, node.href)}
         class="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
       >
-        {span.text}
+        {@render renderInlines(node.children)}
       </a>
+    {:else if node.kind === 'break'}
+      <br />
     {:else}
-      {span.text}
+      {node.text}
     {/if}
   {/each}
 {/snippet}
 
-<div class="space-y-3 text-[14px] leading-relaxed text-base-content/92">
-  {#each blocks as block, idx (idx)}
-    {#if block.kind === 'code'}
-      <div class="overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/90">
-        <div
-          class="flex items-center justify-between border-b border-base-content/6 bg-base-300/35 px-3.5 py-1.5 text-[11px] text-base-content/55"
-        >
-          <span class="font-mono-tabular">{block.lang || 'text'}</span>
-          <button
-            type="button"
-            onclick={() => copyCode(block.code, idx)}
-            class="btn btn-ghost btn-xs rounded-full gap-1 px-2 text-[11px] text-base-content/65 hover:text-base-content"
-          >
-            {#if copiedBlockIdx === idx}
-              <Check class="h-3 w-3 text-success" />
-              <span>Copied</span>
-            {:else}
-              <Copy class="h-3 w-3" />
-              <span>Copy</span>
-            {/if}
-          </button>
+{#snippet streamingCaret()}
+  <span class="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"></span>
+{/snippet}
+
+{#snippet renderCode(block: Extract<MarkdownBlock, { kind: 'code' }>, key: string)}
+  <div class="overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/90">
+    <div
+      class="flex items-center justify-between border-b border-base-content/6 bg-base-300/35 px-3.5 py-1.5 text-[11px] text-base-content/55"
+    >
+      <span class="font-mono-tabular">{block.lang || 'text'}</span>
+      <button
+        type="button"
+        onclick={() => copyCode(block.code, key)}
+        class="btn btn-ghost btn-xs rounded-full gap-1 px-2 text-[11px] text-base-content/65 hover:text-base-content"
+      >
+        {#if copiedKey === key}
+          <Check class="h-3 w-3 text-success" />
+          <span>Copied</span>
+        {:else}
+          <Copy class="h-3 w-3" />
+          <span>Copy</span>
+        {/if}
+      </button>
+    </div>
+    <pre class="font-mono-tabular overflow-x-auto p-3.5 text-[12px] leading-relaxed text-base-content/90"><code>{block.code}</code></pre>
+  </div>
+{/snippet}
+
+{#snippet renderTable(block: Extract<MarkdownBlock, { kind: 'table' }>)}
+  <div class="overflow-x-auto rounded-2xl border border-base-content/8">
+    <table class="w-full min-w-max border-collapse text-[13px] leading-snug">
+      <thead class="bg-base-200/90">
+        <tr>
+          {#each block.header as cell, cellIdx (cellIdx)}
+            <th
+              class="border-b border-base-content/8 px-3 py-1.5 font-semibold text-base-content {alignClass(
+                block.align[cellIdx] ?? null,
+              )}"
+            >
+              {@render renderInlines(cell)}
+            </th>
+          {/each}
+        </tr>
+      </thead>
+      <tbody>
+        {#each block.rows as row, rowIdx (rowIdx)}
+          <tr class="border-t border-base-content/6">
+            {#each row as cell, cellIdx (cellIdx)}
+              <td class="px-3 py-1.5 align-top text-base-content/90 {alignClass(block.align[cellIdx] ?? null)}">
+                {@render renderInlines(cell)}
+              </td>
+            {/each}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{/snippet}
+
+{#snippet renderList(block: Extract<MarkdownBlock, { kind: 'list' }>, key: string, showCaret: boolean)}
+  {#if block.ordered}
+    <ol
+      start={block.start}
+      class="list-decimal space-y-1.5 pl-5 marker:text-base-content/35"
+    >
+      {@render renderListItems(block.items, key, showCaret)}
+    </ol>
+  {:else}
+    <ul class="list-disc space-y-1.5 pl-5 marker:text-base-content/35">
+      {@render renderListItems(block.items, key, showCaret)}
+    </ul>
+  {/if}
+{/snippet}
+
+{#snippet renderListItems(items: MarkdownListItem[], key: string, showCaret: boolean)}
+  {#each items as item, itemIdx (itemIdx)}
+    <li class="break-words {item.checked !== null ? 'list-none' : ''}">
+      <div class="flex items-start gap-2">
+        {#if item.checked !== null}
+          <input
+            type="checkbox"
+            class="checkbox checkbox-xs mt-1 rounded border-base-content/25"
+            checked={item.checked}
+            disabled
+            tabindex="-1"
+            aria-hidden="true"
+          />
+        {/if}
+        <div class="min-w-0 flex-1 {item.blocks.length > 1 ? 'space-y-2' : ''}">
+          {#if isTightParagraphItem(item) && item.blocks[0]?.kind === 'paragraph'}
+            {@render renderInlines(item.blocks[0].spans)}
+          {:else}
+            {@render renderBlocks(item.blocks, `${key}.${itemIdx}`, false)}
+          {/if}
+          {#if showCaret && itemIdx === items.length - 1}
+            {@render streamingCaret()}
+          {/if}
         </div>
-        <pre class="font-mono-tabular overflow-x-auto p-3.5 text-[12px] leading-relaxed text-base-content/90"><code>{block.code}</code></pre>
       </div>
+    </li>
+  {/each}
+{/snippet}
+
+{#snippet renderBlocks(blocksToRender: MarkdownBlock[], keyPrefix: string, showCaret: boolean)}
+  {#each blocksToRender as block, idx (idx)}
+    {@const key = `${keyPrefix}.${idx}`}
+    {@const isLast = showCaret && idx === blocksToRender.length - 1}
+    {#if block.kind === 'code'}
+      {@render renderCode(block, key)}
+      {#if isLast}{@render streamingCaret()}{/if}
     {:else if block.kind === 'heading'}
       {#if block.level === 1}
-        <h3 class="pt-1 text-[16px] font-semibold tracking-tight text-base-content">
-          {@render renderSpans(block.spans)}
-        </h3>
+        <h1 class={headingClass(1)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
+        </h1>
       {:else if block.level === 2}
-        <h4 class="pt-1 text-[15px] font-semibold tracking-tight text-base-content">
-          {@render renderSpans(block.spans)}
+        <h2 class={headingClass(2)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
+        </h2>
+      {:else if block.level === 3}
+        <h3 class={headingClass(3)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
+        </h3>
+      {:else if block.level === 4}
+        <h4 class={headingClass(4)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
         </h4>
-      {:else}
-        <h5 class="pt-0.5 text-[14px] font-semibold text-base-content">
-          {@render renderSpans(block.spans)}
+      {:else if block.level === 5}
+        <h5 class={headingClass(5)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
         </h5>
+      {:else}
+        <h6 class={headingClass(6)}>
+          {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
+        </h6>
       {/if}
     {:else if block.kind === 'blockquote'}
       <blockquote
         class="border-l-2 border-primary/40 bg-base-200/50 py-1.5 pr-3 pl-3.5 text-base-content/80 rounded-r-xl"
       >
-        <p class="whitespace-pre-wrap break-words">{@render renderSpans(block.spans)}</p>
+        <div class="space-y-2">
+          {@render renderBlocks(block.blocks, key, isLast)}
+        </div>
       </blockquote>
     {:else if block.kind === 'list'}
-      <ul class="list-disc space-y-1.5 pl-5 marker:text-base-content/35">
-        {#each block.items as item, itemIdx (itemIdx)}
-          <li class="break-words">{@render renderSpans(item)}</li>
-        {/each}
-      </ul>
+      {@render renderList(block, key, isLast)}
+    {:else if block.kind === 'table'}
+      {@render renderTable(block)}
+      {#if isLast}{@render streamingCaret()}{/if}
+    {:else if block.kind === 'thematicBreak'}
+      <hr class="border-0 border-t border-base-content/10" />
+      {#if isLast}{@render streamingCaret()}{/if}
     {:else}
       <p class="whitespace-pre-wrap break-words">
-        {@render renderSpans(block.spans)}{#if streaming && idx === blocks.length - 1}<span
-            class="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"
-          ></span>{/if}
+        {@render renderInlines(block.spans)}{#if isLast}{@render streamingCaret()}{/if}
       </p>
     {/if}
   {/each}
+{/snippet}
+
+<div class="space-y-3 text-[14px] leading-relaxed text-base-content/92">
+  {@render renderBlocks(blocks, 'root', streaming)}
 </div>

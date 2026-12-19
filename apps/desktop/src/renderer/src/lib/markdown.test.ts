@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseInlineSpans, parseMarkdownBlocks } from './markdown';
+import { parseMarkdownBlocks } from './markdown';
 
 describe('parseMarkdownBlocks', () => {
   it('parses headings, lists, paragraphs, and fenced code blocks', () => {
@@ -19,8 +19,17 @@ describe('parseMarkdownBlocks', () => {
     const blocks = parseMarkdownBlocks(md);
     expect(blocks).toHaveLength(4);
     expect(blocks[0]).toMatchObject({ kind: 'heading', level: 2 });
-    expect(blocks[1]).toMatchObject({ kind: 'paragraph' });
-    expect(blocks[2]).toMatchObject({ kind: 'list' });
+    expect(blocks[1]).toEqual({
+      kind: 'paragraph',
+      spans: [
+        { kind: 'text', text: 'Here is ' },
+        { kind: 'bold', children: [{ kind: 'text', text: 'bold' }] },
+        { kind: 'text', text: ' and ' },
+        { kind: 'code', text: 'inline()' },
+        { kind: 'text', text: ' code.' },
+      ],
+    });
+    expect(blocks[2]).toMatchObject({ kind: 'list', ordered: false });
     expect(blocks[3]).toEqual({ kind: 'code', lang: 'ts', code: 'const x = 1;' });
   });
 
@@ -29,40 +38,247 @@ describe('parseMarkdownBlocks', () => {
     expect(blocks).toEqual([{ kind: 'code', lang: 'bash', code: 'pnpm test' }]);
   });
 
-  it.each(['```typescript title=example', '````', '## title\u2028suffix'])(
-    'consumes an unsupported block marker as text: %j',
-    (line) => {
-      expect(parseMarkdownBlocks(line)).toEqual([
-        { kind: 'paragraph', spans: [{ kind: 'text', text: line }] },
-      ]);
-      const paragraph = `Intro\n${line}\nMore text`;
-      expect(parseMarkdownBlocks(`${paragraph}\n## Next\n\`\`\`ts\ncode\n\`\`\``)).toEqual([
-        { kind: 'paragraph', spans: [{ kind: 'text', text: paragraph }] },
-        { kind: 'heading', level: 2, spans: [{ kind: 'text', text: 'Next' }] },
-        { kind: 'code', lang: 'ts', code: 'code' },
-      ]);
-    },
-  );
+  it('parses GFM tables, including alignment and inline code in cells', () => {
+    const md = [
+      '| Path | Result |',
+      '|---|---|',
+      '| Workspace (`bots/neal/...`) | OK |',
+      '| `/etc/hosts` | OK (typical allow) |',
+      '| ~/.ssh/config | EPERM |',
+      '| ~/Documents | EPERM |',
+      '| ps | operation not permitted |',
+    ].join('\n');
 
-  it('only creates links for http/https URLs and ignores javascript: URIs', () => {
-    const safe = parseInlineSpans('[Docs](https://example.com/docs)');
-    expect(safe).toEqual([
-      { kind: 'link', text: 'Docs', href: 'https://example.com/docs' },
+    expect(parseMarkdownBlocks(md)).toEqual([
+      {
+        kind: 'table',
+        align: [null, null],
+        header: [
+          [{ kind: 'text', text: 'Path' }],
+          [{ kind: 'text', text: 'Result' }],
+        ],
+        rows: [
+          [
+            [
+              { kind: 'text', text: 'Workspace (' },
+              { kind: 'code', text: 'bots/neal/...' },
+              { kind: 'text', text: ')' },
+            ],
+            [{ kind: 'text', text: 'OK' }],
+          ],
+          [
+            [{ kind: 'code', text: '/etc/hosts' }],
+            [{ kind: 'text', text: 'OK (typical allow)' }],
+          ],
+          [
+            [{ kind: 'text', text: '~/.ssh/config' }],
+            [{ kind: 'text', text: 'EPERM' }],
+          ],
+          [
+            [{ kind: 'text', text: '~/Documents' }],
+            [{ kind: 'text', text: 'EPERM' }],
+          ],
+          [
+            [{ kind: 'text', text: 'ps' }],
+            [{ kind: 'text', text: 'operation not permitted' }],
+          ],
+        ],
+      },
     ]);
 
-    const unsafe = parseInlineSpans('[Click](javascript:alert(1))');
-    expect(unsafe.every((s) => s.kind !== 'link')).toBe(true);
+    expect(
+      parseMarkdownBlocks('| L | C | R |\n|:--|:-:|--:|\n| a | b | c |'),
+    ).toMatchObject({
+      0: { kind: 'table', align: ['left', 'center', 'right'] },
+    });
+  });
+
+  it('keeps a partial table readable until the delimiter row arrives', () => {
+    expect(parseMarkdownBlocks('| Path | Result |')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: '| Path | Result |' }],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('| Path | Result |\n|---|---|')).toEqual([
+      {
+        kind: 'table',
+        align: [null, null],
+        header: [
+          [{ kind: 'text', text: 'Path' }],
+          [{ kind: 'text', text: 'Result' }],
+        ],
+        rows: [],
+      },
+    ]);
+  });
+
+  it('parses ordered, nested, and task lists', () => {
+    expect(parseMarkdownBlocks('1. One\n2. Two')).toEqual([
+      {
+        kind: 'list',
+        ordered: true,
+        start: 1,
+        items: [
+          {
+            checked: null,
+            blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'One' }] }],
+          },
+          {
+            checked: null,
+            blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'Two' }] }],
+          },
+        ],
+      },
+    ]);
+
+    const nested = parseMarkdownBlocks('- First\n  - Nested\n- Second');
+    expect(nested).toMatchObject({
+      0: {
+        kind: 'list',
+        ordered: false,
+        items: [
+          {
+            blocks: [
+              { kind: 'paragraph', spans: [{ kind: 'text', text: 'First' }] },
+              {
+                kind: 'list',
+                items: [
+                  {
+                    blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'Nested' }] }],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'Second' }] }],
+          },
+        ],
+      },
+    });
+
+    expect(parseMarkdownBlocks('- [ ] Todo\n- [x] Done')).toEqual([
+      {
+        kind: 'list',
+        ordered: false,
+        start: 1,
+        items: [
+          {
+            checked: false,
+            blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'Todo' }] }],
+          },
+          {
+            checked: true,
+            blocks: [{ kind: 'paragraph', spans: [{ kind: 'text', text: 'Done' }] }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('parses strikethrough, nested emphasis, autolinks, and thematic breaks', () => {
+    expect(parseMarkdownBlocks('~~gone~~ and **bold `code`**')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'strikethrough', children: [{ kind: 'text', text: 'gone' }] },
+          { kind: 'text', text: ' and ' },
+          {
+            kind: 'bold',
+            children: [
+              { kind: 'text', text: 'bold ' },
+              { kind: 'code', text: 'code' },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('See https://example.com/docs now')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'See ' },
+          {
+            kind: 'link',
+            href: 'https://example.com/docs',
+            children: [{ kind: 'text', text: 'https://example.com/docs' }],
+          },
+          { kind: 'text', text: ' now' },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('---')).toEqual([{ kind: 'thematicBreak' }]);
+    expect(parseMarkdownBlocks('#### Details')).toMatchObject({
+      0: { kind: 'heading', level: 4 },
+    });
+  });
+
+  it('only creates links for http/https URLs and ignores javascript: URIs', () => {
+    expect(parseMarkdownBlocks('[Docs](https://example.com/docs)')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'link',
+            href: 'https://example.com/docs',
+            children: [{ kind: 'text', text: 'Docs' }],
+          },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('[Click](javascript:alert(1))')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'Click' }],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('[Mail](mailto:a@example.com)')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'Mail' }],
+      },
+    ]);
+  });
+
+  it('renders raw HTML as text and images as alt text', () => {
+    expect(parseMarkdownBlocks('<script>alert(1)</script>\n\nHello <b>x</b>')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: '<script>alert(1)</script>' }],
+      },
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'Hello <b>x</b>' }],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('![diagram](https://example.com/a.png)')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'diagram' }],
+      },
+    ]);
   });
 
   it('parses leading > lines into blockquote blocks with inline formatting', () => {
-    const blocks = parseMarkdownBlocks('> Quoted **Channel** summary');
-    expect(blocks).toEqual([
+    expect(parseMarkdownBlocks('> Quoted **Channel** summary')).toEqual([
       {
         kind: 'blockquote',
-        spans: [
-          { kind: 'text', text: 'Quoted ' },
-          { kind: 'bold', text: 'Channel' },
-          { kind: 'text', text: ' summary' },
+        blocks: [
+          {
+            kind: 'paragraph',
+            spans: [
+              { kind: 'text', text: 'Quoted ' },
+              { kind: 'bold', children: [{ kind: 'text', text: 'Channel' }] },
+              { kind: 'text', text: ' summary' },
+            ],
+          },
         ],
       },
     ]);
