@@ -132,7 +132,7 @@ Every **Bot**'s `AutonomyPolicy` supports fine-grained overrides:
 ### 3.3 Unified Approval Queue & Unattended Behavior
 
 - **Interactive Runs**: Pending **Approvals** render inline right inside the active **Direct Chat**, **Channel**, or **Thread** as crisp Action Cards *and* mirror into the global **Approvals Inbox** in the Left Rail (with unread badge count).
-- **Code Sessions**: A **Code Session** has its own **Autonomy Policy** (`code_default` or `code_loose`). The **Bot** policy only governs launching and steering. Postures, spawn grants, and the **Worktree** boundary are in [`07-code-sessions.md`](./07-code-sessions.md#5-autonomy-policy) and [`08-orchestration.md`](./08-orchestration.md). **Approvals** from a **Code Session** use this same inbox and also render in that session.
+- **Code Sessions**: A **Code Session** has its own **Autonomy Policy** (`code_default` or `code_loose`). The **Bot** policy only governs launching and steering. Postures and the **Worktree** boundary are in [`07-code-sessions.md`](./07-code-sessions.md#5-autonomy-policy). Spawn grants are Phase 7 in [`08-orchestration.md`](./08-orchestration.md). **Approvals** from a **Code Session** use this same inbox and also render in that session.
 - **Unattended Routine / Background Runs**:
   - `pause_and_notify` *(default)*: The ACP session pauses cleanly on `session/request_permission`, fires a macOS desktop notification (and optional **Connector** alert via `on_approval_requested` hook), and waits in the **Approvals Inbox**.
   - `deny_on_timeout`: If unanswered after `approvalTimeoutMs`, denies gracefully so the **Bot** can finish and report what it couldn't run.

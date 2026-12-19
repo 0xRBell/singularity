@@ -2,7 +2,11 @@
 
 Orchestration is a way of using the **Code Session** tree from [`07-code-sessions.md`](./07-code-sessions.md). It is not a new record type, not a workflow editor, and not a glossary entry named Orchestrator. That name stays the daemon's conversation router.
 
+This document is the Phase 7 spec. It depends on Phase 6. Root **Code Sessions**, **Projects**, **Worktrees**, the Code surface, and **Bot** launch of a root already exist. Phase 7 adds children.
+
 Any **Code Session** may propose a split and spawn children. A person may also nest a child by hand. The parent's transcript is the plan. There is no **Task** and no shared plan document ([ADR-0006](../docs/adr/0006-children-receive-a-brief.md)).
+
+This follows [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), and [ADR-0006](../docs/adr/0006-children-receive-a-brief.md). Vocabulary is [`GLOSSARY.md`](../GLOSSARY.md).
 
 ---
 
@@ -11,6 +15,12 @@ Any **Code Session** may propose a split and spawn children. A person may also n
 A child has one parent. It exchanges messages with that parent only. Siblings do not message each other. The parent carries anything one child needs another to know.
 
 There is no maximum depth. A collaborative child may spawn its own children. A **Consult** may spawn children before it returns. Archiving or deleting a parent archives or deletes every descendant ([ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md)).
+
+A child can be archived alone. The parent stays. A parent may archive a descendant whose managed **Worktree** is clean, with no further prompt. Uncommitted work asks you once, listing every dirty **Worktree**.
+
+Giving a child the primary checkout is explicit. The write lock moves to that child until the child finishes or is archived.
+
+Model, effort, **Session Handoff**, and **Autonomy Policy** stay on the session that changed. None of those changes propagate to children. Loosening a parent does not loosen its children. Handoff of one **Code Session** does not hand off its children.
 
 ### 1.1 Unattended spawn pause
 
@@ -76,6 +86,8 @@ Your spawn skips the split **Approval**. It still cannot force-push, push the de
 
 A **Bot** does not get a second spawn tool. It launches a root **Code Session** ([`07-code-sessions.md`](./07-code-sessions.md#8-harness-tools)) and steers it. The root proposes the split, or you add children yourself. Steering does not change a child's provider settings.
 
+`steer_code_session` reaches any session in a tree that **Bot** launched. `read_code_session` returns status, **Brief**, latest parent/child messages, and pull-request status. It does not return the child's tool stream.
+
 Example. You tell `@Builder` in a **Direct Chat**, "build feature xyz in project q." `@Builder` launches a root **Code Session** on that **Project** (registering the **Project** first if you approve). The chat keeps one card. The root proposes a split. You approve it once. Each collaborative child gets a **Brief** and a managed **Worktree**, and each opens its own pull request.
 
 ---
@@ -86,7 +98,7 @@ Each collaborative child commits on its own branch and opens its own pull reques
 
 A combined pull request happens only when you ask. The parent then takes a **Worktree** (creating a managed one if it does not already hold a writer), merges the named child branches there, and resolves conflicts in that **Worktree**. Child pull requests stay open until you close them.
 
-A child that finishes or fails posts that result to the parent (summary, branch, pull-request URL when one exists, and what is left), releases its write lock, and stays in the tree with its **Worktree**. Archive follows [`07-code-sessions.md`](./07-code-sessions.md#33-archive-delete-reopen). A clean managed **Worktree** can be archived by the parent with no further prompt. Uncommitted work asks you once, listing every dirty **Worktree**.
+A child that finishes or fails posts that result to the parent (summary, branch, pull-request URL when one exists, and what is left), releases its write lock, and stays in the tree with its **Worktree**. Archive follows [`07-code-sessions.md`](./07-code-sessions.md#33-archive-delete-reopen) and §1 of this document. A clean managed **Worktree** can be archived by the parent with no further prompt. Uncommitted work asks you once, listing every dirty **Worktree**.
 
 ---
 
@@ -100,3 +112,64 @@ A child that finishes or fails posts that result to the parent (summary, branch,
 - The tool refuses sibling messaging. A child calls it only to spawn its own children, or calls `message_code_session` with the parent id. A parent calls `message_code_session` with a child id.
 
 `message_code_session` appends one message to both transcripts. It does not attach tool traces.
+
+---
+
+## 7. Tree UX
+
+The tree uses the same Code surface as Phase 6. Follow [`06-ui-ux-design.md`](./06-ui-ux-design.md): floating panes, hairline borders, quiet status, Light and Dark. The parent canvas stays the plan. A child is one click away.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ┌────────────────────┐                                                   │
+│ │ ● ● ●              │   singularity / fix-auth            [Stop] [≡ ◫] │
+│ │ ✦ Singularity      │   ─────────────────────────────────────────────  │
+│ │ [ Bots | Code ]    │   transcript                                      │
+│ │ ────────────────── │   ┌──────────────────────────────────────────┐   │
+│ │  Approvals         │   │ children  ● api   ○ tests   waiting     │   │
+│ │                    │   └──────────────────────────────────────────┘   │
+│ │  PROJECTS        + │   composer                                        │
+│ │   singularity      │                                                   │
+│ │     ● fix-auth     │   Inspector: selected Worktree                    │
+│ │       ○ api        │   files · diff · PR status                        │
+│ │       ○ tests      │                                                   │
+│ │     ○ Archived     │                                                   │
+│ └────────────────────┘                                                   │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- The Code rail nests children under their parent. Running, waiting, and pull-request status stay on the row. Archived descendants sit with the parent in Archived.
+- The parent canvas shows a compact children strip: title, kind (collaborative or **Consult**), running / waiting, and pull-request status. Opening a child replaces the canvas with that child's transcript.
+- A parent/child message appears in both transcripts as one quiet counterpart line, with a control that opens the other session. Tool traces stay in the child.
+- Manual spawn opens a **Brief** editor before the child starts: goal, **Project**, base, constraints, acceptance, collaborative or **Consult**, and optional provider overrides.
+- A split **Approval** is one card. It lists every proposed child with title, **Project**, base, and **Brief**. Approve starts that set. Deny leaves the parent waiting with the split still in the transcript.
+- The **Bot** card nests children under the root with the same running / waiting / pull-request status. Pending tree **Approvals** show on the card. Opening a child opens that **Code Session**.
+- **Stop children** sits beside **Stop** on a parent that has live descendants.
+
+---
+
+## 8. Phase 7
+
+Implement this document on top of Phase 6. Do not reopen the root **Code Session** surface except to nest the tree into it.
+
+**Depends on:** Phase 6 done as specified in [`07-code-sessions.md`](./07-code-sessions.md#12-phase-6).
+
+**Read:** this document, [`07-code-sessions.md`](./07-code-sessions.md), [`05-persistence-and-daemon-api.md`](./05-persistence-and-daemon-api.md), [`06-ui-ux-design.md`](./06-ui-ux-design.md), [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0006](../docs/adr/0006-children-receive-a-brief.md).
+
+**Uses from Phase 6:** `parent_code_session_id`, `lifecycle`, `brief_json`, `counterpart_code_session_id`, reader/writer mounts, archive/delete of one session, root **Bot** card, `steer_code_session`, `read_code_session`.
+
+### 8.1 Milestones
+
+Run these in order. A later milestone starts after the previous one is usable. The first milestone is the tree UX you can try by hand.
+
+1. **Manual children.** From a **Code Session**, add a collaborative child or a **Consult**. Edit the **Brief** before start. Inject the **Brief**. Nest the child in the rail and on the parent canvas. Parent/child messages show in both transcripts. A collaborative child gets a managed **Worktree**. A **Consult** mounts the parent read-only and returns one result.
+2. **Model-proposed split.** `spawn_code_session` submits a set. One **Approval** lists every child and grants publish on the named branches. `code_loose` skips that **Approval**. `message_code_session` is the only parent/child channel. Sibling messaging is refused.
+3. **Tree controls and shipping.** Nested **Bot** card. `steer_code_session` and `read_code_session` work on any session in the tree. **Stop children**. Unattended spawn pause. Descendant archive. Each collaborative child opens its own pull request. A combined pull request happens only when you ask.
+
+### 8.2 Done when
+
+- You can nest a child by hand, edit its **Brief**, watch it from the parent, and open its transcript.
+- A parent can propose a split, you can approve that set once, and each collaborative child can open its own pull request inside the grant.
+- A **Consult** returns one result and does not commit, push, or open a pull request.
+- The **Bot** card shows the tree. **Stop children**, spawn pause, and descendant archive work.
+- `mise exec -- pnpm build`, `mise exec -- pnpm typecheck`, and `mise exec -- pnpm test` pass. UI changes are checked in Light and Dark against [`06-ui-ux-design.md`](./06-ui-ux-design.md) and §7 of this document.
