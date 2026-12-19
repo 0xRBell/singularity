@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Blocks,
+    Check,
     FileText,
     FolderOpen,
     Hash,
@@ -12,12 +13,14 @@
     X,
   } from '@lucide/svelte';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
+  import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import ThreadView from './ThreadView.svelte';
@@ -36,14 +39,106 @@
       ? workspaceStore.profiles.find((p) => p.id === selectedBot.defaultProviderProfileId)
       : null,
   );
-  let channelMembers = $derived.by(() => {
-    if (!selectedConversation || selectedConversation.kind !== 'channel') return [];
+  let channelMemberIds = $derived.by(() => {
+    if (!selectedConversation || selectedConversation.kind !== 'channel') return new Set<string>();
     const members = conversationsStore.membersByConversation[selectedConversation.id] ?? [];
-    const botIds = new Set(
-      members.filter((m) => m.actorKind === 'bot').map((m) => m.actorId),
-    );
-    return workspaceStore.bots.filter((b) => botIds.has(b.id));
+    return new Set(members.filter((m) => m.actorKind === 'bot').map((m) => m.actorId));
   });
+  let channelMembers = $derived(workspaceStore.bots.filter((b) => channelMemberIds.has(b.id)));
+  let savingChannel = $state(false);
+  let confirmingDelete = $state(false);
+  let deletingChannel = $state(false);
+  let deleteError = $state<string | null>(null);
+  let settingsError = $state<string | null>(null);
+  let topicDraft = $state('');
+  let topicConversationId = '';
+
+  $effect(() => {
+    if (selectedConversation?.kind !== 'channel') {
+      if (topicConversationId !== '') topicConversationId = '';
+      return;
+    }
+    if (selectedConversation.id === topicConversationId) return;
+    topicConversationId = selectedConversation.id;
+    topicDraft = selectedConversation.topic ?? '';
+    confirmingDelete = false;
+    deleteError = null;
+    settingsError = null;
+  });
+
+  let topicDirty = $derived(
+    selectedConversation?.kind === 'channel' &&
+      topicDraft.trim() !== (selectedConversation.topic ?? '').trim(),
+  );
+
+  async function toggleChannelMember(botId: string): Promise<void> {
+    const conversation = selectedConversation;
+    if (!conversation || conversation.kind !== 'channel' || savingChannel || deletingChannel) return;
+    savingChannel = true;
+    settingsError = null;
+    try {
+      if (channelMemberIds.has(botId)) {
+        await conversationsStore.removeMember(conversation.id, botId);
+      } else {
+        await conversationsStore.addMember(conversation.id, botId);
+      }
+    } catch (error) {
+      settingsError = error instanceof Error ? error.message : 'Failed to update Channel members';
+    } finally {
+      savingChannel = false;
+    }
+  }
+
+  async function updateDefaultResponder(botId: string): Promise<void> {
+    const conversation = selectedConversation;
+    if (!conversation || conversation.kind !== 'channel' || savingChannel || deletingChannel) return;
+    savingChannel = true;
+    settingsError = null;
+    try {
+      await conversationsStore.updateConversation(conversation.id, {
+        defaultResponderBotId: botId || null,
+      });
+    } catch (error) {
+      settingsError = error instanceof Error ? error.message : 'Failed to update default responder';
+    } finally {
+      savingChannel = false;
+    }
+  }
+
+  async function saveTopic(): Promise<void> {
+    const conversation = selectedConversation;
+    if (!conversation || conversation.kind !== 'channel' || savingChannel || deletingChannel) return;
+    savingChannel = true;
+    settingsError = null;
+    try {
+      await conversationsStore.updateConversation(conversation.id, {
+        topic: topicDraft.trim(),
+      });
+    } catch (error) {
+      settingsError = error instanceof Error ? error.message : 'Failed to save Channel topic';
+    } finally {
+      savingChannel = false;
+    }
+  }
+
+  async function deleteChannel(): Promise<void> {
+    const conversation = selectedConversation;
+    if (conversation?.kind !== 'channel' || deletingChannel || savingChannel) return;
+    const id = conversation.id;
+    deletingChannel = true;
+    deleteError = null;
+    try {
+      const deleted = await conversationsStore.deleteChannel(id);
+      uiStore.clearDeletedConversations(deleted);
+      void approvalsStore.hydrate().catch(() => {});
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to delete Channel';
+      if (uiStore.selectedConversationId === id) deleteError = message;
+      else uiStore.globalError = message;
+    } finally {
+      deletingChannel = false;
+    }
+  }
   let conversationThreads = $derived(
     selectedConversation
       ? conversationsStore.threadsForConversation(selectedConversation.id)
@@ -152,7 +247,7 @@
       </div>
     {/if}
   {:else if selectedConversation?.kind === 'channel' && uiStore.activeView === 'chat'}
-    <div class="space-y-3.5 overflow-y-auto">
+    <div class="min-h-0 flex-1 space-y-3.5 overflow-y-auto">
       <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
         <div class="flex items-center gap-3">
           <div
@@ -160,28 +255,64 @@
           >
             <Hash class="h-4.5 w-4.5" />
           </div>
-          <div class="min-w-0">
-            <div class="truncate text-[14px] font-semibold text-base-content">
-              #{selectedConversation.title}
-            </div>
-            <div class="truncate text-[11px] text-base-content/50">
-              {selectedConversation.topic || 'Shared multi-bot Channel'}
-            </div>
+          <div class="min-w-0 truncate text-[14px] font-semibold text-base-content">
+            #{selectedConversation.title}
           </div>
         </div>
 
-        <div class="mt-3.5 space-y-2 border-t border-base-content/6 pt-3 text-[12px]">
-          <div class="flex items-center justify-between">
-            <span class="text-base-content/50">Addressing</span>
-            <Badge tone="neutral">
-              {selectedConversation.defaultResponderBotId
-                ? `Default @${workspaceStore.bots.find((b) => b.id === selectedConversation.defaultResponderBotId)?.slug ?? 'bot'}`
-                : '@mention / @all'}
-            </Badge>
-          </div>
+        <div class="mt-3.5 space-y-3 border-t border-base-content/6 pt-3 text-[12px]">
           <div class="flex items-center justify-between">
             <span class="text-base-content/50">Threads</span>
             <span class="font-mono-tabular text-base-content/75">{conversationThreads.length}</span>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-medium text-base-content/55" for="channel-topic">
+              Topic
+            </label>
+            <div class="mt-1.5 flex items-center gap-1.5">
+              <input
+                id="channel-topic"
+                type="text"
+                bind:value={topicDraft}
+                placeholder="What this Channel is for"
+                disabled={savingChannel || deletingChannel}
+                class="input input-xs h-8 min-w-0 flex-1 rounded-xl bg-base-100 text-[12px]"
+              />
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={!topicDirty || savingChannel || deletingChannel}
+                onclick={saveTopic}
+              >
+                Save
+              </Button>
+            </div>
+          </div>
+
+          <div>
+            <label
+              class="block text-[11px] font-medium text-base-content/55"
+              for="channel-default-responder"
+            >
+              Default Responder
+            </label>
+            <p class="mt-0.5 text-[11px] leading-snug text-base-content/40">
+              Replies when a message has no @mention
+            </p>
+            <select
+              id="channel-default-responder"
+              value={selectedConversation.defaultResponderBotId ?? ''}
+              onchange={(e) =>
+                updateDefaultResponder((e.currentTarget as HTMLSelectElement).value)}
+              disabled={savingChannel || deletingChannel}
+              class="select select-xs mt-1.5 h-8 w-full rounded-xl bg-base-100 text-[12px]"
+            >
+              <option value="">None (@mention or @all only)</option>
+              {#each channelMembers as member (member.id)}
+                <option value={member.id}>@{member.slug} ({member.name})</option>
+              {/each}
+            </select>
           </div>
         </div>
       </div>
@@ -193,31 +324,87 @@
           <Users class="h-3 w-3" />
           Member Bots ({channelMembers.length})
         </div>
-        {#if channelMembers.length === 0}
-          <p class="mt-2 text-[12px] text-base-content/50">No Bots added yet.</p>
+        <p class="mt-1 text-[11px] leading-snug text-base-content/40">
+          Click a Bot to add or remove it.
+        </p>
+        {#if workspaceStore.bots.length === 0}
+          <p class="mt-2 text-[12px] text-base-content/50">No Bots in this Workspace yet.</p>
         {:else}
-          <div class="mt-2.5 space-y-2">
-            {#each channelMembers as member (member.id)}
-              {@const memberProfile = workspaceStore.profiles.find(
-                (p) => p.id === member.defaultProviderProfileId,
-              )}
-              <div class="flex items-center justify-between gap-2 text-[12px]">
+          <div class="mt-2.5 space-y-1">
+            {#each workspaceStore.bots as candidate (candidate.id)}
+              {@const isMember = channelMemberIds.has(candidate.id)}
+              <button
+                type="button"
+                disabled={savingChannel || deletingChannel}
+                onclick={() => toggleChannelMember(candidate.id)}
+                aria-pressed={isMember}
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left text-[12px] transition-colors disabled:opacity-60 {isMember
+                  ? 'bg-primary/10 text-base-content ring-1 ring-primary/30'
+                  : 'text-base-content/55 hover:bg-base-200/80 hover:text-base-content'}"
+              >
                 <span class="flex min-w-0 items-center gap-2">
                   <BotAvatar
-                    avatar={member.avatar}
-                    name={member.name}
-                    seed={member.id}
-                    status={conversationsStore.botStatuses[member.id] ?? 'idle'}
+                    avatar={candidate.avatar}
+                    name={candidate.name}
+                    seed={candidate.id}
+                    status={conversationsStore.botStatuses[candidate.id] ?? 'idle'}
                     size="xs"
+                    showStatusBadge={false}
                   />
-                  <span class="font-mono-tabular truncate text-base-content">@{member.slug}</span>
+                  <span class="font-mono-tabular truncate">@{candidate.slug}</span>
                 </span>
-                {#if memberProfile}
-                  <span class="truncate text-[10px] text-base-content/45">{memberProfile.name}</span>
+                {#if isMember}
+                  <Check class="h-3.5 w-3.5 shrink-0 text-primary" />
                 {/if}
-              </div>
+              </button>
             {/each}
           </div>
+        {/if}
+      </div>
+
+      {#if settingsError}
+        <p class="px-1 text-[12px] text-error" role="alert">{settingsError}</p>
+      {/if}
+
+      <div class="rounded-xl border border-base-content/7 bg-base-100/75 p-4">
+        {#if confirmingDelete}
+          <p class="text-[12px] leading-relaxed text-base-content/75">
+            Delete <strong>#{selectedConversation.title}</strong> and all its messages and Threads?
+            This can’t be undone.
+          </p>
+          {#if deleteError}
+            <p class="mt-2 text-[12px] text-error" role="alert">{deleteError}</p>
+          {/if}
+          <div class="mt-3 flex gap-2">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={deletingChannel}
+              onclick={() => {
+                confirmingDelete = false;
+                deleteError = null;
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="xs"
+              disabled={deletingChannel || savingChannel}
+              onclick={deleteChannel}
+            >
+              {deletingChannel ? 'Deleting…' : 'Delete permanently'}
+            </Button>
+          </div>
+        {:else}
+          <Button
+            variant="danger"
+            size="xs"
+            disabled={deletingChannel || savingChannel}
+            onclick={() => (confirmingDelete = true)}
+          >
+            Delete Channel
+          </Button>
         {/if}
       </div>
     </div>

@@ -66,12 +66,6 @@
   let pinnedToBottom = $state(true);
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
-  let channelSettingsOpen = $state(false);
-  let savingChannel = $state(false);
-  let confirmingDelete = $state(false);
-  let deletingChannel = $state(false);
-  let deleteError = $state<string | null>(null);
-  let editTopic = $state('');
 
   let isChannel = $derived(conversation?.kind === 'channel');
   let activeBot = $derived(
@@ -262,10 +256,6 @@
       promptHistoryState = createPromptHistoryState();
       sendError = null;
       pinnedToBottom = true;
-      channelSettingsOpen = false;
-      confirmingDelete = false;
-      deleteError = null;
-      editTopic = conversation?.topic ?? '';
       if (conversation && conversation.kind === 'channel') {
         void conversationsStore.loadMembers(conversation.id).catch(() => {});
         void conversationsStore.loadQueue(conversation.id).catch(() => {});
@@ -612,63 +602,6 @@
     }
   }
 
-  async function toggleChannelMember(botId: string): Promise<void> {
-    if (!conversation || savingChannel) return;
-    savingChannel = true;
-    try {
-      if (memberBotIds.has(botId)) {
-        await conversationsStore.removeMember(conversation.id, botId);
-      } else {
-        await conversationsStore.addMember(conversation.id, botId);
-      }
-    } finally {
-      savingChannel = false;
-    }
-  }
-
-  async function updateDefaultResponder(botId: string): Promise<void> {
-    if (!conversation || savingChannel) return;
-    savingChannel = true;
-    try {
-      await conversationsStore.updateConversation(conversation.id, {
-        defaultResponderBotId: botId || null,
-      });
-    } finally {
-      savingChannel = false;
-    }
-  }
-
-  async function deleteChannel(): Promise<void> {
-    if (conversation?.kind !== 'channel' || deletingChannel || savingChannel) return;
-    const id = conversation.id;
-    deletingChannel = true;
-    deleteError = null;
-    try {
-      const deleted = await conversationsStore.deleteChannel(id);
-      uiStore.clearDeletedConversations(deleted);
-      // The daemon detaches historical approvals from deleted conversations.
-      void approvalsStore.hydrate().catch(() => {});
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete Channel';
-      if (uiStore.selectedConversationId === id) deleteError = message;
-      else uiStore.globalError = message;
-    } finally {
-      deletingChannel = false;
-    }
-  }
-
-  async function saveTopic(): Promise<void> {
-    if (!conversation || savingChannel) return;
-    savingChannel = true;
-    try {
-      await conversationsStore.updateConversation(conversation.id, {
-        topic: editTopic.trim(),
-      });
-    } finally {
-      savingChannel = false;
-    }
-  }
-
   function botSlugById(id: string): string {
     return workspaceStore.bots.find((b) => b.id === id)?.slug ?? id;
   }
@@ -698,8 +631,7 @@
       messages.length === 0 &&
       unattachedApprovals.length === 0 &&
       pausedTraces.length === 0 &&
-      queuedTurns.length === 0 &&
-      !channelSettingsOpen,
+      queuedTurns.length === 0,
   );
 
   function applyStarterPrompt(item: StarterPrompt): void {
@@ -926,7 +858,7 @@
     : 'ambient-glow-subtle'}"
 >
   {#if !isEmptyHero}
-    <!-- Whisper-quiet context header once conversation has messages or settings drawer open -->
+    <!-- Whisper-quiet context header once the conversation has messages -->
     <header class="flex min-h-13 min-w-0 shrink-0 items-stretch">
       {#if !uiStore.leftRailOpen}
         <div class="w-48 shrink-0"></div>
@@ -959,26 +891,6 @@
               {activeTurns.length} running
             </Badge>
           {/if}
-
-          <button
-            type="button"
-            onclick={() => {
-              channelSettingsOpen = !channelSettingsOpen;
-              if (!channelSettingsOpen) {
-                confirmingDelete = false;
-                deleteError = null;
-              }
-            }}
-            disabled={deletingChannel}
-            aria-expanded={channelSettingsOpen}
-            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200/80 hover:text-base-content {channelSettingsOpen
-              ? 'bg-base-200 text-base-content'
-              : ''}"
-            title="Channel Settings"
-            aria-label="Channel Settings"
-          >
-            <Settings2 class="h-3.5 w-3.5" />
-          </button>
         {:else if activeBot}
           <button
             type="button"
@@ -1025,137 +937,6 @@
     </header>
   {/if}
 
-  {#if isChannel && conversation && channelSettingsOpen}
-    <div
-      class="floating-panel mx-6 mb-3 rounded-2xl border border-base-content/8 bg-base-200/95 p-4 text-[12px]"
-    >
-      <div class="flex items-center justify-between">
-        <span class="font-semibold text-base-content">Channel Settings</span>
-        <button
-          type="button"
-          onclick={() => {
-            channelSettingsOpen = false;
-            confirmingDelete = false;
-            deleteError = null;
-          }}
-          disabled={deletingChannel}
-          class="btn btn-ghost btn-xs btn-circle text-base-content/50"
-          aria-label="Close channel settings"
-        >
-          <X class="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div>
-          <span class="block text-[11px] font-medium text-base-content/55">Member Bots</span>
-          <div class="mt-1.5 flex flex-wrap gap-1.5">
-            {#each workspaceStore.bots as candidate (candidate.id)}
-              {@const isMember = memberBotIds.has(candidate.id)}
-              <button
-                type="button"
-                disabled={savingChannel || deletingChannel}
-                onclick={() => toggleChannelMember(candidate.id)}
-                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors {isMember
-                  ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
-                  : 'bg-base-100 text-base-content/60 ring-1 ring-base-content/8 hover:text-base-content'}"
-              >
-                <BotAvatar
-                  avatar={candidate.avatar}
-                  name={candidate.name}
-                  seed={candidate.id}
-                  size="xs"
-                  showStatusBadge={false}
-                />
-                <span class="font-mono-tabular">@{candidate.slug}</span>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <div class="space-y-2.5">
-          <div>
-            <label
-              class="block text-[11px] font-medium text-base-content/55"
-              for="channel-default-responder"
-            >
-              Default Responder (when no @mention)
-            </label>
-            <select
-              id="channel-default-responder"
-              value={conversation.defaultResponderBotId ?? ''}
-              onchange={(e) =>
-                updateDefaultResponder((e.currentTarget as HTMLSelectElement).value)}
-              disabled={savingChannel || deletingChannel}
-              class="select select-xs mt-1 h-8 w-full rounded-xl bg-base-100 text-[12px]"
-            >
-              <option value="">None (explicit @mention or @all only)</option>
-              {#each memberBots as b (b.id)}
-                <option value={b.id}>@{b.slug} ({b.name})</option>
-              {/each}
-            </select>
-          </div>
-
-          <div class="flex items-center gap-2">
-            <input
-              type="text"
-              bind:value={editTopic}
-              placeholder="Channel topic..."
-              class="input input-xs h-8 flex-1 rounded-xl bg-base-100 text-[12px]"
-            />
-            <Button
-              variant="secondary"
-              size="xs"
-              disabled={savingChannel || deletingChannel}
-              onclick={saveTopic}
-            >
-              Save Topic
-            </Button>
-          </div>
-        </div>
-      </div>
-      <div class="mt-3 space-y-2 border-t border-base-content/8 pt-3">
-        {#if confirmingDelete}
-          <p>
-            Delete <strong>#{conversation.title}</strong> and all its messages and Threads? This
-            can’t be undone.
-          </p>
-          {#if deleteError}
-            <p class="text-error" role="alert">{deleteError}</p>
-          {/if}
-          <div class="flex gap-2">
-            <Button
-              variant="secondary"
-              size="xs"
-              disabled={deletingChannel}
-              onclick={() => {
-                confirmingDelete = false;
-                deleteError = null;
-              }}>Cancel</Button
-            >
-            <Button
-              variant="danger"
-              size="xs"
-              disabled={deletingChannel || savingChannel}
-              onclick={deleteChannel}
-            >
-              {deletingChannel ? 'Deleting…' : 'Delete permanently'}
-            </Button>
-          </div>
-        {:else}
-          <Button
-            variant="danger"
-            size="xs"
-            disabled={deletingChannel || savingChannel}
-            onclick={() => (confirmingDelete = true)}
-          >
-            Delete Channel
-          </Button>
-        {/if}
-      </div>
-    </div>
-  {/if}
-
   {#if isEmptyHero}
     <!-- Centered Hero + Centered Composer over ambient cobalt glow -->
     <div class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
@@ -1179,8 +960,9 @@
             {/if}
             <button
               type="button"
-              onclick={() => (channelSettingsOpen = true)}
+              onclick={() => uiStore.setInspectorTab('details')}
               class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11.5px] text-base-content/55 transition-colors hover:bg-base-200/80 hover:text-base-content"
+              title="Open Channel Details"
             >
               <Settings2 class="h-3 w-3" />
               <span>Settings</span>
