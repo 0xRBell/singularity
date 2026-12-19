@@ -89,7 +89,7 @@ Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-lig
 ```
 
 ### Keyboard-First Ergonomics
-- `Cmd+K` — Global Command Palette (FTS5 message search, jump to **Bot** / **Channel** / **Project** / **Code Session** / **Routine** / **Service** / File, trigger actions like *"New Bot"*, *"Switch Provider"*). The **Bots** / **Code** rail switch and the Code canvas are specified in [`07-code-sessions.md`](./07-code-sessions.md). Nested children, the **Brief** editor, and the split **Approval** are specified in [`08-orchestration.md`](./08-orchestration.md).
+- `Cmd+K` — Global Command Palette (FTS5 message search, including **Attachment** filenames, jump to **Bot** / **Channel** / **Project** / **Code Session** / **Routine** / **Service** / File, trigger actions like *"New Bot"*, *"Switch Provider"*). The **Bots** / **Code** rail switch and the Code canvas are specified in [`07-code-sessions.md`](./07-code-sessions.md). Nested children, the **Brief** editor, and the split **Approval** are specified in [`08-orchestration.md`](./08-orchestration.md).
 - `Cmd+B` — Toggle Floating Left Rail.
 - `Cmd+\` — Toggle Floating Right Inspector (closed by default).
 - `Cmd+Shift+.` — **Stop All** kill switch.
@@ -101,7 +101,7 @@ Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-lig
 
 ### 4.1 Conversation Canvas (Direct Chats, Channels & Threads)
 - **Centered Empty-State Hero**: Empty **Direct Chats** and **Channels** render zero top header chrome, centering the Bot/Channel greeting, the sleek floating composer over the ambient cobalt glow, and 2–3 understated context-aware starter prompts underneath (clicking a starter pre-fills and focuses the composer without auto-sending). Once messages exist, the layout smoothly anchors the composer to the bottom with a whisper-quiet top context title (`#channel` or `Bot Name`, clickable to open Details in the Inspector).
-- **Editorial Timeline**: User messages sit in soft, borderless elevated `rounded-2xl` tonal bubbles, while **Bot** replies render as airy, unboxed full-width prose with quiet inline muted metadata (`Bot Name · Model · 10:14`) rather than stacked pill badges on every message. Secondary actions (`Copy`, `Reply in Thread`) appear cleanly on hover (remaining visible when a Thread exists).
+- **Editorial Timeline**: User messages sit in soft, borderless elevated `rounded-2xl` tonal bubbles, while **Bot** replies render as airy, unboxed full-width prose with quiet inline muted metadata (`Bot Name · Model · 10:14`) rather than stacked pill badges on every message. Secondary actions (`Copy`, `Reply in Thread`) appear cleanly on hover (remaining visible when a Thread exists). Image **Attachments** render as inline previews; text files and PDFs render as compact chips. Click opens an image lightbox or the OS default app. Spec: [`09-attachments.md`](./09-attachments.md).
 - **Session Handoff Marker**: Whenever a turn switches **Provider Profiles** mid-conversation, a subtle hairline divider with a soft pill reads `Handoff → Claude Work` so interleaving is always transparent without clutter.
 - **Collapsible Execution Drawers**: Tool calls, reasoning traces, ACP plan checklists, and file diffs collapse cleanly into a single scannable hairline-bordered pill (`▸ 4 tool calls · 2 file diffs`) that expands on click into soft `rounded-2xl` cards with structured inputs/outputs and unified diffs.
 - **Direct Chat Inline Delegation Cards**: When `@Architect` delegates to `@Researcher` inside a 1:1 **Direct Chat**, a clean nested surface card displays `@Researcher`'s live status, collapsible tool trace, and returned answer right inside the timeline.
@@ -109,6 +109,7 @@ Built on custom daisyUI v5 themes (`singularity-dark` default + `singularity-lig
   - Elevated `rounded-2xl` surface (`bg-base-200`, `1px` hairline border, soft ambient shadow, cobalt `focus-within` ring) with zero keyboard-hint clutter.
   - Minimal `/` (Skills) and `@` (Mentions in Channels) quick triggers on the left; compact `● ModelName` picker pill (subtle cobalt dot + model name + reasoning tag) right beside the circular cobalt **Send** button on the right, plus `Steer` / `Stop` controls only while a turn is active.
   - `@` opens instant **Bot** autocomplete; `/` opens enabled **Skills** autocomplete.
+  - **Attachments** enter by picker, drag-and-drop, or paste. Staged files appear as a removable thumbnail/chip row above the textarea. Send stays blocked while any chip is still uploading or failed.
 - **Interrupted & Loop-Guard Banners**:
   - Crashed turn → inline banner with **Resume** and **Retry Turn**.
   - Autonomous hop budget reached → inline banner showing which **Bot** wants to ping whom, with **Continue (+6 hops)** and **Stop**.

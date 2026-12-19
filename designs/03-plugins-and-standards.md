@@ -128,11 +128,12 @@ Plugins and power users can attach deterministic **Lifecycle Hooks** to intercep
 
 | Hook Event | Trigger Point | Allowed Actions |
 | --- | --- | --- |
-| `before_turn` | Before sending a prompt to an ACP **Session** | Inject context note, rewrite metadata, or block |
+| `before_turn` | Before sending a prompt to an ACP **Session** | Inject context note, rewrite metadata, or block. May read **Attachment** metadata; cannot strip ACP `image` or `resource_link` blocks ([`09-attachments.md`](./09-attachments.md)) |
 | `after_turn` | After a **Bot** completes a turn | Log metrics, trigger follow-up event, post-process |
 | `before_tool` | When an ACP agent requests permission or calls a harness tool | Auto-approve, escalate to human **Approval**, or deny with reason |
 | `after_tool` | After tool completion | Audit, redact, or notify |
-| `on_message` | Whenever any **Actor** posts a message | Custom routing, indexing, or external sync |
+| `on_message` | Whenever any **Actor** posts a message | Custom routing, indexing, or external sync. Payload includes **Attachment** metadata, not bytes |
+
 | `on_approval_requested` | When an **Approval** enters the queue | Forward push alert (e.g., to Slack/mobile via Connector) |
 | `on_routine_trigger` | When a **Routine** fires | Enrich or filter payload |
 

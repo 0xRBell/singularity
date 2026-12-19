@@ -2,7 +2,7 @@
 
 This document specifies how **Bots** are modeled, how human-to-bot and bot-to-bot collaboration works across **Direct Chats**, **Channels**, and **Threads**, how system prompts are layered, and how the **Workspace** filesystem enforces `home/private` boundaries through a toggleable isolation seam.
 
-Coding work on a repository is a **Code Session**, not a **Bot** turn. Phase 6 is [`07-code-sessions.md`](./07-code-sessions.md). Phase 7 nesting is [`08-orchestration.md`](./08-orchestration.md).
+Coding work on a repository is a **Code Session**, not a **Bot** turn. Phase 6 is [`07-code-sessions.md`](./07-code-sessions.md). Phase 7 nesting is [`08-orchestration.md`](./08-orchestration.md). Human **Attachments** on conversation messages are specified in [`09-attachments.md`](./09-attachments.md).
 
 ---
 
@@ -172,8 +172,11 @@ User-chosen during onboarding; plain files inspectable in Finder, VS Code, or Gi
 │       ├── memory/
 │       ├── artifacts/
 │       └── private/      # Strictly private to @coder
-└── services/
-    └── rss-watcher/      # Code & manifest for a deterministic Service
+├── services/
+│   └── rss-watcher/      # Code & manifest for a deterministic Service
+└── conversations/
+    └── <conversationId>/
+        └── attachments/  # Human Attachments; hidden from the File Browser
 ```
 
 ### 5.3 Cross-Bot Access Matrix
@@ -184,6 +187,7 @@ User-chosen during onboarding; plain files inspectable in Finder, VS Code, or Gi
 | `bots/A/**` (outside `private/`) | Read / Write | **Read-Only** | Read / Write |
 | `bots/A/private/**` | Read / Write | **Denied** | Read / Write |
 | `services/**` | Read / Write | Read / Write | Read / Write |
+| `conversations/<id>/attachments/**` | **Read-Only** if the **Bot** belongs to that conversation | **Denied** | Read via daemon |
 | `~/.singularity/**` | **Denied** | **Denied** | Read / Write |
 
 ---

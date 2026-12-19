@@ -25,6 +25,7 @@ export interface StorageRepositories {
   bots: BotRepository;
   conversations: ConversationRepository;   // Direct Chats, Channels, Threads
   messages: MessageRepository;             // Canonical message log + full-text search
+  attachments: AttachmentRepository;       // Attachment metadata; bytes live on the Workspace filesystem
   sessions: SessionRepository;             // ACP session pointers & handoff records
   plugins: PluginRepository;               // Installed Plugins, MCP Servers, Connectors
   routines: RoutineRepository;             // Routine definitions & RoutineRun history
@@ -71,8 +72,10 @@ Every table carries `workspace_id` (future multi-user seam), ISO-8601 UTC timest
 | `bots` | `id`, `workspace_id`, `slug`, `name`, `description`, `avatar_json`, `default_provider_profile_id`, `default_model`, `instructions`, `override_base_prompt`, `autonomy_policy_json`, `isolation_enabled`, `mcp_overrides_json`, `skill_overrides_json`, `archived_at` | Unique `(workspace_id, slug)` |
 | `conversations` | `id`, `workspace_id`, `kind` (`direct_chat` \| `channel` \| `thread`), `title`, `topic`, `parent_conversation_id`, `parent_message_id`, `default_responder_bot_id`, `archived_at`, `created_at` | Unified table for **Direct Chats**, **Channels**, and **Threads** |
 | `conversation_members` | `conversation_id`, `actor_kind`, `actor_id`, `role`, `joined_at` | **Channel** / **Direct Chat** membership (ready for multi-human members later) |
-| `messages` | `id`, `workspace_id`, `conversation_id`, `actor_kind`, `actor_id`, `turn_id`, `provider_profile_id`, `status` (`streaming` \| `completed` \| `interrupted` \| `failed`), `content_md`, `blocks_json`, `trace_id`, `hop_count`, `parent_delegation_id`, `created_at` | Indexed on `(conversation_id, created_at)` and `trace_id`; `blocks_json` stores normalized thoughts, tool calls, diffs, and delegation refs |
-| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search |
+| `messages` | `id`, `workspace_id`, `conversation_id`, `actor_kind`, `actor_id`, `turn_id`, `provider_profile_id`, `status` (`streaming` \| `completed` \| `interrupted` \| `failed`), `content_md`, `blocks_json`, `trace_id`, `hop_count`, `parent_delegation_id`, `created_at` | Indexed on `(conversation_id, created_at)` and `trace_id`; `blocks_json` stores normalized thoughts, tool calls, diffs, and delegation refs. **Attachments** are a separate table, not a `blocks_json` kind |
+| `attachments` | `id`, `workspace_id`, `conversation_id`, `message_id?`, `filename`, `mime_type`, `byte_size`, `created_at`, `expires_at?` | Metadata for human **Attachments**. Bytes live at `conversations/<conversationId>/attachments/<attachmentId>/<safeFilename>`. `message_id` is null while staged. See [`09-attachments.md`](./09-attachments.md) |
+| `attachment_deliveries` | `attachment_id`, `bot_id`, `delivered_at` | Records which **Bot** has already received an **Attachment**, so a later turn can deliver unseen files |
+| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search. The indexed document also includes bound **Attachment** filenames |
 | `sessions` | `id`, `workspace_id`, `bot_id?`, `context_type`, `context_id`, `provider_profile_id`, `acp_session_id`, `state` (`warm` \| `parked` \| `closed`), `last_active_at` | Live ACP **Session**. `bot_id` is null when `context_type = code_session`. |
 | `plugins` | `id`, `workspace_id`, `plugin_id`, `source_kind`, `source_uri`, `version`, `enabled`, `manifest_json`, `install_path`, `installed_at` | Installed **Plugins** and contribution metadata |
 | `mcp_servers` | `id`, `workspace_id`, `plugin_id?`, `name`, `transport`, `config_json`, `enabled`, `last_health_json` | App-level shared **MCP Servers** (standalone or plugin-contributed) |
@@ -133,7 +136,9 @@ All request/response bodies are validated using Zod schemas from `packages/contr
 - **Conversations & Turns**
   - `GET /conversations` / `POST /conversations` (create **Channel** or **Thread**) / `PATCH /conversations/:id`
   - `GET /conversations/:id/messages?cursor=&limit=` — paginated canonical message log
-  - `POST /conversations/:id/messages` — post human message (supports optional `providerProfileId` override and `mode: 'queue' | 'steer'`)
+  - `POST /conversations/:id/messages` — post human message (supports optional `providerProfileId` override, `mode: 'queue' | 'steer'`, and `attachmentIds`; `contentMd` may be empty when `attachmentIds` is non-empty)
+  - `POST /conversations/:id/attachments` / `DELETE /conversations/:id/attachments/:attachmentId` — stage or discard a composer **Attachment**
+  - `GET /attachments/:id` — download **Attachment** bytes for preview or OS open
   - `POST /conversations/:id/turns/:turnId/cancel` — cancel an active turn
   - `POST /conversations/:id/turns/:turnId/resume` — resume an `interrupted` turn
   - `POST /conversations/:id/traces/:traceId/continue` — extend hop budget after loop-guard pause

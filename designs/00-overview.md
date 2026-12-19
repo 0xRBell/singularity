@@ -156,6 +156,7 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 | [`06-ui-ux-design.md`](./06-ui-ux-design.md) | Electron + Svelte 5 + daisyUI v5 workbench, visual system, wireframes, key flows, Svelte 5 `llms.txt` setup |
 | [`07-code-sessions.md`](./07-code-sessions.md) | Phase 6: **Projects**, **Worktrees**, root **Code Sessions**, **Autonomy Policy**, pull-request status, and the **Bot** card |
 | [`08-orchestration.md`](./08-orchestration.md) | Phase 7: parent/child **Code Sessions**, **Briefs**, **Consults**, spawn **Approvals**, tree UX, and pull requests |
+| [`09-attachments.md`](./09-attachments.md) | Human **Attachments** on **Direct Chat**, **Channel**, and **Thread** messages: storage, ACL, composer/timeline, and ACP delivery |
 
 ---
 

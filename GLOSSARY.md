@@ -7,7 +7,7 @@ A local-first collaborative workbench where a human works alongside a team of pe
 ### Actors & Conversations
 
 **Workspace**:
-The top-level environment containing all **Bots**, **Channels**, **Direct Chats**, **Projects**, **Worktrees**, **Code Sessions**, **Routines**, **Services**, and shared files.
+The top-level environment containing all **Bots**, **Channels**, **Direct Chats**, **Projects**, **Worktrees**, **Code Sessions**, **Routines**, **Services**, shared files, and **Attachments**.
 _Avoid_: Project, vault, organization
 
 **Actor**:
@@ -29,6 +29,10 @@ _Avoid_: Room, group chat, space
 **Thread**:
 A focused sub-conversation branched off a message inside a **Channel** or **Direct Chat**.
 _Avoid_: Sub-chat, reply chain
+
+**Attachment**:
+A file a human uploads onto a message in a **Direct Chat**, **Channel**, or **Thread**.
+_Avoid_: File, image, blob, upload
 
 ### Code
 
