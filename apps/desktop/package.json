@@ -20,9 +20,10 @@
     "clean": "rm -rf out dist"
   },
   "dependencies": {
+    "@lucide/svelte": "^1.0.1",
     "@singularity/contracts": "workspace:*",
     "clsx": "^2.1.1",
-    "@lucide/svelte": "^1.0.1",
+    "marked": "^18.4.2",
     "tailwind-merge": "^3.0.1"
   },
   "devDependencies": {
