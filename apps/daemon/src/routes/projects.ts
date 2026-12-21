@@ -208,5 +208,25 @@ export function createProjectRoutes(options: ProjectRoutesOptions): Hono<DaemonA
     return c.json({ worktrees });
   });
 
+  router.get('/:id/branches', async (c) => {
+    const { workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
+    const id = c.req.param('id');
+    const project = await options.storage.repos.projects.getById(id);
+    if (!project || project.workspaceId !== workspaceId) {
+      return c.json({ error: 'Project not found' }, 404);
+    }
+
+    try {
+      const result = await gitWorktree.listLocalBranches(project.rootPath, project.defaultBranch);
+      return c.json(result);
+    } catch {
+      return c.json({
+        branches: [],
+        currentBranch: null,
+        defaultBranch: project.defaultBranch,
+      });
+    }
+  });
+
   return router;
 }

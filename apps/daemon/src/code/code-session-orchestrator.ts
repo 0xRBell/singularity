@@ -43,6 +43,7 @@ import {
   makeSessionKey,
   resolveRealPathSafe,
   SessionPool,
+  type AcpPermissionMode,
   type AcpSessionHandle,
   type AcpTurnEvent,
   type ExecutionIsolator,
@@ -68,6 +69,12 @@ const REPO_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 const MAX_INSTRUCTION_FILE_BYTES = 64 * 1024;
 const PR_TRIGGER_COMMAND_RE = /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
 
+function autonomyPolicyToAcpPermissionMode(
+  policy: CodeSession['autonomyPolicy'],
+): AcpPermissionMode {
+  return policy === 'code_loose' ? 'auto' : 'supervised';
+}
+
 export type CodeSessionErrorCode =
   | 'NOT_FOUND'
   | 'WORKTREE_LOCKED'
@@ -76,17 +83,18 @@ export type CodeSessionErrorCode =
   | 'ARCHIVED'
   | 'TURN_RUNNING'
   | 'UNSUPPORTED_CODE_MODE'
+  | 'FORBIDDEN'
   | 'INVALID_MOUNT'
   | 'DUPLICATE_MOUNT'
   | 'INVALID_STATE';
 
 export class CodeSessionError extends Error {
-  public readonly status: 400 | 404 | 409 | 500;
+  public readonly status: 400 | 403 | 404 | 409 | 500;
   public readonly code: CodeSessionErrorCode | string;
   public readonly extra: Record<string, unknown>;
 
   constructor(
-    status: 400 | 404 | 409 | 500,
+    status: 400 | 403 | 404 | 409 | 500,
     code: CodeSessionErrorCode | string,
     message: string,
     extra: Record<string, unknown> = {},
@@ -505,6 +513,25 @@ export class CodeSessionOrchestrator {
       throw new CodeSessionError(404, 'NOT_FOUND', `Driver not found: ${profile.driverId}`);
     }
 
+    const actorKind = opts?.actorKind ?? 'human';
+    if (input.autonomyPolicy === 'code_loose' && actorKind !== 'human') {
+      throw new CodeSessionError(
+        403,
+        'FORBIDDEN',
+        'Only human actors may enable code_loose Autonomy Policy',
+      );
+    }
+    if (input.codeMode === 'on' && !profile.capabilities.supportsCodeMode) {
+      throw new CodeSessionError(
+        400,
+        'UNSUPPORTED_CODE_MODE',
+        `Provider profile "${profile.name}" does not support Code Mode`,
+      );
+    }
+    const initialCodeMode = profile.capabilities.supportsCodeMode
+      ? (input.codeMode ?? 'off')
+      : 'unsupported';
+
     const title = input.title?.trim() || deriveTitleFromPrompt(input.prompt);
     const slug = deriveCodeSessionSlug(title);
     const now = new Date().toISOString();
@@ -571,8 +598,8 @@ export class CodeSessionOrchestrator {
       providerProfileId: profile.id,
       model: input.model !== undefined ? input.model : (profile.defaultModel ?? null),
       effort: input.effort !== undefined ? input.effort : (profile.defaultReasoningLevel ?? null),
-      autonomyPolicy: 'code_default',
-      codeMode: profile.capabilities.supportsCodeMode ? 'off' : 'unsupported',
+      autonomyPolicy: input.autonomyPolicy ?? 'code_default',
+      codeMode: initialCodeMode,
       status: 'active',
       briefJson: null,
       linkedConversationId: opts?.linkedConversationId ?? null,
@@ -737,6 +764,15 @@ export class CodeSessionOrchestrator {
         }
         if (patch.effort !== undefined && patch.effort && warmEntry.handle.setReasoningLevel) {
           await warmEntry.handle.setReasoningLevel(patch.effort).catch(() => false);
+        }
+        if (
+          patch.autonomyPolicy !== undefined &&
+          patch.autonomyPolicy !== existing.autonomyPolicy &&
+          warmEntry.handle.setPermissionMode
+        ) {
+          await warmEntry.handle
+            .setPermissionMode(autonomyPolicyToAcpPermissionMode(saved.autonomyPolicy))
+            .catch(() => false);
         }
       }
     }
@@ -1273,6 +1309,7 @@ export class CodeSessionOrchestrator {
           model: codeSession.model ?? undefined,
           reasoningLevel: codeSession.effort ?? undefined,
           codeMode: codeSession.codeMode === 'on' ? 'on' : 'off',
+          permissionMode: autonomyPolicyToAcpPermissionMode(codeSession.autonomyPolicy),
           systemPrompt: systemPromptText
             ? {
                 mode: 'append',
@@ -1292,6 +1329,11 @@ export class CodeSessionOrchestrator {
       poolAcquired = true;
       this.sessionMountFingerprint.set(codeSessionId, mountFingerprint);
       activeTurn.handle = acquired.handle;
+      if (acquired.reused && acquired.handle.setPermissionMode) {
+        await acquired.handle
+          .setPermissionMode(autonomyPolicyToAcpPermissionMode(codeSession.autonomyPolicy))
+          .catch(() => false);
+      }
 
       await this.options.storage.repos.sessions.upsert({
         id: existingPointer?.id ?? `sess_${crypto.randomUUID()}`,

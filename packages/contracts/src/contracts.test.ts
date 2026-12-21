@@ -49,6 +49,7 @@ import {
   InstallPluginInputSchema,
   ListCodeMessagesResponseSchema,
   ListCodeSessionsResponseSchema,
+  ListProjectBranchesResponseSchema,
   ListProjectsResponseSchema,
   ListWorktreesResponseSchema,
   MAX_IMAGE_AVATAR_DATA_URL_LENGTH,
@@ -802,9 +803,41 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     });
     expect(createCs.prompt).toBe('Fix auth bug');
     expect(createCs.createWorktree).toBe(true);
+    expect(createCs.autonomyPolicy).toBeUndefined();
+    expect(createCs.codeMode).toBeUndefined();
+
+    const createCsLoose = CreateCodeSessionInputSchema.parse({
+      projectId: 'proj_1',
+      prompt: 'Run tests',
+      autonomyPolicy: 'code_loose',
+      codeMode: 'on',
+    });
+    expect(createCsLoose.autonomyPolicy).toBe('code_loose');
+    expect(createCsLoose.codeMode).toBe('on');
+    expect(
+      CreateCodeSessionInputSchema.safeParse({
+        projectId: 'proj_1',
+        prompt: 'Bad code mode',
+        codeMode: 'unsupported',
+      }).success,
+    ).toBe(false);
     expect(CreateCodeSessionInputSchema.safeParse({ projectId: 'p', prompt: '   ' }).success).toBe(
       false,
     );
+
+    const branchList = ListProjectBranchesResponseSchema.parse({
+      branches: ['main', 'feat/ui', 'fix/bug'],
+      currentBranch: 'feat/ui',
+      defaultBranch: 'main',
+    });
+    expect(branchList.branches).toEqual(['main', 'feat/ui', 'fix/bug']);
+    expect(
+      ListProjectBranchesResponseSchema.parse({
+        branches: [],
+        currentBranch: null,
+        defaultBranch: 'main',
+      }).currentBranch,
+    ).toBeNull();
 
     expect(
       UpdateCodeSessionInputSchema.parse({ autonomyPolicy: 'code_loose', codeMode: 'on' })

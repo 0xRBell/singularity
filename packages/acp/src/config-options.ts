@@ -8,7 +8,22 @@ import type {
   AcpSelectOption,
   AcpSelectOptionGroup,
   AcpSessionConfigOption,
+  AcpSessionModesState,
 } from './protocol.js';
+
+export type AcpPermissionMode = 'supervised' | 'auto';
+
+export interface AcpSessionModeOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface AcpSessionModeCatalog {
+  modeConfigId: string | null;
+  currentModeId: string | null;
+  modes: AcpSessionModeOption[];
+}
 
 function getConfigId(opt: AcpSessionConfigOption): string | null {
   const raw = opt.id ?? opt.configId;
@@ -65,6 +80,168 @@ function flattenSelectOptions(
 
 const REASONING_ID_RE =
   /^(thought[-_]?level|reasoning[-_]?effort|reasoning[-_]?level|reasoning|effort|thinking[-_]?level|thinking[-_]?effort|thinking)$/i;
+
+const MODE_CONFIG_ID_RE =
+  /^(mode|session[-_]?mode|permission[-_]?mode|approval[-_]?policy)$/i;
+
+const BLOCKED_ACP_MODE_TOKENS = new Set([
+  'bypass',
+  'bypasspermissions',
+  'fullaccess',
+  'dangerfullaccess',
+  'dangerous',
+  'yolo',
+  'unrestricted',
+  'dontask',
+  'never',
+  'plan',
+  'readonly',
+  'architect',
+  'askonly',
+]);
+
+function normalizeModeToken(id: string): string {
+  return id.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function isBlockedAcpMode(id: string): boolean {
+  const token = normalizeModeToken(id);
+  if (!token) return true;
+  if (BLOCKED_ACP_MODE_TOKENS.has(token)) return true;
+  if (token.startsWith('bypass') || token.startsWith('danger') || token.includes('readonly')) {
+    return true;
+  }
+  return false;
+}
+
+export function findModeConfigOption(
+  configOptions: AcpSessionConfigOption[] | undefined,
+): AcpSessionConfigOption | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  return (
+    configOptions.find((opt) => opt?.category === 'mode') ??
+    configOptions.find((opt) => {
+      const id = getConfigId(opt);
+      return Boolean(id && MODE_CONFIG_ID_RE.test(id));
+    })
+  );
+}
+
+export function extractSessionModeCatalog(params: {
+  configOptions?: AcpSessionConfigOption[];
+  legacyModes?: AcpSessionModesState;
+  previous?: AcpSessionModeCatalog;
+}): AcpSessionModeCatalog {
+  const { configOptions, legacyModes, previous } = params;
+  const modeOption = findModeConfigOption(configOptions);
+
+  const configModes: AcpSessionModeOption[] = modeOption
+    ? flattenSelectOptions(modeOption.options)
+    : [];
+
+  const legacyList: AcpSessionModeOption[] = [];
+  const seenLegacy = new Set<string>();
+  for (const item of legacyModes?.availableModes ?? []) {
+    const id = typeof item?.id === 'string' ? item.id.trim() : '';
+    if (!id || seenLegacy.has(id)) continue;
+    seenLegacy.add(id);
+    const name =
+      typeof item.name === 'string' && item.name.trim().length > 0 ? item.name.trim() : id;
+    const description =
+      typeof item.description === 'string' && item.description.trim().length > 0
+        ? item.description.trim()
+        : undefined;
+    legacyList.push({ id, name, ...(description ? { description } : {}) });
+  }
+
+  const modes =
+    configModes.length > 0
+      ? configModes
+      : legacyList.length > 0
+        ? legacyList
+        : (previous?.modes ?? []);
+
+  const modeConfigId =
+    (modeOption ? getConfigId(modeOption) : null) ??
+    (modeOption === undefined && legacyList.length === 0 ? (previous?.modeConfigId ?? null) : null);
+
+  const currentModeId =
+    (typeof modeOption?.currentValue === 'string' && modeOption.currentValue.trim()
+      ? modeOption.currentValue.trim()
+      : null) ??
+    (typeof legacyModes?.currentModeId === 'string' && legacyModes.currentModeId.trim()
+      ? legacyModes.currentModeId.trim()
+      : null) ??
+    previous?.currentModeId ??
+    null;
+
+  return {
+    modeConfigId,
+    currentModeId,
+    modes,
+  };
+}
+
+const SUPERVISED_MODE_PREFERENCES = [
+  'default',
+  'ask',
+  'onrequest',
+  'supervised',
+  'normal',
+  'standard',
+  'suggest',
+  'code',
+  'build',
+  'edit',
+  'agent',
+  'workspacewrite',
+  'auto',
+] as const;
+
+const AUTO_MODE_PREFERENCES = [
+  'acceptedits',
+  'autoedit',
+  'autoedits',
+  'workspacewrite',
+  'workspaceauto',
+  'auto',
+  'onrequest',
+  'default',
+  'code',
+  'build',
+  'agent',
+] as const;
+
+/**
+ * Maps Singularity's Code Session permission posture ('supervised' | 'auto') onto
+ * the ACP agent's advertised session modes while strictly avoiding bypass/full-access
+ * or read-only/plan modes so Singularity's ApprovalGate remains authoritative.
+ */
+export function resolveAcpModeForPermissionMode(
+  catalog: AcpSessionModeCatalog | undefined,
+  permissionMode: AcpPermissionMode,
+): string | null {
+  if (!catalog || catalog.modes.length === 0) return null;
+  const safeModes = catalog.modes.filter((m) => !isBlockedAcpMode(m.id));
+  if (safeModes.length === 0) return null;
+
+  const byToken = new Map<string, AcpSessionModeOption>();
+  for (const mode of safeModes) {
+    const token = normalizeModeToken(mode.id);
+    if (token && !byToken.has(token)) {
+      byToken.set(token, mode);
+    }
+  }
+
+  const preferences =
+    permissionMode === 'auto' ? AUTO_MODE_PREFERENCES : SUPERVISED_MODE_PREFERENCES;
+  for (const pref of preferences) {
+    const match = byToken.get(pref);
+    if (match) return match.id;
+  }
+
+  return null;
+}
 
 export function findModelConfigOption(
   configOptions: AcpSessionConfigOption[] | undefined,

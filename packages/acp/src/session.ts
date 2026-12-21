@@ -6,7 +6,13 @@ import type {
   DriverCapabilities,
   ProviderModelCatalog,
 } from '@singularity/contracts';
-import { extractModelCatalog } from './config-options.js';
+import {
+  extractModelCatalog,
+  extractSessionModeCatalog,
+  resolveAcpModeForPermissionMode,
+  type AcpPermissionMode,
+  type AcpSessionModeCatalog,
+} from './config-options.js';
 import type {
   AcpTurnEvent,
   PermissionRequestHandler,
@@ -44,6 +50,8 @@ export interface AcpSessionRuntimeOptions {
   modelCatalog?: ProviderModelCatalog;
   activeModel?: string | null;
   activeReasoningLevel?: string | null;
+  modeCatalog?: AcpSessionModeCatalog;
+  activeModeId?: string | null;
   transport: JsonRpcStdioTransport;
   child: ChildProcess;
   cwd: string;
@@ -411,6 +419,8 @@ export class AcpSessionRuntime {
   public modelCatalog?: ProviderModelCatalog;
   public activeModel: string | null = null;
   public activeReasoningLevel: string | null = null;
+  public modeCatalog?: AcpSessionModeCatalog;
+  public activeModeId: string | null = null;
 
   private readonly transport: JsonRpcStdioTransport;
   private readonly child: ChildProcess;
@@ -436,6 +446,8 @@ export class AcpSessionRuntime {
       options.activeModel ?? options.modelCatalog?.currentModelId ?? null;
     this.activeReasoningLevel =
       options.activeReasoningLevel ?? options.modelCatalog?.currentReasoningLevel ?? null;
+    this.modeCatalog = options.modeCatalog;
+    this.activeModeId = options.activeModeId ?? options.modeCatalog?.currentModeId ?? null;
     this.transport = options.transport;
     this.child = options.child;
     this.cwd = options.cwd;
@@ -616,6 +628,43 @@ export class AcpSessionRuntime {
     return false;
   }
 
+  public async setPermissionMode(mode: AcpPermissionMode): Promise<boolean> {
+    if (this.closed || !this.isAlive()) return false;
+    const targetModeId = resolveAcpModeForPermissionMode(this.modeCatalog, mode);
+    if (!targetModeId) return false;
+    if (targetModeId === this.activeModeId) return true;
+
+    const configId = this.modeCatalog?.modeConfigId;
+    if (configId) {
+      const ok = await this.setConfigOption(configId, targetModeId);
+      if (ok) {
+        this.activeModeId = this.modeCatalog?.currentModeId ?? targetModeId;
+        return true;
+      }
+    }
+
+    try {
+      await this.transport.request(
+        'session/set_mode',
+        {
+          sessionId: this.acpSessionId,
+          modeId: targetModeId,
+        },
+        { timeoutMs: 10_000 },
+      );
+      this.activeModeId = targetModeId;
+      if (this.modeCatalog) {
+        this.modeCatalog = {
+          ...this.modeCatalog,
+          currentModeId: targetModeId,
+        };
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private applyUpdatedConfigOptions(configOptions: AcpSessionConfigOption[]): void {
     const nextCatalog = extractModelCatalog({
       configOptions,
@@ -627,6 +676,16 @@ export class AcpSessionRuntime {
     }
     if (nextCatalog.currentReasoningLevel) {
       this.activeReasoningLevel = nextCatalog.currentReasoningLevel;
+    }
+    const nextModeCatalog = extractSessionModeCatalog({
+      configOptions,
+      previous: this.modeCatalog,
+    });
+    if (nextModeCatalog.modes.length > 0 || nextModeCatalog.currentModeId) {
+      this.modeCatalog = nextModeCatalog;
+      if (nextModeCatalog.currentModeId) {
+        this.activeModeId = nextModeCatalog.currentModeId;
+      }
     }
     if (nextCatalog.models.length > 0) {
       this.capabilities.supportsModelSelection = true;
@@ -863,6 +922,24 @@ export class AcpSessionRuntime {
           : null;
         if (options) {
           this.applyUpdatedConfigOptions(options);
+        }
+        break;
+      }
+      case 'current_mode_update': {
+        const modeId =
+          typeof update.currentModeId === 'string' && update.currentModeId.trim()
+            ? update.currentModeId.trim()
+            : typeof update.modeId === 'string' && update.modeId.trim()
+              ? update.modeId.trim()
+              : null;
+        if (modeId) {
+          this.activeModeId = modeId;
+          if (this.modeCatalog) {
+            this.modeCatalog = {
+              ...this.modeCatalog,
+              currentModeId: modeId,
+            };
+          }
         }
         break;
       }

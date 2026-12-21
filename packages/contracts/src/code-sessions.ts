@@ -190,6 +190,13 @@ export const ListWorktreesResponseSchema = z.object({
 });
 export type ListWorktreesResponse = z.infer<typeof ListWorktreesResponseSchema>;
 
+export const ListProjectBranchesResponseSchema = z.object({
+  branches: z.array(z.string().min(1)),
+  currentBranch: z.string().min(1).nullable(),
+  defaultBranch: z.string().min(1),
+});
+export type ListProjectBranchesResponse = z.infer<typeof ListProjectBranchesResponseSchema>;
+
 export const CodeSessionSummarySchema = CodeSessionSchema.extend({
   mounts: z.array(CodeSessionMountDetailSchema),
   runtimeState: CodeSessionRuntimeStateSchema,
@@ -209,6 +216,8 @@ export const CreateCodeSessionInputSchema = z.object({
   providerProfileId: z.string().min(1).optional(),
   model: z.string().nullable().optional(),
   effort: z.string().nullable().optional(),
+  autonomyPolicy: CodeAutonomyPolicySchema.optional(),
+  codeMode: z.enum(['off', 'on']).optional(),
   createWorktree: z.boolean().default(true),
   baseBranch: z.string().trim().min(1).optional(),
   branch: z.string().trim().min(1).optional(),

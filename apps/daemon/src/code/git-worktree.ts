@@ -395,6 +395,53 @@ export class GitWorktreeService {
     return entries;
   }
 
+  async listLocalBranches(
+    repoRoot: string,
+    knownDefaultBranch?: string,
+  ): Promise<{ branches: string[]; currentBranch: string | null; defaultBranch: string }> {
+    const [currentBranch, refRes] = await Promise.all([
+      this.getCurrentBranch(repoRoot),
+      this.runExec('git', [
+        '-C',
+        repoRoot,
+        'for-each-ref',
+        '--format=%(refname:short)',
+        'refs/heads',
+      ]),
+    ]);
+
+    const defaultBranch =
+      knownDefaultBranch?.trim() || (await this.detectDefaultBranch(repoRoot, currentBranch));
+
+    const seen = new Set<string>();
+    const rawBranches: string[] = [];
+    for (const line of refRes.stdout.split(/\r?\n/)) {
+      const name = line.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      rawBranches.push(name);
+    }
+
+    rawBranches.sort((a, b) => a.localeCompare(b));
+
+    const pinned: string[] = [];
+    if (seen.has(defaultBranch)) {
+      pinned.push(defaultBranch);
+    }
+    if (currentBranch && currentBranch !== defaultBranch && seen.has(currentBranch)) {
+      pinned.push(currentBranch);
+    }
+
+    const pinnedSet = new Set(pinned);
+    const branches = [...pinned, ...rawBranches.filter((b) => !pinnedSet.has(b))];
+
+    return {
+      branches,
+      currentBranch,
+      defaultBranch,
+    };
+  }
+
   async createManagedWorktree(opts: {
     project: Project;
     appInternalRoot: string;

@@ -52,6 +52,7 @@ import type {
   InstallPluginResult,
   ListCodeMessagesResponse,
   ListMessagesResult,
+  ListProjectBranchesResponse,
   McpHealthResult,
   McpServerRecord,
   PluginCatalog,
@@ -1020,6 +1021,12 @@ export class DaemonClient {
       `/projects/${encodeURIComponent(projectId)}/worktrees`,
     );
     return normalizeList<Worktree>(raw, 'worktrees');
+  }
+
+  listProjectBranches(projectId: string): Promise<ListProjectBranchesResponse> {
+    return this.request<ListProjectBranchesResponse>(
+      `/projects/${encodeURIComponent(projectId)}/branches`,
+    );
   }
 
   // ---- Code Sessions ----

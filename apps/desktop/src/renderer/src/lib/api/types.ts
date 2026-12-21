@@ -331,6 +331,7 @@ export type {
   GetCodeSessionResponse,
   ListCodeMessagesResponse,
   ListCodeSessionsResponse,
+  ListProjectBranchesResponse,
   ListProjectsResponse,
   ListWorktreesResponse,
   Project,
