@@ -559,7 +559,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     });
   }
 
-  it('lists the 4 Phase 6 tools and excludes spawn/message code session tools', async () => {
+  it('lists the 6 Code Session tools and excludes spawn/message code session tools', async () => {
     const res = await fetch(`${daemon.url}/internal/mcp/harness`, {
       method: 'POST',
       headers: {
@@ -577,6 +577,8 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
       result: { tools: Array<{ name: string; inputSchema: { additionalProperties?: boolean; properties?: Record<string, unknown> } }> };
     };
     const names = body.result.tools.map((t) => t.name);
+    expect(names).toContain('list_projects');
+    expect(names).toContain('list_code_sessions');
     expect(names).toContain('register_project');
     expect(names).toContain('launch_code_session');
     expect(names).toContain('steer_code_session');
@@ -779,7 +781,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(badSteerModel.isError).toBe(true);
     expect(badSteerModel.text).toContain('model');
 
-    // Cross-Bot steer MUST be refused
+    // Cross-Bot steer MUST STILL be refused
     const crossSteer = await callHarnessMcp(daemon.url, bot2Token, 'steer_code_session', {
       codeSessionId,
       message: 'Hijack session',
@@ -787,12 +789,47 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(crossSteer.isError).toBe(true);
     expect(crossSteer.text.toLowerCase()).toContain('not authorized');
 
-    // Cross-Bot read MUST be refused
+    // Cross-Bot read IS allowed Workspace-wide (read-only) and omits tool blocks
     const crossRead = await callHarnessMcp(daemon.url, bot2Token, 'read_code_session', {
       codeSessionId,
     });
-    expect(crossRead.isError).toBe(true);
-    expect(crossRead.text.toLowerCase()).toContain('not authorized');
+    expect(crossRead.isError).toBe(false);
+    expect(crossRead.json?.codeSessionId).toBe(codeSessionId);
+    expect(crossRead.text).not.toContain(toolSecretOutput);
+    expect(crossRead.text).not.toContain('"blocks"');
+    expect(crossRead.text).not.toContain('"tool_call"');
+
+    // list_projects and list_code_sessions work for any Bot in the Workspace
+    const listProjectsRes = await callHarnessMcp(daemon.url, bot2Token, 'list_projects', {});
+    expect(listProjectsRes.isError).toBe(false);
+    const listedProjects = listProjectsRes.json?.projects as Array<{
+      id: string;
+      name: string;
+      defaultBranch: string;
+    }>;
+    expect(listedProjects).toHaveLength(1);
+    expect(listedProjects[0]?.id).toBe(project.id);
+    expect(listedProjects[0]?.name).toBe('Demo Repo');
+
+    const listSessionsRes = await callHarnessMcp(daemon.url, bot2Token, 'list_code_sessions', {
+      projectId: project.id,
+      status: 'active',
+    });
+    expect(listSessionsRes.isError).toBe(false);
+    const listedSessions = listSessionsRes.json?.codeSessions as Array<{
+      id: string;
+      title: string;
+      status: string;
+      runtimeState: string;
+    }>;
+    expect(listedSessions).toHaveLength(1);
+    expect(listedSessions[0]?.id).toBe(codeSessionId);
+
+    const archivedOnly = await callHarnessMcp(daemon.url, bot2Token, 'list_code_sessions', {
+      status: 'archived',
+    });
+    expect(archivedOnly.isError).toBe(false);
+    expect(archivedOnly.json?.codeSessions).toEqual([]);
 
     // Steer by launching Bot returns non-blocking
     const turn2Gate = createDeferred();
@@ -870,7 +907,8 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(payload.worktrees[0]?.prStatus?.number).toBe(42);
     expect(Object.keys(payload)).not.toContain('blocks');
 
-    // Child Code Session (parentCodeSessionId !== null) MUST be refused for both steer and read
+    // Child Code Session (parentCodeSessionId !== null) MUST still be refused for steer,
+    // while read_code_session is allowed read-only across the Workspace
     const childSession: CodeSession = {
       ...storedSession!,
       id: 'cs_child_test',
@@ -890,8 +928,8 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     const childRead = await callHarnessMcp(daemon.url, bot1Token, 'read_code_session', {
       codeSessionId: childSession.id,
     });
-    expect(childRead.isError).toBe(true);
-    expect(childRead.text.toLowerCase()).toContain('not authorized');
+    expect(childRead.isError).toBe(false);
+    expect(childRead.json?.codeSessionId).toBe(childSession.id);
   });
 
   it('returns error and keeps project_register approval pending when directory was deleted before approval', async () => {

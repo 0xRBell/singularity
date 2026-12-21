@@ -66,6 +66,15 @@ describe('Code-block-safe @botname mention parser', () => {
     });
   });
 
+  it('ignores scoped npm package tokens like @types/node while still matching real @bot mentions', () => {
+    const md =
+      'Upgrade @types/node and @lucide/svelte and @singularity/contracts, then ask @architect to review.';
+    expect(parseBotMentions(md)).toEqual({
+      mentions: ['architect'],
+      hasAll: false,
+    });
+  });
+
   it('handles pathological unclosed markdown links in linear time without ReDoS', () => {
     const start = Date.now();
     const adversarial = `[a](${'a'.repeat(5000)}! @researcher`;

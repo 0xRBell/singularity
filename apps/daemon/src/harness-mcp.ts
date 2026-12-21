@@ -283,6 +283,36 @@ const HARNESS_TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'list_projects',
+    description:
+      'List all git Projects registered in this Workspace with their IDs, paths, default branches, and Worktree counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_code_sessions',
+    description:
+      'List Code Sessions in this Workspace (optionally filtered by projectId or status).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Optional Project ID filter.',
+        },
+        status: {
+          type: 'string',
+          enum: ['active', 'archived', 'all'],
+          description: 'Filter by Code Session status (default: active).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'register_project',
     description:
       'Propose registering a local git repository as a Project. Raises a pending human Approval — the Project is not created until the human approves it.',
@@ -373,13 +403,13 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'read_code_session',
     description:
-      'Read structured status metadata and latest message summary for a root Code Session that you launched. Tool call streams and blocks are omitted.',
+      'Read structured status metadata, mounted Worktrees, PR status, compact diff summary, and recent message summaries for any Code Session in this Workspace. Tool call streams and blocks are omitted.',
     inputSchema: {
       type: 'object',
       properties: {
         codeSessionId: {
           type: 'string',
-          description: 'ID of the root Code Session you launched.',
+          description: 'ID of the Code Session to inspect.',
         },
       },
       required: ['codeSessionId'],
@@ -402,6 +432,8 @@ function assertAllowedKeys(
   }
 }
 
+const LIST_PROJECTS_KEYS = new Set<string>([]);
+const LIST_CODE_SESSIONS_KEYS = new Set(['projectId', 'status']);
 const REGISTER_PROJECT_KEYS = new Set(['path', 'name']);
 const LAUNCH_CODE_SESSION_KEYS = new Set([
   'projectId',
@@ -538,6 +570,12 @@ export class HarnessMcpServer {
           break;
         case 'propose_service':
           data = await this.execProposeService(session, args);
+          break;
+        case 'list_projects':
+          data = await this.execListProjects(session, args);
+          break;
+        case 'list_code_sessions':
+          data = await this.execListCodeSessions(session, args);
           break;
         case 'register_project':
           data = await this.execRegisterProject(session, args);
@@ -1330,6 +1368,80 @@ export class HarnessMcpServer {
     };
   }
 
+  private async execListProjects(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    assertAllowedKeys(args, LIST_PROJECTS_KEYS, 'list_projects');
+    const projects = await this.options.storage.repos.projects.list(session.workspaceId);
+    const items = await Promise.all(
+      projects.map(async (project) => {
+        const worktrees = await this.options.storage.repos.worktrees.listByProject(project.id);
+        return {
+          id: project.id,
+          name: project.name,
+          rootPath: project.rootPath,
+          defaultBranch: project.defaultBranch,
+          worktreeCount: worktrees.length,
+        };
+      }),
+    );
+    return { projects: items };
+  }
+
+  private async execListCodeSessions(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    assertAllowedKeys(args, LIST_CODE_SESSIONS_KEYS, 'list_code_sessions');
+    if (!this.codeSessionOrchestrator) {
+      throw new Error('CodeSessionOrchestrator is not attached to harness MCP server');
+    }
+    if (args.projectId !== undefined && typeof args.projectId !== 'string') {
+      throw new Error('list_code_sessions projectId must be a string');
+    }
+    const statusRaw = args.status;
+    let status: 'active' | 'archived' | 'all' = 'active';
+    if (statusRaw !== undefined) {
+      if (statusRaw !== 'active' && statusRaw !== 'archived' && statusRaw !== 'all') {
+        throw new Error('list_code_sessions status must be one of: active, archived, all');
+      }
+      status = statusRaw;
+    }
+    const projectId =
+      typeof args.projectId === 'string' && args.projectId.trim()
+        ? args.projectId.trim()
+        : undefined;
+
+    const list = await this.codeSessionOrchestrator.listCodeSessions(session.workspaceId, {
+      status,
+      projectId,
+    });
+    return {
+      codeSessions: list.map((cs) => {
+        const projectNames = Array.from(
+          new Set(cs.mounts.map((m) => m.projectName).filter((n): n is string => Boolean(n))),
+        );
+        const branches = cs.mounts
+          .map((m) => m.worktree.branch)
+          .filter((b): b is string => Boolean(b));
+        return {
+          id: cs.id,
+          title: cs.title,
+          slug: cs.slug,
+          status: cs.status,
+          runtimeState: cs.runtimeState,
+          projectNames,
+          branches,
+          linkedBotId: cs.linkedBotId,
+          linkedConversationId: cs.linkedConversationId,
+          pendingApprovalCount: cs.pendingApprovalCount,
+          updatedAt: cs.updatedAt,
+        };
+      }),
+    };
+  }
+
   private async execReadCodeSession(
     session: HarnessSessionContext,
     args: Record<string, unknown>,
@@ -1344,67 +1456,25 @@ export class HarnessMcpServer {
       throw new Error('read_code_session requires a non-empty codeSessionId');
     }
 
-    const detail = await this.codeSessionOrchestrator.getCodeSession(
+    const snapshot = await this.codeSessionOrchestrator.buildCodeSessionContextSnapshot(
       session.workspaceId,
       codeSessionId,
     );
-    if (!detail) {
+    if (!snapshot) {
       throw new Error(`Code Session not found: ${codeSessionId}`);
     }
-    if (
-      detail.codeSession.linkedBotId !== session.botId ||
-      detail.codeSession.parentCodeSessionId !== null
-    ) {
-      throw new Error(
-        `Not authorized to read Code Session "${codeSessionId}": Bots may only read root Code Sessions they launched.`,
-      );
-    }
-
-    let prMap: Record<string, unknown> = {};
-    try {
-      const prRes = await this.codeSessionOrchestrator.getPrStatus(
-        session.workspaceId,
-        codeSessionId,
-      );
-      prMap = prRes.worktrees;
-    } catch {
-      prMap = {};
-    }
-
-    const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
-      codeSessionId,
-      { limit: 10 },
-    );
-    let latestNonEmptyMessage = undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i]!.contentMd.trim().length > 0) {
-        latestNonEmptyMessage = messages[i];
-        break;
-      }
-    }
-    const rawContent = latestNonEmptyMessage?.contentMd.trim() ?? '';
-    const lastMessageSummary =
-      rawContent.length > 0
-        ? rawContent.length > 500
-          ? `${rawContent.slice(0, 499).trimEnd()}…`
-          : rawContent
-        : null;
 
     return {
-      codeSessionId: detail.codeSession.id,
-      title: detail.codeSession.title,
-      status: detail.codeSession.status,
-      runtimeState: detail.runtimeState,
-      linkedConversationId: detail.codeSession.linkedConversationId,
-      worktrees: detail.mounts.map((m) => ({
-        id: m.worktree.id,
-        branch: m.worktree.branch,
-        origin: m.worktree.origin,
-        role: m.role,
-        prStatus: prMap[m.worktree.id] ?? null,
-      })),
-      pendingApprovalCount: detail.pendingApprovals.length,
-      lastMessageSummary,
+      codeSessionId: snapshot.codeSession.id,
+      title: snapshot.codeSession.title,
+      status: snapshot.codeSession.status,
+      runtimeState: snapshot.runtimeState,
+      linkedBotId: snapshot.codeSession.linkedBotId,
+      linkedConversationId: snapshot.codeSession.linkedConversationId,
+      worktrees: snapshot.worktrees,
+      pendingApprovalCount: snapshot.pendingApprovalCount,
+      lastMessageSummary: snapshot.lastMessageSummary,
+      recentMessages: snapshot.recentMessages,
     };
   }
 }

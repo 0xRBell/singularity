@@ -690,16 +690,21 @@ export function applyCodeSessionWsEvent(
               status: p.status ?? 'completed',
             }),
           );
+      const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
+        (m) => m.status === 'streaming',
+      );
+      const prevStream = state.streamingBySession[p.codeSessionId];
       return {
         ...state,
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]: null,
+          [p.codeSessionId]:
+            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
-          runtimeState: 'idle',
+          runtimeState: stillStreaming ? s.runtimeState : 'idle',
           updatedAt: event.ts,
         })),
       };
@@ -717,16 +722,21 @@ export function applyCodeSessionWsEvent(
           status: 'interrupted',
         }),
       );
+      const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
+        (m) => m.status === 'streaming',
+      );
+      const prevStream = state.streamingBySession[p.codeSessionId];
       return {
         ...state,
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]: null,
+          [p.codeSessionId]:
+            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
-          runtimeState: 'idle',
+          runtimeState: stillStreaming ? s.runtimeState : 'idle',
           updatedAt: event.ts,
         })),
       };
@@ -747,16 +757,21 @@ export function applyCodeSessionWsEvent(
             : `Error: ${p.error}`,
         }),
       );
+      const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
+        (m) => m.status === 'streaming',
+      );
+      const prevStream = state.streamingBySession[p.codeSessionId];
       return {
         ...state,
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]: null,
+          [p.codeSessionId]:
+            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
-          runtimeState: 'idle',
+          runtimeState: stillStreaming ? s.runtimeState : 'idle',
           updatedAt: event.ts,
         })),
       };

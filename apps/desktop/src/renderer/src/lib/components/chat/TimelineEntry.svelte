@@ -1,6 +1,17 @@
 <script lang="ts">
   import type { Approval, Conversation, Message } from '@singularity/contracts';
-  import { AlertTriangle, Check, Copy, MessageSquare, Play, RotateCcw } from '@lucide/svelte';
+  import {
+    AlertTriangle,
+    ArrowUpRight,
+    Check,
+    Code2,
+    Copy,
+    GitBranch,
+    MessageSquare,
+    Play,
+    RotateCcw,
+  } from '@lucide/svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
@@ -78,9 +89,21 @@
   });
   let handoffBlocks = $derived(message.blocks.filter((b) => b.kind === 'handoff'));
   let delegationBlocks = $derived(message.blocks.filter((b) => b.kind === 'delegation'));
-  let drawerBlocks = $derived(
-    message.blocks.filter((b) => b.kind !== 'handoff' && b.kind !== 'delegation'),
+  let codeSessionRefBlocks = $derived(
+    message.blocks.filter((b) => b.kind === 'code_session_ref'),
   );
+  let drawerBlocks = $derived(
+    message.blocks.filter(
+      (b) => b.kind !== 'handoff' && b.kind !== 'delegation' && b.kind !== 'code_session_ref',
+    ),
+  );
+
+  async function openReferencedCodeSession(codeSessionId: string): Promise<void> {
+    const existing = codeSessionsStore.getSession(codeSessionId);
+    const projectId = existing?.mounts[0]?.worktree.projectId ?? null;
+    uiStore.selectCodeSession(codeSessionId, projectId);
+    await codeSessionsStore.openSession(codeSessionId).catch(() => {});
+  }
   let canResume = $derived(
     !isHuman &&
       Boolean(message.turnId) &&
@@ -178,6 +201,29 @@
 
   {#if isHuman}
     <div class="flex flex-col items-end">
+      {#if codeSessionRefBlocks.length > 0}
+        <div class="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5">
+          {#each codeSessionRefBlocks as ref (ref.codeSessionId)}
+            <button
+              type="button"
+              onclick={() => openReferencedCodeSession(ref.codeSessionId)}
+              class="group/ref inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/8 bg-base-200/85 px-2.5 py-1 text-left text-[11.5px] text-base-content/80 transition-colors hover:border-primary/35 hover:bg-base-200 hover:text-base-content"
+              title="Open Code Session in Code view"
+              data-testid="message-code-session-ref"
+            >
+              <Code2 class="h-3 w-3 shrink-0 text-primary/80" />
+              <span class="truncate font-medium">{ref.title}</span>
+              {#if ref.branch}
+                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10.5px] text-base-content/45">
+                  <GitBranch class="h-2.5 w-2.5 shrink-0" />
+                  <span class="truncate">{ref.branch}</span>
+                </span>
+              {/if}
+              <ArrowUpRight class="h-3 w-3 shrink-0 text-base-content/40 transition-colors group-hover/ref:text-primary" />
+            </button>
+          {/each}
+        </div>
+      {/if}
       <div
         class="{compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl bg-base-200/95 leading-relaxed text-base-content select-text"
       >

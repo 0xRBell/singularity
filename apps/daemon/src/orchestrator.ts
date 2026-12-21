@@ -41,6 +41,11 @@ import {
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from './approval-gate.js';
 import type {
+  BotConsultRunParams,
+  BotConsultRunResult,
+  CodeSessionOrchestrator,
+} from './code/code-session-orchestrator.js';
+import type {
   HarnessDelegationResult,
   HarnessMcpServer,
   HarnessPingResult,
@@ -238,6 +243,7 @@ export class TurnOrchestrator {
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
   private daemonBaseUrl: string | null = null;
+  private codeSessionOrchestrator?: CodeSessionOrchestrator;
 
   constructor(private readonly options: TurnOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
@@ -402,6 +408,10 @@ export class TurnOrchestrator {
    * human message, mints a fresh traceId (hopCount = 0), and starts all addressed Bots
    * in parallel (with per-session queueing/steering for same-Bot turns).
    */
+  public setCodeSessionOrchestrator(codeSessionOrchestrator: CodeSessionOrchestrator): void {
+    this.codeSessionOrchestrator = codeSessionOrchestrator;
+  }
+
   public async sendHumanMessage(params: {
     workspaceId: string;
     actorId: string;
@@ -411,6 +421,7 @@ export class TurnOrchestrator {
     model?: string;
     reasoningLevel?: string;
     mode?: 'queue' | 'steer';
+    referencedCodeSessionIds?: string[];
   }): Promise<{
     userMessage: Message;
     assistantMessage?: Message;
@@ -454,6 +465,44 @@ export class TurnOrchestrator {
       resolvedTargets.push({ bot, profile, driver });
     }
 
+    const refBlocks: MessageBlock[] = [];
+    const refContextSections: string[] = [];
+    if (
+      this.codeSessionOrchestrator &&
+      Array.isArray(params.referencedCodeSessionIds) &&
+      params.referencedCodeSessionIds.length > 0
+    ) {
+      const uniqueIds = Array.from(
+        new Set(params.referencedCodeSessionIds.map((id) => id.trim()).filter(Boolean)),
+      ).slice(0, 10);
+      for (const csId of uniqueIds) {
+        const snapshot = await this.codeSessionOrchestrator.buildCodeSessionContextSnapshot(
+          params.workspaceId,
+          csId,
+        );
+        if (!snapshot) continue;
+        const primaryMount = snapshot.mounts[0];
+        refBlocks.push({
+          kind: 'code_session_ref',
+          codeSessionId: snapshot.codeSession.id,
+          title: snapshot.codeSession.title,
+          ...(primaryMount?.projectName ? { projectName: primaryMount.projectName } : {}),
+          branch: primaryMount?.worktree.branch ?? null,
+        });
+        refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+      }
+    }
+
+    const referencedCodeContextPrefix =
+      refContextSections.length > 0
+        ? [
+            '<referenced_code_sessions>',
+            'The human attached the following Code Session(s) to this message for reference. You may also call read_code_session(codeSessionId) for fresher details:',
+            ...refContextSections,
+            '</referenced_code_sessions>',
+          ].join('\n')
+        : null;
+
     const userMessage: Message = {
       id: `msg_${crypto.randomUUID()}`,
       workspaceId: params.workspaceId,
@@ -463,7 +512,7 @@ export class TurnOrchestrator {
       providerProfileId: null,
       status: 'completed',
       contentMd: params.contentMd,
-      blocks: [],
+      blocks: refBlocks,
       traceId,
       hopCount: 0,
       parentDelegationId: null,
@@ -514,12 +563,17 @@ export class TurnOrchestrator {
           driver: target.driver,
           model: params.model,
           reasoningLevel: params.reasoningLevel,
-          promptText: formatParallelMentionPrompt(
-            params.conversation,
-            target.bot,
-            addressedBots,
-            params.contentMd,
-          ),
+          promptText: (() => {
+            const basePrompt = referencedCodeContextPrefix
+              ? `${referencedCodeContextPrefix}\n\n${params.contentMd}`
+              : params.contentMd;
+            return formatParallelMentionPrompt(
+              params.conversation,
+              target.bot,
+              addressedBots,
+              basePrompt,
+            );
+          })(),
           traceId,
           hopCount: 0,
           mode,
@@ -561,6 +615,7 @@ export class TurnOrchestrator {
     profile: ProviderProfile;
     driver: ProviderDriver;
     contentMd: string;
+    referencedCodeSessionIds?: string[];
     mode?: 'queue' | 'steer';
   }): Promise<{
     userMessage: Message;
@@ -572,6 +627,44 @@ export class TurnOrchestrator {
     const traceId = `trace_${crypto.randomUUID()}`;
     const nowMs = Date.now();
 
+    const refBlocks: MessageBlock[] = [];
+    const refContextSections: string[] = [];
+    if (
+      this.codeSessionOrchestrator &&
+      Array.isArray(params.referencedCodeSessionIds) &&
+      params.referencedCodeSessionIds.length > 0
+    ) {
+      const uniqueIds = Array.from(
+        new Set(params.referencedCodeSessionIds.map((id) => id.trim()).filter(Boolean)),
+      ).slice(0, 10);
+      for (const csId of uniqueIds) {
+        const snapshot = await this.codeSessionOrchestrator.buildCodeSessionContextSnapshot(
+          params.workspaceId,
+          csId,
+        );
+        if (!snapshot) continue;
+        const primaryMount = snapshot.mounts[0];
+        refBlocks.push({
+          kind: 'code_session_ref',
+          codeSessionId: snapshot.codeSession.id,
+          title: snapshot.codeSession.title,
+          ...(primaryMount?.projectName ? { projectName: primaryMount.projectName } : {}),
+          branch: primaryMount?.worktree.branch ?? null,
+        });
+        refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+      }
+    }
+
+    const referencedCodeContextPrefix =
+      refContextSections.length > 0
+        ? [
+            '<referenced_code_sessions>',
+            'The human attached the following Code Session(s) to this message for reference. You may also call read_code_session(codeSessionId) for fresher details:',
+            ...refContextSections,
+            '</referenced_code_sessions>',
+          ].join('\n')
+        : null;
+
     const userMessage: Message = {
       id: `msg_${crypto.randomUUID()}`,
       workspaceId: params.workspaceId,
@@ -581,7 +674,7 @@ export class TurnOrchestrator {
       providerProfileId: null,
       status: 'completed',
       contentMd: params.contentMd,
-      blocks: [],
+      blocks: refBlocks,
       traceId,
       hopCount: 0,
       parentDelegationId: null,
@@ -1200,6 +1293,221 @@ export class TurnOrchestrator {
     }
     this.harnessTokensBySession.clear();
     this.sessionSpawnEpoch.clear();
+  }
+
+  /**
+   * Executes a single read-only Bot consult triggered by `@bot` inside a Code Session.
+   * The Bot runs strictly inside its own Bot sandbox (`~/Singularity/bots/<slug>/` + `shared/`),
+   * keeping its instructions, memory, Skills, MCP servers, and Autonomy Policy intact while
+   * never receiving write access to any git Worktree.
+   */
+  public async runBotCodeSessionConsult(
+    params: BotConsultRunParams,
+  ): Promise<BotConsultRunResult> {
+    const { workspaceId, codeSessionId, bot, consultPrompt, messageId, turnId } = params;
+    const profile = await this.options.storage.repos.providerProfiles.getById(
+      bot.defaultProviderProfileId,
+    );
+    if (!profile || profile.workspaceId !== workspaceId) {
+      return {
+        status: 'failed',
+        contentMd: '',
+        blocks: [],
+        error: `Provider profile not found for @${bot.slug}`,
+      };
+    }
+
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      return {
+        status: 'failed',
+        contentMd: '',
+        blocks: [],
+        error: `Driver not found: ${profile.driverId}`,
+      };
+    }
+
+    const ws = await this.resolveWorkspace(workspaceId);
+    const directChat = await this.ensureDirectChat(workspaceId, bot);
+    const allBots = await this.options.storage.repos.bots.list(workspaceId);
+    const cwd = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
+    const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+    const isolator =
+      this.explicitIsolator ??
+      createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
+    const promptCtx = await this.buildPromptContext(ws, workspaceId, bot);
+    const systemPromptParts = composeSystemPromptParts({
+      workspace: ws,
+      bot,
+      conversation: directChat,
+      peerBots: allBots,
+      enabledSkills: promptCtx.enabledSkills,
+      memoryFiles: promptCtx.memoryFiles,
+      memoryIndexContent: promptCtx.memoryIndexContent,
+      workspaceRules: promptCtx.workspaceRules,
+      botRules: promptCtx.botRules,
+    });
+
+    const harnessToken = this.options.harnessMcp?.issueToken({
+      workspaceId,
+      botId: bot.id,
+      botSlug: bot.slug,
+      conversationId: directChat.id,
+      messageId,
+      traceId: null,
+      hopCount: 0,
+    });
+
+    const [mcpServers, providerEnv] = await Promise.all([
+      this.buildEffectiveMcpServers(workspaceId, bot, profile, harnessToken),
+      this.resolveProviderEnv(workspaceId, profile),
+    ]);
+
+    let cancelled = false;
+    let handle: AcpSessionHandle | null = null;
+    let driverTerminal: DriverTerminalState = null;
+    let contentMd = '';
+    const blocks: MessageBlock[] = [];
+
+    params.onCancelHandle(async () => {
+      cancelled = true;
+      try {
+        await handle?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+    });
+
+    try {
+      this.options.wsHub.broadcast(workspaceId, 'bot.status_changed', {
+        botId: bot.id,
+        conversationId: directChat.id,
+        status: 'thinking',
+      });
+
+      handle = await driver.spawnSession({
+        profile,
+        botId: bot.id,
+        cwd,
+        mcpServers,
+        model: bot.defaultModel ?? profile.defaultModel ?? undefined,
+        reasoningLevel: bot.defaultReasoningLevel ?? profile.defaultReasoningLevel ?? undefined,
+        systemPrompt: systemPromptParts.fullText
+          ? {
+              mode: bot.overrideBasePrompt ? 'override' : 'append',
+              text: systemPromptParts.fullText,
+              stableText: systemPromptParts.stableText,
+            }
+          : undefined,
+        isolator,
+        isolationPolicy,
+        env: providerEnv,
+        onEvent: (event) => {
+          if (cancelled) return;
+          if (event.type === 'message.delta' && event.delta) {
+            const safeDelta = this.redactText(event.delta);
+            contentMd += safeDelta;
+            params.onDelta(safeDelta);
+            return;
+          }
+
+          const blockSnapshot = this.applyBlockEvent(blocks, event);
+          if (blockSnapshot) {
+            params.onBlock(blockSnapshot);
+          }
+
+          if (event.type === 'turn.completed') {
+            driverTerminal = { kind: 'completed' };
+          } else if (event.type === 'turn.interrupted') {
+            driverTerminal = { kind: 'interrupted', reason: event.reason };
+          } else if (event.type === 'turn.failed') {
+            driverTerminal = { kind: 'failed', error: this.redactText(event.error) };
+          }
+        },
+        onPermissionRequest: async (request) => {
+          const payload: Record<string, unknown> = { ...request.payload };
+          const checkMode = payload.readOnly === true ? 'read' : 'write';
+          if (
+            (request.category === 'file_write' || payload.readOnly === true) &&
+            typeof payload.outsideWorkspace !== 'boolean'
+          ) {
+            const { path: targetPath } = extractApprovalFields(
+              request.category,
+              payload,
+              request.title,
+            );
+            if (isolationPolicy && targetPath) {
+              try {
+                const access = checkPathAccess(targetPath, checkMode, isolationPolicy, cwd);
+                payload.outsideWorkspace = !access.allowed;
+              } catch {
+                payload.outsideWorkspace = true;
+              }
+            }
+          }
+          const hookGate = await this.evaluateBeforeToolHook({
+            workspaceId,
+            conversationId: directChat.id,
+            bot,
+            category: request.category,
+            title: request.title,
+            payload,
+          });
+          if (hookGate.action === 'deny') {
+            return { decision: 'deny' };
+          }
+          const decision = await this.options.approvalGate.requestPermission({
+            workspaceId,
+            bot,
+            conversationId: directChat.id,
+            codeSessionId,
+            messageId,
+            turnId,
+            category: request.category,
+            title: request.title,
+            payload,
+            isolationPolicy,
+            cwd,
+            forceAsk: hookGate.action === 'escalate',
+            onWaitStateChange: params.onApprovalWaitChange,
+          });
+          return { decision };
+        },
+      });
+
+      if (cancelled) {
+        return { status: 'interrupted', contentMd, blocks };
+      }
+
+      await handle.prompt(consultPrompt, turnId);
+
+      const terminal = driverTerminal as DriverTerminalState;
+      if (cancelled || terminal?.kind === 'interrupted') {
+        return { status: 'interrupted', contentMd, blocks };
+      }
+      if (terminal?.kind === 'failed') {
+        return { status: 'failed', contentMd, blocks, error: terminal.error };
+      }
+      return { status: 'completed', contentMd, blocks };
+    } catch (err) {
+      if (cancelled) {
+        return { status: 'interrupted', contentMd, blocks };
+      }
+      return {
+        status: 'failed',
+        contentMd,
+        blocks,
+        error: this.redactText(err instanceof Error ? err.message : String(err)),
+      };
+    } finally {
+      if (harnessToken) {
+        this.options.harnessMcp?.revokeToken(harnessToken);
+      }
+      if (handle) {
+        await handle.close().catch(() => undefined);
+      }
+      this.broadcastBotIdleIfUnbusy(workspaceId, bot.id, directChat.id);
+    }
   }
 
   private ensureTraceBudget(

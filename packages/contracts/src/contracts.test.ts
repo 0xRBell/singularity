@@ -12,6 +12,7 @@ import {
   BotSlugSchema,
   CapabilityReviewSchema,
   CodeAutonomyPolicySchema,
+  CodeMessageAuthorKindSchema,
   CodeMessageSchema,
   CodeModeSchema,
   CodeSessionLifecycleSchema,
@@ -74,6 +75,7 @@ import {
   RulesDocumentSchema,
   SecretMetadataSchema,
   SendCodeMessageInputSchema,
+  SendCodeMessageResponseSchema,
   SendMessageInputSchema,
   ServiceDetailResponseSchema,
   ServiceLogChunkPayloadSchema,
@@ -264,6 +266,18 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       contentMd: 'Hello!',
       mode: 'queue',
     });
+    expect(
+      SendMessageInputSchema.parse({
+        contentMd: 'Check this session',
+        referencedCodeSessionIds: ['cs_1', 'cs_2'],
+      }).referencedCodeSessionIds,
+    ).toEqual(['cs_1', 'cs_2']);
+    expect(
+      SendMessageInputSchema.safeParse({
+        contentMd: 'Too many refs',
+        referencedCodeSessionIds: Array.from({ length: 11 }, (_, i) => `cs_${i}`),
+      }).success,
+    ).toBe(false);
 
     const conv = ConversationSchema.parse({
       id: 'conv_1',
@@ -299,6 +313,13 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         targetConversationId: 'conv_steve',
         targetMessageId: 'msg_steve_reply',
       }),
+      MessageBlockSchema.parse({
+        kind: 'code_session_ref',
+        codeSessionId: 'cs_1',
+        title: 'Fix auth bug',
+        projectName: 'singularity',
+        branch: 'feat/auth',
+      }),
     ];
 
     const msg = MessageSchema.parse({
@@ -311,7 +332,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       updatedAt: now,
     });
     expect(msg.status).toBe('completed');
-    expect(msg.blocks).toHaveLength(4);
+    expect(msg.blocks).toHaveLength(5);
   });
 
   it('validates Approvals, TurnEvents, and WS frames', () => {
@@ -796,6 +817,26 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(
       ListCodeMessagesResponseSchema.parse({ messages: [codeMsg], hasMore: true }).hasMore,
     ).toBe(true);
+    expect(CodeMessageAuthorKindSchema.parse('bot_reply')).toBe('bot_reply');
+    const botReplyMsg = CodeMessageSchema.parse({
+      id: 'cmsg_bot_1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      authorKind: 'bot_reply',
+      authorId: 'bot_1',
+      turnId: 'turn_consult_1',
+      status: 'streaming',
+      contentMd: '',
+      blocks: [],
+      createdAt: now,
+    });
+    expect(
+      SendCodeMessageResponseSchema.parse({
+        message: { ...codeMsg, id: 'cmsg_u1', authorKind: 'human', turnId: null },
+        turnId: 'turn_consult_1',
+        botReplyMessages: [botReplyMsg],
+      }).botReplyMessages,
+    ).toHaveLength(1);
 
     const createCs = CreateCodeSessionInputSchema.parse({
       projectId: 'proj_1',

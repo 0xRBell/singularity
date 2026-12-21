@@ -23,6 +23,7 @@ export interface ApprovalRequestInput {
   workspaceId: string;
   bot: Bot;
   conversationId: string;
+  codeSessionId?: string | null;
   messageId?: string | null;
   routineRunId?: string | null;
   turnId?: string;
@@ -286,6 +287,9 @@ const SAFE_READ_ONLY_HARNESS_TOOLS = new Set<string>([
   'workspace_browse',
   'list_services',
   'read_text_file',
+  'list_projects',
+  'list_code_sessions',
+  'read_code_session',
   ...CONTROL_PLANE_READ_ONLY_TOOL_NAMES,
 ]);
 
@@ -1667,7 +1671,7 @@ export class ApprovalGate {
       id: `appr_${crypto.randomUUID()}`,
       workspaceId: input.workspaceId,
       botId: latestBot.id,
-      codeSessionId: null,
+      codeSessionId: input.codeSessionId ?? null,
       conversationId: input.conversationId,
       messageId: input.messageId ?? null,
       routineRunId: input.routineRunId ?? null,
@@ -1707,6 +1711,7 @@ export class ApprovalGate {
         approvalId: saved.id,
         workspaceId: input.workspaceId,
         conversationId: input.conversationId,
+        codeSessionId: input.codeSessionId ?? null,
         turnId: input.turnId,
         botId: latestBot.id,
         onWaitStateChange: input.onWaitStateChange,

@@ -179,8 +179,11 @@ export function parseBotMentions(markdown: string): ParsedMentions {
       }
     }
 
-    // Ignore domain-like suffixes such as @example.com while allowing sentence-ending @bot.
+    // Ignore domain-like suffixes such as @example.com and scoped paths like @types/node while allowing sentence-ending @bot.
     const endIdx = startIdx + match[0].length;
+    if (sanitized[endIdx] === '/') {
+      continue;
+    }
     if (
       sanitized[endIdx] === '.' &&
       endIdx + 1 < sanitized.length &&

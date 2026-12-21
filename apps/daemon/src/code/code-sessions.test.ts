@@ -1722,4 +1722,268 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   });
+
+  it('references Code Sessions from Bot chat with code_session_ref blocks and structured context', async () => {
+    const promptsByCwd: Array<{ cwd: string; text: string }> = [];
+
+    const driver = createMockDriver({
+      id: 'driver-interop-ref',
+      onPrompt: async (text, params, turnId) => {
+        promptsByCwd.push({ cwd: params.cwd, text });
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId: turnId ?? 't1',
+          delta: `Reply from ${path.basename(params.cwd)}`,
+        });
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-interop-ref', 'Interop Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'interop-ref-repo');
+    const proj = await registerProject(daemon, repoPath, 'Interop Ref Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Create a Bot + Direct Chat
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'advisor',
+        name: 'Advisor',
+        avatar: { kind: 'emoji', value: '🧭' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = (await botRes.json()) as { id: string; slug: string };
+    const dmRes = await fetch(`${daemon.url}/api/v1/conversations`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'direct_chat', botId: bot.id }),
+    });
+    expect(dmRes.status).toBe(201);
+    const directChat = (await dmRes.json()) as { id: string };
+
+    // Create an active Code Session
+    const csRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Refactor auth flow',
+        prompt: 'Inspect auth middleware',
+      }),
+    });
+    expect(csRes.status).toBe(201);
+    const csCreated = (await csRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    // Dirty a file in the Code Session Worktree so diffSummary is populated
+    const wtPath = csCreated.mounts[0]!.worktree.path;
+    await fs.promises.writeFile(path.join(wtPath, 'README.md'), '# Updated README\nLine 2\n', 'utf8');
+
+    // Send a Bot chat message referencing the Code Session
+    const sendRes = await fetch(`${daemon.url}/api/v1/conversations/${directChat.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        contentMd: 'Please review the design direction here.',
+        referencedCodeSessionIds: [csCreated.codeSession.id],
+      }),
+    });
+    expect(sendRes.status).toBe(201);
+    const sent = (await sendRes.json()) as {
+      userMessage: { id: string; blocks: Array<Record<string, unknown>> };
+    };
+    const refBlock = sent.userMessage.blocks.find((b) => b.kind === 'code_session_ref');
+    expect(refBlock).toMatchObject({
+      kind: 'code_session_ref',
+      codeSessionId: csCreated.codeSession.id,
+      title: 'Refactor auth flow',
+      projectName: 'Interop Ref Repo',
+    });
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { conversationId?: string }).conversationId === directChat.id,
+    );
+
+    const botPrompt = promptsByCwd.find((p) => p.cwd.includes(path.join('bots', bot.slug)));
+    expect(botPrompt).toBeDefined();
+    expect(botPrompt!.text).toContain('<referenced_code_sessions>');
+    expect(botPrompt!.text).toContain('Refactor auth flow');
+    expect(botPrompt!.text).toContain('README.md');
+    expect(botPrompt!.text).toContain('Please review the design direction here.');
+
+    ws.close();
+  });
+
+  it('runs parallel @bot consults inside a Code Session in Bot sandboxes and injects <bot_consult> into the next coding turn', async () => {
+    const prompts: Array<{ cwd: string; text: string }> = [];
+
+    const driver = createMockDriver({
+      id: 'driver-interop-consult',
+      onPrompt: async (text, params, turnId) => {
+        prompts.push({ cwd: params.cwd, text });
+        const folder = path.basename(params.cwd);
+        const reply =
+          folder === 'architect'
+            ? 'Split the middleware into two small modules.'
+            : folder === 'reviewer'
+              ? 'Keep the public interface backwards-compatible.'
+              : 'Implemented the changes.';
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId: turnId ?? 't1',
+          delta: reply,
+        });
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-interop-consult', 'Consult Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'interop-consult-repo');
+    const proj = await registerProject(daemon, repoPath, 'Interop Consult Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Create two Bots
+    const bot1Res = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'architect',
+        name: 'Architect',
+        avatar: { kind: 'emoji', value: '📐' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    const bot2Res = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        avatar: { kind: 'emoji', value: '🔎' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(bot1Res.status).toBe(201);
+    expect(bot2Res.status).toBe(201);
+    const architect = (await bot1Res.json()) as { id: string; slug: string };
+    const reviewer = (await bot2Res.json()) as { id: string; slug: string };
+
+    // Create a Code Session
+    const csRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Middleware cleanup',
+        prompt: 'Start inspecting middleware',
+      }),
+    });
+    expect(csRes.status).toBe(201);
+    const csCreated = (await csRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    const wtPath = csCreated.mounts[0]!.worktree.path;
+    const initialProviderPromptCount = prompts.filter((p) => p.cwd === wtPath).length;
+    expect(initialProviderPromptCount).toBe(1);
+
+    // Ping both @architect and @reviewer from inside the Code Session
+    const consultRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csCreated.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: '@architect @reviewer should we split the middleware?',
+        }),
+      },
+    );
+    expect(consultRes.status).toBe(202);
+    const consultBody = (await consultRes.json()) as SendCodeMessageResponse;
+    expect(consultBody.message.authorKind).toBe('human');
+    expect(consultBody.turnId).toBeTruthy();
+    expect(consultBody.botReplyMessages).toHaveLength(2);
+    expect(consultBody.botReplyMessages!.map((m) => m.authorKind)).toEqual([
+      'bot_reply',
+      'bot_reply',
+    ]);
+    expect(consultBody.botReplyMessages!.map((m) => m.authorId).sort()).toEqual(
+      [architect.id, reviewer.id].sort(),
+    );
+
+    // Wait for both Bot consult turns to complete
+    for (const botMsg of consultBody.botReplyMessages!) {
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === 'code_session.turn_completed' &&
+          (e.payload as { messageId?: string }).messageId === botMsg.id,
+      );
+    }
+
+    // Coding provider must NOT have been woken up
+    expect(prompts.filter((p) => p.cwd === wtPath).length).toBe(1);
+    // Both Bots ran inside their own Bot sandboxes with read-only Code Session context
+    const archPrompt = prompts.find((p) => p.cwd.includes(path.join('bots', 'architect')));
+    const revPrompt = prompts.find((p) => p.cwd.includes(path.join('bots', 'reviewer')));
+    expect(archPrompt).toBeDefined();
+    expect(revPrompt).toBeDefined();
+    expect(archPrompt!.text).toContain('<code_session id=');
+    expect(archPrompt!.text).toContain('Middleware cleanup');
+    expect(revPrompt!.text).toContain('should we split the middleware?');
+
+    // Follow-up coding prompt mentioning scoped npm package @types/node routes to coding provider
+    // AND injects intervening <bot_consult> Q&A
+    const codeFollowupRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csCreated.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: 'Upgrade @types/node and apply the split plan.',
+        }),
+      },
+    );
+    expect(codeFollowupRes.status).toBe(202);
+    const followupBody = (await codeFollowupRes.json()) as SendCodeMessageResponse;
+    expect(followupBody.message.authorKind).toBe('human');
+    expect(followupBody.turnId).toBeTruthy();
+    expect(followupBody.botReplyMessages).toBeUndefined();
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId?: string }).turnId === followupBody.turnId,
+    );
+
+    const providerPrompts = prompts.filter((p) => p.cwd === wtPath);
+    expect(providerPrompts).toHaveLength(2);
+    const secondProviderPrompt = providerPrompts[1]!.text;
+    expect(secondProviderPrompt).toContain('<bot_consult>');
+    expect(secondProviderPrompt).toContain('Split the middleware into two small modules.');
+    expect(secondProviderPrompt).toContain('Keep the public interface backwards-compatible.');
+    expect(secondProviderPrompt).toContain('Upgrade @types/node and apply the split plan.');
+
+    ws.close();
+  });
 });
