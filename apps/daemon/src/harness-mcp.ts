@@ -31,6 +31,7 @@ export interface HarnessSessionContext {
   messageId: string | null;
   traceId: string | null;
   hopCount: number;
+  writableWorktreePaths?: string[];
   readOnlyWorktreePaths?: string[];
 }
 
@@ -830,6 +831,9 @@ export class HarnessMcpServer {
         ),
         sharedDir: path.join(realWsRoot, 'shared'),
         extraReadWritePaths: [],
+        ...(session.writableWorktreePaths && session.writableWorktreePaths.length > 0
+          ? { writableWorktreePaths: session.writableWorktreePaths }
+          : {}),
         ...(session.readOnlyWorktreePaths && session.readOnlyWorktreePaths.length > 0
           ? { readOnlyWorktreePaths: session.readOnlyWorktreePaths }
           : {}),

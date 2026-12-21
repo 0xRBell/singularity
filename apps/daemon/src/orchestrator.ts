@@ -39,7 +39,11 @@ import {
   type SpawnSessionParams,
 } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
-import { extractApprovalFields, type ApprovalGate } from './approval-gate.js';
+import {
+  extractApprovalFields,
+  inspectCodeLooseShellCommand,
+  type ApprovalGate,
+} from './approval-gate.js';
 import type {
   BotConsultRunParams,
   BotConsultRunResult,
@@ -1342,13 +1346,12 @@ export class TurnOrchestrator {
     const ws = await this.resolveWorkspace(workspaceId);
     const directChat = await this.ensureDirectChat(workspaceId, bot);
     const allBots = await this.options.storage.repos.bots.list(workspaceId);
-    const cwd = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
-    const isolationPolicy = await this.buildIsolationPolicy(
-      ws,
-      workspaceId,
-      bot,
-      params.readOnlyWorktreePaths,
-    );
+    const botHomeDir = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
+    const cwd = params.primaryWorktreePath ?? botHomeDir;
+    const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
+      writableWorktreePaths: params.writableWorktreePaths,
+      readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+    });
     const isolator =
       this.explicitIsolator ??
       createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
@@ -1373,6 +1376,9 @@ export class TurnOrchestrator {
       messageId,
       traceId: null,
       hopCount: 0,
+      ...(params.writableWorktreePaths.length > 0
+        ? { writableWorktreePaths: params.writableWorktreePaths }
+        : {}),
       ...(params.readOnlyWorktreePaths.length > 0
         ? { readOnlyWorktreePaths: params.readOnlyWorktreePaths }
         : {}),
@@ -1405,6 +1411,9 @@ export class TurnOrchestrator {
         status: 'thinking',
       });
 
+      const isAutoMode =
+        params.codeAutonomyPolicy === 'code_loose' || bot.autonomyPolicy.mode === 'full_auto';
+
       handle = await driver.spawnSession({
         profile,
         botId: bot.id,
@@ -1412,6 +1421,7 @@ export class TurnOrchestrator {
         mcpServers,
         model: bot.defaultModel ?? profile.defaultModel ?? undefined,
         reasoningLevel: bot.defaultReasoningLevel ?? profile.defaultReasoningLevel ?? undefined,
+        permissionMode: isAutoMode ? 'auto' : 'supervised',
         systemPrompt: systemPromptParts.fullText
           ? {
               mode: bot.overrideBasePrompt ? 'override' : 'append',
@@ -1475,6 +1485,33 @@ export class TurnOrchestrator {
           });
           if (hookGate.action === 'deny') {
             return { decision: 'deny' };
+          }
+          // When the Code Session is in Auto mode (`code_loose`), honor Auto mode for
+          // the consulted Bot as well: auto-allow verified in-Worktree/Workspace file
+          // writes, safe shell commands, and MCP tools while still blocking destructive
+          // escapes (force-push to default branch, writes outside Worktree/Workspace).
+          if (
+            params.codeAutonomyPolicy === 'code_loose' &&
+            hookGate.action !== 'escalate' &&
+            payload.outsideWorkspace !== true
+          ) {
+            if (request.category === 'shell') {
+              const { command } = extractApprovalFields('shell', payload, request.title);
+              if (command) {
+                const shellCheck = inspectCodeLooseShellCommand(command, {
+                  cwd,
+                  defaultBranchesByWorktree: params.defaultBranchesByWorktree,
+                  currentBranchesByWorktree: params.currentBranchesByWorktree,
+                  writableWorktreePaths: params.writableWorktreePaths,
+                  readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+                });
+                if (shellCheck.allowed) {
+                  return { decision: 'approve_once' };
+                }
+              }
+            } else {
+              return { decision: 'approve_once' };
+            }
           }
           const decision = await this.options.approvalGate.requestPermission({
             workspaceId,
@@ -3160,12 +3197,9 @@ export class TurnOrchestrator {
             const cwd = ws?.rootPath
               ? path.join(ws.rootPath, 'bots', bot.slug)
               : process.cwd();
-            const policy = await this.buildIsolationPolicy(
-              ws,
-              workspaceId,
-              bot,
-              job.readOnlyWorktreePaths,
-            );
+            const policy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
+              readOnlyWorktreePaths: job.readOnlyWorktreePaths,
+            });
             const checkMode = payload.readOnly === true ? 'read' : 'write';
             if (
               (request.category === 'file_write' || payload.readOnly === true) &&
@@ -3606,7 +3640,7 @@ export class TurnOrchestrator {
       params.workspace,
       params.workspaceId,
       params.bot,
-      requestedRoPaths,
+      { readOnlyWorktreePaths: requestedRoPaths },
     );
     const isolator =
       this.explicitIsolator ??
@@ -3667,6 +3701,7 @@ export class TurnOrchestrator {
         ],
         ...(params.model ? { model: params.model } : {}),
         ...(params.reasoningLevel ? { reasoningLevel: params.reasoningLevel } : {}),
+        ...(params.bot.autonomyPolicy.mode === 'full_auto' ? { permissionMode: 'auto' as const } : {}),
         systemPrompt: systemPromptParts.fullText
           ? {
               mode: params.bot.overrideBasePrompt ? 'override' : 'append',
@@ -3901,7 +3936,10 @@ export class TurnOrchestrator {
     workspace: Workspace | null,
     workspaceId: string,
     bot: Bot,
-    readOnlyWorktreePaths?: string[],
+    worktreeAccess?: {
+      writableWorktreePaths?: string[];
+      readOnlyWorktreePaths?: string[];
+    },
   ): Promise<IsolationPolicy | undefined> {
     if (!workspace?.rootPath) return undefined;
     const allBots = await this.options.storage.repos.bots.list(workspaceId, {
@@ -3909,6 +3947,8 @@ export class TurnOrchestrator {
     });
     const otherBots = allBots.filter((b) => b.id !== bot.id);
     const botHomeDir = path.join(workspace.rootPath, 'bots', bot.slug);
+    const writableWorktreePaths = worktreeAccess?.writableWorktreePaths ?? [];
+    const readOnlyWorktreePaths = worktreeAccess?.readOnlyWorktreePaths ?? [];
     return {
       workspaceRoot: workspace.rootPath,
       appInternalRoot: this.appInternalRoot,
@@ -3922,9 +3962,8 @@ export class TurnOrchestrator {
       ),
       sharedDir: path.join(workspace.rootPath, 'shared'),
       extraReadWritePaths: [],
-      ...(readOnlyWorktreePaths && readOnlyWorktreePaths.length > 0
-        ? { readOnlyWorktreePaths }
-        : {}),
+      ...(writableWorktreePaths.length > 0 ? { writableWorktreePaths } : {}),
+      ...(readOnlyWorktreePaths.length > 0 ? { readOnlyWorktreePaths } : {}),
     };
   }
 

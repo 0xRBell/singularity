@@ -1544,6 +1544,19 @@ export class ApprovalGate {
       return 'allow';
     }
 
+    // Singularity's in-process harness MCP server (`singularity-harness`) enforces its own
+    // fine-grained internal ApprovalGate checks for high-risk mutations (delete_bot,
+    // manage_plugin, manage_mcp_server, register_project, etc.) and IsolationPolicy checks
+    // for file I/O. Auto-allowing at the ACP transport layer prevents approval spam and
+    // double-prompting while still failing closed on verified outsideWorkspace escapes.
+    if (
+      category === 'mcp_tool' &&
+      payload.isHarnessMcp === true &&
+      payload.outsideWorkspace !== true
+    ) {
+      return 'allow';
+    }
+
     // Safe read-only Singularity harness MCP tools (list_*, get_*, search_workspace,
     // read_code_session, workspace_browse) never mutate state and auto-approve in both
     // `ask` and `workspace_auto` unless an explicit path check marked them outsideWorkspace.
@@ -1555,6 +1568,31 @@ export class ApprovalGate {
         payload.outsideWorkspace === false)
     ) {
       return 'allow';
+    }
+
+    // When a Bot is actively working inside a Code Session's writable Worktree, allow
+    // verified file writes inside that writable Worktree (matching Code Session Supervised
+    // semantics so edits don't prompt on every file).
+    if (
+      category === 'file_write' &&
+      extracted.path &&
+      context?.isolationPolicy?.writableWorktreePaths &&
+      context.isolationPolicy.writableWorktreePaths.length > 0
+    ) {
+      const check = checkPathAccess(
+        extracted.path,
+        'write',
+        context.isolationPolicy,
+        context.cwd,
+      );
+      if (
+        check.allowed &&
+        context.isolationPolicy.writableWorktreePaths.some((root) =>
+          isPathInside(check.resolvedPath, root),
+        )
+      ) {
+        return 'allow';
+      }
     }
 
     // shared/ and services/ are native Workspace trees. Writing there is not an

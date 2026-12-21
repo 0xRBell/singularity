@@ -131,11 +131,12 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     '(deny file-write*)',
   ];
 
-  // Allow writes to safe system/temp locations and driver runtime paths
-  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/dtracehelper'];
+  // Allow writes to safe system/temp locations, PTY devices, and driver runtime paths
+  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
   for (const lit of allowWriteLiterals) {
     lines.push(`(allow file-write* (literal "${escapeSeatbeltString(lit)}"))`);
   }
+  lines.push('(allow file-write* (regex #"^/dev/ttys[0-9]+$"))');
 
   const allowWriteSubpaths = expandCanonicalPaths([
     '/tmp',
@@ -208,11 +209,12 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     '(deny file-write*)',
   ];
 
-  // Explicitly allow writes to safe system/temp locations and granted Workspace paths
-  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/dtracehelper'];
+  // Explicitly allow writes to safe system/temp locations, PTY devices, and granted Workspace paths
+  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
   for (const lit of allowWriteLiterals) {
     lines.push(`(allow file-write* (literal "${escapeSeatbeltString(lit)}"))`);
   }
+  lines.push('(allow file-write* (regex #"^/dev/ttys[0-9]+$"))');
 
   const allowWriteSubpaths = expandCanonicalPaths([
     '/tmp',
@@ -289,13 +291,17 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
-  // Last-match-wins: explicitly grant read-only access to attached Code Session Worktrees /
-  // Project roots (including managed worktrees under <appInternalRoot>/worktrees/...),
-  // while strictly denying any writes to them.
+  // Last-match-wins: explicitly grant read-only or read-write access to attached Code Session
+  // Worktrees / Project roots (including managed worktrees under <appInternalRoot>/worktrees/...).
   const readOnlyWorktreeRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
   for (const resolved of readOnlyWorktreeRoots) {
     lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  const writableWorktreeRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  for (const resolved of writableWorktreeRoots) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   return `${lines.join('\n')}\n`;
@@ -521,8 +527,13 @@ export function checkPathAccess(
     };
   }
 
-  // Check explicitly granted read-only Worktree / Project paths BEFORE rejecting
+  // Check explicitly granted Worktree / Project paths BEFORE rejecting
   // appInternalRoot, since managed Worktrees live under <appInternalRoot>/worktrees/...
+  const botWritableWorktrees = (policy.writableWorktreePaths ?? []).filter(Boolean);
+  if (botWritableWorktrees.some((root) => isSubpath(resolved, root))) {
+    return { allowed: true, resolvedPath: resolved };
+  }
+
   const botReadOnlyWorktrees = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
   if (botReadOnlyWorktrees.some((root) => isSubpath(resolved, root))) {
     if (mode === 'write') {

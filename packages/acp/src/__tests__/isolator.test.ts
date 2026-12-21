@@ -534,5 +534,36 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(internalDenyIdx).toBeGreaterThan(-1);
     expect(managedWriteDenyIdx).toBeGreaterThan(internalDenyIdx);
     expect(managedReadAllowIdx).toBeGreaterThan(internalDenyIdx);
+    expect(profileText).toContain('(allow file-write* (literal "/dev/ptmx"))');
+    expect(profileText).toContain('(allow file-write* (regex #"^/dev/ttys[0-9]+$"))');
+
+    // Bot mode writableWorktreePaths grants read+write on the mounted Worktree while
+    // keeping appInternalRoot DB strictly denied
+    const writableBotPolicy = {
+      ...baseBotPolicy,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: [projectRepo],
+    };
+    expect(
+      checkPathAccess(path.join(managedWorktree, 'src', 'app.svelte'), 'write', writableBotPolicy)
+        .allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(projectRepo, 'README.md'), 'write', writableBotPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(
+        path.join(baseBotPolicy.appInternalRoot, 'singularity.db'),
+        'read',
+        writableBotPolicy,
+      ).allowed,
+    ).toBe(false);
+    const writableProfileText = buildSeatbeltProfile(writableBotPolicy);
+    const writableAllowIdx = writableProfileText.indexOf(
+      `(allow file-read* file-write* (subpath "${realManaged}"))`,
+    );
+    expect(writableAllowIdx).toBeGreaterThan(
+      writableProfileText.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`),
+    );
   });
 });

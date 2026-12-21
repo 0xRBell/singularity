@@ -377,10 +377,17 @@ export function normalizePermissionPayload(params: {
       ? toolCall.title.trim()
       : undefined);
 
+  const isHarnessMcp = Boolean(
+    mcpInfo.serverName?.toLowerCase() === 'singularity-harness' ||
+      toolName?.toLowerCase().startsWith('singularity-harness__') ||
+      toolName?.toLowerCase().startsWith('mcp__singularity-harness__'),
+  );
+
   return {
     ...(command !== undefined ? { command } : {}),
     ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(isHarnessMcp ? { isHarnessMcp: true } : {}),
     ...(readOnly ? { readOnly: true } : {}),
     ...(outsideWorkspace !== undefined ? { outsideWorkspace } : {}),
     ...(toolCall?.toolCallId ? { toolCallId: toolCall.toolCallId } : {}),

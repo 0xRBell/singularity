@@ -1994,4 +1994,152 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   });
+
+  it('gives a single @bot mention write access to the Worktree and honors Code Session Auto mode without approval spam', async () => {
+    const botSpawns: SpawnSessionParams[] = [];
+    const permissionDecisions: string[] = [];
+
+    const driver = createMockDriver({
+      id: 'driver-bot-write-auto',
+      onSpawn: (params) => {
+        if (params.botId) {
+          botSpawns.push(params);
+        }
+      },
+      onPrompt: async (_text, params, turnId) => {
+        if (params.botId && params.onPermissionRequest) {
+          // Simulate agy calling harness MCP, writing a Worktree file, and running a test shell cmd
+          const r1 = await params.onPermissionRequest({
+            requestId: 'req_1',
+            turnId: turnId ?? 't1',
+            acpSessionId: 'acp_1',
+            category: 'mcp_tool',
+            title: 'MCP Tool search_workspace',
+            payload: {
+              isHarnessMcp: true,
+              toolName: 'singularity-harness__search_workspace',
+              readOnly: true,
+              outsideWorkspace: false,
+            },
+            options: [],
+          });
+          const r2 = await params.onPermissionRequest({
+            requestId: 'req_2',
+            turnId: turnId ?? 't1',
+            acpSessionId: 'acp_1',
+            category: 'file_write',
+            title: 'Edit README.md',
+            payload: {
+              path: path.join(params.cwd, 'README.md'),
+              outsideWorkspace: false,
+            },
+            options: [],
+          });
+          const r3 = await params.onPermissionRequest({
+            requestId: 'req_3',
+            turnId: turnId ?? 't1',
+            acpSessionId: 'acp_1',
+            category: 'shell',
+            title: 'Run pnpm test',
+            payload: { command: 'pnpm test' },
+            options: [],
+          });
+          permissionDecisions.push(r1.decision, r2.decision, r3.decision);
+        }
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId: turnId ?? 't1',
+          delta: 'Updated the UI and ran tests.',
+        });
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-bot-write-auto', 'Bot Write Auto Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'bot-write-auto-repo');
+    const proj = await registerProject(daemon, repoPath, 'Bot Write Auto Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'ux-guru',
+        name: 'UX Guru',
+        avatar: { kind: 'emoji', value: '✨' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(botRes.status).toBe(201);
+
+    // Create a Code Session in Auto mode (`code_loose`)
+    const csRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Polish sidebar',
+        prompt: 'Inspect layout',
+        autonomyPolicy: 'code_loose',
+      }),
+    });
+    expect(csRes.status).toBe(201);
+    const csCreated = (await csRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    const wtPath = csCreated.mounts[0]!.worktree.path;
+
+    // Mention a single Bot (@ux-guru) -> gets write access + Auto mode + zero approval spam
+    const consultRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csCreated.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: '@ux-guru polish the sidebar spacing and run tests',
+        }),
+      },
+    );
+    expect(consultRes.status).toBe(202);
+    const consultBody = (await consultRes.json()) as SendCodeMessageResponse;
+    expect(consultBody.botReplyMessages).toHaveLength(1);
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { messageId?: string }).messageId === consultBody.botReplyMessages![0]!.id,
+    );
+
+    expect(botSpawns).toHaveLength(1);
+    expect(botSpawns[0]!.cwd).toBe(wtPath);
+    expect(botSpawns[0]!.permissionMode).toBe('auto');
+    expect(botSpawns[0]!.isolationPolicy?.writableWorktreePaths).toContain(wtPath);
+    expect(permissionDecisions).toEqual(['approve_once', 'approve_once', 'approve_once']);
+
+    // Zero pending approvals were created
+    const pendingApprovals = await storage.repos.approvals.list('ws_default', {
+      status: 'pending',
+    });
+    expect(pendingApprovals).toHaveLength(0);
+
+    // Writer lock was released cleanly so the next coding turn succeeds immediately
+    const nextCodeTurn = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csCreated.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contentMd: 'Looks great, commit it' }),
+      },
+    );
+    expect(nextCodeTurn.status).toBe(202);
+
+    ws.close();
+  });
 });

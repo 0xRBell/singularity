@@ -419,6 +419,47 @@ describe('ApprovalGate', () => {
         ctx,
       ),
     ).toBe('allow');
+    // ACP transport-level singularity-harness MCP calls auto-allow (the harness itself
+    // enforces internal approvals), while failing closed on outsideWorkspace: true.
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        { isHarnessMcp: true, toolName: 'singularity-harness__ping_bot' },
+        'MCP Tool ping_bot',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        {
+          isHarnessMcp: true,
+          toolName: 'singularity-harness__read_text_file',
+          outsideWorkspace: true,
+        },
+        'MCP Tool read_text_file',
+        ctx,
+      ),
+    ).toBe('ask');
+    // File writes inside a Bot's granted writableWorktreePaths auto-allow even in ask mode
+    const worktreeCtx = {
+      isolationPolicy: {
+        ...policy,
+        writableWorktreePaths: ['/tmp/test-wt'],
+      },
+      cwd: '/tmp/test-wt',
+    };
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'file_write',
+        { path: '/tmp/test-wt/src/App.svelte', outsideWorkspace: false },
+        'Write file',
+        worktreeCtx,
+      ),
+    ).toBe('allow');
     expect(
       gate.evaluatePolicy(
         wsAutoBot,
