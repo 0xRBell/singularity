@@ -68,6 +68,7 @@ export interface CodeSessionShellInspectContext {
   currentBranchesByWorktree: Map<string, string | null>;
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
+  readOnlyExtraPaths?: string[];
 }
 
 export interface CodeSessionShellInspectResult {
@@ -86,6 +87,7 @@ export interface CodeSessionPolicyInput {
   currentBranchesByWorktree: Map<string, string | null>;
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
+  readOnlyExtraPaths?: string[];
 }
 
 export interface CodeSessionPolicyResult {
@@ -1907,11 +1909,15 @@ function inspectCodeLooseShellCommandInternal(
     appInternalRoot: '',
     writableWorktreePaths: ctx.writableWorktreePaths,
     readOnlyWorktreePaths: ctx.readOnlyWorktreePaths,
+    ...(ctx.readOnlyExtraPaths && ctx.readOnlyExtraPaths.length > 0
+      ? { readOnlyExtraPaths: ctx.readOnlyExtraPaths }
+      : {}),
   });
 
   const segments = splitShellChainRespectingSubstitutions(cleanedCommand);
   let effectiveCwd = initialCwd;
-  const hasReadOnlyWorktrees = ctx.readOnlyWorktreePaths.length > 0;
+  const hasReadOnlyWorktrees =
+    ctx.readOnlyWorktreePaths.length > 0 || (ctx.readOnlyExtraPaths?.length ?? 0) > 0;
   const envVars = new Map<string, string>(initialEnvVars);
 
   for (const segment of segments) {
@@ -2452,6 +2458,9 @@ export function evaluateCodeSessionPolicy(
     appInternalRoot: '',
     writableWorktreePaths: input.writableWorktreePaths,
     readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+    ...(input.readOnlyExtraPaths && input.readOnlyExtraPaths.length > 0
+      ? { readOnlyExtraPaths: input.readOnlyExtraPaths }
+      : {}),
   });
 
   const extracted = extractApprovalFields(input.category, input.payload, input.title ?? '');
@@ -2550,6 +2559,7 @@ export function evaluateCodeSessionPolicy(
         currentBranchesByWorktree: input.currentBranchesByWorktree,
         writableWorktreePaths: input.writableWorktreePaths,
         readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+        readOnlyExtraPaths: input.readOnlyExtraPaths,
       });
       if (!inspect.allowed) {
         return {
@@ -2585,6 +2595,7 @@ export function evaluateCodeSessionPolicy(
       currentBranchesByWorktree: input.currentBranchesByWorktree,
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+      readOnlyExtraPaths: input.readOnlyExtraPaths,
     });
     if (inspect.allowed) {
       return { outcome: 'allow', forceAsk: false };
@@ -2964,6 +2975,7 @@ export class ApprovalGate {
       currentBranchesByWorktree: input.currentBranchesByWorktree,
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+      readOnlyExtraPaths: input.readOnlyExtraPaths,
     });
 
     if (evaluation.outcome === 'allow') {

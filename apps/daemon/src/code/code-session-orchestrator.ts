@@ -1726,6 +1726,7 @@ export class CodeSessionOrchestrator {
           currentBranchesByWorktree,
           writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
           readOnlyWorktreePaths: policyReadOnlyWorktreePaths,
+          ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
           onWaitStateChange: async (state) => {
             if (!this.activeTurns.has(codeSessionId)) return;
             this.runtimeStates.set(codeSessionId, state);
