@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   Approval,
@@ -1131,10 +1132,404 @@ function lookupBranchForWorktree<T>(
   return bestVal;
 }
 
+function tokenizeShellCommandWithVars(
+  command: string,
+  vars?: Map<string, string>,
+): string[] | null {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  const tryExpandVar = (index: number): { value: string; nextIndex: number } | null => {
+    if (!vars || vars.size === 0) return null;
+    if (command[index] !== '$') return null;
+    const next = command[index + 1];
+    if (next === '{') {
+      const closeIdx = command.indexOf('}', index + 2);
+      if (closeIdx === -1) return null;
+      const name = command.slice(index + 2, closeIdx);
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && vars.has(name)) {
+        return { value: vars.get(name)!, nextIndex: closeIdx };
+      }
+      return null;
+    }
+    if (next && /[A-Za-z_]/.test(next)) {
+      let end = index + 2;
+      while (end < command.length && /[A-Za-z0-9_]/.test(command[end]!)) {
+        end += 1;
+      }
+      const name = command.slice(index + 1, end);
+      if (vars.has(name)) {
+        return { value: vars.get(name)!, nextIndex: end - 1 };
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        if (quote === '"' && ch === '$') {
+          const expanded = tryExpandVar(i);
+          if (expanded) {
+            current += expanded.value;
+            i = expanded.nextIndex;
+            continue;
+          }
+        }
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    if (ch === '$') {
+      const expanded = tryExpandVar(i);
+      if (expanded) {
+        current += expanded.value;
+        i = expanded.nextIndex;
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  if (quote !== null || escaping) {
+    return null;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+interface ParsedHeredoc {
+  delimiter: string;
+  quoted: boolean;
+  stripTabs: boolean;
+  body: string;
+}
+
+function heredocHasCommandSubstitution(body: string): boolean {
+  let escaping = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    const next = body[i + 1];
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaping = true;
+      continue;
+    }
+    if ((ch === '$' && next === '(') || ch === '`') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseHeredocDelimiter(
+  command: string,
+  startIdx: number,
+): { ok: true; delimiter: string; quoted: boolean; endIdx: number } | { ok: false } {
+  let i = startIdx;
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t')) {
+    i += 1;
+  }
+  let delimiter = '';
+  let quoted = false;
+  let started = false;
+
+  while (i < command.length) {
+    const ch = command[i]!;
+    if (/\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')') {
+      break;
+    }
+    started = true;
+    if (ch === "'") {
+      quoted = true;
+      i += 1;
+      const closeIdx = command.indexOf("'", i);
+      if (closeIdx === -1) return { ok: false };
+      delimiter += command.slice(i, closeIdx);
+      i = closeIdx + 1;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      i += 1;
+      let closed = false;
+      while (i < command.length) {
+        const inner = command[i]!;
+        if (inner === '\\' && i + 1 < command.length) {
+          delimiter += command[i + 1]!;
+          i += 2;
+          continue;
+        }
+        if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        delimiter += inner;
+        i += 1;
+      }
+      if (!closed) return { ok: false };
+      continue;
+    }
+    if (ch === '\\') {
+      quoted = true;
+      if (i + 1 >= command.length) return { ok: false };
+      delimiter += command[i + 1]!;
+      i += 2;
+      continue;
+    }
+    delimiter += ch;
+    i += 1;
+  }
+
+  if (!started || delimiter.length === 0) {
+    return { ok: false };
+  }
+  return { ok: true, delimiter, quoted, endIdx: i };
+}
+
+function consumeSingleHeredocBody(
+  command: string,
+  startIdx: number,
+  delimiter: string,
+  stripTabs: boolean,
+): { ok: true; body: string; endIdx: number } | { ok: false } {
+  let pos = startIdx;
+  const bodyLines: string[] = [];
+
+  while (pos <= command.length) {
+    if (pos >= command.length) {
+      return { ok: false };
+    }
+    const nlIdx = command.indexOf('\n', pos);
+    const lineEnd = nlIdx === -1 ? command.length : nlIdx;
+    let rawLine = command.slice(pos, lineEnd);
+    if (rawLine.endsWith('\r')) {
+      rawLine = rawLine.slice(0, -1);
+    }
+    const comparable = stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+    if (comparable === delimiter) {
+      return {
+        ok: true,
+        body: bodyLines.join('\n'),
+        endIdx: nlIdx === -1 ? command.length : nlIdx + 1,
+      };
+    }
+    bodyLines.push(rawLine);
+    if (nlIdx === -1) {
+      return { ok: false };
+    }
+    pos = nlIdx + 1;
+  }
+
+  return { ok: false };
+}
+
+/**
+ * Matches the common literal-string idiom `$(cat <<'EOF'\n...\nEOF\n)` (strictly
+ * quoted delimiter, no flags/args/pipes/redirects, no trailing commands before `)`).
+ * Returns the index just past the closing `)`, or `-1` if the span does not match.
+ */
+function matchQuotedCatHeredocSubstitution(command: string, startIdx: number): number {
+  if (command[startIdx] !== '$' || command[startIdx + 1] !== '(') return -1;
+  let i = startIdx + 2;
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')) {
+    i += 1;
+  }
+  if (!command.startsWith('cat', i)) return -1;
+  i += 3;
+  const afterCat = command[i];
+  if (afterCat !== ' ' && afterCat !== '\t' && afterCat !== '<') return -1;
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t')) {
+    i += 1;
+  }
+  if (command[i] !== '<' || command[i + 1] !== '<' || command[i + 2] === '<') return -1;
+  i += 2;
+  let stripTabs = false;
+  if (command[i] === '-') {
+    stripTabs = true;
+    i += 1;
+  }
+  const delim = parseHeredocDelimiter(command, i);
+  if (!delim.ok || !delim.quoted) return -1;
+  i = delim.endIdx;
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t')) {
+    i += 1;
+  }
+  if (command[i] === '\r' && command[i + 1] === '\n') {
+    i += 2;
+  } else if (command[i] === '\n') {
+    i += 1;
+  } else {
+    return -1;
+  }
+  const consumed = consumeSingleHeredocBody(command, i, delim.delimiter, stripTabs);
+  if (!consumed.ok) return -1;
+  i = consumed.endIdx;
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')) {
+    i += 1;
+  }
+  if (command[i] !== ')') return -1;
+  return i + 1;
+}
+
+function parseShellWithHeredocs(
+  command: string,
+):
+  | { ok: true; cleanedCommand: string; heredocs: ParsedHeredoc[] }
+  | { ok: false; reason: string } {
+  const heredocs: ParsedHeredoc[] = [];
+  let cleaned = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let pending: Array<{ delimiter: string; quoted: boolean; stripTabs: boolean }> = [];
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const next = command[i + 1];
+
+    if (escaping) {
+      cleaned += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      cleaned += ch;
+      escaping = true;
+      continue;
+    }
+    if (quote === "'") {
+      cleaned += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '$' && next === '(') {
+        const catEnd = matchQuotedCatHeredocSubstitution(command, i);
+        if (catEnd !== -1) {
+          i = catEnd - 1;
+          continue;
+        }
+      }
+      cleaned += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      cleaned += ch;
+      quote = ch;
+      continue;
+    }
+    if (ch === '$' && next === '(') {
+      const catEnd = matchQuotedCatHeredocSubstitution(command, i);
+      if (catEnd !== -1) {
+        cleaned += "''";
+        i = catEnd - 1;
+        continue;
+      }
+    }
+    // POSIX here-string `<<<` is not a heredoc — consume all three `<` characters
+    if (ch === '<' && next === '<' && command[i + 2] === '<') {
+      cleaned += '<<<';
+      i += 2;
+      continue;
+    }
+    // POSIX heredoc `<<DELIM` or `<<-DELIM`
+    if (ch === '<' && next === '<') {
+      let j = i + 2;
+      let stripTabs = false;
+      if (command[j] === '-') {
+        stripTabs = true;
+        j += 1;
+      }
+      const delim = parseHeredocDelimiter(command, j);
+      if (!delim.ok) {
+        return { ok: false, reason: 'Invalid heredoc delimiter requires approval' };
+      }
+      // Strip optional fd digit attached directly before `<<` (e.g. `0<<'EOF'`)
+      if (i > 0 && /\d/.test(command[i - 1]!)) {
+        cleaned = cleaned.replace(/(^|[\s;&|])(\d+)$/, '$1');
+      }
+      cleaned += ' ';
+      pending.push({
+        delimiter: delim.delimiter,
+        quoted: delim.quoted,
+        stripTabs,
+      });
+      i = delim.endIdx - 1;
+      continue;
+    }
+    if (ch === '\n' && pending.length > 0) {
+      cleaned += '\n';
+      let bodyPos = i + 1;
+      for (const spec of pending) {
+        const consumed = consumeSingleHeredocBody(
+          command,
+          bodyPos,
+          spec.delimiter,
+          spec.stripTabs,
+        );
+        if (!consumed.ok) {
+          return { ok: false, reason: 'Unterminated heredoc requires approval' };
+        }
+        heredocs.push({ ...spec, body: consumed.body });
+        bodyPos = consumed.endIdx;
+      }
+      pending = [];
+      i = bodyPos - 1;
+      continue;
+    }
+    cleaned += ch;
+  }
+
+  if (pending.length > 0) {
+    return { ok: false, reason: 'Unterminated heredoc requires approval' };
+  }
+
+  return { ok: true, cleanedCommand: cleaned, heredocs };
+}
+
+function parseSimpleAssignment(token: string): { name: string; value: string } | null {
+  const match = token.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
+  if (!match) return null;
+  return { name: match[1]!, value: match[2]! };
+}
+
 function extractPathFromToken(token: string): string | null {
   // Handle shell redirection prefixes like >/path, >>/path, 2>/path, </path
   const redirMatch = token.match(/^(?:\d*)(?:>>|>|<)(.+)$/);
   if (redirMatch && redirMatch[1]) {
+    if (redirMatch[1].startsWith('&')) return null;
     return redirMatch[1];
   }
   // Handle --flag=value where value looks like a path
@@ -1169,7 +1564,29 @@ export function inspectCodeLooseShellCommand(
     return { allowed: false, forceAsk: true, reason: 'Empty shell command' };
   }
 
-  if (hasUnquotedSubshellOrSubstitution(unwrapped)) {
+  const heredocParsed = parseShellWithHeredocs(unwrapped);
+  if (!heredocParsed.ok) {
+    return {
+      allowed: false,
+      forceAsk: true,
+      reason: heredocParsed.reason,
+    };
+  }
+
+  // Unquoted heredocs still evaluate `$(...)` and backticks in POSIX shells.
+  // Quoted heredocs (`<< 'PY'`, `<< "PY"`, `<< \PY`) are pure stdin data.
+  for (const hd of heredocParsed.heredocs) {
+    if (!hd.quoted && heredocHasCommandSubstitution(hd.body)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: 'Command substitution inside unquoted heredoc requires approval',
+      };
+    }
+  }
+
+  const cleanedCommand = heredocParsed.cleanedCommand;
+  if (hasUnquotedSubshellOrSubstitution(cleanedCommand)) {
     return {
       allowed: false,
       forceAsk: true,
@@ -1184,9 +1601,10 @@ export function inspectCodeLooseShellCommand(
     readOnlyWorktreePaths: ctx.readOnlyWorktreePaths,
   });
 
-  const segments = splitShellChain(unwrapped);
+  const segments = splitShellChain(cleanedCommand);
   let effectiveCwd = ctx.cwd;
   const hasReadOnlyWorktrees = ctx.readOnlyWorktreePaths.length > 0;
+  const envVars = new Map<string, string>([['HOME', os.homedir()]]);
 
   for (const segment of segments) {
     const segUnwrapped = unwrapSingleShellWrapper(segment);
@@ -1198,7 +1616,7 @@ export function inspectCodeLooseShellCommand(
       };
     }
 
-    const tokens = tokenizeShellCommand(segUnwrapped);
+    const tokens = tokenizeShellCommandWithVars(segUnwrapped, envVars);
     if (!tokens || tokens.length === 0) {
       return { allowed: false, forceAsk: true, reason: 'Unparseable shell command' };
     }
@@ -1224,11 +1642,36 @@ export function inspectCodeLooseShellCommand(
       commandCwd = check.resolvedPath;
     }
 
+    // Track pure variable-assignment segments (`WT="/path/..."`) for subsequent commands
     if (cmdIdx >= tokens.length) {
+      for (const token of tokens) {
+        const assignment = parseSimpleAssignment(token);
+        if (assignment) {
+          envVars.set(assignment.name, assignment.value);
+        }
+      }
       continue;
     }
     const bin = path.basename(tokens[cmdIdx]!);
     const args = tokens.slice(cmdIdx + 1);
+
+    // Track `export WT="/path/..."` literal assignments
+    if (bin === 'export' && args.length > 0 && args.every((a) => !a.startsWith('-'))) {
+      let allAssignments = true;
+      for (const a of args) {
+        if (!parseSimpleAssignment(a)) {
+          allAssignments = false;
+          break;
+        }
+      }
+      if (allAssignments) {
+        for (const a of args) {
+          const assignment = parseSimpleAssignment(a)!;
+          envVars.set(assignment.name, assignment.value);
+        }
+        continue;
+      }
+    }
 
     // Block arbitrary outbound network/transfer CLI commands unless explicitly approved
     if (ALWAYS_APPROVAL_NETWORK_BINS.has(bin)) {
@@ -1613,12 +2056,37 @@ export function evaluateCodeSessionPolicy(
   }
 
   if (input.autonomyPolicy === 'code_default') {
+    if (input.payload.outsideWorkspace === true) {
+      return {
+        outcome: 'ask',
+        forceAsk: true,
+        reason: 'Action outside mounted worktrees requires approval',
+      };
+    }
+    if (input.category === 'shell' && extracted.command) {
+      const inspect = inspectCodeLooseShellCommand(extracted.command, {
+        cwd: input.cwd,
+        defaultBranchesByWorktree: input.defaultBranchesByWorktree,
+        currentBranchesByWorktree: input.currentBranchesByWorktree,
+        writableWorktreePaths: input.writableWorktreePaths,
+        readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+      });
+      if (!inspect.allowed) {
+        return {
+          outcome: 'ask',
+          forceAsk: inspect.forceAsk,
+          reason: inspect.reason,
+        };
+      }
+      return {
+        outcome: 'ask',
+        forceAsk: false,
+        reason: 'Supervised mode requires approval for shell commands',
+      };
+    }
     return {
       outcome: 'ask',
-      forceAsk: input.payload.outsideWorkspace === true,
-      ...(input.payload.outsideWorkspace === true
-        ? { reason: 'Action outside mounted worktrees requires approval' }
-        : {}),
+      forceAsk: false,
     };
   }
 
@@ -2046,9 +2514,11 @@ export class ApprovalGate {
       routineRunId: null,
       category: input.category,
       title: input.title,
-      payload: evaluation.reason
-        ? { ...normalizedPayload, reason: evaluation.reason }
-        : normalizedPayload,
+      payload: {
+        ...normalizedPayload,
+        ...(evaluation.reason ? { reason: evaluation.reason } : {}),
+        ...(evaluation.forceAsk ? { forceAsk: true } : {}),
+      },
       status: 'pending',
       resolvedByActorId: null,
       resolutionNote: null,

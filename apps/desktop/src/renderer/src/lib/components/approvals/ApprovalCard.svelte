@@ -19,11 +19,25 @@
   let note = $state('');
   let showNote = $state(false);
   let errorMsg = $state<string | null>(null);
+  let switchingToAuto = $state(false);
 
-  let isResolving = $derived(Boolean(approvalsStore.resolvingIds[approval.id]));
+  let isResolving = $derived(Boolean(approvalsStore.resolvingIds[approval.id]) || switchingToAuto);
   let bot = $derived(workspaceStore.bots.find((b) => b.id === approval.botId));
   let codeSession = $derived(codeSessionsStore.getSession(approval.codeSessionId));
   let allowApproveAlways = $derived(shouldShowApproveAlways(approval));
+  let reasonText = $derived.by(() => {
+    const r = approval.payload?.reason;
+    return typeof r === 'string' && r.trim().length > 0 ? r.trim() : null;
+  });
+  let canSwitchToAuto = $derived(
+    approval.status === 'pending' &&
+      approval.category === 'shell' &&
+      Boolean(approval.codeSessionId) &&
+      !approval.botId &&
+      codeSession?.autonomyPolicy === 'code_default' &&
+      approval.payload?.forceAsk !== true &&
+      approval.payload?.outsideWorkspace !== true,
+  );
 
   const categoryLabels: Record<Approval['category'], string> = {
     shell: 'Shell Command',
@@ -52,6 +66,20 @@
       await approvalsStore.resolve(approval.id, decision, note.trim() || undefined);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to resolve approval';
+    }
+  }
+
+  async function handleApproveAndSwitchToAuto(): Promise<void> {
+    if (!codeSession || switchingToAuto) return;
+    errorMsg = null;
+    switchingToAuto = true;
+    try {
+      await codeSessionsStore.updateSession(codeSession.id, { autonomyPolicy: 'code_loose' });
+      await approvalsStore.resolve(approval.id, 'approve_once', note.trim() || undefined);
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Failed to switch to Auto mode';
+    } finally {
+      switchingToAuto = false;
     }
   }
 </script>
@@ -110,6 +138,15 @@
           {/if}
         </div>
         <div class="mt-0.5 text-[14px] font-semibold text-base-content">{approval.title}</div>
+        {#if reasonText}
+          <div
+            class="mt-1 text-[12px] {approval.status === 'pending'
+              ? 'text-warning/90'
+              : 'text-base-content/55'}"
+          >
+            {reasonText}
+          </div>
+        {/if}
       </div>
     </div>
 
@@ -157,6 +194,17 @@
           <Check class="h-3.5 w-3.5" />
           Approve Once
         </Button>
+        {#if canSwitchToAuto}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={isResolving}
+            title="Switch this Code Session to Auto mode (allows shell, commit, and non-default push inside mounted Worktrees)"
+            onclick={handleApproveAndSwitchToAuto}
+          >
+            Approve &amp; Switch to Auto
+          </Button>
+        {/if}
         {#if allowApproveAlways}
           <Button
             variant="secondary"

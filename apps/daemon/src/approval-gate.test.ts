@@ -930,4 +930,164 @@ describe('ApprovalGate', () => {
     expect(standaloneRes.status).toBe('ok');
     expect(callbackHit).toEqual({ category: 'project_register', decision: 'approve_once' });
   });
+
+  it('handles heredocs, variable assignments, and literal cat-heredoc commits in code_loose while blocking real escapes', async () => {
+    const writableWt = '/tmp/singularity-code/worktrees/proj_1/ux-guru-test';
+    const readOnlyWt = '/tmp/singularity-code/readonly-repo';
+    const baseCtx = {
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map<string, string | null>([
+        [writableWt, 'singularity/ux-guru-test'],
+      ]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [readOnlyWt],
+    };
+
+    const pythonAuditCmd = [
+      `WT="${writableWt}"`,
+      'python3 - << PY',
+      'from pathlib import Path',
+      'import re',
+      'text = Path("$WT/apps/daemon/src/code/worktree-name.ts").read_text()',
+      'for name in ["WORKTREE_NAME_ADJECTIVES", "WORKTREE_NAME_VERBS", "WORKTREE_NAME_NOUNS"]:',
+      '    m = re.search(rf"export const {name} = \\[(.*?)\\] as const;", text, re.S)',
+      '    words = re.findall(r"\'([^\']+)\'", m.group(1))',
+      '    print(name, len(words), "unique", len(set(words)), "dupes", [w for w in words if words.count(w)>1])',
+      '    bad = [w for w in words if not re.fullmatch(r"[a-z]+", w)]',
+      '    print("  invalid", bad)',
+      'PY',
+      'echo "----- node_modules -----"',
+      'ls -d "$WT/node_modules" "$WT/apps/daemon/node_modules" 2>&1 | head',
+      'echo "----- other createManagedWorktree callers -----"',
+      'grep -n "createManagedWorktree" -r "$WT/apps" "$WT/packages" --include=\'*.ts\' | grep -v dist | grep -v node_modules',
+    ].join('\n');
+
+    const allowedCommands = [
+      pythonAuditCmd,
+      `python3 - << 'PY'\nprint("$(not executed)", "\`also literal\`")\nPath('/etc/passwd')\nPY`,
+      `python3 - << "PY"\nprint(f"{1 + 1}", "$(not executed)")\nPY`,
+      `python3 - << \\PY\nprint("$(not executed)")\nPY`,
+      `node - << 'JS'\nconst fn = (x) => x + 1;\nconsole.log(fn(2));\nJS`,
+      `cat <<-'EOF' > src/notes.txt\n\thello\n\tEOF`,
+      `cat 0<<'EOF'\nhello\nEOF`,
+      `bash -lc 'WT="${writableWt}"\npython3 - << PY\nprint(1 + 2)\nPY\nls "$WT/src"'`,
+      `git commit -m "$(cat <<'EOF'\nfeat: handle heredocs\n\nDetailed body with (parens) and ; semicolons.\nEOF\n)"`,
+      `python3 - << PY\nprint("\\$(escaped)", "\\\`escaped\\\`")\nPY`,
+      `D="/etc"\ngrep -n '$D' src/index.ts`,
+      `cat <<< "hello world"`,
+      `echo "a << b" && echo "c <<< d"`,
+    ];
+
+    for (const cmd of allowedCommands) {
+      expect(inspectCodeLooseShellCommand(cmd, baseCtx), cmd).toEqual({
+        allowed: true,
+        forceAsk: false,
+      });
+    }
+
+    const blockedCommands = [
+      // Unquoted heredoc with real shell command substitution
+      `python3 - << PY\n$(git push --force origin main)\nPY`,
+      `python3 - << PY\n\`id\`\nPY`,
+      // Unterminated heredoc
+      `python3 - << PY\nprint("oops")`,
+      // Unquoted cat-heredoc inside command substitution
+      `git commit -m "$(cat <<EOF\n$(git push --force)\nEOF\n)"`,
+      // Quoted cat-heredoc with extra pipeline inside substitution
+      `git commit -m "$(cat <<'EOF' | sh\nid\nEOF\n)"`,
+      // Read-only worktree write on heredoc header line
+      `cat <<-'EOF' > ${readOnlyWt}/notes.txt\n\thello\n\tEOF`,
+      // Variable expansion catching out-of-worktree / read-only / $HOME escapes
+      `D="/etc"\ncat "$D/passwd"`,
+      `export D="/etc"\ncat "$D/passwd"`,
+      `RO="${readOnlyWt}"\nrm "$RO/file.txt"`,
+      `cat "$HOME/.ssh/id_rsa"`,
+    ];
+
+    for (const cmd of blockedCommands) {
+      const res = inspectCodeLooseShellCommand(cmd, baseCtx);
+      expect(res.allowed, cmd).toBe(false);
+      expect(res.forceAsk, cmd).toBe(true);
+    }
+
+    // code_default attaches helpful reasons and sets forceAsk only when Auto would also block
+    const supervisedSafe = evaluateCodeSessionPolicy({
+      ...baseCtx,
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      payload: { command: pythonAuditCmd },
+    });
+    expect(supervisedSafe).toEqual({
+      outcome: 'ask',
+      forceAsk: false,
+      reason: 'Supervised mode requires approval for shell commands',
+    });
+
+    const supervisedUnsafe = evaluateCodeSessionPolicy({
+      ...baseCtx,
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      payload: { command: 'git push --force origin main' },
+    });
+    expect(supervisedUnsafe.outcome).toBe('ask');
+    expect(supervisedUnsafe.forceAsk).toBe(true);
+    expect(supervisedUnsafe.reason).toMatch(/force push/i);
+
+    // requestCodeSessionPermission persists reason (and forceAsk only for hard guardrails)
+    const now = new Date().toISOString();
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_reason',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Reason test',
+      slug: 'reason-test',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const safePerm = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_reason',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run python check',
+      payload: { command: pythonAuditCmd },
+      ...baseCtx,
+    });
+    const unsafePerm = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_reason',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run force push',
+      payload: { command: 'git push --force origin main' },
+      ...baseCtx,
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    const created = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_reason',
+    });
+    const safeAppr = created.find((a) => a.title === 'Run python check');
+    const unsafeAppr = created.find((a) => a.title === 'Run force push');
+    expect(safeAppr?.payload.reason).toBe('Supervised mode requires approval for shell commands');
+    expect(safeAppr?.payload.forceAsk).toBeUndefined();
+    expect(unsafeAppr?.payload.forceAsk).toBe(true);
+    expect(String(unsafeAppr?.payload.reason ?? '')).toMatch(/force push/i);
+
+    await gate.cancelForCodeSession('cs_reason');
+    await Promise.all([safePerm, unsafePerm]);
+  });
 });
