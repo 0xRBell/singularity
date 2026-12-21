@@ -178,6 +178,10 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   });
 
   harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
+  orchestrator.setCodeSessionOrchestrator(codeSessionOrchestrator);
+  codeSessionOrchestrator.setBotConsultRunner((params) =>
+    orchestrator.runBotCodeSessionConsult(params),
+  );
 
   approvalGate.setOnApprovalResolved(async (approval, decision) => {
     if (decision === 'deny' || approval.category !== 'project_register') {

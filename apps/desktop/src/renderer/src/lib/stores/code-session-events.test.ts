@@ -574,6 +574,120 @@ describe('applyCodeSessionWsEvent', () => {
     expect(state.messagesBySession['cs_1']).toBeUndefined();
     expect(state.prStatusBySession['cs_1']).toBeUndefined();
   });
+
+  it('keeps runtimeState running across parallel bot_reply consult turns until all finish', () => {
+    const session = makeSession();
+    const mount = makeMount();
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+
+    const bot1Msg: CodeMessage = {
+      id: 'msg_bot1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      counterpartCodeSessionId: null,
+      authorKind: 'bot_reply',
+      authorId: 'bot_1',
+      turnId: 'turn_b1',
+      status: 'streaming',
+      contentMd: '',
+      blocks: [],
+      createdAt: NOW,
+    };
+    const bot2Msg: CodeMessage = {
+      id: 'msg_bot2',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      counterpartCodeSessionId: null,
+      authorKind: 'bot_reply',
+      authorId: 'bot_2',
+      turnId: 'turn_b2',
+      status: 'streaming',
+      contentMd: '',
+      blocks: [],
+      createdAt: LATER,
+    };
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.message_created', { codeSessionId: 'cs_1', message: bot1Msg }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.message_created', { codeSessionId: 'cs_1', message: bot2Msg }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot1',
+        turnId: 'turn_b1',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot2',
+        turnId: 'turn_b2',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot1',
+        turnId: 'turn_b1',
+        delta: 'Bot 1 advice',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot2',
+        turnId: 'turn_b2',
+        delta: 'Bot 2 advice',
+      }),
+    );
+
+    // Bot 1 finishes while Bot 2 is still streaming
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'code_session.turn_completed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot1',
+        turnId: 'turn_b1',
+        status: 'completed',
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+    expect(state.streamingBySession['cs_1']?.messageId).toBe('msg_bot2');
+
+    // Bot 2 finishes -> runtimeState flips to idle
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(9, 'code_session.turn_completed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_bot2',
+        turnId: 'turn_b2',
+        status: 'completed',
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    expect(state.streamingBySession['cs_1']).toBeNull();
+    expect(state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_bot1')?.contentMd).toBe(
+      'Bot 1 advice',
+    );
+    expect(state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_bot2')?.contentMd).toBe(
+      'Bot 2 advice',
+    );
+  });
 });
 
 describe('shouldShowApproveAlways', () => {

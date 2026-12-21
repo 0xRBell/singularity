@@ -93,7 +93,7 @@ export const CodeSessionMountDetailSchema = CodeSessionMountSchema.extend({
 });
 export type CodeSessionMountDetail = z.infer<typeof CodeSessionMountDetailSchema>;
 
-export const CodeMessageAuthorKindSchema = z.enum(['human', 'bot', 'provider']);
+export const CodeMessageAuthorKindSchema = z.enum(['human', 'bot', 'provider', 'bot_reply']);
 export type CodeMessageAuthorKind = z.infer<typeof CodeMessageAuthorKindSchema>;
 
 export const CodeMessageSchema = z.object({
@@ -272,6 +272,7 @@ export type SendCodeMessageInput = z.infer<typeof SendCodeMessageInputSchema>;
 export const SendCodeMessageResponseSchema = z.object({
   message: CodeMessageSchema,
   turnId: z.string().min(1),
+  botReplyMessages: z.array(CodeMessageSchema).optional(),
 });
 export type SendCodeMessageResponse = z.infer<typeof SendCodeMessageResponseSchema>;
 

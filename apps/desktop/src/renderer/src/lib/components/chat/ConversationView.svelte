@@ -7,7 +7,9 @@
     ArrowUp,
     AtSign,
     Clock,
+    Code2,
     FolderOpen,
+    GitBranch,
     Hash,
     Pencil,
     Settings2,
@@ -39,6 +41,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
   import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
@@ -53,6 +56,7 @@
   let { conversation, bot = null }: Props = $props();
 
   let composerText = $state('');
+  let referencedCodeSessionIds = $state<string[]>([]);
   let cursorPos = $state(0);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastContextKey = '';
@@ -160,6 +164,11 @@
   let linkedCodeSessions = $derived(
     conversation ? codeSessionsStore.sessionsForConversation(conversation.id) : [],
   );
+  let stagedCodeSessions = $derived(
+    referencedCodeSessionIds
+      .map((id) => codeSessionsStore.getSession(id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s)),
+  );
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
     conversationApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
@@ -259,6 +268,7 @@
     if (key !== lastContextKey) {
       lastContextKey = key;
       promptHistoryState = createPromptHistoryState();
+      referencedCodeSessionIds = [];
       sendError = null;
       pinnedToBottom = true;
       if (conversation && conversation.kind === 'channel') {
@@ -436,9 +446,11 @@
         ...(targetProfileId ? { providerProfileId: targetProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
+        ...(referencedCodeSessionIds.length > 0 ? { referencedCodeSessionIds } : {}),
         mode,
       });
       composerText = '';
+      referencedCodeSessionIds = [];
       cursorPos = 0;
       composerScrollTop = 0;
       skillPointer = null;
@@ -652,6 +664,14 @@
     });
   }
 
+  function toggleCodeSessionRef(codeSessionId: string): void {
+    if (referencedCodeSessionIds.includes(codeSessionId)) {
+      referencedCodeSessionIds = referencedCodeSessionIds.filter((id) => id !== codeSessionId);
+    } else if (referencedCodeSessionIds.length < 10) {
+      referencedCodeSessionIds = [...referencedCodeSessionIds, codeSessionId];
+    }
+  }
+
   function insertTriggerToken(token: '@' | '/'): void {
     const needsSpace = composerText.length > 0 && !/\s$/.test(composerText);
     const nextText = `${composerText}${needsSpace ? ' ' : ''}${token}`;
@@ -736,6 +756,34 @@
     <div
       class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
     >
+      {#if stagedCodeSessions.length > 0}
+        <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
+          {#each stagedCodeSessions as cs (cs.id)}
+            {@const branch = cs.mounts[0]?.worktree.branch}
+            <span
+              class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[11.5px] text-base-content/90"
+            >
+              <Code2 class="h-3 w-3 shrink-0 text-primary" />
+              <span class="max-w-[180px] truncate font-medium">{cs.title}</span>
+              {#if branch}
+                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10px] text-base-content/55">
+                  <GitBranch class="h-2.5 w-2.5 shrink-0" />
+                  <span class="max-w-[110px] truncate">{branch}</span>
+                </span>
+              {/if}
+              <button
+                type="button"
+                onclick={() => toggleCodeSessionRef(cs.id)}
+                class="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
+                aria-label="Remove {cs.title}"
+              >
+                <X class="h-2.5 w-2.5" />
+              </button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+
       <SkillComposerMirror
         text={composerText}
         skills={availableSkills}
@@ -790,6 +838,12 @@
               <AtSign class="h-3.5 w-3.5" />
             </button>
           {/if}
+          <CodeSessionRefPicker
+            selectedIds={referencedCodeSessionIds}
+            onToggle={toggleCodeSessionRef}
+            disabled={!conversation}
+            align="left"
+          />
         </div>
 
         <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">

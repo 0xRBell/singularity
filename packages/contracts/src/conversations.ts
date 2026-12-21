@@ -95,6 +95,13 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     toProviderProfileId: z.string(),
     toProviderProfileName: z.string(),
   }),
+  z.object({
+    kind: z.literal('code_session_ref'),
+    codeSessionId: z.string().min(1),
+    title: z.string(),
+    projectName: z.string().optional(),
+    branch: z.string().nullable().optional(),
+  }),
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 
@@ -168,6 +175,7 @@ export const SendMessageInputSchema = z.object({
   model: z.string().trim().min(1).optional(),
   reasoningLevel: z.string().trim().min(1).optional(),
   mode: z.enum(['queue', 'steer']).default('queue'),
+  referencedCodeSessionIds: z.array(z.string().min(1)).max(10).optional(),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 

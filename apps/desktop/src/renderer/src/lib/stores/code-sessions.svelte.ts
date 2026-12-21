@@ -272,11 +272,17 @@ class CodeSessionsStore {
       contentMd,
       ...(writeWorktreeIds ? { writeWorktreeIds } : {}),
     });
-    this.messagesBySession = upsertCodeMessageInMap(
+    let nextMessages = upsertCodeMessageInMap(
       this.messagesBySession,
       id,
       res.message,
     );
+    if (res.botReplyMessages && res.botReplyMessages.length > 0) {
+      for (const replyMsg of res.botReplyMessages) {
+        nextMessages = upsertCodeMessageInMap(nextMessages, id, replyMsg);
+      }
+    }
+    this.messagesBySession = nextMessages;
     const existing = this.getSession(id);
     if (existing) {
       this.sessions = upsertCodeSessionInList(this.sessions, {

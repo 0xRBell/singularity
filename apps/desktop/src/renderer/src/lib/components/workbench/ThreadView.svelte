@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { Bot, Conversation } from '@singularity/contracts';
-  import { AlertTriangle, ArrowUp, Clock, MessageSquare, Square, X, Zap } from '@lucide/svelte';
+  import { AlertTriangle, ArrowUp, Clock, Code2, GitBranch, MessageSquare, Square, X, Zap } from '@lucide/svelte';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import {
     createPromptHistoryState,
@@ -9,11 +9,13 @@
     stepPromptHistory,
   } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
@@ -26,6 +28,7 @@
   let { thread }: Props = $props();
 
   let composerText = $state('');
+  let referencedCodeSessionIds = $state<string[]>([]);
   let cursorPos = $state(0);
   let promptHistoryState = $state(createPromptHistoryState());
   let sending = $state(false);
@@ -115,12 +118,27 @@
   let selectedModelId = $derived(thread.selectedModelId ?? null);
   let selectedReasoningLevel = $derived(thread.selectedReasoningLevel ?? null);
 
+  let stagedCodeSessions = $derived(
+    referencedCodeSessionIds
+      .map((id) => codeSessionsStore.sessions.find((s) => s.id === id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s)),
+  );
+
+  function toggleCodeSessionRef(sessionId: string): void {
+    if (referencedCodeSessionIds.includes(sessionId)) {
+      referencedCodeSessionIds = referencedCodeSessionIds.filter((id) => id !== sessionId);
+    } else if (referencedCodeSessionIds.length < 10) {
+      referencedCodeSessionIds = [...referencedCodeSessionIds, sessionId];
+    }
+  }
+
   // Reset local state when switching between Threads
   $effect(() => {
     const id = thread.id;
     if (id !== lastThreadId) {
       lastThreadId = id;
       composerText = '';
+      referencedCodeSessionIds = [];
       cursorPos = 0;
       promptHistoryState = createPromptHistoryState();
       sendError = null;
@@ -209,9 +227,11 @@
         ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
+        ...(referencedCodeSessionIds.length > 0 ? { referencedCodeSessionIds } : {}),
         mode,
       });
       composerText = '';
+      referencedCodeSessionIds = [];
       cursorPos = 0;
       promptHistoryState = createPromptHistoryState();
     } catch (err) {
@@ -461,6 +481,34 @@
     <div
       class="rounded-2xl border border-base-content/10 bg-base-100/95 px-3 pt-2.5 pb-2 transition-all focus-within:border-primary/50"
     >
+      {#if stagedCodeSessions.length > 0}
+        <div class="mb-2 flex flex-wrap items-center gap-1">
+          {#each stagedCodeSessions as cs (cs.id)}
+            {@const branch = cs.mounts[0]?.worktree.branch}
+            <span
+              class="inline-flex max-w-full items-center gap-1 rounded-lg border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] text-base-content/90"
+            >
+              <Code2 class="h-2.5 w-2.5 shrink-0 text-primary" />
+              <span class="max-w-[140px] truncate font-medium">{cs.title}</span>
+              {#if branch}
+                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[9.5px] text-base-content/55">
+                  <GitBranch class="h-2 w-2 shrink-0" />
+                  <span class="max-w-[80px] truncate">{branch}</span>
+                </span>
+              {/if}
+              <button
+                type="button"
+                onclick={() => toggleCodeSessionRef(cs.id)}
+                class="ml-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
+                aria-label="Remove {cs.title}"
+              >
+                <X class="h-2.5 w-2.5" />
+              </button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+
       <textarea
         bind:this={textareaEl}
         rows="2"
@@ -475,17 +523,25 @@
       ></textarea>
 
       <div class="mt-1.5 flex items-center justify-between gap-2">
-        <ModelPicker
-          {selectedProfileId}
-          {selectedModelId}
-          {selectedReasoningLevel}
-          allowBotDefault={true}
-          fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
-          fallbackModelId={expectedResponderBot?.defaultModel ?? null}
-          fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
-          compact={true}
-          onChange={handleModelSelectionChange}
-        />
+        <div class="flex min-w-0 items-center gap-1">
+          <CodeSessionRefPicker
+            selectedIds={referencedCodeSessionIds}
+            onToggle={toggleCodeSessionRef}
+            compact={true}
+            align="left"
+          />
+          <ModelPicker
+            {selectedProfileId}
+            {selectedModelId}
+            {selectedReasoningLevel}
+            allowBotDefault={true}
+            fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
+            fallbackModelId={expectedResponderBot?.defaultModel ?? null}
+            fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
+            compact={true}
+            onChange={handleModelSelectionChange}
+          />
+        </div>
 
         <div class="flex items-center gap-1">
           {#if activeTurn}

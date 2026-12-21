@@ -6,6 +6,7 @@ import type {
   AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   ArchiveCodeSessionResponse,
+  Bot,
   CodeMessage,
   CodeSession,
   CodeSessionMount,
@@ -23,6 +24,7 @@ import type {
   MessageBlock,
   Project,
   ProviderProfile,
+  PullRequestStatus,
   ReopenCodeSessionResponse,
   RemoveCodeSessionMountResponse,
   SendCodeMessageInput,
@@ -54,6 +56,7 @@ import {
 import { resolveBotMcpServers } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
+import { parseBotMentions } from '../mentions.js';
 import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import type { WsHub } from '../ws-hub.js';
@@ -128,6 +131,59 @@ export interface CodeSessionOrchestratorOptions {
   sessionReapIntervalMs?: number;
 }
 
+export interface CodeSessionDiffSummary {
+  branch: string | null;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  changedFiles: string[];
+}
+
+export interface CodeSessionContextSnapshot {
+  codeSession: CodeSession;
+  mounts: CodeSessionMountDetail[];
+  runtimeState: CodeSessionRuntimeState;
+  pendingApprovalCount: number;
+  worktrees: Array<{
+    id: string;
+    projectName?: string;
+    branch: string | null;
+    origin: 'mounted' | 'managed';
+    role: 'writer' | 'reader';
+    prStatus: PullRequestStatus | null;
+    diffSummary: CodeSessionDiffSummary | null;
+  }>;
+  lastMessageSummary: string | null;
+  recentMessages: Array<{
+    authorKind: CodeMessage['authorKind'];
+    authorId: string | null;
+    contentMd: string;
+    createdAt: string;
+  }>;
+}
+
+export interface BotConsultRunParams {
+  workspaceId: string;
+  codeSessionId: string;
+  bot: Bot;
+  consultPrompt: string;
+  messageId: string;
+  turnId: string;
+  onCancelHandle: (cancelFn: () => Promise<void>) => void;
+  onDelta: (delta: string) => void;
+  onBlock: (block: MessageBlock) => void;
+  onApprovalWaitChange: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+}
+
+export interface BotConsultRunResult {
+  status: 'completed' | 'interrupted' | 'failed';
+  contentMd: string;
+  blocks: MessageBlock[];
+  error?: string;
+}
+
+export type BotConsultRunner = (params: BotConsultRunParams) => Promise<BotConsultRunResult>;
+
 interface ActiveCodeTurn {
   turnId: string;
   codeSessionId: string;
@@ -135,6 +191,7 @@ interface ActiveCodeTurn {
   messageId: string;
   sessionKey: string;
   handle: AcpSessionHandle | null;
+  cancelHandlers?: Array<() => Promise<void>>;
   cancelled: boolean;
   sawPrTriggerCommand: boolean;
   settledPromise: Promise<void>;
@@ -175,7 +232,9 @@ function formatCodeMessageEntry(msg: CodeMessage): string | null {
       ? '[Human]'
       : msg.authorKind === 'bot'
         ? `[Bot:${msg.authorId ?? 'bot'}]`
-        : '[Provider]';
+        : msg.authorKind === 'bot_reply'
+          ? `[BotReply:${msg.authorId ?? 'bot'}]`
+          : '[Provider]';
   const content = msg.contentMd.trim();
   const blockNotes: string[] = [];
   const editedFiles = new Set<string>();
@@ -275,6 +334,72 @@ function buildCodeSessionHandoffContext(params: {
   return lines.join('\n');
 }
 
+const MAX_DIFF_SUMMARY_FILES = 25;
+
+function extractChangedFilesFromDiff(diff: WorktreeDiffResponse): string[] {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const add = (f: string) => {
+    const clean = f.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    files.push(clean);
+  };
+  for (const patchText of [diff.staged, diff.unstaged]) {
+    for (const line of patchText.split(/\r?\n/)) {
+      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      if (m?.[2]) {
+        add(m[2]);
+      }
+    }
+  }
+  for (const untracked of diff.untracked) {
+    add(untracked);
+  }
+  return files.slice(0, MAX_DIFF_SUMMARY_FILES);
+}
+
+function buildInterveningBotConsultContext(params: {
+  messages: CodeMessage[];
+  botLabelById: Map<string, string>;
+  excludeMessageIds: string[];
+}): string | null {
+  const exclude = new Set(params.excludeMessageIds);
+  const filtered = params.messages.filter((m) => !exclude.has(m.id));
+  if (filtered.length === 0) return null;
+
+  let lastProviderIdx = -1;
+  for (let i = filtered.length - 1; i >= 0; i--) {
+    if (filtered[i]?.authorKind === 'provider') {
+      lastProviderIdx = i;
+      break;
+    }
+  }
+
+  const tail = filtered.slice(lastProviderIdx + 1);
+  const hasBotReply = tail.some(
+    (m) => m.authorKind === 'bot_reply' && m.contentMd.trim().length > 0,
+  );
+  if (!hasBotReply) return null;
+
+  const lines: string[] = [
+    '<bot_consult>',
+    'Since your last turn, the human consulted Workspace Bot(s) in this Code Session:',
+  ];
+  for (const msg of tail) {
+    const content = msg.contentMd.trim();
+    if (!content) continue;
+    if (msg.authorKind === 'bot_reply') {
+      const botLabel = (msg.authorId && params.botLabelById.get(msg.authorId)) || 'Bot';
+      lines.push(`[${botLabel}]: ${truncateLine(content, 1200)}`);
+    } else if (msg.authorKind === 'human') {
+      lines.push(`[Human]: ${truncateLine(content, 600)}`);
+    }
+  }
+  lines.push('</bot_consult>');
+  return lines.join('\n');
+}
+
 export class CodeSessionOrchestrator {
   private readonly activeTurns = new Map<string, ActiveCodeTurn>();
   private readonly startingTurns = new Set<string>();
@@ -284,6 +409,7 @@ export class CodeSessionOrchestrator {
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
+  private botConsultRunner?: BotConsultRunner;
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
@@ -323,6 +449,141 @@ export class CodeSessionOrchestrator {
 
   public getRuntimeState(codeSessionId: string): CodeSessionRuntimeState {
     return this.runtimeStates.get(codeSessionId) ?? 'idle';
+  }
+
+  public setBotConsultRunner(runner: BotConsultRunner): void {
+    this.botConsultRunner = runner;
+  }
+
+  public async buildCodeSessionContextSnapshot(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<CodeSessionContextSnapshot | null> {
+    const detail = await this.getCodeSession(workspaceId, codeSessionId);
+    if (!detail) return null;
+
+    let prMap: Record<string, PullRequestStatus | null> = {};
+    try {
+      const prRes = await this.getPrStatus(workspaceId, codeSessionId, { refresh: false });
+      prMap = prRes.worktrees;
+    } catch {
+      prMap = {};
+    }
+
+    const worktrees = await Promise.all(
+      detail.mounts.map(async (mount) => {
+        let diffSummary: CodeSessionDiffSummary | null = null;
+        try {
+          const diff = await this.options.gitWorktree.getWorktreeDiff(mount.worktree.path);
+          diffSummary = {
+            branch: diff.branch,
+            filesChanged: diff.summary.filesChanged,
+            insertions: diff.summary.insertions,
+            deletions: diff.summary.deletions,
+            changedFiles: extractChangedFilesFromDiff(diff),
+          };
+        } catch {
+          diffSummary = null;
+        }
+
+        return {
+          id: mount.worktree.id,
+          ...(mount.projectName ? { projectName: mount.projectName } : {}),
+          branch: mount.worktree.branch,
+          origin: mount.worktree.origin,
+          role: mount.role,
+          prStatus: prMap[mount.worktree.id] ?? null,
+          diffSummary,
+        };
+      }),
+    );
+
+    const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
+      codeSessionId,
+      { limit: 20 },
+    );
+    const nonEmpty = messages.filter((m) => m.contentMd.trim().length > 0);
+    const recentMessages = nonEmpty.slice(-5).map((m) => ({
+      authorKind: m.authorKind,
+      authorId: m.authorId,
+      contentMd: truncateLine(m.contentMd, 400),
+      createdAt: m.createdAt,
+    }));
+
+    const latest = nonEmpty[nonEmpty.length - 1];
+    const rawLatest = latest?.contentMd.trim() ?? '';
+    const lastMessageSummary =
+      rawLatest.length > 0
+        ? rawLatest.length > 500
+          ? `${rawLatest.slice(0, 499).trimEnd()}…`
+          : rawLatest
+        : null;
+
+    return {
+      codeSession: detail.codeSession,
+      mounts: detail.mounts,
+      runtimeState: detail.runtimeState,
+      pendingApprovalCount: detail.pendingApprovals.length,
+      worktrees,
+      lastMessageSummary,
+      recentMessages,
+    };
+  }
+
+  public formatSnapshotForBot(snapshot: CodeSessionContextSnapshot): string {
+    const cs = snapshot.codeSession;
+    const lines: string[] = [
+      `<code_session id="${cs.id}" title="${cs.title.replace(/"/g, "'")}" status="${cs.status}" runtime_state="${snapshot.runtimeState}">`,
+    ];
+
+    if (snapshot.worktrees.length > 0) {
+      lines.push('Mounted Worktrees:');
+      for (const wt of snapshot.worktrees) {
+        const parts = [
+          `- ${wt.projectName ? `${wt.projectName} ` : ''}(branch: ${wt.branch ?? 'HEAD'}, origin: ${wt.origin}, role: ${wt.role})`,
+        ];
+        if (wt.prStatus) {
+          parts.push(
+            `PR #${wt.prStatus.number} [${wt.prStatus.isDraft ? 'Draft' : wt.prStatus.state}] ${wt.prStatus.url}`,
+          );
+        }
+        if (wt.diffSummary) {
+          const d = wt.diffSummary;
+          if (d.filesChanged > 0) {
+            const fileSample =
+              d.changedFiles.length > 0 ? ` — files: ${d.changedFiles.join(', ')}` : '';
+            parts.push(
+              `diff: ${d.filesChanged} files (+${d.insertions}/-${d.deletions})${fileSample}`,
+            );
+          } else {
+            parts.push('diff: clean');
+          }
+        }
+        lines.push(parts.join(' | '));
+      }
+    }
+
+    if (snapshot.pendingApprovalCount > 0) {
+      lines.push(`Pending Approvals: ${snapshot.pendingApprovalCount}`);
+    }
+
+    if (snapshot.recentMessages.length > 0) {
+      lines.push('Recent messages (oldest to newest):');
+      for (const msg of snapshot.recentMessages) {
+        const who =
+          msg.authorKind === 'human'
+            ? 'Human'
+            : msg.authorKind === 'provider'
+              ? 'Coding Provider'
+              : msg.authorKind === 'bot_reply'
+                ? `Bot(${msg.authorId ?? 'bot'})`
+                : `BotPrompt(${msg.authorId ?? 'bot'})`;
+        lines.push(`  [${who}]: ${msg.contentMd}`);
+      }
+    }
+
+    lines.push('</code_session>');
+    return lines.join('\n');
   }
 
   private makePoolKey(workspaceId: string, codeSessionId: string): string {
@@ -814,6 +1075,31 @@ export class CodeSessionOrchestrator {
           'TURN_RUNNING',
           'A turn is already running for this Code Session',
         );
+      }
+
+      // Human @bot mentions inside an active Code Session route to mentioned Workspace Bot(s)
+      // in their own Bot sandboxes without locking Worktrees or waking the coding provider.
+      const effectiveAuthorKind = opts?.authorKind ?? 'human';
+      if (effectiveAuthorKind === 'human' && this.botConsultRunner) {
+        const parsedMentions = parseBotMentions(input.contentMd);
+        if (parsedMentions.mentions.length > 0) {
+          const allBots = await this.options.storage.repos.bots.list(workspaceId);
+          const bySlug = new Map(allBots.map((b) => [b.slug.toLowerCase(), b]));
+          const matchedBots: Bot[] = [];
+          for (const slug of parsedMentions.mentions) {
+            const found = bySlug.get(slug.toLowerCase());
+            if (found) matchedBots.push(found);
+          }
+          if (matchedBots.length > 0) {
+            return this.launchBotConsultTurn({
+              workspaceId,
+              codeSession,
+              contentMd: input.contentMd,
+              authorId: opts?.authorId ?? null,
+              bots: matchedBots,
+            });
+          }
+        }
       }
 
       const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
@@ -1392,6 +1678,20 @@ export class CodeSessionOrchestrator {
             toProviderProfileName: profile.name,
           });
         }
+      } else {
+        const [{ messages }, allBots] = await Promise.all([
+          this.options.storage.repos.codeMessages.listByCodeSession(codeSessionId, { limit: 40 }),
+          this.options.storage.repos.bots.list(workspaceId),
+        ]);
+        const botLabelById = new Map(allBots.map((b) => [b.id, `@${b.slug} (${b.name})`]));
+        const consultPrefix = buildInterveningBotConsultContext({
+          messages,
+          botLabelById,
+          excludeMessageIds: [userMessage.id, mutableMessage.id],
+        });
+        if (consultPrefix) {
+          promptText = `${consultPrefix}\n\n${userMessage.contentMd}`;
+        }
       }
 
       await acquired.handle.prompt(promptText, turnId);
@@ -1618,8 +1918,292 @@ export class CodeSessionOrchestrator {
     } catch {
       // Ignore cancel errors on closing handles
     }
+    if (active.cancelHandlers && active.cancelHandlers.length > 0) {
+      await Promise.all(
+        active.cancelHandlers.map((fn) => fn().catch(() => undefined)),
+      );
+    }
     await active.settledPromise;
     return { stopped: true, turnId: active.turnId };
+  }
+
+  private async launchBotConsultTurn(params: {
+    workspaceId: string;
+    codeSession: CodeSession;
+    contentMd: string;
+    authorId: string | null;
+    bots: Bot[];
+  }): Promise<SendCodeMessageResponse> {
+    const { workspaceId, codeSession, contentMd, authorId, bots } = params;
+    const codeSessionId = codeSession.id;
+    const runner = this.botConsultRunner!;
+    const nowMs = Date.now();
+
+    const userMessage: CodeMessage = {
+      id: `cmsg_${crypto.randomUUID()}`,
+      workspaceId,
+      codeSessionId,
+      counterpartCodeSessionId: null,
+      authorKind: 'human',
+      authorId,
+      turnId: null,
+      status: 'completed',
+      contentMd,
+      blocks: [],
+      createdAt: new Date(nowMs).toISOString(),
+    };
+    await this.options.storage.repos.codeMessages.upsert(userMessage);
+    this.options.wsHub.broadcast(workspaceId, 'code_session.message_created', {
+      codeSessionId,
+      message: userMessage,
+    });
+
+    const snapshot = await this.buildCodeSessionContextSnapshot(workspaceId, codeSessionId);
+    const contextBlock = snapshot ? this.formatSnapshotForBot(snapshot) : '';
+
+    const botEntries = bots.map((bot, idx) => {
+      const turnId = `cbot_${crypto.randomUUID()}`;
+      const replyMessage: CodeMessage = {
+        id: `cmsg_${crypto.randomUUID()}`,
+        workspaceId,
+        codeSessionId,
+        counterpartCodeSessionId: null,
+        authorKind: 'bot_reply',
+        authorId: bot.id,
+        turnId,
+        status: 'streaming',
+        contentMd: '',
+        blocks: [],
+        createdAt: new Date(nowMs + 1 + idx).toISOString(),
+      };
+      return { bot, turnId, replyMessage };
+    });
+
+    for (const entry of botEntries) {
+      await this.options.storage.repos.codeMessages.upsert(entry.replyMessage);
+      this.options.wsHub.broadcast(workspaceId, 'code_session.message_created', {
+        codeSessionId,
+        message: entry.replyMessage,
+      });
+    }
+
+    let resolveSettled = () => {};
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const cancelHandlers: Array<() => Promise<void>> = [];
+    const activeTurn: ActiveCodeTurn = {
+      turnId: botEntries[0]!.turnId,
+      codeSessionId,
+      workspaceId,
+      messageId: botEntries[0]!.replyMessage.id,
+      sessionKey: this.makePoolKey(workspaceId, codeSessionId),
+      handle: null,
+      cancelHandlers,
+      cancelled: false,
+      sawPrTriggerCommand: false,
+      settledPromise,
+      resolveSettled,
+    };
+
+    this.activeTurns.set(codeSessionId, activeTurn);
+    this.runtimeStates.set(codeSessionId, 'running');
+
+    const updatedSession = await this.options.storage.repos.codeSessions.upsert({
+      ...codeSession,
+      updatedAt: new Date(nowMs + 1).toISOString(),
+    });
+    await this.broadcastUpdated(workspaceId, updatedSession, { includeMounts: true });
+
+    const peerHandles = bots.map((b) => `@${b.slug}`);
+
+    void (async () => {
+      let waitingApprovalCount = 0;
+      try {
+        await Promise.allSettled(
+          botEntries.map(async (entry) => {
+            let mutableMessage: CodeMessage = { ...entry.replyMessage, blocks: [] };
+            let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+            const scheduleCheckpoint = () => {
+              if (checkpointTimer) return;
+              checkpointTimer = setTimeout(() => {
+                checkpointTimer = null;
+                void this.options.storage.repos.codeMessages.upsert(mutableMessage).catch(() => {});
+              }, DELTA_CHECKPOINT_INTERVAL_MS);
+            };
+            const clearCheckpoint = () => {
+              if (checkpointTimer) {
+                clearTimeout(checkpointTimer);
+                checkpointTimer = null;
+              }
+            };
+
+            const otherPeers = peerHandles.filter((h) => h !== `@${entry.bot.slug}`);
+            const promptSections = [
+              `[Singularity Code Session Consult: You were @mentioned by the human inside Code Session "${codeSession.title}" (ID: ${codeSession.id}). You are running in your own Bot sandbox with read-only context about the Code Session — you do not have write access to its git Worktrees. Answer concisely and directly using your instructions, memory, Workspace files, and tools (you may call read_code_session if you need fresher metadata).${otherPeers.length > 0 ? ` Other Bots also mentioned in parallel: ${otherPeers.join(', ')}. Answer only the part addressed to @${entry.bot.slug}.` : ''}]`,
+              ...(contextBlock ? [contextBlock] : []),
+              `Human message:\n${contentMd}`,
+            ];
+
+            this.options.wsHub.broadcast(workspaceId, 'code_session.turn_started', {
+              codeSessionId,
+              messageId: mutableMessage.id,
+              turnId: entry.turnId,
+              providerProfileId: entry.bot.defaultProviderProfileId,
+              model: entry.bot.defaultModel ?? null,
+              effort: entry.bot.defaultReasoningLevel ?? null,
+            });
+
+            try {
+              const result = await runner({
+                workspaceId,
+                codeSessionId,
+                bot: entry.bot,
+                consultPrompt: promptSections.join('\n\n'),
+                messageId: mutableMessage.id,
+                turnId: entry.turnId,
+                onCancelHandle: (fn) => {
+                  cancelHandlers.push(fn);
+                },
+                onDelta: (delta) => {
+                  if (activeTurn.cancelled) return;
+                  const safeDelta = this.redactText(delta);
+                  mutableMessage = {
+                    ...mutableMessage,
+                    contentMd: mutableMessage.contentMd + safeDelta,
+                  };
+                  this.options.wsHub.broadcast(workspaceId, 'code_session.turn_delta', {
+                    codeSessionId,
+                    messageId: mutableMessage.id,
+                    turnId: entry.turnId,
+                    delta: safeDelta,
+                  });
+                  scheduleCheckpoint();
+                },
+                onBlock: (block) => {
+                  if (activeTurn.cancelled) return;
+                  if (block.kind === 'tool_call') {
+                    const idx = mutableMessage.blocks.findIndex(
+                      (b) => b.kind === 'tool_call' && b.callId === block.callId,
+                    );
+                    if (idx >= 0) {
+                      mutableMessage.blocks[idx] = block;
+                    } else {
+                      mutableMessage.blocks.push(block);
+                    }
+                  } else {
+                    mutableMessage.blocks.push(block);
+                  }
+                  this.options.wsHub.broadcast(workspaceId, 'code_session.turn_block', {
+                    codeSessionId,
+                    messageId: mutableMessage.id,
+                    turnId: entry.turnId,
+                    block,
+                  });
+                  scheduleCheckpoint();
+                },
+                onApprovalWaitChange: async (state) => {
+                  if (!this.activeTurns.has(codeSessionId)) return;
+                  waitingApprovalCount = Math.max(
+                    0,
+                    waitingApprovalCount + (state === 'waiting_approval' ? 1 : -1),
+                  );
+                  this.runtimeStates.set(
+                    codeSessionId,
+                    waitingApprovalCount > 0 ? 'waiting_approval' : 'running',
+                  );
+                  const latestCs =
+                    (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ??
+                    updatedSession;
+                  await this.broadcastUpdated(workspaceId, latestCs);
+                },
+              });
+
+              clearCheckpoint();
+
+              if (activeTurn.cancelled || result.status === 'interrupted') {
+                const interrupted: CodeMessage = {
+                  ...mutableMessage,
+                  contentMd: result.contentMd || mutableMessage.contentMd,
+                  blocks: result.blocks.length > 0 ? result.blocks : mutableMessage.blocks,
+                  status: 'interrupted',
+                };
+                await this.options.storage.repos.codeMessages.upsert(interrupted);
+                this.options.wsHub.broadcast(workspaceId, 'code_session.turn_interrupted', {
+                  codeSessionId,
+                  messageId: interrupted.id,
+                  turnId: entry.turnId,
+                  reason: 'cancelled',
+                });
+              } else if (result.status === 'failed') {
+                const errText = this.redactText(result.error ?? 'Bot consult failed');
+                const failed: CodeMessage = {
+                  ...mutableMessage,
+                  contentMd: mutableMessage.contentMd
+                    ? `${mutableMessage.contentMd}\n\nError: ${errText}`
+                    : `Error: ${errText}`,
+                  status: 'failed',
+                };
+                await this.options.storage.repos.codeMessages.upsert(failed);
+                this.options.wsHub.broadcast(workspaceId, 'code_session.turn_failed', {
+                  codeSessionId,
+                  messageId: failed.id,
+                  turnId: entry.turnId,
+                  error: errText,
+                });
+              } else {
+                const completed: CodeMessage = {
+                  ...mutableMessage,
+                  contentMd: result.contentMd || mutableMessage.contentMd,
+                  blocks: result.blocks.length > 0 ? result.blocks : mutableMessage.blocks,
+                  status: 'completed',
+                };
+                await this.options.storage.repos.codeMessages.upsert(completed);
+                this.options.wsHub.broadcast(workspaceId, 'code_session.turn_completed', {
+                  codeSessionId,
+                  messageId: completed.id,
+                  turnId: entry.turnId,
+                  status: 'completed',
+                  message: completed,
+                });
+              }
+            } catch (err) {
+              clearCheckpoint();
+              const errText = this.redactText(err instanceof Error ? err.message : String(err));
+              const failed: CodeMessage = {
+                ...mutableMessage,
+                contentMd: mutableMessage.contentMd
+                  ? `${mutableMessage.contentMd}\n\nError: ${errText}`
+                  : `Error: ${errText}`,
+                status: 'failed',
+              };
+              await this.options.storage.repos.codeMessages.upsert(failed);
+              this.options.wsHub.broadcast(workspaceId, 'code_session.turn_failed', {
+                codeSessionId,
+                messageId: failed.id,
+                turnId: entry.turnId,
+                error: errText,
+              });
+            }
+          }),
+        );
+      } finally {
+        this.activeTurns.delete(codeSessionId);
+        this.runtimeStates.set(codeSessionId, 'idle');
+        const latest = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+        if (latest) {
+          await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
+        }
+        activeTurn.resolveSettled();
+      }
+    })();
+
+    return {
+      message: userMessage,
+      turnId: botEntries[0]!.turnId,
+      botReplyMessages: botEntries.map((e) => e.replyMessage),
+    };
   }
 
   public async stopAll(): Promise<number> {
@@ -1641,6 +2225,11 @@ export class CodeSessionOrchestrator {
           await turn.handle?.cancel();
         } catch {
           // Ignore cancel errors
+        }
+        if (turn.cancelHandlers && turn.cancelHandlers.length > 0) {
+          await Promise.all(
+            turn.cancelHandlers.map((fn) => fn().catch(() => undefined)),
+          );
         }
       }),
     );

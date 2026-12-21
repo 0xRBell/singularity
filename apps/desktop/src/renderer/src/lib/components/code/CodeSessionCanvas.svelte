@@ -9,6 +9,7 @@
     AlertTriangle,
     Archive,
     ArrowUp,
+    AtSign,
     Check,
     Code2,
     GitBranch,
@@ -19,6 +20,7 @@
     Trash2,
     X,
   } from '@lucide/svelte';
+  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import {
     extractDirtyWorktrees,
@@ -29,9 +31,11 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
+  import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import ToolDrawer from '$lib/components/chat/ToolDrawer.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
 
@@ -42,6 +46,9 @@
   let { session }: Props = $props();
 
   let composerText = $state('');
+  let cursorPos = $state(0);
+  let mentionIndex = $state(0);
+  let composerEl = $state<HTMLTextAreaElement | null>(null);
   let sending = $state(false);
   let stopping = $state(false);
   let archiving = $state(false);
@@ -66,6 +73,34 @@
   let pendingApprovals = $derived(approvalsStore.pendingForCodeSession(session.id));
   let reopenWarnings = $derived(codeSessionsStore.reopenWarningsBySession[session.id] ?? []);
   let activeStreaming = $derived(codeSessionsStore.streamingBySession[session.id] ?? null);
+
+  let mentionTrigger = $derived(findMentionTrigger(composerText, cursorPos));
+  let mentionCandidates = $derived.by((): MentionCandidate[] => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query;
+    const list: MentionCandidate[] = [];
+    for (const candidate of workspaceStore.bots) {
+      if (
+        !q ||
+        candidate.slug.toLowerCase().includes(q) ||
+        candidate.name.toLowerCase().includes(q)
+      ) {
+        list.push({
+          handle: candidate.slug,
+          label: candidate.name,
+          description: candidate.description || `@${candidate.slug}`,
+          avatar: candidate.avatar,
+          seed: candidate.id,
+        });
+      }
+    }
+    return list.slice(0, 8);
+  });
+
+  $effect(() => {
+    void mentionCandidates.length;
+    mentionIndex = 0;
+  });
 
   let isRunning = $derived(
     session.runtimeState === 'running' || session.runtimeState === 'waiting_approval',
@@ -212,6 +247,7 @@
     try {
       await codeSessionsStore.sendMessage(session.id, content);
       composerText = '';
+      cursorPos = 0;
     } catch (err) {
       actionError = formatError(err, 'Failed to send prompt');
     } finally {
@@ -219,8 +255,65 @@
     }
   }
 
+  function updateCursor(e: Event): void {
+    const el = e.currentTarget as HTMLTextAreaElement;
+    cursorPos = el.selectionStart ?? composerText.length;
+  }
+
+  function selectMention(candidate: MentionCandidate): void {
+    if (!mentionTrigger) return;
+    const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
+    composerText = next.text;
+    cursorPos = next.cursorPos;
+    queueMicrotask(() => {
+      if (composerEl) {
+        composerEl.focus();
+        composerEl.setSelectionRange(next.cursorPos, next.cursorPos);
+      }
+    });
+  }
+
+  function insertMentionTrigger(): void {
+    const needsSpace = composerText.length > 0 && !/\s$/.test(composerText);
+    const nextText = `${composerText}${needsSpace ? ' ' : ''}@`;
+    composerText = nextText;
+    cursorPos = nextText.length;
+    queueMicrotask(() => {
+      if (composerEl) {
+        composerEl.focus();
+        composerEl.setSelectionRange(nextText.length, nextText.length);
+      }
+    });
+  }
+
   function handleComposerKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const picked = mentionCandidates[mentionIndex];
+        if (picked) {
+          e.preventDefault();
+          selectMention(picked);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cursorPos = 0;
+        return;
+      }
+    }
+
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void handleSend();
     }
@@ -299,7 +392,14 @@
   }
 
   function drawerBlocksFor(msg: CodeMessage) {
-    return msg.blocks.filter((b) => b.kind !== 'handoff' && b.kind !== 'delegation');
+    return msg.blocks.filter(
+      (b) => b.kind !== 'handoff' && b.kind !== 'delegation' && b.kind !== 'code_session_ref',
+    );
+  }
+
+  function findBot(botId: string | null | undefined) {
+    if (!botId) return null;
+    return workspaceStore.bots.find((b) => b.id === botId) ?? null;
   }
 
   let showStreamingBubble = $derived(
@@ -550,13 +650,14 @@
             {/each}
 
             {#if msg.authorKind === 'human' || msg.authorKind === 'bot'}
+              {@const steerBot = msg.authorKind === 'bot' ? findBot(msg.authorId) : null}
               <div class="flex flex-col items-end">
                 <div
                   class="max-w-[82%] rounded-2xl bg-base-200/95 px-4 py-2.5 text-[14px] leading-relaxed text-base-content select-text"
                 >
                   {#if msg.authorKind === 'bot'}
                     <div class="mb-1 text-[10.5px] font-medium text-primary/80">
-                      Bot prompt
+                      {steerBot ? `@${steerBot.slug} prompt` : 'Bot prompt'}
                     </div>
                   {/if}
                   <MarkdownContent content={msg.contentMd} />
@@ -564,6 +665,63 @@
                 <span class="font-mono-tabular mt-1 px-1 text-[10px] text-base-content/35">
                   {formatTime(msg.createdAt)}
                 </span>
+              </div>
+            {:else if msg.authorKind === 'bot_reply'}
+              {@const replyBot = findBot(msg.authorId)}
+              <div class="flex items-start gap-3 select-text" data-testid="code-session-bot-reply">
+                <BotAvatar
+                  avatar={replyBot?.avatar}
+                  name={replyBot?.name ?? 'Bot'}
+                  seed={replyBot?.id ?? msg.authorId ?? msg.id}
+                  working={msg.status === 'streaming'}
+                  size="sm"
+                  framed={true}
+                  showStatusBadge={false}
+                  class="mt-0.5"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2 select-none">
+                    <span class="text-[12.5px] font-semibold text-base-content/95">
+                      {replyBot?.name ?? 'Bot'}
+                    </span>
+                    {#if replyBot}
+                      <span class="font-mono-tabular text-[11px] text-base-content/45">
+                        @{replyBot.slug}
+                      </span>
+                    {/if}
+                    <span class="font-mono-tabular text-[10.5px] text-base-content/35">
+                      {formatTime(msg.createdAt)}
+                    </span>
+                    {#if msg.status === 'streaming'}
+                      <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
+                        <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+                        streaming
+                      </span>
+                    {:else if msg.status === 'interrupted'}
+                      <Badge tone="warn">Interrupted</Badge>
+                    {:else if msg.status === 'failed'}
+                      <Badge tone="err">Failed</Badge>
+                    {/if}
+                  </div>
+
+                  {#if drawerBlocks.length > 0}
+                    <ToolDrawer blocks={drawerBlocks} />
+                  {/if}
+
+                  {#if msg.contentMd}
+                    <div class="mt-1.5">
+                      <MarkdownContent
+                        content={msg.contentMd}
+                        streaming={msg.status === 'streaming'}
+                      />
+                    </div>
+                  {:else if msg.status === 'streaming'}
+                    <div class="mt-2 flex items-center gap-2 text-[13px] text-base-content/50">
+                      <span class="loading loading-dots loading-xs text-primary"></span>
+                      <span>Thinking...</span>
+                    </div>
+                  {/if}
+                </div>
               </div>
             {:else if msg.contentMd || drawerBlocks.length > 0 || msg.status === 'streaming'}
               <div class="min-w-0 select-text">
@@ -692,22 +850,47 @@
           </div>
         </div>
       {:else}
+        <MentionAutocomplete
+          candidates={mentionCandidates}
+          selectedIndex={mentionIndex}
+          onSelect={selectMention}
+          onHover={(idx) => (mentionIndex = idx)}
+        />
+
         <div
           class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
         >
           <textarea
+            bind:this={composerEl}
             rows="2"
             bind:value={composerText}
+            oninput={updateCursor}
+            onclick={updateCursor}
+            onkeyup={updateCursor}
             onkeydown={handleComposerKeydown}
             placeholder={isRunning
               ? 'Turn is running — stop or wait to send another prompt...'
-              : 'Ask for a change…'}
+              : workspaceStore.bots.length > 0
+                ? 'Ask for a change, or @bot to consult a Bot…'
+                : 'Ask for a change…'}
             aria-label="Prompt Code Session"
             class="block w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content outline-none placeholder:text-base-content/38"
           ></textarea>
 
           <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-base-content/45">
+              {#if workspaceStore.bots.length > 0}
+                <button
+                  type="button"
+                  disabled={isRunning || sending}
+                  onclick={insertMentionTrigger}
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-base-content/55 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
+                  title="Consult a Bot (@)"
+                  aria-label="Consult a Bot"
+                >
+                  <AtSign class="h-3.5 w-3.5" />
+                </button>
+              {/if}
               {#if primaryMount}
                 <span class="font-mono-tabular inline-flex items-center gap-1 truncate">
                   <GitBranch class="h-3 w-3 shrink-0" />
