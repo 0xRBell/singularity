@@ -1426,6 +1426,7 @@ export class CodeSessionOrchestrator {
       const mountDetails = await this.hydrateMounts(codeSessionId);
       const writableWorktrees: Worktree[] = [];
       const readOnlyWorktrees: Worktree[] = [];
+      const projectRootPaths = new Set<string>();
       const defaultBranchesByWorktree = new Map<string, string>();
       const currentBranchesByWorktree = new Map<string, string | null>();
 
@@ -1439,7 +1440,19 @@ export class CodeSessionOrchestrator {
         const project = await this.options.storage.repos.projects.getById(wt.projectId);
         defaultBranchesByWorktree.set(wt.path, project?.defaultBranch ?? 'main');
         currentBranchesByWorktree.set(wt.path, wt.branch);
+        if (project?.rootPath) {
+          projectRootPaths.add(project.rootPath);
+        }
       }
+
+      const writablePathSet = new Set(writableWorktrees.map((wt) => wt.path));
+      const policyReadOnlyPathSet = new Set(readOnlyWorktrees.map((wt) => wt.path));
+      for (const rootPath of projectRootPaths) {
+        if (!writablePathSet.has(rootPath)) {
+          policyReadOnlyPathSet.add(rootPath);
+        }
+      }
+      const policyReadOnlyWorktreePaths = Array.from(policyReadOnlyPathSet);
 
       const primaryCwd = writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path;
       if (!primaryCwd) {
@@ -1569,7 +1582,7 @@ export class CodeSessionOrchestrator {
           defaultBranchesByWorktree,
           currentBranchesByWorktree,
           writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
-          readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+          readOnlyWorktreePaths: policyReadOnlyWorktreePaths,
           onWaitStateChange: async (state) => {
             if (!this.activeTurns.has(codeSessionId)) return;
             this.runtimeStates.set(codeSessionId, state);
