@@ -136,11 +136,6 @@
     void codeSessionsStore.refreshProjectWorktrees(pid).catch(() => {});
   });
 
-  // Focus prompt on mount
-  $effect(() => {
-    composerRef?.focus();
-  });
-
   function closePopovers(): void {
     projectMenuOpen = false;
     branchMenuOpen = false;
@@ -728,6 +723,7 @@
           bind:this={composerRef}
           bind:value={prompt}
           variant="nested"
+          popupPlacement="below-overlay"
           rows={3}
           skills={availableSkills}
           mentionBots={workspaceStore.bots}

@@ -20,6 +20,7 @@
   import SkillComposerMirror from './SkillComposerMirror.svelte';
 
   export type ComposerVariant = 'floating' | 'nested' | 'compact';
+  export type ComposerPopupPlacement = 'above' | 'below-overlay';
 
   interface Props {
     value?: string;
@@ -37,6 +38,7 @@
     promptHistory?: readonly string[];
     resetKey?: string;
     variant?: ComposerVariant;
+    popupPlacement?: ComposerPopupPlacement;
     showSkillTrigger?: boolean;
     showMentionTrigger?: boolean;
     mentionTriggerTitle?: string;
@@ -63,6 +65,7 @@
     promptHistory = [],
     resetKey = '',
     variant = 'floating',
+    popupPlacement = 'above',
     showSkillTrigger = true,
     showMentionTrigger = false,
     mentionTriggerTitle = 'Mention a Bot (@)',
@@ -122,6 +125,18 @@
     variant === 'compact'
       ? 'flex h-6 w-6 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40'
       : 'flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40',
+  );
+
+  let toolbarClass = $derived(
+    `flex min-w-0 flex-wrap items-center justify-between gap-2 ${
+      variant === 'compact' ? 'mt-1.5' : 'mt-2'
+    }`,
+  );
+
+  let toolbarLeftClass = $derived(
+    variant === 'floating'
+      ? 'flex shrink-0 items-center gap-1'
+      : 'flex min-w-0 flex-wrap items-center gap-1',
   );
 
   $effect(() => {
@@ -192,6 +207,7 @@
   }
 
   export function focusAtEnd(): void {
+    promptHistoryState = createPromptHistoryState();
     restoreCaret(value.length);
   }
 
@@ -298,20 +314,22 @@
   }
 </script>
 
-<div class="w-full">
-  <MentionAutocomplete
-    candidates={mentionCandidates}
-    selectedIndex={mentionIndex}
-    onSelect={selectMention}
-    onHover={(idx) => (mentionIndex = idx)}
-  />
+<div class="relative w-full">
+  {#if popupPlacement === 'above'}
+    <MentionAutocomplete
+      candidates={mentionCandidates}
+      selectedIndex={mentionIndex}
+      onSelect={selectMention}
+      onHover={(idx) => (mentionIndex = idx)}
+    />
 
-  <SkillAutocomplete
-    candidates={skillCandidates}
-    selectedIndex={skillIndex}
-    onSelect={selectSkill}
-    onHover={(idx) => (skillIndex = idx)}
-  />
+    <SkillAutocomplete
+      candidates={skillCandidates}
+      selectedIndex={skillIndex}
+      onSelect={selectSkill}
+      onHover={(idx) => (skillIndex = idx)}
+    />
+  {/if}
 
   <div class={shellClass}>
     {#if header}
@@ -345,12 +363,8 @@
       ></textarea>
     </SkillComposerMirror>
 
-    <div
-      class="mt-2 flex min-w-0 items-center justify-between gap-2 {variant === 'compact'
-        ? 'mt-1.5'
-        : ''}"
-    >
-      <div class="flex min-w-0 items-center gap-1">
+    <div class={toolbarClass}>
+      <div class={toolbarLeftClass}>
         {#if showSkillTrigger}
           <button
             type="button"
@@ -387,4 +401,22 @@
       </div>
     </div>
   </div>
+
+  {#if popupPlacement === 'below-overlay'}
+    <div class="absolute top-full right-0 left-0 z-30 mt-2">
+      <MentionAutocomplete
+        candidates={mentionCandidates}
+        selectedIndex={mentionIndex}
+        onSelect={selectMention}
+        onHover={(idx) => (mentionIndex = idx)}
+      />
+
+      <SkillAutocomplete
+        candidates={skillCandidates}
+        selectedIndex={skillIndex}
+        onSelect={selectSkill}
+        onHover={(idx) => (skillIndex = idx)}
+      />
+    </div>
+  {/if}
 </div>
