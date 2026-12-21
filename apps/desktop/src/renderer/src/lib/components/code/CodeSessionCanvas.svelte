@@ -9,7 +9,6 @@
     AlertTriangle,
     Archive,
     ArrowUp,
-    AtSign,
     Check,
     Code2,
     GitBranch,
@@ -20,20 +19,21 @@
     Trash2,
     X,
   } from '@lucide/svelte';
-  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
+  import { toComposerSkillCandidates } from '$lib/composer';
+  import { extractCodePromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import {
     extractDirtyWorktrees,
     extractLockConflict,
   } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
+  import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
-  import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
-  import SkillComposerMirror from '$lib/components/chat/SkillComposerMirror.svelte';
   import ToolDrawer from '$lib/components/chat/ToolDrawer.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
@@ -47,10 +47,7 @@
   let { session }: Props = $props();
 
   let composerText = $state('');
-  let cursorPos = $state(0);
-  let composerScrollTop = $state(0);
-  let mentionIndex = $state(0);
-  let composerEl = $state<HTMLTextAreaElement | null>(null);
+  let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
   let sending = $state(false);
   let stopping = $state(false);
   let archiving = $state(false);
@@ -76,33 +73,8 @@
   let reopenWarnings = $derived(codeSessionsStore.reopenWarningsBySession[session.id] ?? []);
   let activeStreaming = $derived(codeSessionsStore.streamingBySession[session.id] ?? null);
 
-  let mentionTrigger = $derived(findMentionTrigger(composerText, cursorPos));
-  let mentionCandidates = $derived.by((): MentionCandidate[] => {
-    if (!mentionTrigger) return [];
-    const q = mentionTrigger.query;
-    const list: MentionCandidate[] = [];
-    for (const candidate of workspaceStore.bots) {
-      if (
-        !q ||
-        candidate.slug.toLowerCase().includes(q) ||
-        candidate.name.toLowerCase().includes(q)
-      ) {
-        list.push({
-          handle: candidate.slug,
-          label: candidate.name,
-          description: candidate.description || `@${candidate.slug}`,
-          avatar: candidate.avatar,
-          seed: candidate.id,
-        });
-      }
-    }
-    return list.slice(0, 8);
-  });
-
-  $effect(() => {
-    void mentionCandidates.length;
-    mentionIndex = 0;
-  });
+  let availableSkills = $derived(toComposerSkillCandidates(pluginsStore.skills));
+  let promptHistory = $derived(extractCodePromptHistory(messages));
 
   let isRunning = $derived(
     session.runtimeState === 'running' || session.runtimeState === 'waiting_approval',
@@ -134,7 +106,6 @@
   $effect(() => {
     if (session.id !== lastSessionId) {
       lastSessionId = session.id;
-      cursorPos = 0;
       actionError = null;
       editingTitle = false;
       dirtyDialog = null;
@@ -249,77 +220,11 @@
     pinnedToBottom = true;
     try {
       await codeSessionsStore.sendMessage(session.id, content);
-      composerText = '';
-      cursorPos = 0;
-      composerScrollTop = 0;
+      composerRef?.resetAfterSend();
     } catch (err) {
       actionError = formatError(err, 'Failed to send prompt');
     } finally {
       sending = false;
-    }
-  }
-
-  function updateCursor(e: Event): void {
-    const el = e.currentTarget as HTMLTextAreaElement;
-    cursorPos = el.selectionStart ?? el.value.length;
-  }
-
-  function selectMention(candidate: MentionCandidate): void {
-    if (!mentionTrigger) return;
-    const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
-    composerText = next.text;
-    cursorPos = next.cursorPos;
-    queueMicrotask(() => {
-      if (composerEl) {
-        composerEl.focus();
-        composerEl.setSelectionRange(next.cursorPos, next.cursorPos);
-      }
-    });
-  }
-
-  function insertMentionTrigger(): void {
-    const needsSpace = composerText.length > 0 && !/\s$/.test(composerText);
-    const nextText = `${composerText}${needsSpace ? ' ' : ''}@`;
-    composerText = nextText;
-    cursorPos = nextText.length;
-    queueMicrotask(() => {
-      if (composerEl) {
-        composerEl.focus();
-        composerEl.setSelectionRange(nextText.length, nextText.length);
-      }
-    });
-  }
-
-  function handleComposerKeydown(e: KeyboardEvent): void {
-    if (mentionCandidates.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        mentionIndex = (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const picked = mentionCandidates[mentionIndex];
-        if (picked) {
-          e.preventDefault();
-          selectMention(picked);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        cursorPos = 0;
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      void handleSend();
     }
   }
 
@@ -854,114 +759,79 @@
           </div>
         </div>
       {:else}
-        <MentionAutocomplete
-          candidates={mentionCandidates}
-          selectedIndex={mentionIndex}
-          onSelect={selectMention}
-          onHover={(idx) => (mentionIndex = idx)}
-        />
-
-        <div
-          class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
+        <Composer
+          bind:this={composerRef}
+          bind:value={composerText}
+          skills={availableSkills}
+          mentionBots={workspaceStore.bots}
+          promptHistory={promptHistory}
+          resetKey={session.id}
+          placeholder={isRunning
+            ? 'Turn is running — stop or wait to send another prompt...'
+            : workspaceStore.bots.length > 0
+              ? 'Ask for a change, or @bot to consult a Bot…'
+              : 'Ask for a change…'}
+          ariaLabel="Prompt Code Session"
+          showMentionTrigger={workspaceStore.bots.length > 0}
+          mentionTriggerTitle="Consult a Bot (@)"
+          onSend={() => void handleSend()}
         >
-          <SkillComposerMirror
-            text={composerText}
-            bots={workspaceStore.bots}
-            mentionExcludeStart={mentionTrigger?.startIndex}
-            mentionExcludeEnd={mentionTrigger?.endIndex}
-            scrollTop={composerScrollTop}
-          >
-            <textarea
-              bind:this={composerEl}
-              rows="2"
-              bind:value={composerText}
-              oninput={updateCursor}
-              onclick={updateCursor}
-              onkeyup={updateCursor}
-              onkeydown={handleComposerKeydown}
-              onscroll={(e) => {
-                composerScrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
-              }}
-              placeholder={isRunning
-                ? 'Turn is running — stop or wait to send another prompt...'
-                : workspaceStore.bots.length > 0
-                  ? 'Ask for a change, or @bot to consult a Bot…'
-                  : 'Ask for a change…'}
-              aria-label="Prompt Code Session"
-              class="composer-input relative z-[1]"
-            ></textarea>
-          </SkillComposerMirror>
+          {#snippet toolbarLeft()}
+            {#if primaryMount}
+              <span class="font-mono-tabular inline-flex items-center gap-1 truncate text-[11px] text-base-content/45">
+                <GitBranch class="h-3 w-3 shrink-0" />
+                <span class="truncate">{primaryMount.worktree.branch ?? 'HEAD'}</span>
+              </span>
+            {/if}
+            {#if session.mounts.length > 1}
+              <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/45 opacity-75">
+                +{session.mounts.length - 1}
+              </span>
+            {/if}
+          {/snippet}
 
-          <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <div class="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-base-content/45">
-              {#if workspaceStore.bots.length > 0}
-                <button
-                  type="button"
-                  disabled={isRunning || sending}
-                  onclick={insertMentionTrigger}
-                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-base-content/55 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
-                  title="Consult a Bot (@)"
-                  aria-label="Consult a Bot"
-                >
-                  <AtSign class="h-3.5 w-3.5" />
-                </button>
-              {/if}
-              {#if primaryMount}
-                <span class="font-mono-tabular inline-flex items-center gap-1 truncate">
-                  <GitBranch class="h-3 w-3 shrink-0" />
-                  <span class="truncate">{primaryMount.worktree.branch ?? 'HEAD'}</span>
-                </span>
-              {/if}
-              {#if session.mounts.length > 1}
-                <span class="font-mono-tabular shrink-0 opacity-75">
-                  +{session.mounts.length - 1}
-                </span>
-              {/if}
+          {#snippet toolbarRight()}
+            <div class="min-w-0 shrink">
+              <ModelPicker
+                selectedProfileId={session.providerProfileId}
+                selectedModelId={session.model}
+                selectedReasoningLevel={session.effort}
+                minimal={true}
+                align="right"
+                disabled={updatingSetting}
+                onChange={handleModelChange}
+              />
             </div>
 
-            <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
-              <div class="min-w-0 shrink">
-                <ModelPicker
-                  selectedProfileId={session.providerProfileId}
-                  selectedModelId={session.model}
-                  selectedReasoningLevel={session.effort}
-                  minimal={true}
-                  align="right"
-                  disabled={updatingSetting}
-                  onChange={handleModelChange}
-                />
-              </div>
-
-              {#if isRunning}
-                <button
-                  type="button"
-                  disabled={stopping}
-                  onclick={handleStop}
-                  class="btn btn-soft btn-error btn-sm btn-circle shrink-0"
-                  title="Stop active turn"
-                  aria-label="Stop active turn"
-                >
-                  <Square class="h-3.5 w-3.5 fill-current" />
-                </button>
-              {/if}
-
+            {#if isRunning}
               <button
                 type="button"
-                disabled={!composerText.trim() || sending || isRunning}
-                onclick={handleSend}
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
-                title={isRunning ? 'Wait for current turn to finish' : 'Send prompt'}
-                aria-label="Send prompt"
+                disabled={stopping}
+                onclick={handleStop}
+                class="btn btn-soft btn-error btn-sm btn-circle shrink-0"
+                title="Stop active turn"
+                aria-label="Stop active turn"
               >
-                {#if sending}
-                  <span class="loading loading-spinner loading-xs"></span>
-                {:else}
-                  <ArrowUp class="h-4 w-4" />
-                {/if}
+                <Square class="h-3.5 w-3.5 fill-current" />
               </button>
-            </div>
-          </div>
-        </div>
+            {/if}
+
+            <button
+              type="button"
+              disabled={!composerText.trim() || sending || isRunning}
+              onclick={handleSend}
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
+              title={isRunning ? 'Wait for current turn to finish' : 'Send prompt'}
+              aria-label="Send prompt"
+            >
+              {#if sending}
+                <span class="loading loading-spinner loading-xs"></span>
+              {:else}
+                <ArrowUp class="h-4 w-4" />
+              {/if}
+            </button>
+          {/snippet}
+        </Composer>
       {/if}
     </div>
   </div>

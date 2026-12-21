@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import type { Bot, Conversation, Message } from '@singularity/contracts';
   import {
     AlertTriangle,
     ArrowDown,
     ArrowUp,
-    AtSign,
     Clock,
     Code2,
     FolderOpen,
@@ -13,7 +11,6 @@
     Hash,
     Pencil,
     Settings2,
-    Slash,
     Sparkles,
     Square,
     Terminal,
@@ -21,14 +18,9 @@
     X,
     Zap,
   } from '@lucide/svelte';
-  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
+  import { toComposerSkillCandidates } from '$lib/composer';
   import { isSkillEnabledForBot } from '$lib/plugins-helpers';
-  import {
-    createPromptHistoryState,
-    extractPromptHistory,
-    stepPromptHistory,
-  } from '$lib/prompt-history';
-  import { applySkillSelection, findSkillTrigger } from '$lib/skills';
+  import { extractPromptHistory } from '$lib/prompt-history';
   import { buildStarterPrompts, type StarterPrompt } from '$lib/starter-prompts';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -42,10 +34,8 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
-  import MentionAutocomplete, { type MentionCandidate } from './MentionAutocomplete.svelte';
+  import Composer from './Composer.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
-  import SkillAutocomplete, { type SkillCandidate } from './SkillAutocomplete.svelte';
-  import SkillComposerMirror from './SkillComposerMirror.svelte';
   import TimelineEntry from './TimelineEntry.svelte';
 
   interface Props {
@@ -57,8 +47,6 @@
 
   let composerText = $state('');
   let referencedCodeSessionIds = $state<string[]>([]);
-  let cursorPos = $state(0);
-  let promptHistoryState = $state(createPromptHistoryState());
   let lastContextKey = '';
   let sending = $state(false);
   let cancelling = $state(false);
@@ -66,12 +54,12 @@
   let continuingTraceId = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   let scrollContainer = $state<HTMLDivElement | null>(null);
-  let composerTextarea = $state<HTMLTextAreaElement | null>(null);
-  let composerScrollTop = $state(0);
-  let skillPointer = $state<{ offset: number; x: number; y: number } | null>(null);
+  let composerRef = $state<{
+    focus: () => void;
+    focusAtEnd: () => void;
+    resetAfterSend: () => void;
+  } | null>(null);
   let pinnedToBottom = $state(true);
-  let mentionIndex = $state(0);
-  let skillIndex = $state(0);
 
   let isChannel = $derived(conversation?.kind === 'channel');
   let activeBot = $derived(
@@ -174,87 +162,16 @@
     conversationApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
   );
 
-  // @mention autocomplete (suppressed while browsing prompt history)
-  let mentionTrigger = $derived(
-    promptHistoryState.index !== null ? null : findMentionTrigger(composerText, cursorPos),
+  let mentionBots = $derived(
+    isChannel && memberBots.length > 0 ? memberBots : workspaceStore.bots,
   );
-  let mentionCandidates = $derived.by((): MentionCandidate[] => {
-    if (!mentionTrigger) return [];
-    const q = mentionTrigger.query;
-    const pool: Bot[] = isChannel && memberBots.length > 0 ? memberBots : workspaceStore.bots;
-    const list: MentionCandidate[] = [];
-    if (isChannel && 'all'.startsWith(q)) {
-      list.push({
-        handle: 'all',
-        label: 'All Channel Bots',
-        description: `Wake all ${memberBots.length} Bot${memberBots.length === 1 ? '' : 's'} in #${conversation?.title ?? ''}`,
-        isAll: true,
-      });
-    }
-    for (const candidate of pool) {
-      if (
-        !q ||
-        candidate.slug.toLowerCase().includes(q) ||
-        candidate.name.toLowerCase().includes(q)
-      ) {
-        list.push({
-          handle: candidate.slug,
-          label: candidate.name,
-          description: candidate.description || `@${candidate.slug}`,
-          avatar: candidate.avatar,
-          seed: candidate.id,
-        });
-      }
-    }
-    return list.slice(0, 8);
-  });
-
-  $effect(() => {
-    void mentionCandidates.length;
-    mentionIndex = 0;
-  });
-
-  // /skill autocomplete (only active when @mention popup is not open and not browsing history)
-  let skillTrigger = $derived(
-    promptHistoryState.index !== null || mentionCandidates.length > 0
-      ? null
-      : findSkillTrigger(composerText, cursorPos),
+  let availableSkills = $derived(
+    toComposerSkillCandidates(
+      activeBot ? pluginsStore.getSkillsForBot(activeBot.id) : pluginsStore.skills,
+      activeBot,
+    ),
   );
-  let availableSkills = $derived.by((): SkillCandidate[] => {
-    const rawSkills = activeBot
-      ? pluginsStore.getSkillsForBot(activeBot.id)
-      : pluginsStore.skills;
-    const list: SkillCandidate[] = [];
-    for (const skill of rawSkills) {
-      if (skill.shadowedBy || !skill.enabled) continue;
-      if (activeBot && !isSkillEnabledForBot(skill.name, activeBot)) continue;
-      list.push({
-        name: skill.name,
-        description: skill.description,
-        sourceLayer: skill.sourceLayer,
-        pluginId: skill.pluginId,
-      });
-    }
-    return list;
-  });
-
-  let skillCandidates = $derived.by((): SkillCandidate[] => {
-    if (!skillTrigger) return [];
-    const q = skillTrigger.query;
-    return availableSkills
-      .filter(
-        (skill) =>
-          !q ||
-          skill.name.toLowerCase().includes(q) ||
-          skill.description.toLowerCase().includes(q),
-      )
-      .slice(0, 8);
-  });
-
-  $effect(() => {
-    void skillCandidates.length;
-    skillIndex = 0;
-  });
+  let composerResetKey = $derived(conversation?.id ?? activeBot?.id ?? '');
 
   $effect(() => {
     if (activeBot && !pluginsStore.skillsByBot[activeBot.id]) {
@@ -267,7 +184,6 @@
     const key = conversation?.id ?? activeBot?.id ?? '';
     if (key !== lastContextKey) {
       lastContextKey = key;
-      promptHistoryState = createPromptHistoryState();
       referencedCodeSessionIds = [];
       sendError = null;
       pinnedToBottom = true;
@@ -345,83 +261,6 @@
     scrollContainer.scrollTop = scrollContainer.scrollHeight;
   }
 
-  function updateCursor(e: Event): void {
-    const el = e.currentTarget as HTMLTextAreaElement;
-    cursorPos = el.selectionStart ?? composerText.length;
-  }
-
-  function caretOffsetFromPoint(
-    textarea: HTMLTextAreaElement,
-    x: number,
-    y: number,
-  ): number | null {
-    const doc = textarea.ownerDocument as Document & {
-      caretPositionFromPoint?: (
-        x: number,
-        y: number,
-      ) => { offsetNode: Node; offset: number } | null;
-      caretRangeFromPoint?: (x: number, y: number) => Range | null;
-    };
-    const belongs = (node: Node): boolean => node === textarea || textarea.contains(node);
-    const position = doc.caretPositionFromPoint?.(x, y);
-    if (position && belongs(position.offsetNode)) return position.offset;
-    const range = doc.caretRangeFromPoint?.(x, y);
-    if (range && belongs(range.startContainer)) return range.startOffset;
-    return null;
-  }
-
-  function handleComposerMouseMove(e: MouseEvent): void {
-    const el = e.currentTarget as HTMLTextAreaElement;
-    const host = el.parentElement;
-    const offset = caretOffsetFromPoint(el, e.clientX, e.clientY);
-    if (!host || offset == null) {
-      skillPointer = null;
-      return;
-    }
-    const box = host.getBoundingClientRect();
-    skillPointer = {
-      offset,
-      x: e.clientX - box.left,
-      y: e.clientY - box.top,
-    };
-  }
-
-  function handleComposerScroll(e: Event): void {
-    const el = e.currentTarget as HTMLTextAreaElement;
-    composerScrollTop = el.scrollTop;
-  }
-
-  function handleComposerInput(e: Event): void {
-    promptHistoryState = createPromptHistoryState();
-    updateCursor(e);
-  }
-
-  function selectMention(candidate: MentionCandidate): void {
-    if (!mentionTrigger) return;
-    const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
-    composerText = next.text;
-    cursorPos = next.cursorPos;
-    queueMicrotask(() => {
-      if (composerTextarea) {
-        composerTextarea.focus();
-        composerTextarea.setSelectionRange(next.cursorPos, next.cursorPos);
-      }
-    });
-  }
-
-  function selectSkill(candidate: SkillCandidate): void {
-    if (!skillTrigger) return;
-    const next = applySkillSelection(composerText, skillTrigger, candidate.name);
-    composerText = next.text;
-    cursorPos = next.cursorPos;
-    queueMicrotask(() => {
-      if (composerTextarea) {
-        composerTextarea.focus();
-        composerTextarea.setSelectionRange(next.cursorPos, next.cursorPos);
-      }
-    });
-  }
-
   function handleModelSelectionChange(next: ModelSelectionValue): void {
     if (!conversation) return;
     void conversationsStore.setModelSelection(conversation.id, next).catch((err) => {
@@ -449,105 +288,12 @@
         ...(referencedCodeSessionIds.length > 0 ? { referencedCodeSessionIds } : {}),
         mode,
       });
-      composerText = '';
+      composerRef?.resetAfterSend();
       referencedCodeSessionIds = [];
-      cursorPos = 0;
-      composerScrollTop = 0;
-      skillPointer = null;
-      promptHistoryState = createPromptHistoryState();
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send message';
     } finally {
       sending = false;
-    }
-  }
-
-  function handleKeydown(e: KeyboardEvent): void {
-    if (mentionCandidates.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        mentionIndex =
-          (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const picked = mentionCandidates[mentionIndex];
-        if (picked) {
-          e.preventDefault();
-          selectMention(picked);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        cursorPos = 0;
-        return;
-      }
-    } else if (skillCandidates.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        skillIndex = (skillIndex + 1) % skillCandidates.length;
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        skillIndex = (skillIndex - 1 + skillCandidates.length) % skillCandidates.length;
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const picked = skillCandidates[skillIndex];
-        if (picked) {
-          e.preventDefault();
-          selectSkill(picked);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        cursorPos = 0;
-        return;
-      }
-    }
-
-    if (
-      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-      !e.shiftKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !e.isComposing
-    ) {
-      const el = e.currentTarget as HTMLTextAreaElement;
-      const result = stepPromptHistory({
-        direction: e.key === 'ArrowUp' ? 'up' : 'down',
-        entries: promptHistory,
-        state: promptHistoryState,
-        currentText: composerText,
-        selectionStart: el.selectionStart ?? composerText.length,
-        selectionEnd: el.selectionEnd ?? composerText.length,
-      });
-      if (result.handled) {
-        e.preventDefault();
-        promptHistoryState = result.nextState;
-        composerText = result.nextText;
-        cursorPos = result.nextCursorPos;
-        void tick().then(() => {
-          if (composerTextarea) {
-            composerTextarea.setSelectionRange(result.nextCursorPos, result.nextCursorPos);
-          }
-        });
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend('queue');
     }
   }
 
@@ -654,14 +400,7 @@
 
   function applyStarterPrompt(item: StarterPrompt): void {
     composerText = item.prompt;
-    cursorPos = item.prompt.length;
-    promptHistoryState = createPromptHistoryState();
-    queueMicrotask(() => {
-      if (composerTextarea) {
-        composerTextarea.focus();
-        composerTextarea.setSelectionRange(item.prompt.length, item.prompt.length);
-      }
-    });
+    composerRef?.focusAtEnd();
   }
 
   function toggleCodeSessionRef(codeSessionId: string): void {
@@ -672,19 +411,6 @@
     }
   }
 
-  function insertTriggerToken(token: '@' | '/'): void {
-    const needsSpace = composerText.length > 0 && !/\s$/.test(composerText);
-    const nextText = `${composerText}${needsSpace ? ' ' : ''}${token}`;
-    composerText = nextText;
-    cursorPos = nextText.length;
-    promptHistoryState = createPromptHistoryState();
-    queueMicrotask(() => {
-      if (composerTextarea) {
-        composerTextarea.focus();
-        composerTextarea.setSelectionRange(nextText.length, nextText.length);
-      }
-    });
-  }
 </script>
 
 {#snippet composerBox()}
@@ -733,186 +459,134 @@
       </div>
     {/if}
 
-    <MentionAutocomplete
-      candidates={mentionCandidates}
-      selectedIndex={mentionIndex}
-      onSelect={selectMention}
-      onHover={(idx) => (mentionIndex = idx)}
-    />
-
-    <SkillAutocomplete
-      candidates={skillCandidates}
-      selectedIndex={skillIndex}
-      onSelect={selectSkill}
-      onHover={(idx) => (skillIndex = idx)}
-    />
-
     {#if sendError}
       <div class="mb-2 px-2 text-[12px] text-error">
         {sendError}
       </div>
     {/if}
 
-    <div
-      class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
+    <Composer
+      bind:this={composerRef}
+      bind:value={composerText}
+      skills={availableSkills}
+      mentionBots={mentionBots}
+      highlightBots={workspaceStore.bots}
+      allowAllMention={isChannel}
+      allMentionLabel="All Channel Bots"
+      allMentionDescription={`Wake all ${memberBots.length} Bot${memberBots.length === 1 ? '' : 's'} in #${conversation?.title ?? ''}`}
+      promptHistory={promptHistory}
+      resetKey={composerResetKey}
+      placeholder={composerPlaceholder}
+      disabled={!conversation}
+      showMentionTrigger={isChannel}
+      onSend={() => void handleSend('queue')}
+      ariaLabel={isChannel && conversation
+        ? `Message #${conversation.title}`
+        : activeBot
+          ? `Message @${activeBot.slug}`
+          : 'Message'}
     >
-      {#if stagedCodeSessions.length > 0}
-        <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
-          {#each stagedCodeSessions as cs (cs.id)}
-            {@const branch = cs.mounts[0]?.worktree.branch}
-            <span
-              class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[11.5px] text-base-content/90"
-            >
-              <Code2 class="h-3 w-3 shrink-0 text-primary" />
-              <span class="max-w-[180px] truncate font-medium">{cs.title}</span>
-              {#if branch}
-                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10px] text-base-content/55">
-                  <GitBranch class="h-2.5 w-2.5 shrink-0" />
-                  <span class="max-w-[110px] truncate">{branch}</span>
-                </span>
-              {/if}
-              <button
-                type="button"
-                onclick={() => toggleCodeSessionRef(cs.id)}
-                class="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
-                aria-label="Remove {cs.title}"
+      {#snippet header()}
+        {#if stagedCodeSessions.length > 0}
+          <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
+            {#each stagedCodeSessions as cs (cs.id)}
+              {@const branch = cs.mounts[0]?.worktree.branch}
+              <span
+                class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[11.5px] text-base-content/90"
               >
-                <X class="h-2.5 w-2.5" />
-              </button>
-            </span>
-          {/each}
-        </div>
-      {/if}
+                <Code2 class="h-3 w-3 shrink-0 text-primary" />
+                <span class="max-w-[180px] truncate font-medium">{cs.title}</span>
+                {#if branch}
+                  <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10px] text-base-content/55">
+                    <GitBranch class="h-2.5 w-2.5 shrink-0" />
+                    <span class="max-w-[110px] truncate">{branch}</span>
+                  </span>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => toggleCodeSessionRef(cs.id)}
+                  class="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
+                  aria-label="Remove {cs.title}"
+                >
+                  <X class="h-2.5 w-2.5" />
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
 
-      <SkillComposerMirror
-        text={composerText}
-        skills={availableSkills}
-        bots={workspaceStore.bots}
-        allowAllMention={isChannel}
-        excludeStart={skillTrigger?.startIndex}
-        excludeEnd={skillTrigger?.endIndex}
-        mentionExcludeStart={mentionTrigger?.startIndex}
-        mentionExcludeEnd={mentionTrigger?.endIndex}
-        scrollTop={composerScrollTop}
-        pointer={skillPointer}
-      >
-        <textarea
-          bind:this={composerTextarea}
-          rows="2"
-          bind:value={composerText}
-          oninput={handleComposerInput}
-          onclick={updateCursor}
-          onkeyup={updateCursor}
-          onkeydown={handleKeydown}
-          onmousemove={handleComposerMouseMove}
-          onmouseleave={() => (skillPointer = null)}
-          onscroll={handleComposerScroll}
-          placeholder={composerPlaceholder}
+      {#snippet toolbarLeft()}
+        <CodeSessionRefPicker
+          selectedIds={referencedCodeSessionIds}
+          onToggle={toggleCodeSessionRef}
           disabled={!conversation}
-          aria-label={isChannel && conversation
-            ? `Message #${conversation.title}`
-            : activeBot
-              ? `Message @${activeBot.slug}`
-              : 'Message'}
-          class="composer-input relative z-[1]"
-        ></textarea>
-      </SkillComposerMirror>
+          align="left"
+        />
+      {/snippet}
 
-      <div class="mt-2 flex min-w-0 items-center justify-between gap-2">
-        <div class="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
+      {#snippet toolbarRight()}
+        <div class="min-w-0 shrink">
+          <ModelPicker
+            {selectedProfileId}
+            {selectedModelId}
+            {selectedReasoningLevel}
+            allowBotDefault={isChannel}
+            fallbackProfileId={activeBot?.defaultProviderProfileId ??
+              defaultResponderBot?.defaultProviderProfileId ??
+              ''}
+            fallbackModelId={activeBot?.defaultModel ?? defaultResponderBot?.defaultModel ?? null}
+            fallbackReasoningLevel={activeBot?.defaultReasoningLevel ??
+              defaultResponderBot?.defaultReasoningLevel ??
+              null}
+            minimal={true}
+            align="right"
             disabled={!conversation}
-            onclick={() => insertTriggerToken('/')}
-            class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
-            title="Insert Skill (/)"
-            aria-label="Insert Skill"
-          >
-            <Slash class="h-3.5 w-3.5" />
-          </button>
-          {#if isChannel}
-            <button
-              type="button"
-              disabled={!conversation}
-              onclick={() => insertTriggerToken('@')}
-              class="flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
-              title="Mention a Bot (@)"
-              aria-label="Mention a Bot"
-            >
-              <AtSign class="h-3.5 w-3.5" />
-            </button>
-          {/if}
-          <CodeSessionRefPicker
-            selectedIds={referencedCodeSessionIds}
-            onToggle={toggleCodeSessionRef}
-            disabled={!conversation}
-            align="left"
+            onChange={handleModelSelectionChange}
           />
         </div>
 
-        <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
-          <div class="min-w-0 shrink">
-            <ModelPicker
-              {selectedProfileId}
-              {selectedModelId}
-              {selectedReasoningLevel}
-              allowBotDefault={isChannel}
-              fallbackProfileId={activeBot?.defaultProviderProfileId ??
-                defaultResponderBot?.defaultProviderProfileId ??
-                ''}
-              fallbackModelId={activeBot?.defaultModel ?? defaultResponderBot?.defaultModel ?? null}
-              fallbackReasoningLevel={activeBot?.defaultReasoningLevel ??
-                defaultResponderBot?.defaultReasoningLevel ??
-                null}
-              minimal={true}
-              align="right"
-              disabled={!conversation}
-              onChange={handleModelSelectionChange}
-            />
-          </div>
-
-          {#if activeTurn && composerText.trim()}
-            <button
-              type="button"
-              disabled={sending}
-              onclick={() => handleSend('steer')}
-              class="btn btn-soft btn-xs shrink-0 rounded-full px-3 font-medium"
-              title="Interrupt current turn and steer with this message"
-            >
-              Steer
-            </button>
-          {/if}
-
-          {#if activeTurn}
-            <button
-              type="button"
-              disabled={cancelling}
-              onclick={handleCancelActiveTurns}
-              class="btn btn-soft btn-error btn-sm btn-circle shrink-0"
-              title="Stop active turn(s)"
-              aria-label="Stop active turn"
-            >
-              <Square class="h-3.5 w-3.5 fill-current" />
-            </button>
-          {/if}
-
+        {#if activeTurn && composerText.trim()}
           <button
             type="button"
-            disabled={!composerText.trim() || sending || !conversation}
-            onclick={() => handleSend('queue')}
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
-            title={activeTurn ? 'Queue message for next turn' : 'Send message'}
-            aria-label={activeTurn ? 'Queue message' : 'Send message'}
+            disabled={sending}
+            onclick={() => handleSend('steer')}
+            class="btn btn-soft btn-xs shrink-0 rounded-full px-3 font-medium"
+            title="Interrupt current turn and steer with this message"
           >
-            {#if sending}
-              <span class="loading loading-spinner loading-xs"></span>
-            {:else}
-              <ArrowUp class="h-4 w-4" />
-            {/if}
+            Steer
           </button>
-        </div>
-      </div>
-    </div>
+        {/if}
+
+        {#if activeTurn}
+          <button
+            type="button"
+            disabled={cancelling}
+            onclick={handleCancelActiveTurns}
+            class="btn btn-soft btn-error btn-sm btn-circle shrink-0"
+            title="Stop active turn(s)"
+            aria-label="Stop active turn"
+          >
+            <Square class="h-3.5 w-3.5 fill-current" />
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          disabled={!composerText.trim() || sending || !conversation}
+          onclick={() => handleSend('queue')}
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
+          title={activeTurn ? 'Queue message for next turn' : 'Send message'}
+          aria-label={activeTurn ? 'Queue message' : 'Send message'}
+        >
+          {#if sending}
+            <span class="loading loading-spinner loading-xs"></span>
+          {:else}
+            <ArrowUp class="h-4 w-4" />
+          {/if}
+        </button>
+      {/snippet}
+    </Composer>
   </div>
 {/snippet}
 

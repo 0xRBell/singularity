@@ -1,14 +1,9 @@
 <script lang="ts">
   import { BookOpen } from '@lucide/svelte';
-  import type { SkillSourceLayer } from '$lib/api/types';
+  import type { ComposerSkillCandidate } from '$lib/composer';
   import Badge from '$lib/components/ui/Badge.svelte';
 
-  export interface SkillCandidate {
-    name: string;
-    description: string;
-    sourceLayer: SkillSourceLayer;
-    pluginId?: string;
-  }
+  export type SkillCandidate = ComposerSkillCandidate;
 
   interface Props {
     candidates: SkillCandidate[];

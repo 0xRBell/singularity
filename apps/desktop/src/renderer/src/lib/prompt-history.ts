@@ -1,4 +1,4 @@
-import type { Message } from '@singularity/contracts';
+import type { CodeMessage, Message } from '@singularity/contracts';
 
 export interface PromptHistoryState {
   /** Index into `entries` (0 = oldest, entries.length - 1 = most recent), or null when editing live draft. */
@@ -23,17 +23,37 @@ export function createPromptHistoryState(): PromptHistoryState {
  * (ordered oldest -> newest), collapsing consecutive identical entries so
  * Up/Down stepping always lands on a distinct prompt.
  */
-export function extractPromptHistory(messages: readonly Message[]): string[] {
+function collapsePromptHistory(texts: readonly string[]): string[] {
   const entries: string[] = [];
-  for (const msg of messages) {
-    if (msg.actor.kind !== 'human') continue;
-    const text = msg.contentMd.trim();
+  for (const raw of texts) {
+    const text = raw.trim();
     if (!text) continue;
     if (entries.length === 0 || entries[entries.length - 1] !== text) {
       entries.push(text);
     }
   }
   return entries;
+}
+
+/**
+ * Extracts non-empty human prompts from a conversation's canonical message list
+ * (ordered oldest -> newest), collapsing consecutive identical entries so
+ * Up/Down stepping always lands on a distinct prompt.
+ */
+export function extractPromptHistory(messages: readonly Message[]): string[] {
+  return collapsePromptHistory(
+    messages.filter((msg) => msg.actor.kind === 'human').map((msg) => msg.contentMd),
+  );
+}
+
+/**
+ * Extracts non-empty human prompts from a Code Session transcript
+ * (ordered oldest -> newest), collapsing consecutive identical entries.
+ */
+export function extractCodePromptHistory(messages: readonly CodeMessage[]): string[] {
+  return collapsePromptHistory(
+    messages.filter((msg) => msg.authorKind === 'human').map((msg) => msg.contentMd),
+  );
 }
 
 export function isCaretOnFirstLine(text: string, selectionStart: number): boolean {
