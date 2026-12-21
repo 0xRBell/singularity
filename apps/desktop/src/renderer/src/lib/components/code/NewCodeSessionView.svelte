@@ -29,10 +29,12 @@
     type MentionCandidate,
   } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
+  import SkillComposerMirror from '$lib/components/chat/SkillComposerMirror.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
   let prompt = $state('');
   let cursorPos = $state(0);
+  let composerScrollTop = $state(0);
   let mentionIndex = $state(0);
   let createWorktree = $state(true);
   let selectedBranch = $state('');
@@ -335,6 +337,7 @@
       });
       prompt = '';
       cursorPos = 0;
+      composerScrollTop = 0;
       uiStore.selectCodeSession(res.codeSession.id, selectedProjectId);
       void codeSessionsStore.openSession(res.codeSession.id).catch(() => {});
     } catch (err) {
@@ -819,23 +822,34 @@
           <div
             class="floating-composer rounded-[14px] bg-base-200 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
           >
-            <textarea
-              bind:this={promptEl}
-              rows="3"
-              bind:value={prompt}
-              oninput={updateCursor}
-              onclick={updateCursor}
-              onkeyup={updateCursor}
-              onkeydown={handleComposerKeydown}
-              disabled={submitting || !selectedProject}
-              placeholder={selectedProject
-                ? workspaceStore.bots.length > 0
-                  ? `Ask for a change in ${selectedProject.name}, or @bot to consult a Bot…`
-                  : `Ask for a change in ${selectedProject.name}…`
-                : 'Ask for a change…'}
-              aria-label="Opening prompt for Code Session"
-              class="block w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content outline-none placeholder:text-base-content/38"
-            ></textarea>
+            <SkillComposerMirror
+              text={prompt}
+              bots={workspaceStore.bots}
+              mentionExcludeStart={mentionTrigger?.startIndex}
+              mentionExcludeEnd={mentionTrigger?.endIndex}
+              scrollTop={composerScrollTop}
+            >
+              <textarea
+                bind:this={promptEl}
+                rows="3"
+                bind:value={prompt}
+                oninput={updateCursor}
+                onclick={updateCursor}
+                onkeyup={updateCursor}
+                onkeydown={handleComposerKeydown}
+                onscroll={(e) => {
+                  composerScrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
+                }}
+                disabled={submitting || !selectedProject}
+                placeholder={selectedProject
+                  ? workspaceStore.bots.length > 0
+                    ? `Ask for a change in ${selectedProject.name}, or @bot to consult a Bot…`
+                    : `Ask for a change in ${selectedProject.name}…`
+                  : 'Ask for a change…'}
+                aria-label="Opening prompt for Code Session"
+                class="composer-input relative z-[1]"
+              ></textarea>
+            </SkillComposerMirror>
 
             <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
               <!-- Execution Settings: @bot consult + Autonomy Policy (+ optional Code Mode) -->

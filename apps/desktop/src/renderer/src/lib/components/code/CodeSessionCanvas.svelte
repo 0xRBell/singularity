@@ -33,6 +33,7 @@
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
+  import SkillComposerMirror from '$lib/components/chat/SkillComposerMirror.svelte';
   import ToolDrawer from '$lib/components/chat/ToolDrawer.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
@@ -47,6 +48,7 @@
 
   let composerText = $state('');
   let cursorPos = $state(0);
+  let composerScrollTop = $state(0);
   let mentionIndex = $state(0);
   let composerEl = $state<HTMLTextAreaElement | null>(null);
   let sending = $state(false);
@@ -249,6 +251,7 @@
       await codeSessionsStore.sendMessage(session.id, content);
       composerText = '';
       cursorPos = 0;
+      composerScrollTop = 0;
     } catch (err) {
       actionError = formatError(err, 'Failed to send prompt');
     } finally {
@@ -861,22 +864,33 @@
         <div
           class="floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
         >
-          <textarea
-            bind:this={composerEl}
-            rows="2"
-            bind:value={composerText}
-            oninput={updateCursor}
-            onclick={updateCursor}
-            onkeyup={updateCursor}
-            onkeydown={handleComposerKeydown}
-            placeholder={isRunning
-              ? 'Turn is running — stop or wait to send another prompt...'
-              : workspaceStore.bots.length > 0
-                ? 'Ask for a change, or @bot to consult a Bot…'
-                : 'Ask for a change…'}
-            aria-label="Prompt Code Session"
-            class="block w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content outline-none placeholder:text-base-content/38"
-          ></textarea>
+          <SkillComposerMirror
+            text={composerText}
+            bots={workspaceStore.bots}
+            mentionExcludeStart={mentionTrigger?.startIndex}
+            mentionExcludeEnd={mentionTrigger?.endIndex}
+            scrollTop={composerScrollTop}
+          >
+            <textarea
+              bind:this={composerEl}
+              rows="2"
+              bind:value={composerText}
+              oninput={updateCursor}
+              onclick={updateCursor}
+              onkeyup={updateCursor}
+              onkeydown={handleComposerKeydown}
+              onscroll={(e) => {
+                composerScrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
+              }}
+              placeholder={isRunning
+                ? 'Turn is running — stop or wait to send another prompt...'
+                : workspaceStore.bots.length > 0
+                  ? 'Ask for a change, or @bot to consult a Bot…'
+                  : 'Ask for a change…'}
+              aria-label="Prompt Code Session"
+              class="composer-input relative z-[1]"
+            ></textarea>
+          </SkillComposerMirror>
 
           <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-base-content/45">

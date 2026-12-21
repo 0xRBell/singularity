@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy } from '@lucide/svelte';
+  import { Check, Copy, Users } from '@lucide/svelte';
   import {
     parseMarkdownBlocks,
     type InlineNode,
@@ -7,6 +7,9 @@
     type MarkdownListItem,
     type TableAlign,
   } from '$lib/markdown';
+  import { segmentBotMentions } from '$lib/mentions';
+  import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   interface Props {
     content: string;
@@ -79,7 +82,19 @@
     {:else if node.kind === 'break'}
       <br />
     {:else}
-      {node.text}
+      {#each segmentBotMentions(node.text, workspaceStore.bots, { allowAll: true }) as seg, segIdx (segIdx)}{#if seg.kind === 'mention'}<span
+            class="inline-flex items-center gap-1 rounded-md bg-primary/14 px-1.5 py-0.5 align-[-0.18em] text-[12.5px] font-medium leading-none text-primary ring-1 ring-primary/20"
+            data-bot-mention={seg.handle}
+            title={seg.bot
+              ? `${seg.bot.name}${seg.bot.description ? ` — ${seg.bot.description}` : ''}`
+              : 'All Bots'}
+          >{#if seg.bot}<BotAvatar
+                avatar={seg.bot.avatar}
+                name={seg.bot.name}
+                seed={seg.bot.id}
+                showStatusBadge={false}
+                class="!h-3.5 !w-3.5"
+              />{:else}<Users class="h-3 w-3 shrink-0" />{/if}<span>{seg.text}</span></span>{:else}{seg.text}{/if}{/each}
     {/if}
   {/each}
 {/snippet}
