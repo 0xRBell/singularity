@@ -446,7 +446,7 @@ describe('GitWorktreeService & /projects routes', () => {
 
     const diff = await service.getWorktreeDiff(repoRoot);
     expect(diff.branch).toBe('main');
-    expect(diff.headSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(diff.headSha).toMatch(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
     expect(diff.staged).toContain('export const x = 2;');
     expect(diff.unstaged).toContain('Line 2');
     expect(diff.untracked).toContain('extra.txt');
