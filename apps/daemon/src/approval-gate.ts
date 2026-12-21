@@ -627,6 +627,168 @@ const MUTATING_GIT_SUBCOMMANDS = new Set([
   'mv',
 ]);
 
+const ALWAYS_APPROVAL_NETWORK_BINS = new Set([
+  'nc',
+  'ncat',
+  'netcat',
+  'socat',
+  'telnet',
+  'ssh',
+  'scp',
+  'sftp',
+  'rsync',
+  'ftp',
+  'lftp',
+  'aria2c',
+  'axel',
+]);
+
+const HTTP_CLIENT_BINS = new Set(['curl', 'wget', 'http', 'https', 'fetch']);
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const HTTP_FLAGS_WITH_VALUE = new Set([
+  '-X',
+  '--request',
+  '-H',
+  '--header',
+  '-d',
+  '--data',
+  '--data-raw',
+  '--data-binary',
+  '--data-urlencode',
+  '-F',
+  '--form',
+  '-o',
+  '--output',
+  '-O',
+  '-A',
+  '--user-agent',
+  '-e',
+  '--referer',
+  '-u',
+  '--user',
+  '-b',
+  '--cookie',
+  '-c',
+  '--cookie-jar',
+  '-m',
+  '--max-time',
+  '--connect-timeout',
+  '-w',
+  '--write-out',
+  '-T',
+  '--upload-file',
+  '--resolve',
+  '--proxy',
+  '-x',
+  '--timeout',
+  '--tries',
+  '-t',
+  '--auth',
+  '-a',
+]);
+
+function isLoopbackHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const candidate =
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/.test(trimmed)
+        ? `http://${trimmed}`
+        : null;
+  if (!candidate) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function inspectHttpClientArgs(bin: string, args: string[]): CodeSessionShellInspectResult | null {
+  const urls: string[] = [];
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!afterDoubleDash && a === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash) {
+      // Config/input-file flags can hide arbitrary remote URLs outside argv
+      if (
+        a === '-K' ||
+        a === '--config' ||
+        a.startsWith('--config=') ||
+        (bin === 'wget' && (a === '-i' || a === '--input-file' || a.startsWith('--input-file=')))
+      ) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Outbound network command (${bin} ${a}) requires human approval`,
+        };
+      }
+      if (a === '--url' && i + 1 < args.length) {
+        urls.push(args[i + 1]!);
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('--url=')) {
+        urls.push(a.slice('--url='.length));
+        continue;
+      }
+      if (HTTP_FLAGS_WITH_VALUE.has(a)) {
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-')) {
+        continue;
+      }
+    }
+
+    // For HTTPie (`http GET http://localhost:3000 foo=bar`), skip HTTP method & key=value items
+    if (bin === 'http' || bin === 'https') {
+      if (
+        urls.length === 0 &&
+        /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a)
+      ) {
+        continue;
+      }
+      if (urls.length > 0 && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(a)) {
+        continue;
+      }
+    }
+
+    urls.push(a);
+  }
+
+  if (urls.length === 0) {
+    return {
+      allowed: false,
+      forceAsk: true,
+      reason: `Outbound network command (${bin}) requires human approval`,
+    };
+  }
+
+  for (const target of urls) {
+    if (!isLoopbackHttpUrl(target)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Outbound network request to "${target}" requires human approval`,
+      };
+    }
+  }
+
+  return null;
+}
+
 function hasUnquotedSubshellOrSubstitution(command: string): boolean {
   let quote: "'" | '"' | null = null;
   let escaping = false;
@@ -1067,6 +1229,21 @@ export function inspectCodeLooseShellCommand(
     }
     const bin = path.basename(tokens[cmdIdx]!);
     const args = tokens.slice(cmdIdx + 1);
+
+    // Block arbitrary outbound network/transfer CLI commands unless explicitly approved
+    if (ALWAYS_APPROVAL_NETWORK_BINS.has(bin)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Outbound network command (${bin}) requires human approval`,
+      };
+    }
+    if (HTTP_CLIENT_BINS.has(bin)) {
+      const httpBlock = inspectHttpClientArgs(bin, args);
+      if (httpBlock) {
+        return httpBlock;
+      }
+    }
 
     // Track `cd <dir>` while enforcing mounted worktree boundary
     if (bin === 'cd') {

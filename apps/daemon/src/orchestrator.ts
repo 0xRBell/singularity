@@ -1509,7 +1509,7 @@ export class TurnOrchestrator {
                   return { decision: 'approve_once' };
                 }
               }
-            } else {
+            } else if (String(payload.kind ?? '').toLowerCase() !== 'fetch') {
               return { decision: 'approve_once' };
             }
           }
