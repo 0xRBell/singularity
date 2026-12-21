@@ -2,8 +2,10 @@
   import { untrack } from 'svelte';
   import {
     Clock,
+    Code2,
     Cpu,
     FileCode2,
+    FolderGit2,
     FolderOpen,
     Hash,
     Lock,
@@ -25,15 +27,23 @@
   import type {
     GlobalSearchResponse,
     SearchBotHit,
+    SearchCodeSessionHit,
     SearchConversationHit,
     SearchFileHit,
     SearchMessageHit,
+    SearchProjectHit,
     SearchRoutineHit,
     SearchServiceHit,
   } from '@singularity/contracts';
   import { daemonClient } from '$lib/api/client';
-  import { parseSearchSnippet } from '$lib/search-helpers';
+  import {
+    buildCodeSessionSearchHits,
+    buildProjectSearchHits,
+    parseSearchSnippet,
+    resolveProjectJumpTarget,
+  } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { filesStore } from '$lib/stores/files.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -50,6 +60,8 @@
 
   type PaletteSectionId =
     | 'messages'
+    | 'code_sessions'
+    | 'projects'
     | 'conversations'
     | 'bots'
     | 'files'
@@ -59,6 +71,8 @@
 
   type PaletteItem =
     | { id: string; section: 'messages'; hit: SearchMessageHit }
+    | { id: string; section: 'code_sessions'; hit: SearchCodeSessionHit }
+    | { id: string; section: 'projects'; hit: SearchProjectHit }
     | { id: string; section: 'conversations'; hit: SearchConversationHit }
     | { id: string; section: 'bots'; hit: SearchBotHit }
     | { id: string; section: 'files'; hit: SearchFileHit }
@@ -332,8 +346,8 @@
       {
         id: 'action:stop-all',
         section: 'actions',
-        label: 'Stop All Bots',
-        subtitle: 'Cancel all active streaming turns and queued Bot work',
+        label: 'Stop All',
+        subtitle: 'Cancel all active Bot and Code Session turns',
         shortcut: '⌘⇧.',
         iconKind: 'stop_all',
         run: () => onStopAll(),
@@ -348,6 +362,32 @@
     const q = lowerQuery;
 
     if (!q) {
+      const codeSessionItems: PaletteItem[] = buildCodeSessionSearchHits(
+        codeSessionsStore.sessions,
+        '',
+        5,
+      ).map((hit) => ({
+        id: `code_session:${hit.id}`,
+        section: 'code_sessions',
+        hit,
+      }));
+      if (codeSessionItems.length > 0) {
+        out.push({ id: 'code_sessions', title: 'Code Sessions', items: codeSessionItems });
+      }
+
+      const projectItems: PaletteItem[] = buildProjectSearchHits(
+        codeSessionsStore.projects,
+        '',
+        5,
+      ).map((hit) => ({
+        id: `project:${hit.id}`,
+        section: 'projects',
+        hit,
+      }));
+      if (projectItems.length > 0) {
+        out.push({ id: 'projects', title: 'Projects', items: projectItems });
+      }
+
       const channelItems: PaletteItem[] = conversationsStore.channels.slice(0, 6).map((c) => ({
         id: `conv:${c.id}`,
         section: 'conversations',
@@ -424,6 +464,38 @@
         items: server.messages.map((hit) => ({
           id: `msg:${hit.messageId}`,
           section: 'messages',
+          hit,
+        })),
+      });
+    }
+
+    const codeSessionHits: SearchCodeSessionHit[] =
+      server && server.codeSessions
+        ? server.codeSessions
+        : buildCodeSessionSearchHits(codeSessionsStore.sessions, trimmedQuery, 6);
+    if (codeSessionHits.length > 0) {
+      out.push({
+        id: 'code_sessions',
+        title: 'Code Sessions',
+        items: codeSessionHits.map((hit) => ({
+          id: `code_session:${hit.id}`,
+          section: 'code_sessions',
+          hit,
+        })),
+      });
+    }
+
+    const projectHits: SearchProjectHit[] =
+      server && server.projects
+        ? server.projects
+        : buildProjectSearchHits(codeSessionsStore.projects, trimmedQuery, 6);
+    if (projectHits.length > 0) {
+      out.push({
+        id: 'projects',
+        title: 'Projects',
+        items: projectHits.map((hit) => ({
+          id: `project:${hit.id}`,
+          section: 'projects',
           hit,
         })),
       });
@@ -680,6 +752,26 @@
       return;
     }
 
+    if (item.section === 'code_sessions') {
+      const projectId = item.hit.projectIds[0] ?? null;
+      uiStore.selectCodeSession(item.hit.id, projectId);
+      await codeSessionsStore.openSession(item.hit.id).catch(() => {});
+      return;
+    }
+
+    if (item.section === 'projects') {
+      const target = resolveProjectJumpTarget(item.hit.id, codeSessionsStore.sessions);
+      if (target.kind === 'session') {
+        uiStore.selectCodeSession(target.codeSessionId, target.projectId);
+        await codeSessionsStore.openSession(target.codeSessionId).catch(() => {});
+      } else {
+        uiStore.setSurface('code');
+        uiStore.selectedProjectId = target.projectId;
+        uiStore.openNewCodeSessionModal(target.projectId);
+      }
+      return;
+    }
+
     if (item.section === 'conversations') {
       const hit = item.hit;
       await openConversationById(
@@ -874,6 +966,41 @@
                             {seg.text}
                           {/if}
                         {/each}
+                      </p>
+                    </div>
+                  {:else if item.section === 'code_sessions'}
+                    <Code2
+                      class="mt-0.5 h-4 w-4 shrink-0 {active
+                        ? 'text-primary'
+                        : 'text-base-content/50'}"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="truncate text-[13px] font-medium text-base-content">
+                          {item.hit.title}
+                        </span>
+                        <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                          {item.hit.status === 'archived' ? 'Archived' : 'Code Session'}
+                        </span>
+                      </div>
+                    </div>
+                  {:else if item.section === 'projects'}
+                    <FolderGit2
+                      class="mt-0.5 h-4 w-4 shrink-0 {active
+                        ? 'text-primary'
+                        : 'text-base-content/50'}"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="truncate text-[13px] font-medium text-base-content">
+                          {item.hit.name}
+                        </span>
+                        <span class="font-mono-tabular rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                          {item.hit.defaultBranch}
+                        </span>
+                      </div>
+                      <p class="font-mono-tabular truncate text-[11px] text-base-content/50">
+                        {item.hit.rootPath}
                       </p>
                     </div>
                   {:else if item.section === 'conversations'}

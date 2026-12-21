@@ -29,11 +29,13 @@
   import { applySkillSelection, findSkillTrigger } from '$lib/skills';
   import { buildStarterPrompts, type StarterPrompt } from '$lib/starter-prompts';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
+  import CodeSessionBotCard from '$lib/components/code/CodeSessionBotCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -154,6 +156,9 @@
 
   let conversationApprovals = $derived(
     conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
+  );
+  let linkedCodeSessions = $derived(
+    conversation ? codeSessionsStore.sessionsForConversation(conversation.id) : [],
   );
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
@@ -630,6 +635,7 @@
     !isLoading &&
       messages.length === 0 &&
       unattachedApprovals.length === 0 &&
+      linkedCodeSessions.length === 0 &&
       pausedTraces.length === 0 &&
       queuedTurns.length === 0,
   );
@@ -1066,6 +1072,14 @@
           <div class="space-y-3 py-3">
             {#each unattachedApprovals as approval (approval.id)}
               <ApprovalCard {approval} inline={true} />
+            {/each}
+          </div>
+        {/if}
+
+        {#if linkedCodeSessions.length > 0}
+          <div class="space-y-2 py-3">
+            {#each linkedCodeSessions as codeSession (codeSession.id)}
+              <CodeSessionBotCard session={codeSession} />
             {/each}
           </div>
         {/if}

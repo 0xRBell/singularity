@@ -18,50 +18,73 @@ import type {
   WsEventEnvelope,
 } from '@singularity/contracts';
 import type {
+  AddCodeSessionMountInput,
+  AddCodeSessionMountResponse,
   AddConversationMemberInput,
+  ArchiveCodeSessionInput,
+  ArchiveCodeSessionResponse,
   CapabilityReview,
+  CodeSessionPrStatusResponse,
+  CodeSessionSummary,
   ContinueTraceInput,
   ContinueTraceResponse,
   ConversationKind,
   ConversationMember,
+  CreateCodeSessionInput,
+  CreateCodeSessionResponse,
   CreateConversationInput,
   CreateMcpServerInput,
   CreateRoutineInput,
   CreateServiceInput,
+  DeleteCodeSessionInput,
+  DeleteCodeSessionResponse,
+  DeleteProjectResponse,
   DetectedDriver,
   DiscoveredSkill,
   FetchPluginCatalogInput,
   FileTreeResponse,
+  GetCodeSessionResponse,
   GetRulesResult,
   GlobalSearchResponse,
   ImportMcpJsonInput,
   InitializeWorkspaceInput,
   InstallPluginInput,
   InstallPluginResult,
+  ListCodeMessagesResponse,
   ListMessagesResult,
   McpHealthResult,
   McpServerRecord,
   PluginCatalog,
   PluginPreviewInput,
   PluginRecord,
+  ProjectWithWorktrees,
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
+  RegisterProjectInput,
+  RegisterProjectResponse,
+  RemoveCodeSessionMountResponse,
+  ReopenCodeSessionResponse,
   ResumeTurnInput,
   ResumeTurnResult,
   Routine,
   RoutineRun,
   RulesDocument,
   SecretMetadata,
+  SendCodeMessageInput,
+  SendCodeMessageResponse,
   SendMessageResponse,
   ServiceDetailResponse,
   ServiceLogsResponse,
   ServiceRecord,
   StartProviderAuthResult,
   SteerTurnResponse,
+  StopCodeSessionResponse,
   TestMcpServerResult,
   TestProviderProfileResult,
   TriggerRoutineInput,
+  UpdateCodeSessionInput,
+  UpdateCodeSessionResponse,
   UpdateConversationInput,
   UpdateMcpServerInput,
   UpdatePluginInput,
@@ -70,6 +93,9 @@ import type {
   UpdateServiceInput,
   UpdateWorkspaceSettingsInput,
   WebhookIngressStatus,
+  Worktree,
+  WorktreeDiffResponse,
+  WorktreeFilesResponse,
   WriteFileInput,
   WriteFileResponse,
 } from './types';
@@ -78,13 +104,21 @@ export class DaemonApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly details?: unknown;
+  readonly data?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string, details?: unknown) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    details?: unknown,
+    data?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'DaemonApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.data = data;
   }
 }
 
@@ -287,8 +321,10 @@ export class DaemonClient {
       let message = `HTTP ${res.status}`;
       let code: string | undefined;
       let details: unknown;
+      let data: Record<string, unknown> | undefined;
       try {
         const body = (await res.json()) as Record<string, unknown>;
+        data = body;
         if (typeof body.error === 'string') message = body.error;
         else if (typeof body.message === 'string') message = body.message;
         if (typeof body.code === 'string') code = body.code;
@@ -296,7 +332,7 @@ export class DaemonClient {
       } catch {
         // Ignore non-JSON error body
       }
-      throw new DaemonApiError(message, res.status, code, details);
+      throw new DaemonApiError(message, res.status, code, details, data);
     }
 
     if (res.status === 204) {
@@ -340,8 +376,18 @@ export class DaemonClient {
     return ws.settings;
   }
 
-  stopAll(): Promise<{ ok: boolean; cancelledCount?: number }> {
-    return this.request<{ ok: boolean; cancelledCount?: number }>('/system/stop-all', {
+  stopAll(): Promise<{
+    ok: boolean;
+    cancelledCount?: number;
+    stoppedBotTurns?: number;
+    stoppedCodeSessionTurns?: number;
+  }> {
+    return this.request<{
+      ok: boolean;
+      cancelledCount?: number;
+      stoppedBotTurns?: number;
+      stoppedCodeSessionTurns?: number;
+    }>('/system/stop-all', {
       method: 'POST',
     });
   }
@@ -948,6 +994,185 @@ export class DaemonClient {
 
   unsubscribeServiceLogs(serviceId: string): boolean {
     return this.sendWsFrame({ type: 'unsubscribe_service_logs', serviceId });
+  }
+
+  // ---- Projects & Worktrees ----
+  async listProjects(): Promise<ProjectWithWorktrees[]> {
+    const raw = await this.request<unknown>('/projects');
+    return normalizeList<ProjectWithWorktrees>(raw, 'projects');
+  }
+
+  registerProject(input: RegisterProjectInput): Promise<RegisterProjectResponse> {
+    return this.request<RegisterProjectResponse>('/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteProject(id: string): Promise<DeleteProjectResponse> {
+    return this.request<DeleteProjectResponse>(`/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async listProjectWorktrees(projectId: string): Promise<Worktree[]> {
+    const raw = await this.request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/worktrees`,
+    );
+    return normalizeList<Worktree>(raw, 'worktrees');
+  }
+
+  // ---- Code Sessions ----
+  async listCodeSessions(opts?: {
+    status?: 'active' | 'archived' | 'all';
+    projectId?: string;
+  }): Promise<CodeSessionSummary[]> {
+    const params = new URLSearchParams();
+    if (opts?.status) params.set('status', opts.status);
+    if (opts?.projectId) params.set('projectId', opts.projectId);
+    const qs = params.toString();
+    const raw = await this.request<unknown>(`/code-sessions${qs ? `?${qs}` : ''}`);
+    return normalizeList<CodeSessionSummary>(raw, 'codeSessions');
+  }
+
+  createCodeSession(input: CreateCodeSessionInput): Promise<CreateCodeSessionResponse> {
+    return this.request<CreateCodeSessionResponse>('/code-sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  getCodeSession(id: string): Promise<GetCodeSessionResponse> {
+    return this.request<GetCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`);
+  }
+
+  updateCodeSession(
+    id: string,
+    patch: UpdateCodeSessionInput,
+  ): Promise<UpdateCodeSessionResponse> {
+    return this.request<UpdateCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  listCodeMessages(
+    id: string,
+    opts?: { limit?: number; beforeCreatedAt?: string; beforeId?: string },
+  ): Promise<ListCodeMessagesResponse> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.beforeCreatedAt) params.set('beforeCreatedAt', opts.beforeCreatedAt);
+    if (opts?.beforeId) params.set('beforeId', opts.beforeId);
+    const qs = params.toString();
+    return this.request<ListCodeMessagesResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/messages${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  sendCodeMessage(
+    id: string,
+    input: SendCodeMessageInput,
+  ): Promise<SendCodeMessageResponse> {
+    return this.request<SendCodeMessageResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  stopCodeSession(id: string): Promise<StopCodeSessionResponse> {
+    return this.request<StopCodeSessionResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/stop`,
+      { method: 'POST' },
+    );
+  }
+
+  addCodeSessionMount(
+    id: string,
+    input: AddCodeSessionMountInput,
+  ): Promise<AddCodeSessionMountResponse> {
+    return this.request<AddCodeSessionMountResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/mounts`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  removeCodeSessionMount(
+    id: string,
+    worktreeId: string,
+  ): Promise<RemoveCodeSessionMountResponse> {
+    return this.request<RemoveCodeSessionMountResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/mounts/${encodeURIComponent(worktreeId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  archiveCodeSession(
+    id: string,
+    input?: ArchiveCodeSessionInput,
+  ): Promise<ArchiveCodeSessionResponse> {
+    return this.request<ArchiveCodeSessionResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/archive`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input ?? {}),
+      },
+    );
+  }
+
+  reopenCodeSession(id: string): Promise<ReopenCodeSessionResponse> {
+    return this.request<ReopenCodeSessionResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/reopen`,
+      { method: 'POST' },
+    );
+  }
+
+  deleteCodeSession(
+    id: string,
+    input?: DeleteCodeSessionInput,
+  ): Promise<DeleteCodeSessionResponse> {
+    return this.request<DeleteCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(input ?? {}),
+    });
+  }
+
+  listWorktreeFiles(
+    codeSessionId: string,
+    worktreeId: string,
+    relPath = '',
+  ): Promise<WorktreeFilesResponse> {
+    const params = new URLSearchParams();
+    if (relPath) params.set('path', relPath);
+    const qs = params.toString();
+    return this.request<WorktreeFilesResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/files${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getWorktreeDiff(
+    codeSessionId: string,
+    worktreeId: string,
+  ): Promise<WorktreeDiffResponse> {
+    return this.request<WorktreeDiffResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/diff`,
+    );
+  }
+
+  getCodeSessionPrStatus(
+    codeSessionId: string,
+    opts?: { refresh?: boolean },
+  ): Promise<CodeSessionPrStatusResponse> {
+    const qs = opts?.refresh ? '?refresh=1' : '';
+    return this.request<CodeSessionPrStatusResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/pr-status${qs}`,
+    );
   }
 
   // ---- WebSocket ----

@@ -15,6 +15,7 @@ export const ApprovalCategorySchema = z.enum([
   'service_lifecycle',
   'connector_outbound',
   'plugin_install',
+  'project_register',
 ]);
 export type ApprovalCategory = z.infer<typeof ApprovalCategorySchema>;
 
@@ -28,7 +29,8 @@ export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 export const ApprovalSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
-  botId: z.string().min(1),
+  botId: z.string().min(1).nullable(),
+  codeSessionId: z.string().min(1).nullable().default(null),
   conversationId: z.string().nullable().default(null),
   messageId: z.string().nullable().default(null),
   routineRunId: z.string().nullable().default(null),

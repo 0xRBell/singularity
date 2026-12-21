@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   ProviderModelCatalogSchema,
@@ -15,6 +15,15 @@ import {
   type AutonomyPolicy,
   type Bot,
   type BotAvatar,
+  type CodeAutonomyPolicy,
+  type CodeMessage,
+  type CodeMessageAuthorKind,
+  type CodeMode,
+  type CodeSession,
+  type CodeSessionLifecycle,
+  type CodeSessionMount,
+  type CodeSessionMountRole,
+  type CodeSessionStatus,
   type Conversation,
   type ConversationKind,
   type ConversationMember,
@@ -27,6 +36,7 @@ import {
   type PluginManifest,
   type PluginRecord,
   type PolicyRule,
+  type Project,
   type ProviderModelCatalog,
   type ProviderProfile,
   type Routine,
@@ -46,8 +56,11 @@ import {
   type SessionState,
   type Workspace,
   type WorkspaceSettings,
+  type Worktree,
+  type WorktreeOrigin,
 } from '@singularity/contracts';
 import type {
+  ClaimWriterLocksResult,
   DeleteChannelResult,
   MessageSearchHit,
   StorageProvider,
@@ -324,6 +337,7 @@ function toApproval(row: typeof schema.approvalsTable.$inferSelect): Approval {
     id: row.id,
     workspaceId: row.workspaceId,
     botId: row.botId,
+    codeSessionId: row.codeSessionId,
     conversationId: row.conversationId,
     messageId: row.messageId,
     routineRunId: row.routineRunId,
@@ -335,6 +349,81 @@ function toApproval(row: typeof schema.approvalsTable.$inferSelect): Approval {
     resolutionNote: row.resolutionNote,
     createdAt: row.createdAt,
     resolvedAt: row.resolvedAt,
+  };
+}
+
+function toProject(row: typeof schema.projectsTable.$inferSelect): Project {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    rootPath: row.rootPath,
+    primaryWorktreeId: row.primaryWorktreeId,
+    defaultBranch: row.defaultBranch,
+    createdAt: row.createdAt,
+  };
+}
+
+function toWorktree(row: typeof schema.worktreesTable.$inferSelect): Worktree {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    projectId: row.projectId,
+    origin: row.origin as WorktreeOrigin,
+    path: row.path,
+    branch: row.branch,
+    createdByCodeSessionId: row.createdByCodeSessionId,
+    createdAt: row.createdAt,
+  };
+}
+
+function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeSession {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    parentCodeSessionId: row.parentCodeSessionId,
+    title: row.title,
+    slug: row.slug,
+    lifecycle: row.lifecycle as CodeSessionLifecycle,
+    providerProfileId: row.providerProfileId,
+    model: row.model,
+    effort: row.effort,
+    autonomyPolicy: row.autonomyPolicy as CodeAutonomyPolicy,
+    codeMode: row.codeMode as CodeMode,
+    status: row.status as CodeSessionStatus,
+    briefJson: row.briefJson,
+    linkedConversationId: row.linkedConversationId,
+    linkedBotId: row.linkedBotId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toCodeSessionMount(
+  row: typeof schema.codeSessionMountsTable.$inferSelect,
+): CodeSessionMount {
+  return {
+    workspaceId: row.workspaceId,
+    codeSessionId: row.codeSessionId,
+    worktreeId: row.worktreeId,
+    role: row.role as CodeSessionMountRole,
+    mountedAt: row.mountedAt,
+  };
+}
+
+function toCodeMessage(row: typeof schema.codeMessagesTable.$inferSelect): CodeMessage {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    codeSessionId: row.codeSessionId,
+    counterpartCodeSessionId: row.counterpartCodeSessionId,
+    authorKind: row.authorKind as CodeMessageAuthorKind,
+    authorId: row.authorId,
+    turnId: row.turnId,
+    status: row.status as MessageStatus,
+    contentMd: row.contentMd,
+    blocks: parseJson<MessageBlock[]>(row.blocksJson),
+    createdAt: row.createdAt,
   };
 }
 
@@ -928,13 +1017,17 @@ function buildRepositories(
 
     sessions: {
       async getByKey(workspaceId, botId, contextType, contextId) {
+        const botCond =
+          botId === null
+            ? isNull(schema.sessionsTable.botId)
+            : eq(schema.sessionsTable.botId, botId);
         const row = db
           .select()
           .from(schema.sessionsTable)
           .where(
             and(
               eq(schema.sessionsTable.workspaceId, workspaceId),
-              eq(schema.sessionsTable.botId, botId),
+              botCond,
               eq(schema.sessionsTable.contextType, contextType),
               eq(schema.sessionsTable.contextId, contextId),
             ),
@@ -952,13 +1045,17 @@ function buildRepositories(
           .map(toSession);
       },
       async upsert(session) {
+        const botCond =
+          session.botId === null
+            ? isNull(schema.sessionsTable.botId)
+            : eq(schema.sessionsTable.botId, session.botId);
         const existingByContext = db
           .select()
           .from(schema.sessionsTable)
           .where(
             and(
               eq(schema.sessionsTable.workspaceId, session.workspaceId),
-              eq(schema.sessionsTable.botId, session.botId),
+              botCond,
               eq(schema.sessionsTable.contextType, session.contextType),
               eq(schema.sessionsTable.contextId, session.contextId),
             ),
@@ -1003,6 +1100,20 @@ function buildRepositories(
           .where(
             and(
               eq(schema.sessionsTable.workspaceId, workspaceId),
+              eq(schema.sessionsTable.state, 'warm'),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+      async markCodeSessionsParked(workspaceId) {
+        const res = db
+          .update(schema.sessionsTable)
+          .set({ state: 'parked' })
+          .where(
+            and(
+              eq(schema.sessionsTable.workspaceId, workspaceId),
+              eq(schema.sessionsTable.contextType, 'code_session'),
               eq(schema.sessionsTable.state, 'warm'),
             ),
           )
@@ -1426,6 +1537,9 @@ function buildRepositories(
         if (opts?.botId) {
           conds.push(eq(schema.approvalsTable.botId, opts.botId));
         }
+        if (opts?.codeSessionId) {
+          conds.push(eq(schema.approvalsTable.codeSessionId, opts.codeSessionId));
+        }
         return db
           .select()
           .from(schema.approvalsTable)
@@ -1447,6 +1561,7 @@ function buildRepositories(
           id: approval.id,
           workspaceId: approval.workspaceId,
           botId: approval.botId,
+          codeSessionId: approval.codeSessionId ?? null,
           conversationId: approval.conversationId,
           messageId: approval.messageId,
           routineRunId: approval.routineRunId,
@@ -1472,6 +1587,20 @@ function buildRepositories(
           })
           .run();
         return approval;
+      },
+      async expirePendingByCodeSessions(workspaceId) {
+        const res = db
+          .update(schema.approvalsTable)
+          .set({ status: 'expired', resolvedAt: new Date().toISOString() })
+          .where(
+            and(
+              eq(schema.approvalsTable.workspaceId, workspaceId),
+              isNotNull(schema.approvalsTable.codeSessionId),
+              eq(schema.approvalsTable.status, 'pending'),
+            ),
+          )
+          .run();
+        return res.changes;
       },
     },
 
@@ -1500,6 +1629,477 @@ function buildRepositories(
           .limit(limit)
           .all()
           .map(toAuditLog);
+      },
+    },
+
+    projects: {
+      async list(workspaceId) {
+        return db
+          .select()
+          .from(schema.projectsTable)
+          .where(eq(schema.projectsTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.projectsTable.createdAt), asc(schema.projectsTable.name))
+          .all()
+          .map(toProject);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.projectsTable)
+          .where(eq(schema.projectsTable.id, id))
+          .get();
+        return row ? toProject(row) : null;
+      },
+      async getByRootPath(workspaceId, rootPath) {
+        const row = db
+          .select()
+          .from(schema.projectsTable)
+          .where(
+            and(
+              eq(schema.projectsTable.workspaceId, workspaceId),
+              eq(schema.projectsTable.rootPath, rootPath),
+            ),
+          )
+          .get();
+        return row ? toProject(row) : null;
+      },
+      async upsert(project) {
+        const values = {
+          id: project.id,
+          workspaceId: project.workspaceId,
+          name: project.name,
+          rootPath: project.rootPath,
+          primaryWorktreeId: project.primaryWorktreeId,
+          defaultBranch: project.defaultBranch,
+          createdAt: project.createdAt,
+        };
+        db.insert(schema.projectsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.projectsTable.id,
+            set: {
+              name: values.name,
+              rootPath: values.rootPath,
+              primaryWorktreeId: values.primaryWorktreeId,
+              defaultBranch: values.defaultBranch,
+            },
+          })
+          .run();
+        return project;
+      },
+      async delete(id) {
+        db.delete(schema.projectsTable).where(eq(schema.projectsTable.id, id)).run();
+      },
+    },
+
+    worktrees: {
+      async listByProject(projectId) {
+        return db
+          .select()
+          .from(schema.worktreesTable)
+          .where(eq(schema.worktreesTable.projectId, projectId))
+          .orderBy(asc(schema.worktreesTable.createdAt))
+          .all()
+          .map(toWorktree);
+      },
+      async listByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.worktreesTable)
+          .where(eq(schema.worktreesTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.worktreesTable.createdAt))
+          .all()
+          .map(toWorktree);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.worktreesTable)
+          .where(eq(schema.worktreesTable.id, id))
+          .get();
+        return row ? toWorktree(row) : null;
+      },
+      async getByPath(workspaceId, wtPath) {
+        const row = db
+          .select()
+          .from(schema.worktreesTable)
+          .where(
+            and(
+              eq(schema.worktreesTable.workspaceId, workspaceId),
+              eq(schema.worktreesTable.path, wtPath),
+            ),
+          )
+          .get();
+        return row ? toWorktree(row) : null;
+      },
+      async upsert(worktree) {
+        const values = {
+          id: worktree.id,
+          workspaceId: worktree.workspaceId,
+          projectId: worktree.projectId,
+          origin: worktree.origin,
+          path: worktree.path,
+          branch: worktree.branch,
+          createdByCodeSessionId: worktree.createdByCodeSessionId ?? null,
+          createdAt: worktree.createdAt,
+        };
+        db.insert(schema.worktreesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.worktreesTable.id,
+            set: {
+              origin: values.origin,
+              path: values.path,
+              branch: values.branch,
+              createdByCodeSessionId: values.createdByCodeSessionId,
+            },
+          })
+          .run();
+        return worktree;
+      },
+      async delete(id) {
+        db.delete(schema.worktreesTable).where(eq(schema.worktreesTable.id, id)).run();
+      },
+    },
+
+    codeSessions: {
+      async list(workspaceId, opts) {
+        const conds = [eq(schema.codeSessionsTable.workspaceId, workspaceId)];
+        if (opts?.status && opts.status !== 'all') {
+          conds.push(eq(schema.codeSessionsTable.status, opts.status));
+        }
+        if (opts?.linkedBotId) {
+          conds.push(eq(schema.codeSessionsTable.linkedBotId, opts.linkedBotId));
+        }
+        if (opts?.linkedConversationId) {
+          conds.push(
+            eq(schema.codeSessionsTable.linkedConversationId, opts.linkedConversationId),
+          );
+        }
+        if (opts?.projectId) {
+          conds.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM code_session_mounts m
+              JOIN worktrees w ON w.id = m.worktree_id
+              WHERE m.code_session_id = ${schema.codeSessionsTable.id}
+                AND w.project_id = ${opts.projectId}
+            )`,
+          );
+        }
+        return db
+          .select()
+          .from(schema.codeSessionsTable)
+          .where(and(...conds))
+          .orderBy(desc(schema.codeSessionsTable.updatedAt), desc(schema.codeSessionsTable.createdAt))
+          .all()
+          .map(toCodeSession);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.codeSessionsTable)
+          .where(eq(schema.codeSessionsTable.id, id))
+          .get();
+        return row ? toCodeSession(row) : null;
+      },
+      async upsert(session) {
+        const values = {
+          id: session.id,
+          workspaceId: session.workspaceId,
+          parentCodeSessionId: session.parentCodeSessionId ?? null,
+          title: session.title,
+          slug: session.slug,
+          lifecycle: session.lifecycle,
+          providerProfileId: session.providerProfileId,
+          model: session.model ?? null,
+          effort: session.effort ?? null,
+          autonomyPolicy: session.autonomyPolicy,
+          codeMode: session.codeMode,
+          status: session.status,
+          briefJson: session.briefJson ?? null,
+          linkedConversationId: session.linkedConversationId ?? null,
+          linkedBotId: session.linkedBotId ?? null,
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+        };
+        db.insert(schema.codeSessionsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.codeSessionsTable.id,
+            set: {
+              parentCodeSessionId: values.parentCodeSessionId,
+              title: values.title,
+              slug: values.slug,
+              lifecycle: values.lifecycle,
+              providerProfileId: values.providerProfileId,
+              model: values.model,
+              effort: values.effort,
+              autonomyPolicy: values.autonomyPolicy,
+              codeMode: values.codeMode,
+              status: values.status,
+              briefJson: values.briefJson,
+              linkedConversationId: values.linkedConversationId,
+              linkedBotId: values.linkedBotId,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return session;
+      },
+      async delete(id) {
+        db.delete(schema.codeSessionsTable).where(eq(schema.codeSessionsTable.id, id)).run();
+      },
+      async listMounts(codeSessionId) {
+        return db
+          .select()
+          .from(schema.codeSessionMountsTable)
+          .where(eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId))
+          .orderBy(asc(schema.codeSessionMountsTable.mountedAt))
+          .all()
+          .map(toCodeSessionMount);
+      },
+      async listMountsByWorktree(worktreeId) {
+        return db
+          .select()
+          .from(schema.codeSessionMountsTable)
+          .where(eq(schema.codeSessionMountsTable.worktreeId, worktreeId))
+          .orderBy(asc(schema.codeSessionMountsTable.mountedAt))
+          .all()
+          .map(toCodeSessionMount);
+      },
+      async listMountsByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.codeSessionMountsTable)
+          .where(eq(schema.codeSessionMountsTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.codeSessionMountsTable.mountedAt))
+          .all()
+          .map(toCodeSessionMount);
+      },
+      async upsertMount(mount) {
+        const values = {
+          workspaceId: mount.workspaceId,
+          codeSessionId: mount.codeSessionId,
+          worktreeId: mount.worktreeId,
+          role: mount.role,
+          mountedAt: mount.mountedAt,
+        };
+        db.insert(schema.codeSessionMountsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: [
+              schema.codeSessionMountsTable.codeSessionId,
+              schema.codeSessionMountsTable.worktreeId,
+            ],
+            set: {
+              role: values.role,
+            },
+          })
+          .run();
+        return mount;
+      },
+      async removeMount(codeSessionId, worktreeId) {
+        db.delete(schema.codeSessionMountsTable)
+          .where(
+            and(
+              eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionMountsTable.worktreeId, worktreeId),
+            ),
+          )
+          .run();
+      },
+      async removeAllMounts(codeSessionId) {
+        db.delete(schema.codeSessionMountsTable)
+          .where(eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId))
+          .run();
+      },
+      async claimWriterLocks(codeSessionId, worktreeIds) {
+        const uniqueWorktreeIds = [...new Set(worktreeIds)];
+        if (uniqueWorktreeIds.length === 0) {
+          return { ok: true };
+        }
+        return sqlite.transaction((): ClaimWriterLocksResult => {
+          const placeholders = uniqueWorktreeIds.map(() => '?').join(', ');
+          const conflict = sqlite
+            .prepare(
+              `
+              SELECT
+                m.worktree_id AS worktreeId,
+                m.code_session_id AS lockedByCodeSessionId,
+                cs.title AS lockedByTitle
+              FROM code_session_mounts m
+              JOIN code_sessions cs ON cs.id = m.code_session_id
+              WHERE m.worktree_id IN (${placeholders})
+                AND m.role = 'writer'
+                AND m.code_session_id != ?
+              LIMIT 1
+            `,
+            )
+            .get(...uniqueWorktreeIds, codeSessionId) as
+            | {
+                worktreeId: string;
+                lockedByCodeSessionId: string;
+                lockedByTitle: string;
+              }
+            | undefined;
+
+          if (conflict) {
+            return { ok: false, conflict };
+          }
+
+          db.update(schema.codeSessionMountsTable)
+            .set({ role: 'writer' })
+            .where(
+              and(
+                eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId),
+                inArray(schema.codeSessionMountsTable.worktreeId, uniqueWorktreeIds),
+              ),
+            )
+            .run();
+          return { ok: true };
+        }).immediate();
+      },
+      async releaseWriterLocks(codeSessionId) {
+        const res = db
+          .update(schema.codeSessionMountsTable)
+          .set({ role: 'reader' })
+          .where(
+            and(
+              eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionMountsTable.role, 'writer'),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+      async releaseAllWriterLocks(workspaceId) {
+        const res = db
+          .update(schema.codeSessionMountsTable)
+          .set({ role: 'reader' })
+          .where(
+            and(
+              eq(schema.codeSessionMountsTable.workspaceId, workspaceId),
+              eq(schema.codeSessionMountsTable.role, 'writer'),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+    },
+
+    codeMessages: {
+      async listByCodeSession(codeSessionId, opts) {
+        const limit = opts?.limit ?? 50;
+        if (limit <= 0) {
+          return { messages: [], hasMore: false };
+        }
+
+        const conds = [eq(schema.codeMessagesTable.codeSessionId, codeSessionId)];
+
+        if (opts?.beforeId) {
+          const anchor = sqlite
+            .prepare(
+              'SELECT created_at AS createdAt, rowid FROM code_messages WHERE id = ? AND code_session_id = ?',
+            )
+            .get(opts.beforeId, codeSessionId) as
+            | { createdAt: string; rowid: number }
+            | undefined;
+          if (!anchor) {
+            return { messages: [], hasMore: false };
+          }
+          conds.push(
+            sql`(${schema.codeMessagesTable.createdAt} < ${anchor.createdAt} OR (${schema.codeMessagesTable.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`,
+          );
+        } else if (opts?.beforeCreatedAt) {
+          conds.push(lt(schema.codeMessagesTable.createdAt, opts.beforeCreatedAt));
+        }
+
+        const rows = db
+          .select()
+          .from(schema.codeMessagesTable)
+          .where(and(...conds))
+          .orderBy(desc(schema.codeMessagesTable.createdAt), sql`rowid DESC`)
+          .limit(limit + 1)
+          .all();
+
+        const hasMore = rows.length > limit;
+        const page = rows.slice(0, limit).reverse();
+        return {
+          messages: page.map(toCodeMessage),
+          hasMore,
+        };
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.codeMessagesTable)
+          .where(eq(schema.codeMessagesTable.id, id))
+          .get();
+        return row ? toCodeMessage(row) : null;
+      },
+      async getByTurnId(codeSessionId, turnId) {
+        const row = db
+          .select()
+          .from(schema.codeMessagesTable)
+          .where(
+            and(
+              eq(schema.codeMessagesTable.codeSessionId, codeSessionId),
+              eq(schema.codeMessagesTable.turnId, turnId),
+            ),
+          )
+          .orderBy(desc(schema.codeMessagesTable.createdAt), sql`rowid DESC`)
+          .limit(1)
+          .get();
+        return row ? toCodeMessage(row) : null;
+      },
+      async upsert(message) {
+        const values = {
+          id: message.id,
+          workspaceId: message.workspaceId,
+          codeSessionId: message.codeSessionId,
+          counterpartCodeSessionId: message.counterpartCodeSessionId ?? null,
+          authorKind: message.authorKind,
+          authorId: message.authorId ?? null,
+          turnId: message.turnId ?? null,
+          status: message.status,
+          contentMd: message.contentMd,
+          blocksJson: JSON.stringify(message.blocks),
+          createdAt: message.createdAt,
+        };
+        db.insert(schema.codeMessagesTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.codeMessagesTable.id,
+            set: {
+              counterpartCodeSessionId: values.counterpartCodeSessionId,
+              turnId: values.turnId,
+              status: values.status,
+              contentMd: values.contentMd,
+              blocksJson: values.blocksJson,
+            },
+          })
+          .run();
+        return message;
+      },
+      async markInFlightInterrupted(workspaceId) {
+        const res = db
+          .update(schema.codeMessagesTable)
+          .set({ status: 'interrupted' })
+          .where(
+            and(
+              eq(schema.codeMessagesTable.workspaceId, workspaceId),
+              eq(schema.codeMessagesTable.status, 'streaming'),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+      async updateStatus(id, status) {
+        db.update(schema.codeMessagesTable)
+          .set({ status })
+          .where(eq(schema.codeMessagesTable.id, id))
+          .run();
       },
     },
   };

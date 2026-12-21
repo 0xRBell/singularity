@@ -1,0 +1,361 @@
+<script lang="ts">
+  import {
+    Archive,
+    Bell,
+    ChevronDown,
+    ChevronRight,
+    FolderGit2,
+    FolderPlus,
+    Plus,
+    Trash2,
+  } from '@lucide/svelte';
+  import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { extractExistingProjectId } from '$lib/stores/code-session-events';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import Button from '$lib/components/ui/Button.svelte';
+
+  let showManualPathForm = $state(false);
+  let manualPath = $state('');
+  let registering = $state(false);
+  let registerError = $state<string | null>(null);
+  let expandedArchivedByProject = $state<Record<string, boolean>>({});
+  let deletingProjectId = $state<string | null>(null);
+
+  function toggleArchived(projectId: string): void {
+    expandedArchivedByProject = {
+      ...expandedArchivedByProject,
+      [projectId]: !expandedArchivedByProject[projectId],
+    };
+  }
+
+  function runtimeDotClass(runtimeState: 'idle' | 'running' | 'waiting_approval'): string {
+    if (runtimeState === 'running') return 'bg-primary animate-pulse';
+    if (runtimeState === 'waiting_approval') return 'bg-warning';
+    return 'border border-base-content/35 bg-transparent';
+  }
+
+  async function doRegisterPath(rawPath: string): Promise<void> {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      registerError = 'Enter a path to a local git repository.';
+      return;
+    }
+    registering = true;
+    registerError = null;
+    try {
+      const project = await codeSessionsStore.registerProject(trimmed);
+      manualPath = '';
+      showManualPathForm = false;
+      uiStore.selectedProjectId = project.id;
+    } catch (err) {
+      const existingId = extractExistingProjectId(err);
+      if (existingId) {
+        const existing = codeSessionsStore.projects.find((p) => p.id === existingId);
+        registerError = existing
+          ? `Already registered as "${existing.name}".`
+          : 'This repository is already registered.';
+      } else {
+        registerError = err instanceof Error ? err.message : 'Failed to register project';
+      }
+    } finally {
+      registering = false;
+    }
+  }
+
+  async function handleRegisterClick(): Promise<void> {
+    registerError = null;
+    if (window.singularity?.selectDirectory) {
+      try {
+        const selected = await window.singularity.selectDirectory();
+        if (selected) {
+          await doRegisterPath(selected);
+        }
+      } catch (err) {
+        registerError = err instanceof Error ? err.message : 'Failed to open folder picker';
+      }
+      return;
+    }
+    showManualPathForm = !showManualPathForm;
+  }
+
+  async function handleManualSubmit(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    await doRegisterPath(manualPath);
+  }
+
+  async function handleSelectSession(sessionId: string, projectId: string): Promise<void> {
+    uiStore.selectCodeSession(sessionId, projectId);
+    await codeSessionsStore.openSession(sessionId).catch(() => {});
+  }
+
+  async function handleDeleteProject(projectId: string): Promise<void> {
+    if (deletingProjectId) return;
+    deletingProjectId = projectId;
+    registerError = null;
+    try {
+      const prunedSessionIds = await codeSessionsStore.deleteProject(projectId);
+      if (uiStore.selectedProjectId === projectId) {
+        uiStore.selectedProjectId = null;
+      }
+      if (
+        uiStore.selectedCodeSessionId &&
+        prunedSessionIds.includes(uiStore.selectedCodeSessionId)
+      ) {
+        uiStore.selectedCodeSessionId = null;
+      }
+    } catch (err) {
+      registerError = err instanceof Error ? err.message : 'Failed to remove project';
+    } finally {
+      deletingProjectId = null;
+    }
+  }
+</script>
+
+<!-- Unified Approvals shortcut (shared across Bots & Code surfaces) -->
+<div class="space-y-0.5 px-2.5 pb-3">
+  <button
+    type="button"
+    onclick={() => uiStore.setView('approvals')}
+    class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {uiStore.activeView ===
+    'approvals'
+      ? 'bg-base-300/90 font-medium text-base-content'
+      : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+  >
+    <span class="flex items-center gap-2.5">
+      <Bell class="h-4 w-4 shrink-0 opacity-75" />
+      <span>Approvals</span>
+    </span>
+    {#if approvalsStore.pendingCount > 0}
+      <span
+        class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
+      >
+        {approvalsStore.pendingCount}
+      </span>
+    {/if}
+  </button>
+</div>
+
+<div class="mx-3.5 h-px bg-base-content/6"></div>
+
+<!-- Projects & Code Sessions tree -->
+<div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-3">
+  <div class="flex items-center justify-between px-2.5 pb-0.5">
+    <span class="text-[11px] font-medium tracking-wide text-base-content/40 uppercase">
+      Projects
+    </span>
+    <div class="flex items-center gap-0.5">
+      {#if window.singularity?.selectDirectory}
+        <button
+          type="button"
+          onclick={() => {
+            registerError = null;
+            showManualPathForm = !showManualPathForm;
+          }}
+          class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/40 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          title="Enter repository path manually"
+          aria-label="Enter repository path manually"
+        >
+          <FolderPlus class="h-3 w-3" />
+        </button>
+      {/if}
+      <button
+        type="button"
+        disabled={registering}
+        onclick={handleRegisterClick}
+        class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-45"
+        title="Register git repository"
+        aria-label="Register Project"
+      >
+        <Plus class="h-3.5 w-3.5" />
+      </button>
+    </div>
+  </div>
+
+  {#if showManualPathForm}
+    <form
+      onsubmit={handleManualSubmit}
+      class="mx-1 space-y-2 rounded-xl border border-base-content/8 bg-base-100/80 p-2.5"
+    >
+      <input
+        type="text"
+        bind:value={manualPath}
+        placeholder="/path/to/git-repo"
+        aria-label="Git repository path"
+        disabled={registering}
+        class="input input-xs font-mono-tabular h-7 w-full rounded-lg bg-base-200/80 text-[11px]"
+      />
+      <div class="flex items-center justify-end gap-1.5">
+        <Button
+          variant="ghost"
+          size="xs"
+          onclick={() => {
+            showManualPathForm = false;
+            registerError = null;
+          }}
+        >
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" size="xs" disabled={registering || !manualPath.trim()}>
+          {registering ? 'Adding...' : 'Add'}
+        </Button>
+      </div>
+    </form>
+  {/if}
+
+  {#if registerError}
+    <div
+      role="alert"
+      class="mx-1 rounded-xl border border-error/25 bg-error/10 px-2.5 py-2 text-[11px] leading-snug text-error"
+    >
+      {registerError}
+    </div>
+  {/if}
+
+  {#if codeSessionsStore.projects.length === 0}
+    <div class="mx-1 rounded-xl border border-base-content/7 bg-base-100/60 p-3.5 text-center">
+      <div
+        class="mx-auto flex h-8 w-8 items-center justify-center rounded-xl bg-base-200 text-base-content/45"
+      >
+        <FolderGit2 class="h-4 w-4" />
+      </div>
+      <p class="mt-2 text-[12px] font-medium text-base-content/80">No Projects yet</p>
+      <p class="mt-1 text-[11px] leading-snug text-base-content/45">
+        Register a local git repository to start a Code Session.
+      </p>
+      <div class="mt-3">
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={registering}
+          onclick={handleRegisterClick}
+        >
+          <FolderPlus class="h-3 w-3" />
+          {registering ? 'Registering...' : 'Register Project'}
+        </Button>
+      </div>
+    </div>
+  {:else}
+    <div class="space-y-3">
+      {#each codeSessionsStore.projects as project (project.id)}
+        {@const activeList = codeSessionsStore.activeSessionsForProject(project.id)}
+        {@const archivedList = codeSessionsStore.archivedSessionsForProject(project.id)}
+        {@const archivedOpen = Boolean(expandedArchivedByProject[project.id])}
+        <div class="space-y-0.5">
+          <div class="group flex items-center justify-between gap-1 px-2.5 py-1">
+            <span class="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-base-content/85">
+              <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
+              <span class="truncate" title={project.rootPath}>{project.name}</span>
+            </span>
+            <div class="flex shrink-0 items-center gap-0.5">
+              {#if activeList.length === 0}
+                <button
+                  type="button"
+                  disabled={deletingProjectId === project.id}
+                  onclick={() => handleDeleteProject(project.id)}
+                  class="hidden h-5 w-5 items-center justify-center rounded-md text-base-content/40 transition-colors hover:bg-error/15 hover:text-error group-hover:inline-flex"
+                  title="Remove Project"
+                  aria-label="Remove {project.name}"
+                >
+                  <Trash2 class="h-3 w-3" />
+                </button>
+              {/if}
+              <button
+                type="button"
+                onclick={() => uiStore.openNewCodeSessionModal(project.id)}
+                class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+                title="New Code Session in {project.name}"
+                aria-label="New Code Session in {project.name}"
+              >
+                <Plus class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {#if activeList.length === 0}
+            <button
+              type="button"
+              onclick={() => uiStore.openNewCodeSessionModal(project.id)}
+              class="flex w-full items-center gap-2 rounded-xl px-4 py-1.5 text-left text-[12px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
+            >
+              <Plus class="h-3 w-3" />
+              <span>New Code Session</span>
+            </button>
+          {:else}
+            {#each activeList as session (session.id)}
+              {@const selected =
+                uiStore.activeView === 'chat' &&
+                uiStore.activeSurface === 'code' &&
+                uiStore.selectedCodeSessionId === session.id}
+              {@const pendingCount = approvalsStore.pendingForCodeSession(session.id).length}
+              <button
+                type="button"
+                onclick={() => handleSelectSession(session.id, project.id)}
+                class="flex w-full items-center justify-between gap-2 rounded-xl px-4 py-1.5 text-left text-[12.5px] transition-colors {selected
+                  ? 'bg-base-300/90 font-medium text-base-content'
+                  : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
+              >
+                <span class="flex min-w-0 items-center gap-2">
+                  <span
+                    class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {runtimeDotClass(session.runtimeState)}"
+                  ></span>
+                  <span class="truncate">{session.title}</span>
+                </span>
+                {#if pendingCount > 0}
+                  <span
+                    class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+                  >
+                    {pendingCount}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          {/if}
+
+          {#if archivedList.length > 0}
+            <div>
+              <button
+                type="button"
+                onclick={() => toggleArchived(project.id)}
+                aria-expanded={archivedOpen}
+                class="flex w-full items-center gap-1.5 rounded-xl px-4 py-1 text-left text-[11.5px] text-base-content/45 transition-colors hover:bg-base-300/40 hover:text-base-content/75"
+              >
+                {#if archivedOpen}
+                  <ChevronDown class="h-3 w-3 shrink-0" />
+                {:else}
+                  <ChevronRight class="h-3 w-3 shrink-0" />
+                {/if}
+                <Archive class="h-3 w-3 shrink-0 opacity-75" />
+                <span>Archived</span>
+                <span class="font-mono-tabular ml-auto text-[10px] opacity-70">
+                  {archivedList.length}
+                </span>
+              </button>
+
+              {#if archivedOpen}
+                <div class="mt-0.5 space-y-0.5 pl-3">
+                  {#each archivedList as session (session.id)}
+                    {@const selected =
+                      uiStore.activeView === 'chat' &&
+                      uiStore.activeSurface === 'code' &&
+                      uiStore.selectedCodeSessionId === session.id}
+                    <button
+                      type="button"
+                      onclick={() => handleSelectSession(session.id, project.id)}
+                      class="flex w-full items-center gap-2 rounded-xl px-4 py-1 text-left text-[12px] transition-colors {selected
+                        ? 'bg-base-300/80 font-medium text-base-content/90'
+                        : 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'}"
+                    >
+                      <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/25"></span>
+                      <span class="truncate">{session.title}</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+</div>

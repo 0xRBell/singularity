@@ -315,6 +315,141 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE conversations ADD COLUMN selected_reasoning_level TEXT;
     `,
   },
+  {
+    version: 6,
+    name: '0006_code_sessions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        primary_worktree_id TEXT,
+        default_branch TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(workspace_id, root_path)
+      );
+
+      CREATE TABLE IF NOT EXISTS worktrees (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL,
+        path TEXT NOT NULL,
+        branch TEXT,
+        created_by_code_session_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(workspace_id, path)
+      );
+
+      CREATE TABLE IF NOT EXISTS code_sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        parent_code_session_id TEXT,
+        title TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        lifecycle TEXT NOT NULL DEFAULT 'collaborative',
+        provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+        model TEXT,
+        effort TEXT,
+        autonomy_policy TEXT NOT NULL DEFAULT 'code_default',
+        code_mode TEXT NOT NULL DEFAULT 'unsupported',
+        status TEXT NOT NULL DEFAULT 'active',
+        brief_json TEXT,
+        linked_conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        linked_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS code_session_mounts (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        worktree_id TEXT NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        mounted_at TEXT NOT NULL,
+        PRIMARY KEY (code_session_id, worktree_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS code_messages (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        counterpart_code_session_id TEXT,
+        author_kind TEXT NOT NULL,
+        author_id TEXT,
+        turn_id TEXT,
+        status TEXT NOT NULL DEFAULT 'completed',
+        content_md TEXT NOT NULL,
+        blocks_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_code_session_mounts_single_writer
+        ON code_session_mounts(worktree_id) WHERE role = 'writer';
+      CREATE INDEX IF NOT EXISTS idx_code_messages_session_created
+        ON code_messages(code_session_id, created_at, id);
+      CREATE INDEX IF NOT EXISTS idx_code_sessions_workspace_status
+        ON code_sessions(workspace_id, status, updated_at DESC);
+
+      CREATE TABLE sessions_new (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT REFERENCES bots(id) ON DELETE CASCADE,
+        context_type TEXT NOT NULL,
+        context_id TEXT NOT NULL,
+        provider_profile_id TEXT NOT NULL,
+        acp_session_id TEXT,
+        state TEXT NOT NULL,
+        last_active_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO sessions_new (
+        id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at
+      )
+      SELECT
+        id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at
+      FROM sessions;
+      DROP TABLE sessions;
+      ALTER TABLE sessions_new RENAME TO sessions;
+      CREATE UNIQUE INDEX uq_sessions_context
+        ON sessions(workspace_id, bot_id, context_type, context_id);
+      CREATE UNIQUE INDEX uq_sessions_code_session
+        ON sessions(workspace_id, context_type, context_id) WHERE bot_id IS NULL;
+
+      CREATE TABLE approvals_new (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT,
+        code_session_id TEXT REFERENCES code_sessions(id) ON DELETE CASCADE,
+        conversation_id TEXT,
+        message_id TEXT,
+        routine_run_id TEXT,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        resolved_by_actor_id TEXT,
+        resolution_note TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      INSERT INTO approvals_new (
+        id, workspace_id, bot_id, code_session_id, conversation_id, message_id, routine_run_id, category, title, payload_json, status, resolved_by_actor_id, resolution_note, created_at, resolved_at
+      )
+      SELECT
+        id, workspace_id, bot_id, NULL, conversation_id, message_id, routine_run_id, category, title, payload_json, status, resolved_by_actor_id, resolution_note, created_at, resolved_at
+      FROM approvals;
+      DROP TABLE approvals;
+      ALTER TABLE approvals_new RENAME TO approvals;
+      CREATE INDEX idx_approvals_workspace_status_created
+        ON approvals(workspace_id, status, created_at);
+      CREATE INDEX idx_approvals_conversation
+        ON approvals(conversation_id);
+      CREATE INDEX idx_approvals_code_session
+        ON approvals(code_session_id, status);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

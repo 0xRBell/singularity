@@ -8,6 +8,7 @@ export type MainView =
   | 'plugins'
   | 'providers'
   | 'settings';
+export type WorkbenchSurface = 'bots' | 'code';
 export type InspectorTab = 'details' | 'thread' | 'files';
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
@@ -36,6 +37,7 @@ function loadInitialTheme(): AppTheme {
 
 class UiStore {
   theme = $state<AppTheme>(loadInitialTheme());
+  activeSurface = $state<WorkbenchSurface>('bots');
   activeView = $state<MainView>('chat');
   leftRailOpen = $state(true);
   leftRailMoreOpen = $state(false);
@@ -43,6 +45,8 @@ class UiStore {
   inspectorTab = $state<InspectorTab>('details');
   selectedBotId = $state<string | null>(null);
   selectedConversationId = $state<string | null>(null);
+  selectedProjectId = $state<string | null>(null);
+  selectedCodeSessionId = $state<string | null>(null);
   selectedRoutineId = $state<string | null>(null);
   selectedServiceId = $state<string | null>(null);
   activeThreadId = $state<string | null>(null);
@@ -55,6 +59,8 @@ class UiStore {
   newBotModalOpen = $state(false);
   editingBotId = $state<string | null>(null);
   newChannelModalOpen = $state(false);
+  newCodeSessionModalOpen = $state(false);
+  newCodeSessionProjectId = $state<string | null>(null);
   globalError = $state<string | null>(null);
 
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -151,15 +157,45 @@ class UiStore {
   }
 
   selectBotChat(botId: string, conversationId: string | null): void {
+    this.activeSurface = 'bots';
     this.selectedBotId = botId;
     this.selectedConversationId = conversationId;
     this.activeView = 'chat';
   }
 
   selectChannel(conversationId: string): void {
+    this.activeSurface = 'bots';
     this.selectedBotId = null;
     this.selectedConversationId = conversationId;
     this.activeView = 'chat';
+  }
+
+  setSurface(surface: WorkbenchSurface): void {
+    this.activeSurface = surface;
+    if (surface === 'code' || surface === 'bots') {
+      if (this.activeView !== 'chat') {
+        this.activeView = 'chat';
+      }
+    }
+  }
+
+  selectCodeSession(codeSessionId: string | null, projectId?: string | null): void {
+    this.activeSurface = 'code';
+    this.selectedCodeSessionId = codeSessionId;
+    if (projectId !== undefined) {
+      this.selectedProjectId = projectId;
+    }
+    this.activeView = 'chat';
+  }
+
+  openNewCodeSessionModal(projectId?: string | null): void {
+    this.newCodeSessionProjectId = projectId ?? this.selectedProjectId ?? null;
+    this.newCodeSessionModalOpen = true;
+  }
+
+  closeNewCodeSessionModal(): void {
+    this.newCodeSessionModalOpen = false;
+    this.newCodeSessionProjectId = null;
   }
 
   clearDeletedConversations(ids: ReadonlySet<string>): void {

@@ -29,7 +29,8 @@
     if (
       uiStore.commandPaletteOpen ||
       uiStore.newBotModalOpen ||
-      uiStore.newChannelModalOpen
+      uiStore.newChannelModalOpen ||
+      uiStore.newCodeSessionModalOpen
     ) {
       return;
     }

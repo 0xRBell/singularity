@@ -1,0 +1,2167 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AddCodeSessionMountInput,
+  AddCodeSessionMountResponse,
+  ArchiveCodeSessionResponse,
+  CodeMessage,
+  CodeSession,
+  CodeSessionMount,
+  CodeSessionMountDetail,
+  CodeSessionPrStatusResponse,
+  CodeSessionRuntimeState,
+  CodeSessionStatus,
+  CodeSessionSummary,
+  CreateCodeSessionInput,
+  CreateCodeSessionResponse,
+  DeleteCodeSessionResponse,
+  DirtyWorktreeInfo,
+  GetCodeSessionResponse,
+  McpServerConfig,
+  MessageBlock,
+  Project,
+  ProviderProfile,
+  ReopenCodeSessionResponse,
+  RemoveCodeSessionMountResponse,
+  SendCodeMessageInput,
+  SendCodeMessageResponse,
+  StopCodeSessionResponse,
+  UpdateCodeSessionInput,
+  UpdateCodeSessionResponse,
+  Worktree,
+  WorktreeDiffResponse,
+  WorktreeFileEntry,
+} from '@singularity/contracts';
+import {
+  buildCodeSessionIsolationPolicy,
+  createExecutionIsolator,
+  DEFAULT_HANDOFF_MAX_CHARS,
+  DEFAULT_HANDOFF_MAX_MESSAGES,
+  DEFAULT_SESSION_IDLE_TTL_MS,
+  makeSessionKey,
+  resolveRealPathSafe,
+  SessionPool,
+  type AcpSessionHandle,
+  type AcpTurnEvent,
+  type ExecutionIsolator,
+  type PermissionRequest,
+  type PermissionResolution,
+  type ProviderDriver,
+} from '@singularity/acp';
+import { resolveBotMcpServers } from '@singularity/plugins';
+import type { StorageProvider } from '@singularity/storage';
+import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
+import type { PluginManager } from '../plugin-manager.js';
+import type { ProviderRuntimeAdapter } from '../routes/providers.js';
+import type { WsHub } from '../ws-hub.js';
+import {
+  deriveCodeSessionSlug,
+  GitWorktreeError,
+  type GitWorktreeService,
+} from './git-worktree.js';
+
+const CODE_SESSION_POOL_BOT_ID = '__code_session__';
+const DELTA_CHECKPOINT_INTERVAL_MS = 200;
+const REPO_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
+const MAX_INSTRUCTION_FILE_BYTES = 64 * 1024;
+const PR_TRIGGER_COMMAND_RE = /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
+
+export type CodeSessionErrorCode =
+  | 'NOT_FOUND'
+  | 'WORKTREE_LOCKED'
+  | 'DIRTY_WORKTREES'
+  | 'WORKTREE_IN_USE'
+  | 'ARCHIVED'
+  | 'TURN_RUNNING'
+  | 'UNSUPPORTED_CODE_MODE'
+  | 'INVALID_MOUNT'
+  | 'DUPLICATE_MOUNT'
+  | 'INVALID_STATE';
+
+export class CodeSessionError extends Error {
+  public readonly status: 400 | 404 | 409 | 500;
+  public readonly code: CodeSessionErrorCode | string;
+  public readonly extra: Record<string, unknown>;
+
+  constructor(
+    status: 400 | 404 | 409 | 500,
+    code: CodeSessionErrorCode | string,
+    message: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'CodeSessionError';
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+  }
+
+  public toResponseBody(): Record<string, unknown> {
+    return {
+      error: this.message,
+      code: this.code,
+      ...this.extra,
+    };
+  }
+}
+
+export interface CodeSessionOrchestratorOptions {
+  storage: StorageProvider;
+  wsHub: WsHub;
+  approvalGate: ApprovalGate;
+  runtime: ProviderRuntimeAdapter;
+  pluginManager?: PluginManager;
+  gitWorktree: GitWorktreeService;
+  isolator?: ExecutionIsolator;
+  appInternalRoot?: string;
+  sessionIdleTtlMs?: number;
+  sessionReapIntervalMs?: number;
+}
+
+interface ActiveCodeTurn {
+  turnId: string;
+  codeSessionId: string;
+  workspaceId: string;
+  messageId: string;
+  sessionKey: string;
+  handle: AcpSessionHandle | null;
+  cancelled: boolean;
+  sawPrTriggerCommand: boolean;
+  settledPromise: Promise<void>;
+  resolveSettled: () => void;
+}
+
+interface PendingHandoffMeta {
+  fromProviderProfileId: string;
+  fromProviderProfileName: string | null;
+  alreadyBroadcast: boolean;
+}
+
+type DriverTerminalState =
+  | { kind: 'completed' }
+  | { kind: 'interrupted'; reason?: string }
+  | { kind: 'failed'; error: string }
+  | null;
+
+function deriveTitleFromPrompt(prompt: string): string {
+  const firstLine = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  const raw = firstLine ?? 'Code Session';
+  if (raw.length <= 80) return raw;
+  return raw.slice(0, 80).trimEnd();
+}
+
+function truncateLine(text: string, maxLen: number): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function formatCodeMessageEntry(msg: CodeMessage): string | null {
+  const label =
+    msg.authorKind === 'human'
+      ? '[Human]'
+      : msg.authorKind === 'bot'
+        ? `[Bot:${msg.authorId ?? 'bot'}]`
+        : '[Provider]';
+  const content = msg.contentMd.trim();
+  const blockNotes: string[] = [];
+  const editedFiles = new Set<string>();
+
+  for (const block of msg.blocks) {
+    if (block.kind === 'diff') {
+      editedFiles.add(block.path);
+    } else if (block.kind === 'tool_call') {
+      const outputSnippet = block.output ? ` — ${truncateLine(block.output, 100)}` : '';
+      blockNotes.push(`tool ${block.name} (${block.status})${outputSnippet}`);
+    }
+  }
+  if (editedFiles.size > 0) {
+    blockNotes.unshift(`edited files: ${Array.from(editedFiles).join(', ')}`);
+  }
+
+  if (!content && blockNotes.length === 0) return null;
+  const parts = [content ? `${label}: ${content}` : `${label}: (no prose)`];
+  if (blockNotes.length > 0) {
+    parts.push(`  [actions: ${blockNotes.join('; ')}]`);
+  }
+  return parts.join('\n');
+}
+
+function buildCodeSessionHandoffContext(params: {
+  codeSession: CodeSession;
+  fromProviderProfileName?: string | null;
+  toProviderProfileName: string;
+  messages: CodeMessage[];
+  excludeMessageIds: string[];
+}): string | null {
+  const excludeSet = new Set(params.excludeMessageIds);
+  const eligible = params.messages.filter(
+    (msg) => !excludeSet.has(msg.id) && (msg.contentMd.trim().length > 0 || msg.blocks.length > 0),
+  );
+  if (eligible.length === 0) return null;
+
+  const candidateRecent = eligible.slice(-DEFAULT_HANDOFF_MAX_MESSAGES);
+  const candidateOlder = eligible.slice(0, Math.max(0, eligible.length - candidateRecent.length));
+
+  const selectedReversed: string[] = [];
+  let charBudgetUsed = 0;
+  let overflowCount = 0;
+
+  for (let i = candidateRecent.length - 1; i >= 0; i--) {
+    const msg = candidateRecent[i];
+    if (!msg) continue;
+    const formatted = formatCodeMessageEntry(msg);
+    if (!formatted) continue;
+
+    if (selectedReversed.length > 0 && charBudgetUsed + formatted.length > DEFAULT_HANDOFF_MAX_CHARS) {
+      overflowCount = i + 1;
+      break;
+    }
+
+    const bounded =
+      formatted.length > DEFAULT_HANDOFF_MAX_CHARS
+        ? `${formatted.slice(0, Math.max(0, DEFAULT_HANDOFF_MAX_CHARS - 16)).trimEnd()}… [truncated]`
+        : formatted;
+    selectedReversed.push(bounded);
+    charBudgetUsed += bounded.length;
+  }
+
+  if (selectedReversed.length === 0) return null;
+
+  const reason = params.fromProviderProfileName ? 'provider_switch' : 'rehydrate';
+  const headerAttrs = [
+    `code_session="${params.codeSession.id}"`,
+    `title="${params.codeSession.title.replace(/"/g, "'")}"`,
+    ...(params.fromProviderProfileName
+      ? [`from_provider="${params.fromProviderProfileName.replace(/"/g, "'")}"`]
+      : []),
+    `to_provider="${params.toProviderProfileName.replace(/"/g, "'")}"`,
+    `reason="${reason}"`,
+  ].join(' ');
+
+  const lines: string[] = [`<session_handoff ${headerAttrs}>`];
+  if (reason === 'provider_switch' && params.fromProviderProfileName) {
+    lines.push(
+      `Control was handed off from "${params.fromProviderProfileName}" to "${params.toProviderProfileName}". Continue the Code Session "${params.codeSession.title}".`,
+    );
+  } else {
+    lines.push(
+      `Code Session rehydrated from canonical history using "${params.toProviderProfileName}". Continue "${params.codeSession.title}".`,
+    );
+  }
+
+  const olderCount = candidateOlder.length + overflowCount;
+  if (olderCount > 0) {
+    lines.push(`(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`);
+  }
+
+  lines.push('Recent session history (oldest to newest):');
+  lines.push(...selectedReversed.reverse());
+  lines.push('</session_handoff>');
+
+  return lines.join('\n');
+}
+
+export class CodeSessionOrchestrator {
+  private readonly activeTurns = new Map<string, ActiveCodeTurn>();
+  private readonly startingTurns = new Set<string>();
+  private readonly sessionMountFingerprint = new Map<string, string>();
+  private readonly runtimeStates = new Map<string, CodeSessionRuntimeState>();
+  private readonly pendingHandoffs = new Map<string, PendingHandoffMeta>();
+  private readonly sessionPool: SessionPool;
+  private readonly explicitIsolator?: ExecutionIsolator;
+  private readonly appInternalRoot: string;
+
+  constructor(private readonly options: CodeSessionOrchestratorOptions) {
+    this.explicitIsolator = options.isolator;
+    this.appInternalRoot =
+      options.appInternalRoot ??
+      process.env.SINGULARITY_HOME ??
+      path.join(os.homedir(), '.singularity');
+
+    this.sessionPool = new SessionPool({
+      idleTtlMs: options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS,
+      reapIntervalMs: options.sessionReapIntervalMs,
+      onPark: async (entry) => {
+        const existing = await this.options.storage.repos.sessions.getByKey(
+          entry.workspaceId,
+          null,
+          'code_session',
+          entry.contextId,
+        );
+        if (existing) {
+          await this.options.storage.repos.sessions.upsert({
+            ...existing,
+            state: 'parked',
+          });
+        }
+      },
+    });
+    this.sessionPool.startReaper();
+  }
+
+  private redactText(text: string): string {
+    return this.options.pluginManager ? this.options.pluginManager.redactText(text) : text;
+  }
+
+  private redactUnknown<T>(value: T): T {
+    return this.options.pluginManager ? this.options.pluginManager.redactUnknown(value) : value;
+  }
+
+  public getRuntimeState(codeSessionId: string): CodeSessionRuntimeState {
+    return this.runtimeStates.get(codeSessionId) ?? 'idle';
+  }
+
+  private makePoolKey(workspaceId: string, codeSessionId: string): string {
+    return makeSessionKey(workspaceId, CODE_SESSION_POOL_BOT_ID, 'code_session', codeSessionId);
+  }
+
+  private computeMountFingerprint(
+    writableWorktrees: Worktree[],
+    readOnlyWorktrees: Worktree[],
+  ): string {
+    const safeReal = (p: string): string => {
+      try {
+        return resolveRealPathSafe(p);
+      } catch {
+        return path.resolve(p);
+      }
+    };
+    const writable = writableWorktrees.map((wt) => safeReal(wt.path)).sort();
+    const readOnly = readOnlyWorktrees.map((wt) => safeReal(wt.path)).sort();
+    return JSON.stringify({ writable, readOnly });
+  }
+
+  private async resolveIsolator(workspaceId: string): Promise<ExecutionIsolator> {
+    if (this.explicitIsolator) {
+      return this.explicitIsolator;
+    }
+    const ws =
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault());
+    return createExecutionIsolator(ws?.isolationGlobalEnabled ?? true);
+  }
+
+  private async hydrateMounts(codeSessionId: string): Promise<CodeSessionMountDetail[]> {
+    const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    const details: CodeSessionMountDetail[] = [];
+    for (const mount of mounts) {
+      const worktree = await this.options.storage.repos.worktrees.getById(mount.worktreeId);
+      if (!worktree) continue;
+      const project = await this.options.storage.repos.projects.getById(worktree.projectId);
+      details.push({
+        ...mount,
+        worktree,
+        ...(project ? { projectName: project.name } : {}),
+      });
+    }
+    return details;
+  }
+
+  private async getPendingApprovalCount(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<number> {
+    const pending = await this.options.storage.repos.approvals.list(workspaceId, {
+      status: 'pending',
+      codeSessionId,
+    });
+    return pending.length;
+  }
+
+  private async broadcastUpdated(
+    workspaceId: string,
+    codeSession: CodeSession,
+    opts?: { includeMounts?: boolean },
+  ): Promise<void> {
+    const [mounts, pendingApprovalCount] = await Promise.all([
+      opts?.includeMounts ? this.hydrateMounts(codeSession.id) : Promise.resolve(undefined),
+      this.getPendingApprovalCount(workspaceId, codeSession.id),
+    ]);
+    this.options.wsHub.broadcast(workspaceId, 'code_session.updated', {
+      codeSession,
+      ...(mounts ? { mounts } : {}),
+      runtimeState: this.getRuntimeState(codeSession.id),
+      pendingApprovalCount,
+    });
+  }
+
+  public async listCodeSessions(
+    workspaceId: string,
+    opts?: { status?: CodeSessionStatus | 'all'; projectId?: string; linkedBotId?: string },
+  ): Promise<CodeSessionSummary[]> {
+    const sessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
+      status: opts?.status,
+      projectId: opts?.projectId,
+      linkedBotId: opts?.linkedBotId,
+    });
+    return Promise.all(
+      sessions.map(async (session) => {
+        const [mounts, pendingApprovalCount] = await Promise.all([
+          this.hydrateMounts(session.id),
+          this.getPendingApprovalCount(workspaceId, session.id),
+        ]);
+        return {
+          ...session,
+          mounts,
+          runtimeState: this.getRuntimeState(session.id),
+          pendingApprovalCount,
+        };
+      }),
+    );
+  }
+
+  public async getCodeSession(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<GetCodeSessionResponse | null> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      return null;
+    }
+    const [mounts, pendingApprovals] = await Promise.all([
+      this.hydrateMounts(codeSession.id),
+      this.options.storage.repos.approvals.list(workspaceId, {
+        status: 'pending',
+        codeSessionId: codeSession.id,
+      }),
+    ]);
+    return {
+      codeSession,
+      mounts,
+      runtimeState: this.getRuntimeState(codeSession.id),
+      pendingApprovals,
+    };
+  }
+
+  private async ensurePrimaryWorktreeForProject(
+    workspaceId: string,
+    project: Project,
+  ): Promise<Worktree> {
+    if (project.primaryWorktreeId) {
+      const primary = await this.options.storage.repos.worktrees.getById(project.primaryWorktreeId);
+      if (primary && primary.workspaceId === workspaceId) {
+        return primary;
+      }
+    }
+    const existingList = await this.options.storage.repos.worktrees.listByProject(project.id);
+    const byPath = existingList.find((wt) => wt.path === project.rootPath);
+    if (byPath) return byPath;
+    if (existingList[0]) return existingList[0];
+
+    const created = await this.options.storage.repos.worktrees.upsert({
+      id: `wt_${crypto.randomUUID()}`,
+      workspaceId,
+      projectId: project.id,
+      origin: 'mounted',
+      path: project.rootPath,
+      branch: project.defaultBranch,
+      createdByCodeSessionId: null,
+      createdAt: new Date().toISOString(),
+    });
+    return created;
+  }
+
+  public async createCodeSession(
+    workspaceId: string,
+    input: CreateCodeSessionInput,
+    opts?: {
+      actorKind?: 'human' | 'bot';
+      actorId?: string | null;
+      linkedBotId?: string | null;
+      linkedConversationId?: string | null;
+    },
+  ): Promise<CreateCodeSessionResponse> {
+    const project = await this.options.storage.repos.projects.getById(input.projectId);
+    if (!project || project.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
+    }
+
+    let profile: ProviderProfile | null = null;
+    if (input.providerProfileId) {
+      profile = await this.options.storage.repos.providerProfiles.getById(input.providerProfileId);
+      if (!profile || profile.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          404,
+          'NOT_FOUND',
+          `Provider profile not found: ${input.providerProfileId}`,
+        );
+      }
+    } else {
+      const profiles = await this.options.storage.repos.providerProfiles.list(workspaceId);
+      profile = profiles[0] ?? null;
+      if (!profile) {
+        throw new CodeSessionError(404, 'NOT_FOUND', 'No Provider Profile configured');
+      }
+    }
+
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Driver not found: ${profile.driverId}`);
+    }
+
+    const title = input.title?.trim() || deriveTitleFromPrompt(input.prompt);
+    const slug = deriveCodeSessionSlug(title);
+    const now = new Date().toISOString();
+    const codeSessionId = `cs_${crypto.randomUUID()}`;
+
+    let initialWorktree: Worktree;
+    if (input.worktreeId) {
+      const wt = await this.options.storage.repos.worktrees.getById(input.worktreeId);
+      if (!wt || wt.workspaceId !== workspaceId) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Worktree not found: ${input.worktreeId}`);
+      }
+      initialWorktree = wt;
+    } else if (input.createWorktree === false) {
+      initialWorktree = await this.ensurePrimaryWorktreeForProject(workspaceId, project);
+    } else {
+      const created = await this.options.gitWorktree.createManagedWorktree({
+        project,
+        appInternalRoot: this.appInternalRoot,
+        slug,
+        baseBranch: input.baseBranch,
+        explicitBranch: input.branch,
+      });
+      const existingByPath = await this.options.storage.repos.worktrees.getByPath(
+        workspaceId,
+        created.path,
+      );
+      if (created.reusedExisting) {
+        initialWorktree =
+          existingByPath ??
+          (await this.options.storage.repos.worktrees.upsert({
+            id: `wt_${crypto.randomUUID()}`,
+            workspaceId,
+            projectId: project.id,
+            origin: 'mounted',
+            path: created.path,
+            branch: created.branch,
+            createdByCodeSessionId: null,
+            createdAt: now,
+          }));
+      } else {
+        // Persist session row first only when setting FK createdByCodeSessionId
+        initialWorktree =
+          existingByPath ??
+          ({
+            id: `wt_${crypto.randomUUID()}`,
+            workspaceId,
+            projectId: project.id,
+            origin: 'managed',
+            path: created.path,
+            branch: created.branch,
+            createdByCodeSessionId: codeSessionId,
+            createdAt: now,
+          } satisfies Worktree);
+      }
+    }
+
+    const codeSession: CodeSession = {
+      id: codeSessionId,
+      workspaceId,
+      parentCodeSessionId: null,
+      title,
+      slug,
+      lifecycle: 'collaborative',
+      providerProfileId: profile.id,
+      model: input.model !== undefined ? input.model : (profile.defaultModel ?? null),
+      effort: input.effort !== undefined ? input.effort : (profile.defaultReasoningLevel ?? null),
+      autonomyPolicy: 'code_default',
+      codeMode: profile.capabilities.supportsCodeMode ? 'off' : 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: opts?.linkedConversationId ?? null,
+      linkedBotId: opts?.linkedBotId ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await this.options.storage.repos.codeSessions.upsert(codeSession);
+
+    // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
+    const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
+    if (!persistedWt) {
+      initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
+    }
+
+    const mount: CodeSessionMount = {
+      workspaceId,
+      codeSessionId: codeSession.id,
+      worktreeId: initialWorktree.id,
+      role: 'reader',
+      mountedAt: now,
+    };
+    await this.options.storage.repos.codeSessions.upsertMount(mount);
+
+    const mounts = await this.hydrateMounts(codeSession.id);
+    this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
+      codeSession,
+      mounts,
+    });
+
+    // Trigger opening turn; if locked by another session, throws 409 leaving session created with 'reader' mount.
+    const sent = await this.sendMessage(
+      workspaceId,
+      codeSession.id,
+      {
+        contentMd: input.prompt,
+        writeWorktreeIds: [initialWorktree.id],
+      },
+      {
+        authorKind: opts?.actorKind ?? 'human',
+        authorId: opts?.actorId ?? null,
+      },
+    );
+
+    return {
+      codeSession,
+      mounts,
+      userMessage: sent.message,
+      turnId: sent.turnId,
+    };
+  }
+
+  public async updateCodeSession(
+    workspaceId: string,
+    codeSessionId: string,
+    patch: UpdateCodeSessionInput,
+  ): Promise<UpdateCodeSessionResponse> {
+    const existing = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!existing || existing.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const nextProfileId = patch.providerProfileId ?? existing.providerProfileId;
+    const profileChanged = nextProfileId !== existing.providerProfileId;
+
+    const targetProfile = await this.options.storage.repos.providerProfiles.getById(nextProfileId);
+    if (!targetProfile || targetProfile.workspaceId !== workspaceId) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Provider profile not found: ${nextProfileId}`,
+      );
+    }
+
+    let nextCodeMode = patch.codeMode ?? existing.codeMode;
+    if (patch.codeMode === 'on' && !targetProfile.capabilities.supportsCodeMode) {
+      throw new CodeSessionError(
+        400,
+        'UNSUPPORTED_CODE_MODE',
+        `Provider profile "${targetProfile.name}" does not support Code Mode`,
+      );
+    }
+    if (profileChanged) {
+      if (!targetProfile.capabilities.supportsCodeMode) {
+        nextCodeMode = 'unsupported';
+      } else if (nextCodeMode === 'unsupported') {
+        nextCodeMode = 'off';
+      }
+    }
+
+    const nextModel =
+      patch.model !== undefined
+        ? patch.model
+        : profileChanged
+          ? (targetProfile.defaultModel ?? null)
+          : existing.model;
+    const nextEffort =
+      patch.effort !== undefined
+        ? patch.effort
+        : profileChanged
+          ? (targetProfile.defaultReasoningLevel ?? null)
+          : existing.effort;
+
+    const updated: CodeSession = {
+      ...existing,
+      title: patch.title?.trim() || existing.title,
+      providerProfileId: nextProfileId,
+      model: nextModel,
+      effort: nextEffort,
+      autonomyPolicy: patch.autonomyPolicy ?? existing.autonomyPolicy,
+      codeMode: nextCodeMode,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saved = await this.options.storage.repos.codeSessions.upsert(updated);
+    let handoffTriggered = false;
+
+    if (profileChanged) {
+      handoffTriggered = true;
+      const fromProfile = await this.options.storage.repos.providerProfiles.getById(
+        existing.providerProfileId,
+      );
+      if (!this.activeTurns.has(codeSessionId)) {
+        const poolKey = this.makePoolKey(workspaceId, codeSessionId);
+        await this.sessionPool.evict(poolKey);
+        this.sessionMountFingerprint.delete(codeSessionId);
+      }
+
+      const pointer = await this.options.storage.repos.sessions.getByKey(
+        workspaceId,
+        null,
+        'code_session',
+        codeSessionId,
+      );
+      if (pointer) {
+        await this.options.storage.repos.sessions.upsert({
+          ...pointer,
+          acpSessionId: null,
+          state: 'parked',
+        });
+      }
+
+      this.pendingHandoffs.set(codeSessionId, {
+        fromProviderProfileId: existing.providerProfileId,
+        fromProviderProfileName: fromProfile?.name ?? null,
+        alreadyBroadcast: true,
+      });
+
+      this.options.wsHub.broadcast(workspaceId, 'code_session.handoff', {
+        codeSessionId,
+        fromProviderProfileId: existing.providerProfileId,
+        toProviderProfileId: targetProfile.id,
+        toProviderProfileName: targetProfile.name,
+      });
+    } else if (!this.activeTurns.has(codeSessionId)) {
+      const poolKey = this.makePoolKey(workspaceId, codeSessionId);
+      const warmEntry = this.sessionPool.get(poolKey);
+      if (warmEntry && !warmEntry.busy) {
+        if (patch.model !== undefined && patch.model && warmEntry.handle.setModel) {
+          await warmEntry.handle.setModel(patch.model).catch(() => false);
+        }
+        if (patch.effort !== undefined && patch.effort && warmEntry.handle.setReasoningLevel) {
+          await warmEntry.handle.setReasoningLevel(patch.effort).catch(() => false);
+        }
+      }
+    }
+
+    await this.broadcastUpdated(workspaceId, saved);
+    return { codeSession: saved, handoffTriggered };
+  }
+
+  public async sendMessage(
+    workspaceId: string,
+    codeSessionId: string,
+    input: SendCodeMessageInput,
+    opts?: { authorKind?: 'human' | 'bot'; authorId?: string | null },
+  ): Promise<SendCodeMessageResponse> {
+    if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
+      throw new CodeSessionError(
+        409,
+        'TURN_RUNNING',
+        'A turn is already running for this Code Session',
+      );
+    }
+    this.startingTurns.add(codeSessionId);
+
+    try {
+      const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!codeSession || codeSession.workspaceId !== workspaceId) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+      }
+      if (codeSession.status === 'archived') {
+        throw new CodeSessionError(
+          409,
+          'ARCHIVED',
+          'Cannot send a message to an archived Code Session. Reopen it first.',
+        );
+      }
+      if (this.activeTurns.has(codeSessionId)) {
+        throw new CodeSessionError(
+          409,
+          'TURN_RUNNING',
+          'A turn is already running for this Code Session',
+        );
+      }
+
+      const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+      const mountedIds = new Set(mounts.map((m) => m.worktreeId));
+
+      let targetWriteIds: string[];
+      if (input.writeWorktreeIds !== undefined) {
+        for (const wtId of input.writeWorktreeIds) {
+          if (!mountedIds.has(wtId)) {
+            throw new CodeSessionError(
+              400,
+              'INVALID_MOUNT',
+              `Worktree "${wtId}" is not mounted on Code Session "${codeSessionId}"`,
+            );
+          }
+        }
+        targetWriteIds = [...new Set(input.writeWorktreeIds)];
+      } else {
+        targetWriteIds = mounts.map((m) => m.worktreeId);
+      }
+
+      const lockResult = await this.options.storage.repos.codeSessions.claimWriterLocks(
+        codeSessionId,
+        targetWriteIds,
+      );
+      if (!lockResult.ok) {
+        throw new CodeSessionError(
+          409,
+          'WORKTREE_LOCKED',
+          `Worktree is currently locked for writing by "${lockResult.conflict.lockedByTitle}"`,
+          {
+            worktreeId: lockResult.conflict.worktreeId,
+            lockedByCodeSessionId: lockResult.conflict.lockedByCodeSessionId,
+            lockedByTitle: lockResult.conflict.lockedByTitle,
+          },
+        );
+      }
+
+      let turnLaunched = false;
+      try {
+        const nowMs = Date.now();
+        const userMessage: CodeMessage = {
+          id: `cmsg_${crypto.randomUUID()}`,
+          workspaceId,
+          codeSessionId,
+          counterpartCodeSessionId: null,
+          authorKind: opts?.authorKind ?? 'human',
+          authorId: opts?.authorId ?? null,
+          turnId: null,
+          status: 'completed',
+          contentMd: input.contentMd,
+          blocks: [],
+          createdAt: new Date(nowMs).toISOString(),
+        };
+        await this.options.storage.repos.codeMessages.upsert(userMessage);
+        this.options.wsHub.broadcast(workspaceId, 'code_session.message_created', {
+          codeSessionId,
+          message: userMessage,
+        });
+
+        const turnId = `cturn_${crypto.randomUUID()}`;
+        const providerMessage: CodeMessage = {
+          id: `cmsg_${crypto.randomUUID()}`,
+          workspaceId,
+          codeSessionId,
+          counterpartCodeSessionId: null,
+          authorKind: 'provider',
+          authorId: null,
+          turnId,
+          status: 'streaming',
+          contentMd: '',
+          blocks: [],
+          createdAt: new Date(nowMs + 1).toISOString(),
+        };
+        await this.options.storage.repos.codeMessages.upsert(providerMessage);
+
+        let resolveSettled = () => {};
+        const settledPromise = new Promise<void>((resolve) => {
+          resolveSettled = resolve;
+        });
+
+        const activeTurn: ActiveCodeTurn = {
+          turnId,
+          codeSessionId,
+          workspaceId,
+          messageId: providerMessage.id,
+          sessionKey: this.makePoolKey(workspaceId, codeSessionId),
+          handle: null,
+          cancelled: false,
+          sawPrTriggerCommand: false,
+          settledPromise,
+          resolveSettled,
+        };
+
+        this.activeTurns.set(codeSessionId, activeTurn);
+        this.runtimeStates.set(codeSessionId, 'running');
+
+        const updatedSession = await this.options.storage.repos.codeSessions.upsert({
+          ...codeSession,
+          updatedAt: new Date(nowMs + 1).toISOString(),
+        });
+        await this.broadcastUpdated(workspaceId, updatedSession, { includeMounts: true });
+
+        turnLaunched = true;
+        void this.runTurnInBackground({
+          activeTurn,
+          codeSession: updatedSession,
+          userMessage,
+          providerMessage,
+          writeWorktreeIdSet: new Set(targetWriteIds),
+        });
+
+        return {
+          message: userMessage,
+          turnId,
+        };
+      } catch (err) {
+        if (!turnLaunched) {
+          this.activeTurns.delete(codeSessionId);
+          this.runtimeStates.set(codeSessionId, 'idle');
+          await this.options.storage.repos.codeSessions
+            .releaseWriterLocks(codeSessionId)
+            .catch(() => undefined);
+        }
+        throw err;
+      }
+    } finally {
+      this.startingTurns.delete(codeSessionId);
+    }
+  }
+
+  private async buildCodeSessionSystemPrompt(
+    workspaceId: string,
+    writableWorktrees: Worktree[],
+    readOnlyWorktrees: Worktree[],
+  ): Promise<string | undefined> {
+    const sections: string[] = [];
+
+    // 1. Enabled Workspace & Plugin Skills ONLY (NO botId!)
+    if (this.options.pluginManager) {
+      const skills = await this.options.pluginManager.listSkills(workspaceId);
+      const enabledSkills = skills.filter((s) => s.enabled);
+      if (enabledSkills.length > 0) {
+        const skillLines = enabledSkills.map((s) =>
+          s.description ? `- **${s.name}**: ${s.description} (${s.path})` : `- **${s.name}** (${s.path})`,
+        );
+        sections.push(['## Available Skills', ...skillLines].join('\n'));
+      }
+    }
+
+    // 2. Mounted Worktree repo instruction files (AGENTS.md / CLAUDE.md / GEMINI.md)
+    //    Ordered WRITABLE mounts FIRST, then read-only mounts.
+    const orderedWorktrees: Array<{ worktree: Worktree; access: 'writable' | 'read-only' }> = [
+      ...writableWorktrees.map((worktree) => ({ worktree, access: 'writable' as const })),
+      ...readOnlyWorktrees.map((worktree) => ({ worktree, access: 'read-only' as const })),
+    ];
+
+    const norm = (p: string): string =>
+      process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p;
+
+    const repoSections: string[] = [];
+    for (const item of orderedWorktrees) {
+      const wt = item.worktree;
+      let realRoot: string;
+      try {
+        realRoot = resolveRealPathSafe(wt.path);
+      } catch {
+        continue;
+      }
+      const normRoot = norm(realRoot);
+      const rootPrefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+
+      const foundFiles: string[] = [];
+      for (const fileName of REPO_INSTRUCTION_FILES) {
+        const candidate = path.join(wt.path, fileName);
+        try {
+          const lstat = await fs.promises.lstat(candidate);
+          const realCandidate = resolveRealPathSafe(candidate);
+          if (!norm(realCandidate).startsWith(rootPrefix)) {
+            continue;
+          }
+          const stat = lstat.isSymbolicLink()
+            ? await fs.promises.stat(realCandidate)
+            : lstat;
+          if (!stat.isFile()) continue;
+          const fh = await fs.promises.open(realCandidate, 'r');
+          try {
+            const buf = Buffer.alloc(Math.min(stat.size, MAX_INSTRUCTION_FILE_BYTES));
+            const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+            const text = buf.subarray(0, bytesRead).toString('utf8').trim();
+            if (!text) continue;
+            const truncated =
+              stat.size > MAX_INSTRUCTION_FILE_BYTES
+                ? `${text}\n… (truncated)`
+                : text;
+            foundFiles.push(`#### ${fileName}\n${truncated}`);
+          } finally {
+            await fh.close();
+          }
+        } catch {
+          // File missing or unreadable; skip
+        }
+      }
+
+      if (foundFiles.length > 0) {
+        repoSections.push(
+          `### Worktree (${item.access}): ${wt.path} [branch: ${wt.branch ?? 'detached'}]\n\n${foundFiles.join('\n\n')}`,
+        );
+      }
+    }
+
+    if (repoSections.length > 0) {
+      sections.push(['## Repository Instructions', ...repoSections].join('\n\n'));
+    }
+
+    if (sections.length === 0) {
+      return undefined;
+    }
+    return sections.join('\n\n');
+  }
+
+  private async resolveWorkspaceMcpServers(
+    workspaceId: string,
+    profile: ProviderProfile,
+  ): Promise<McpServerConfig[]> {
+    if (!this.options.pluginManager) {
+      return [];
+    }
+    const [servers, plugins] = await Promise.all([
+      this.options.storage.repos.plugins.listMcpServers(workspaceId),
+      this.options.storage.repos.plugins.listPlugins(workspaceId),
+    ]);
+    const resolved = await resolveBotMcpServers({
+      servers,
+      plugins,
+      bot: { mcpOverrides: {} },
+      secretStore: this.options.pluginManager.getSecretStore(workspaceId),
+      redactor: this.options.pluginManager.getRedactor(),
+      supportsMcpHttp: profile.capabilities.supportsMcpHttp,
+    });
+    return resolved.mcpServers;
+  }
+
+  private async runTurnInBackground(params: {
+    activeTurn: ActiveCodeTurn;
+    codeSession: CodeSession;
+    userMessage: CodeMessage;
+    providerMessage: CodeMessage;
+    writeWorktreeIdSet: Set<string>;
+  }): Promise<void> {
+    const { activeTurn, userMessage, writeWorktreeIdSet } = params;
+    const { workspaceId, codeSessionId, turnId } = activeTurn;
+    let mutableMessage: CodeMessage = { ...params.providerMessage, blocks: [] };
+    let poolAcquired = false;
+    let lastCheckpointMs = Date.now();
+    let pendingFlush = false;
+    let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+    let driverTerminal: DriverTerminalState = null;
+
+    const flushMessage = async () => {
+      pendingFlush = false;
+      lastCheckpointMs = Date.now();
+      await this.options.storage.repos.codeMessages.upsert(mutableMessage);
+    };
+
+    const scheduleCheckpoint = () => {
+      const elapsed = Date.now() - lastCheckpointMs;
+      if (elapsed >= DELTA_CHECKPOINT_INTERVAL_MS) {
+        void flushMessage().catch(() => undefined);
+        return;
+      }
+      if (!pendingFlush) {
+        pendingFlush = true;
+        checkpointTimer = setTimeout(() => {
+          checkpointTimer = null;
+          void flushMessage().catch(() => undefined);
+        }, Math.max(10, DELTA_CHECKPOINT_INTERVAL_MS - elapsed));
+        checkpointTimer.unref?.();
+      }
+    };
+
+    const clearCheckpointTimer = () => {
+      if (checkpointTimer) {
+        clearTimeout(checkpointTimer);
+        checkpointTimer = null;
+      }
+    };
+
+    try {
+      const codeSession =
+        (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ??
+        params.codeSession;
+
+      const profile = await this.options.storage.repos.providerProfiles.getById(
+        codeSession.providerProfileId,
+      );
+      if (!profile || profile.workspaceId !== workspaceId) {
+        throw new Error(`Provider profile not found: ${codeSession.providerProfileId}`);
+      }
+      const driver = this.options.runtime.getDriver(profile.driverId);
+      if (!driver) {
+        throw new Error(`Driver not found: ${profile.driverId}`);
+      }
+
+      const mountDetails = await this.hydrateMounts(codeSessionId);
+      const writableWorktrees: Worktree[] = [];
+      const readOnlyWorktrees: Worktree[] = [];
+      const defaultBranchesByWorktree = new Map<string, string>();
+      const currentBranchesByWorktree = new Map<string, string | null>();
+
+      for (const detail of mountDetails) {
+        const wt = detail.worktree;
+        if (writeWorktreeIdSet.has(wt.id) || detail.role === 'writer') {
+          writableWorktrees.push(wt);
+        } else {
+          readOnlyWorktrees.push(wt);
+        }
+        const project = await this.options.storage.repos.projects.getById(wt.projectId);
+        defaultBranchesByWorktree.set(wt.path, project?.defaultBranch ?? 'main');
+        currentBranchesByWorktree.set(wt.path, wt.branch);
+      }
+
+      const primaryCwd = writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path;
+      if (!primaryCwd) {
+        throw new Error('Code Session has no mounted worktrees');
+      }
+
+      const ws =
+        (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+        (await this.options.storage.repos.workspaces.getDefault());
+
+      const [systemPromptText, mcpServers, providerEnv, isolator, existingPointer] =
+        await Promise.all([
+          this.buildCodeSessionSystemPrompt(workspaceId, writableWorktrees, readOnlyWorktrees),
+          this.resolveWorkspaceMcpServers(workspaceId, profile),
+          this.options.pluginManager
+            ? this.options.pluginManager.resolveProviderProfileEnv(workspaceId, profile)
+            : Promise.resolve({}),
+          this.resolveIsolator(workspaceId),
+          this.options.storage.repos.sessions.getByKey(
+            workspaceId,
+            null,
+            'code_session',
+            codeSessionId,
+          ),
+        ]);
+
+      const isolationPolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: ws?.rootPath ?? '',
+        appInternalRoot: this.appInternalRoot,
+        writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
+        readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+      });
+
+      const handleEvent = (event: AcpTurnEvent) => {
+        if (activeTurn.cancelled && event.type !== 'turn.interrupted') {
+          return;
+        }
+        if (event.type === 'message.delta' && event.delta) {
+          const safeDelta = this.redactText(event.delta);
+          mutableMessage = {
+            ...mutableMessage,
+            contentMd: mutableMessage.contentMd + safeDelta,
+          };
+          this.options.wsHub.broadcast(workspaceId, 'code_session.turn_delta', {
+            codeSessionId,
+            messageId: mutableMessage.id,
+            turnId,
+            delta: safeDelta,
+            channel: 'content',
+          });
+          scheduleCheckpoint();
+          return;
+        }
+
+        if (event.type === 'thought.delta' && event.delta) {
+          const safeDelta = this.redactText(event.delta);
+          const block = this.applyBlockEvent(mutableMessage.blocks, event);
+          this.options.wsHub.broadcast(workspaceId, 'code_session.turn_delta', {
+            codeSessionId,
+            messageId: mutableMessage.id,
+            turnId,
+            delta: safeDelta,
+            channel: 'thought',
+          });
+          if (block) {
+            this.options.wsHub.broadcast(workspaceId, 'code_session.turn_block', {
+              codeSessionId,
+              messageId: mutableMessage.id,
+              turnId,
+              block,
+            });
+          }
+          scheduleCheckpoint();
+          return;
+        }
+
+        if (event.type === 'tool.started') {
+          const cmd = this.extractCommandText(event.input);
+          if (cmd && PR_TRIGGER_COMMAND_RE.test(cmd)) {
+            activeTurn.sawPrTriggerCommand = true;
+          }
+        }
+
+        const blockSnapshot = this.applyBlockEvent(mutableMessage.blocks, event);
+        if (blockSnapshot) {
+          this.options.wsHub.broadcast(workspaceId, 'code_session.turn_block', {
+            codeSessionId,
+            messageId: mutableMessage.id,
+            turnId,
+            block: blockSnapshot,
+          });
+          scheduleCheckpoint();
+          return;
+        }
+
+        if (event.type === 'turn.completed') {
+          driverTerminal = { kind: 'completed' };
+        } else if (event.type === 'turn.interrupted') {
+          driverTerminal = { kind: 'interrupted', reason: event.reason };
+        } else if (event.type === 'turn.failed') {
+          driverTerminal = { kind: 'failed', error: this.redactText(event.error) };
+        }
+      };
+
+      const handlePermissionRequest = async (
+        request: PermissionRequest,
+      ): Promise<PermissionResolution> => {
+        if (activeTurn.cancelled) {
+          return { decision: 'deny' };
+        }
+        const extracted = extractApprovalFields(request.category, request.payload, request.title);
+        if (request.category === 'shell' && extracted.command && PR_TRIGGER_COMMAND_RE.test(extracted.command)) {
+          activeTurn.sawPrTriggerCommand = true;
+        }
+        const latestSession =
+          (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
+        const decision = await this.options.approvalGate.requestCodeSessionPermission({
+          workspaceId,
+          codeSessionId,
+          messageId: mutableMessage.id,
+          turnId,
+          autonomyPolicy: latestSession.autonomyPolicy,
+          category: request.category,
+          title: request.title,
+          payload: request.payload,
+          cwd: primaryCwd,
+          defaultBranchesByWorktree,
+          currentBranchesByWorktree,
+          writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
+          readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+          onWaitStateChange: async (state) => {
+            if (!this.activeTurns.has(codeSessionId)) return;
+            this.runtimeStates.set(codeSessionId, state);
+            await this.broadcastUpdated(workspaceId, latestSession);
+          },
+        });
+        return { decision };
+      };
+
+      this.options.wsHub.broadcast(workspaceId, 'code_session.turn_started', {
+        codeSessionId,
+        messageId: mutableMessage.id,
+        turnId,
+        providerProfileId: profile.id,
+        model: codeSession.model ?? profile.defaultModel ?? null,
+        effort: codeSession.effort ?? profile.defaultReasoningLevel ?? null,
+      });
+
+      const mountFingerprint = this.computeMountFingerprint(
+        writableWorktrees,
+        readOnlyWorktrees,
+      );
+      const previousFingerprint = this.sessionMountFingerprint.get(codeSessionId);
+      if (previousFingerprint !== undefined && previousFingerprint !== mountFingerprint) {
+        await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSessionId));
+        this.sessionMountFingerprint.delete(codeSessionId);
+      }
+
+      const acquired = await this.sessionPool.acquire({
+        workspaceId,
+        botId: CODE_SESSION_POOL_BOT_ID,
+        contextType: 'code_session',
+        contextId: codeSessionId,
+        profile,
+        driver,
+        existingPointer,
+        buildSpawnParams: (sinks) => ({
+          profile,
+          botId: null,
+          cwd: primaryCwd,
+          mcpServers,
+          model: codeSession.model ?? undefined,
+          reasoningLevel: codeSession.effort ?? undefined,
+          codeMode: codeSession.codeMode === 'on' ? 'on' : 'off',
+          systemPrompt: systemPromptText
+            ? {
+                mode: 'append',
+                text: systemPromptText,
+                skipFallbackFile: true,
+              }
+            : undefined,
+          isolator,
+          isolationPolicy,
+          env: providerEnv,
+          onEvent: sinks.onEvent,
+          onPermissionRequest: sinks.onPermissionRequest,
+        }),
+        onEvent: handleEvent,
+        onPermissionRequest: handlePermissionRequest,
+      });
+      poolAcquired = true;
+      this.sessionMountFingerprint.set(codeSessionId, mountFingerprint);
+      activeTurn.handle = acquired.handle;
+
+      await this.options.storage.repos.sessions.upsert({
+        id: existingPointer?.id ?? `sess_${crypto.randomUUID()}`,
+        workspaceId,
+        botId: null,
+        contextType: 'code_session',
+        contextId: codeSessionId,
+        providerProfileId: profile.id,
+        acpSessionId: acquired.handle.acpSessionId,
+        state: 'warm',
+        lastActiveAt: new Date().toISOString(),
+        createdAt: existingPointer?.createdAt ?? new Date().toISOString(),
+      });
+
+      if (activeTurn.cancelled) {
+        await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
+        return;
+      }
+
+      const pendingHandoff = this.pendingHandoffs.get(codeSessionId);
+      if (pendingHandoff) {
+        this.pendingHandoffs.delete(codeSessionId);
+      }
+
+      const needsHandoff = Boolean(pendingHandoff) || acquired.needsHandoffContext;
+      const fromProfileId =
+        pendingHandoff?.fromProviderProfileId ?? acquired.handoffFromProfileId ?? null;
+      let fromProfileName =
+        pendingHandoff?.fromProviderProfileName ?? acquired.handoffFromProfileName ?? null;
+      if (!fromProfileName && fromProfileId) {
+        const prevProfile = await this.options.storage.repos.providerProfiles.getById(fromProfileId);
+        fromProfileName = prevProfile?.name ?? null;
+      }
+
+      let promptText = userMessage.contentMd;
+      if (needsHandoff) {
+        const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
+          codeSessionId,
+          { limit: 100 },
+        );
+        const handoffPrefix = buildCodeSessionHandoffContext({
+          codeSession,
+          fromProviderProfileName: fromProfileName,
+          toProviderProfileName: profile.name,
+          messages,
+          excludeMessageIds: [userMessage.id, mutableMessage.id],
+        });
+        if (handoffPrefix) {
+          promptText = `${handoffPrefix}\n\n${userMessage.contentMd}`;
+        }
+        if (fromProfileId && !pendingHandoff?.alreadyBroadcast) {
+          this.options.wsHub.broadcast(workspaceId, 'code_session.handoff', {
+            codeSessionId,
+            fromProviderProfileId: fromProfileId,
+            toProviderProfileId: profile.id,
+            toProviderProfileName: profile.name,
+          });
+        }
+      }
+
+      await acquired.handle.prompt(promptText, turnId);
+      clearCheckpointTimer();
+
+      const terminal = driverTerminal as DriverTerminalState;
+      if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
+        await this.finalizeTurnInterrupted(
+          activeTurn,
+          mutableMessage,
+          terminal?.kind === 'interrupted' ? terminal.reason : 'cancelled',
+        );
+        return;
+      }
+
+      if (terminal?.kind === 'failed') {
+        await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
+        return;
+      }
+
+      const completed: CodeMessage = {
+        ...mutableMessage,
+        status: 'completed',
+      };
+      await this.options.storage.repos.codeMessages.upsert(completed);
+      this.options.wsHub.broadcast(workspaceId, 'code_session.turn_completed', {
+        codeSessionId,
+        messageId: completed.id,
+        turnId,
+        status: 'completed',
+        message: completed,
+      });
+
+      if (activeTurn.sawPrTriggerCommand) {
+        void this.refreshPrStatusesAndBroadcast(workspaceId, codeSessionId, mountDetails.map((d) => d.worktree)).catch(() => undefined);
+      }
+    } catch (err) {
+      clearCheckpointTimer();
+      if (activeTurn.cancelled) {
+        await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
+      } else {
+        const message = this.redactText(err instanceof Error ? err.message : String(err));
+        await this.finalizeTurnFailed(activeTurn, mutableMessage, message);
+      }
+    } finally {
+      clearCheckpointTimer();
+      if (poolAcquired) {
+        this.sessionPool.markIdle(activeTurn.sessionKey);
+      }
+      await this.options.storage.repos.codeSessions.releaseWriterLocks(codeSessionId);
+      this.activeTurns.delete(codeSessionId);
+      this.runtimeStates.set(codeSessionId, 'idle');
+
+      const latest = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (latest) {
+        await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
+      }
+      activeTurn.resolveSettled();
+    }
+  }
+
+  private async finalizeTurnInterrupted(
+    activeTurn: ActiveCodeTurn,
+    mutableMessage: CodeMessage,
+    reason?: string,
+  ): Promise<void> {
+    const interrupted: CodeMessage = {
+      ...mutableMessage,
+      status: 'interrupted',
+    };
+    await this.options.storage.repos.codeMessages.upsert(interrupted);
+    this.options.wsHub.broadcast(activeTurn.workspaceId, 'code_session.turn_interrupted', {
+      codeSessionId: activeTurn.codeSessionId,
+      messageId: interrupted.id,
+      turnId: activeTurn.turnId,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  private async finalizeTurnFailed(
+    activeTurn: ActiveCodeTurn,
+    mutableMessage: CodeMessage,
+    error: string,
+  ): Promise<void> {
+    const suffix = `Error: ${error}`;
+    const failed: CodeMessage = {
+      ...mutableMessage,
+      status: 'failed',
+      contentMd: mutableMessage.contentMd ? `${mutableMessage.contentMd}\n\n${suffix}` : suffix,
+    };
+    await this.options.storage.repos.codeMessages.upsert(failed);
+    this.options.wsHub.broadcast(activeTurn.workspaceId, 'code_session.turn_failed', {
+      codeSessionId: activeTurn.codeSessionId,
+      messageId: failed.id,
+      turnId: activeTurn.turnId,
+      error,
+    });
+  }
+
+  private async refreshPrStatusesAndBroadcast(
+    workspaceId: string,
+    codeSessionId: string,
+    worktrees: Worktree[],
+  ): Promise<void> {
+    for (const wt of worktrees) {
+      try {
+        const res = await this.options.gitWorktree.getPullRequestStatus(wt.path, {
+          refresh: true,
+        });
+        this.options.wsHub.broadcast(workspaceId, 'code_session.pr_updated', {
+          codeSessionId,
+          worktreeId: wt.id,
+          prStatus: res.prStatus,
+        });
+      } catch {
+        // Best-effort PR refresh
+      }
+    }
+  }
+
+  private extractCommandText(input: unknown): string | null {
+    if (!input || typeof input !== 'object') return null;
+    const rec = input as Record<string, unknown>;
+    const raw = rec.command ?? rec.cmd ?? rec.script;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+  }
+
+  private applyBlockEvent(blocks: MessageBlock[], event: AcpTurnEvent): MessageBlock | null {
+    if (event.type === 'thought.delta' && event.delta) {
+      const safeDelta = this.redactText(event.delta);
+      const last = blocks[blocks.length - 1];
+      if (last && last.kind === 'thought') {
+        last.text += safeDelta;
+        return { ...last };
+      }
+      const block: MessageBlock = { kind: 'thought', text: safeDelta };
+      blocks.push(block);
+      return { ...block };
+    }
+
+    if (event.type === 'plan.updated' && event.steps) {
+      const existingIdx = blocks.findIndex((b) => b.kind === 'plan');
+      const block: MessageBlock = {
+        kind: 'plan',
+        steps: event.steps.map((s) => ({ ...s, title: this.redactText(s.title) })),
+      };
+      if (existingIdx >= 0) {
+        blocks[existingIdx] = block;
+      } else {
+        blocks.push(block);
+      }
+      return { kind: 'plan', steps: block.steps.map((s) => ({ ...s })) };
+    }
+
+    if (event.type === 'tool.started' && event.callId && event.name) {
+      const block: MessageBlock = {
+        kind: 'tool_call',
+        callId: event.callId,
+        name: event.name,
+        input: this.redactUnknown(event.input),
+        status: 'running',
+      };
+      blocks.push(block);
+      return { ...block };
+    }
+
+    if (event.type === 'tool.output' && event.callId && event.output !== undefined) {
+      const existing = blocks.find(
+        (b): b is Extract<MessageBlock, { kind: 'tool_call' }> =>
+          b.kind === 'tool_call' && b.callId === event.callId,
+      );
+      if (existing) {
+        existing.output = (existing.output ?? '') + this.redactText(event.output);
+        return { ...existing };
+      }
+      return null;
+    }
+
+    if (event.type === 'tool.completed' && event.callId && event.status) {
+      const existing = blocks.find(
+        (b): b is Extract<MessageBlock, { kind: 'tool_call' }> =>
+          b.kind === 'tool_call' && b.callId === event.callId,
+      );
+      if (existing) {
+        existing.status = event.status;
+        if (event.output !== undefined) existing.output = this.redactText(event.output);
+        if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
+        return { ...existing };
+      }
+      return null;
+    }
+
+    if (event.type === 'diff.proposed' && event.path && event.unifiedDiff) {
+      const block: MessageBlock = {
+        kind: 'diff',
+        path: event.path,
+        unifiedDiff: this.redactText(event.unifiedDiff),
+      };
+      blocks.push(block);
+      return { ...block };
+    }
+
+    return null;
+  }
+
+  public async stopTurn(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<StopCodeSessionResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const active = this.activeTurns.get(codeSessionId);
+    if (!active) {
+      return { stopped: false, turnId: null };
+    }
+
+    active.cancelled = true;
+    await this.options.approvalGate.cancelForCodeSession(codeSessionId, 'Code Session stopped');
+    try {
+      await active.handle?.cancel();
+    } catch {
+      // Ignore cancel errors on closing handles
+    }
+    await active.settledPromise;
+    return { stopped: true, turnId: active.turnId };
+  }
+
+  public async stopAll(): Promise<number> {
+    const activeList = Array.from(this.activeTurns.values());
+    for (const turn of activeList) {
+      turn.cancelled = true;
+    }
+    await Promise.all(
+      activeList.map((turn) =>
+        this.options.approvalGate.cancelForCodeSession(
+          turn.codeSessionId,
+          'Stopped all active turns',
+        ),
+      ),
+    );
+    await Promise.all(
+      activeList.map(async (turn) => {
+        try {
+          await turn.handle?.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+      }),
+    );
+    await Promise.all(activeList.map((turn) => turn.settledPromise));
+    for (const turn of activeList) {
+      await this.options.storage.repos.codeSessions.releaseWriterLocks(turn.codeSessionId);
+    }
+    return activeList.length;
+  }
+
+  public async addMount(
+    workspaceId: string,
+    codeSessionId: string,
+    input: AddCodeSessionMountInput,
+  ): Promise<AddCodeSessionMountResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    if (codeSession.status === 'archived') {
+      throw new CodeSessionError(
+        409,
+        'ARCHIVED',
+        'Cannot mount a worktree on an archived Code Session',
+      );
+    }
+
+    const project = await this.options.storage.repos.projects.getById(input.projectId);
+    if (!project || project.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
+    }
+
+    const now = new Date().toISOString();
+    let worktree: Worktree;
+    if (input.worktreeId) {
+      const wt = await this.options.storage.repos.worktrees.getById(input.worktreeId);
+      if (!wt || wt.workspaceId !== workspaceId) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Worktree not found: ${input.worktreeId}`);
+      }
+      worktree = wt;
+    } else if (input.createWorktree) {
+      const created = await this.options.gitWorktree.createManagedWorktree({
+        project,
+        appInternalRoot: this.appInternalRoot,
+        slug: codeSession.slug,
+        baseBranch: input.baseBranch,
+        explicitBranch: input.branch,
+      });
+      const existingByPath = await this.options.storage.repos.worktrees.getByPath(
+        workspaceId,
+        created.path,
+      );
+      if (existingByPath) {
+        worktree = existingByPath;
+      } else {
+        worktree = await this.options.storage.repos.worktrees.upsert({
+          id: `wt_${crypto.randomUUID()}`,
+          workspaceId,
+          projectId: project.id,
+          origin: created.reusedExisting ? 'mounted' : 'managed',
+          path: created.path,
+          branch: created.branch,
+          createdByCodeSessionId: created.reusedExisting ? null : codeSession.id,
+          createdAt: now,
+        });
+      }
+    } else {
+      worktree = await this.ensurePrimaryWorktreeForProject(workspaceId, project);
+    }
+
+    const existingMounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    if (existingMounts.some((m) => m.worktreeId === worktree.id)) {
+      throw new CodeSessionError(
+        409,
+        'DUPLICATE_MOUNT',
+        `Worktree "${worktree.id}" is already mounted on this Code Session`,
+      );
+    }
+
+    const mount = await this.options.storage.repos.codeSessions.upsertMount({
+      workspaceId,
+      codeSessionId,
+      worktreeId: worktree.id,
+      role: 'reader',
+      mountedAt: now,
+    });
+
+    if (!this.activeTurns.has(codeSessionId)) {
+      await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSessionId));
+      this.sessionMountFingerprint.delete(codeSessionId);
+    }
+
+    const detail: CodeSessionMountDetail = {
+      ...mount,
+      worktree,
+      projectName: project.name,
+    };
+
+    const updated = await this.options.storage.repos.codeSessions.upsert({
+      ...codeSession,
+      updatedAt: now,
+    });
+    await this.broadcastUpdated(workspaceId, updated, { includeMounts: true });
+
+    return { mount: detail, worktree };
+  }
+
+  public async removeMount(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+  ): Promise<RemoveCodeSessionMountResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    if (this.activeTurns.has(codeSessionId)) {
+      throw new CodeSessionError(
+        409,
+        'TURN_RUNNING',
+        'Cannot unmount a worktree while a turn is running',
+      );
+    }
+
+    const existingMounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    if (!existingMounts.some((m) => m.worktreeId === worktreeId)) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Mount not found for worktree: ${worktreeId}`);
+    }
+
+    await this.options.storage.repos.codeSessions.removeMount(codeSessionId, worktreeId);
+    await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSessionId));
+    this.sessionMountFingerprint.delete(codeSessionId);
+    const updated = await this.options.storage.repos.codeSessions.upsert({
+      ...codeSession,
+      updatedAt: new Date().toISOString(),
+    });
+    await this.broadcastUpdated(workspaceId, updated, { includeMounts: true });
+    return { unmounted: true };
+  }
+
+  private async inspectRemovableManagedWorktrees(
+    workspaceId: string,
+    codeSessionId: string,
+    forceDirty: boolean,
+  ): Promise<Array<{ worktree: Worktree; project: Project }>> {
+    const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    const removable: Array<{ worktree: Worktree; project: Project }> = [];
+
+    for (const mount of mounts) {
+      const wt = await this.options.storage.repos.worktrees.getById(mount.worktreeId);
+      if (!wt) continue;
+      const allMounts = await this.options.storage.repos.codeSessions.listMountsByWorktree(wt.id);
+
+      let sharedWithActive = false;
+      for (const otherMount of allMounts) {
+        if (otherMount.codeSessionId === codeSessionId) continue;
+        const otherSession = await this.options.storage.repos.codeSessions.getById(
+          otherMount.codeSessionId,
+        );
+        if (!otherSession) continue;
+        if (otherMount.role === 'writer') {
+          throw new CodeSessionError(
+            409,
+            'WORKTREE_IN_USE',
+            `Worktree is currently locked for writing by "${otherSession.title}"`,
+            {
+              worktreeId: wt.id,
+              lockedByCodeSessionId: otherSession.id,
+              lockedByTitle: otherSession.title,
+            },
+          );
+        }
+        if (otherSession.status === 'active') {
+          sharedWithActive = true;
+        }
+      }
+
+      if (wt.origin !== 'managed' || sharedWithActive) {
+        continue;
+      }
+
+      const project = await this.options.storage.repos.projects.getById(wt.projectId);
+      if (!project) continue;
+      removable.push({ worktree: wt, project });
+    }
+
+    if (!forceDirty) {
+      const dirtyWorktrees: DirtyWorktreeInfo[] = [];
+      for (const entry of removable) {
+        const dirty = await this.options.gitWorktree.inspectDirtyWorktree(
+          entry.worktree,
+          entry.project.name,
+        );
+        if (dirty) {
+          dirtyWorktrees.push(dirty);
+        }
+      }
+      if (dirtyWorktrees.length > 0) {
+        throw new CodeSessionError(
+          409,
+          'DIRTY_WORKTREES',
+          'One or more managed worktrees have uncommitted changes',
+          { dirtyWorktrees },
+        );
+      }
+    }
+
+    return removable;
+  }
+
+  private async archiveSingleSession(
+    workspaceId: string,
+    codeSession: CodeSession,
+    opts?: { forceDirty?: boolean },
+  ): Promise<ArchiveCodeSessionResponse> {
+    const forceDirty = Boolean(opts?.forceDirty);
+    const removable = await this.inspectRemovableManagedWorktrees(
+      workspaceId,
+      codeSession.id,
+      forceDirty,
+    );
+
+    if (this.activeTurns.has(codeSession.id)) {
+      await this.stopTurn(workspaceId, codeSession.id);
+    }
+    await this.options.approvalGate.cancelForCodeSession(codeSession.id, 'Code Session archived');
+    await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSession.id));
+    this.sessionMountFingerprint.delete(codeSession.id);
+
+    const pointer = await this.options.storage.repos.sessions.getByKey(
+      workspaceId,
+      null,
+      'code_session',
+      codeSession.id,
+    );
+    if (pointer) {
+      await this.options.storage.repos.sessions.upsert({
+        ...pointer,
+        state: 'parked',
+      });
+    }
+
+    const removedWorktreeIds: string[] = [];
+    for (const entry of removable) {
+      const existedOnDisk = fs.existsSync(entry.worktree.path);
+      await this.options.gitWorktree.removeManagedWorktree({
+        repoRoot: entry.project.rootPath,
+        appInternalRoot: this.appInternalRoot,
+        worktreePath: entry.worktree.path,
+        force: forceDirty,
+      });
+      if (existedOnDisk) {
+        removedWorktreeIds.push(entry.worktree.id);
+      }
+    }
+
+    await this.options.storage.repos.codeSessions.releaseWriterLocks(codeSession.id);
+    const archived = await this.options.storage.repos.codeSessions.upsert({
+      ...codeSession,
+      status: 'archived',
+      updatedAt: new Date().toISOString(),
+    });
+    this.runtimeStates.delete(codeSession.id);
+    this.pendingHandoffs.delete(codeSession.id);
+
+    this.options.wsHub.broadcast(workspaceId, 'code_session.archived', {
+      codeSession: archived,
+      removedWorktreeIds,
+    });
+
+    return { codeSession: archived, removedWorktreeIds };
+  }
+
+  public async archiveCodeSession(
+    workspaceId: string,
+    codeSessionId: string,
+    opts?: { forceDirty?: boolean },
+  ): Promise<ArchiveCodeSessionResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    return this.archiveSingleSession(workspaceId, codeSession, opts);
+  }
+
+  public async reopenCodeSession(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<ReopenCodeSessionResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    if (codeSession.status !== 'archived') {
+      const mounts = await this.hydrateMounts(codeSessionId);
+      return { codeSession, mounts, warnings: [] };
+    }
+
+    const rawMounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    const warnings: string[] = [];
+    const activeMounts: CodeSessionMountDetail[] = [];
+
+    for (const mount of rawMounts) {
+      const wt = await this.options.storage.repos.worktrees.getById(mount.worktreeId);
+      if (!wt) {
+        await this.options.storage.repos.codeSessions.removeMount(codeSessionId, mount.worktreeId);
+        continue;
+      }
+      const project = await this.options.storage.repos.projects.getById(wt.projectId);
+      if (!project) {
+        warnings.push(`Project for worktree "${wt.path}" no longer exists`);
+        await this.options.storage.repos.codeSessions.removeMount(codeSessionId, wt.id);
+        continue;
+      }
+
+      if (wt.origin === 'managed') {
+        if (fs.existsSync(wt.path)) {
+          activeMounts.push({ ...mount, worktree: wt, projectName: project.name });
+          continue;
+        }
+        const recreated = await this.options.gitWorktree.recreateManagedWorktree({
+          project,
+          worktreePath: wt.path,
+          branch: wt.branch,
+        });
+        if (recreated.kind === 'recreated') {
+          warnings.push(...recreated.warnings);
+          const updatedWt =
+            recreated.path !== wt.path
+              ? await this.options.storage.repos.worktrees.upsert({ ...wt, path: recreated.path })
+              : wt;
+          activeMounts.push({ ...mount, worktree: updatedWt, projectName: project.name });
+        } else if (recreated.kind === 'mounted_existing') {
+          const existingAtPath = await this.options.storage.repos.worktrees.getByPath(
+            workspaceId,
+            recreated.path,
+          );
+          if (existingAtPath && existingAtPath.id !== wt.id) {
+            await this.options.storage.repos.codeSessions.removeMount(codeSessionId, wt.id);
+            const newMount = await this.options.storage.repos.codeSessions.upsertMount({
+              workspaceId,
+              codeSessionId,
+              worktreeId: existingAtPath.id,
+              role: 'reader',
+              mountedAt: mount.mountedAt,
+            });
+            activeMounts.push({
+              ...newMount,
+              worktree: existingAtPath,
+              projectName: project.name,
+            });
+          } else {
+            const newMountedWt = await this.options.storage.repos.worktrees.upsert({
+              id: `wt_${crypto.randomUUID()}`,
+              workspaceId,
+              projectId: project.id,
+              origin: 'mounted',
+              path: recreated.path,
+              branch: wt.branch,
+              createdByCodeSessionId: null,
+              createdAt: new Date().toISOString(),
+            });
+            await this.options.storage.repos.codeSessions.removeMount(codeSessionId, wt.id);
+            const newMount = await this.options.storage.repos.codeSessions.upsertMount({
+              workspaceId,
+              codeSessionId,
+              worktreeId: newMountedWt.id,
+              role: 'reader',
+              mountedAt: mount.mountedAt,
+            });
+            activeMounts.push({
+              ...newMount,
+              worktree: newMountedWt,
+              projectName: project.name,
+            });
+          }
+        } else {
+          warnings.push(recreated.warning);
+          await this.options.storage.repos.codeSessions.removeMount(codeSessionId, wt.id);
+        }
+      } else {
+        if (fs.existsSync(wt.path)) {
+          activeMounts.push({ ...mount, worktree: wt, projectName: project.name });
+        } else {
+          warnings.push(`Mounted worktree path no longer exists: ${wt.path}`);
+          await this.options.storage.repos.codeSessions.removeMount(codeSessionId, wt.id);
+        }
+      }
+    }
+
+    const reopened = await this.options.storage.repos.codeSessions.upsert({
+      ...codeSession,
+      status: 'active',
+      updatedAt: new Date().toISOString(),
+    });
+    this.runtimeStates.set(codeSessionId, 'idle');
+
+    this.options.wsHub.broadcast(workspaceId, 'code_session.reopened', {
+      codeSession: reopened,
+      mounts: activeMounts,
+      warnings,
+    });
+
+    return {
+      codeSession: reopened,
+      mounts: activeMounts,
+      warnings,
+    };
+  }
+
+  private async deleteSingleSession(
+    workspaceId: string,
+    codeSession: CodeSession,
+    opts?: { forceDirty?: boolean },
+  ): Promise<DeleteCodeSessionResponse> {
+    const forceDirty = Boolean(opts?.forceDirty);
+    const removable = await this.inspectRemovableManagedWorktrees(
+      workspaceId,
+      codeSession.id,
+      forceDirty,
+    );
+
+    if (this.activeTurns.has(codeSession.id)) {
+      await this.stopTurn(workspaceId, codeSession.id);
+    }
+    await this.options.approvalGate.cancelForCodeSession(codeSession.id, 'Code Session deleted');
+    await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSession.id));
+    this.sessionMountFingerprint.delete(codeSession.id);
+
+    const removedWorktreeIds: string[] = [];
+    for (const entry of removable) {
+      const existedOnDisk = fs.existsSync(entry.worktree.path);
+      await this.options.gitWorktree.removeManagedWorktree({
+        repoRoot: entry.project.rootPath,
+        appInternalRoot: this.appInternalRoot,
+        worktreePath: entry.worktree.path,
+        force: forceDirty,
+      });
+      if (existedOnDisk) {
+        removedWorktreeIds.push(entry.worktree.id);
+      }
+    }
+
+    const pointer = await this.options.storage.repos.sessions.getByKey(
+      workspaceId,
+      null,
+      'code_session',
+      codeSession.id,
+    );
+    if (pointer) {
+      await this.options.storage.repos.sessions.delete(pointer.id);
+    }
+
+    await this.options.storage.repos.codeSessions.delete(codeSession.id);
+
+    for (const entry of removable) {
+      const remainingMounts = await this.options.storage.repos.codeSessions.listMountsByWorktree(
+        entry.worktree.id,
+      );
+      if (remainingMounts.length === 0) {
+        await this.options.storage.repos.worktrees.delete(entry.worktree.id);
+      }
+    }
+
+    this.runtimeStates.delete(codeSession.id);
+    this.pendingHandoffs.delete(codeSession.id);
+
+    this.options.wsHub.broadcast(workspaceId, 'code_session.deleted', {
+      codeSessionId: codeSession.id,
+      removedWorktreeIds,
+    });
+
+    return {
+      deleted: true,
+      removedWorktreeIds,
+    };
+  }
+
+  public async deleteCodeSession(
+    workspaceId: string,
+    codeSessionId: string,
+    opts?: { forceDirty?: boolean },
+  ): Promise<DeleteCodeSessionResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    return this.deleteSingleSession(workspaceId, codeSession, opts);
+  }
+
+  private async resolveMountedWorktree(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+  ): Promise<Worktree> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
+    if (!mounts.some((m) => m.worktreeId === worktreeId)) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Worktree "${worktreeId}" is not mounted on Code Session "${codeSessionId}"`,
+      );
+    }
+    const worktree = await this.options.storage.repos.worktrees.getById(worktreeId);
+    if (!worktree || worktree.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Worktree not found: ${worktreeId}`);
+    }
+    return worktree;
+  }
+
+  public async listWorktreeFiles(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+    relPath?: string,
+  ): Promise<WorktreeFileEntry[]> {
+    const wt = await this.resolveMountedWorktree(workspaceId, codeSessionId, worktreeId);
+    return this.options.gitWorktree.listWorktreeFiles(wt.path, relPath);
+  }
+
+  public async getWorktreeDiff(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+  ): Promise<WorktreeDiffResponse> {
+    const wt = await this.resolveMountedWorktree(workspaceId, codeSessionId, worktreeId);
+    return this.options.gitWorktree.getWorktreeDiff(wt.path);
+  }
+
+  public async getPrStatus(
+    workspaceId: string,
+    codeSessionId: string,
+    opts?: { refresh?: boolean },
+  ): Promise<CodeSessionPrStatusResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const worktrees: CodeSessionPrStatusResponse['worktrees'] = {};
+    let ghAvailable = true;
+
+    for (const detail of mounts) {
+      const res = await this.options.gitWorktree.getPullRequestStatus(detail.worktree.path, opts);
+      worktrees[detail.worktree.id] = res.prStatus;
+      if (!res.ghAvailable) {
+        ghAvailable = false;
+      }
+    }
+
+    return { worktrees, ghAvailable };
+  }
+
+  public async closeAllSessions(): Promise<void> {
+    await this.stopAll();
+    await this.sessionPool.closeAll();
+  }
+}
+
+export { GitWorktreeError };

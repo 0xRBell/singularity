@@ -1,0 +1,458 @@
+import type {
+  AddCodeSessionMountInput,
+  CodeMessage,
+  CodeSessionPrStatusResponse,
+  CodeSessionSummary,
+  CreateCodeSessionInput,
+  CreateCodeSessionResponse,
+  ProjectWithWorktrees,
+  ReopenCodeSessionResponse,
+  UpdateCodeSessionInput,
+  Worktree,
+  WsEventEnvelope,
+} from '@singularity/contracts';
+import { daemonClient } from '../api/client';
+import {
+  applyCodeSessionWsEvent,
+  countActiveCodeSessionTurns,
+  mergeCodeMessages,
+  pruneDeletedProjectFromState,
+  sortCodeSessions,
+  upsertCodeMessageInMap,
+  upsertCodeSessionInList,
+  upsertProjectInList,
+  type CodeSessionStreamingState,
+} from './code-session-events';
+
+class CodeSessionsStore {
+  projects = $state<ProjectWithWorktrees[]>([]);
+  sessions = $state<CodeSessionSummary[]>([]);
+  messagesBySession = $state<Record<string, CodeMessage[]>>({});
+  hasMoreBySession = $state<Record<string, boolean>>({});
+  loadingMessagesBySession = $state<Record<string, boolean>>({});
+  loadingOlderBySession = $state<Record<string, boolean>>({});
+  streamingBySession = $state<Record<string, CodeSessionStreamingState | null>>({});
+  prStatusBySession = $state<Record<string, CodeSessionPrStatusResponse>>({});
+  refreshingPrBySession = $state<Record<string, boolean>>({});
+  reopenWarningsBySession = $state<Record<string, string[]>>({});
+  loading = $state(false);
+  error = $state<string | null>(null);
+
+  private openSessionSeq = new Map<string, number>();
+  private inflightOpen = new Map<string, Promise<void>>();
+
+  activeSessions = $derived(this.sessions.filter((s) => s.status === 'active'));
+  archivedSessions = $derived(this.sessions.filter((s) => s.status === 'archived'));
+  activeTurnCount = $derived(countActiveCodeSessionTurns(this.sessions));
+
+  getSession(id: string | null | undefined): CodeSessionSummary | null {
+    if (!id) return null;
+    return this.sessions.find((s) => s.id === id) ?? null;
+  }
+
+  sessionsForProject(projectId: string): CodeSessionSummary[] {
+    return this.sessions.filter((s) => s.mounts.some((m) => m.worktree.projectId === projectId));
+  }
+
+  activeSessionsForProject(projectId: string): CodeSessionSummary[] {
+    return this.activeSessions.filter((s) =>
+      s.mounts.some((m) => m.worktree.projectId === projectId),
+    );
+  }
+
+  archivedSessionsForProject(projectId: string): CodeSessionSummary[] {
+    return this.archivedSessions.filter((s) =>
+      s.mounts.some((m) => m.worktree.projectId === projectId),
+    );
+  }
+
+  sessionsForConversation(conversationId: string): CodeSessionSummary[] {
+    return this.sessions.filter((s) => s.linkedConversationId === conversationId);
+  }
+
+  async hydrate(): Promise<void> {
+    this.loading = true;
+    this.error = null;
+    try {
+      const [projects, sessions] = await Promise.all([
+        daemonClient.listProjects(),
+        daemonClient.listCodeSessions({ status: 'all' }),
+      ]);
+      this.projects = [...projects].sort((a, b) => a.name.localeCompare(b.name));
+      this.sessions = sortCodeSessions(sessions);
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Failed to load Projects and Code Sessions';
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async registerProject(path: string, name?: string): Promise<ProjectWithWorktrees> {
+    const res = await daemonClient.registerProject({ path, ...(name ? { name } : {}) });
+    const entry: ProjectWithWorktrees = {
+      ...res.project,
+      worktrees: [res.primaryWorktree],
+    };
+    this.projects = upsertProjectInList(this.projects, entry);
+    return entry;
+  }
+
+  async deleteProject(id: string): Promise<string[]> {
+    await daemonClient.deleteProject(id);
+    const { state, prunedSessionIds } = pruneDeletedProjectFromState(
+      {
+        projects: this.projects,
+        sessions: this.sessions,
+        messagesBySession: this.messagesBySession,
+        streamingBySession: this.streamingBySession,
+        prStatusBySession: this.prStatusBySession,
+      },
+      id,
+    );
+    this.projects = state.projects;
+    this.sessions = state.sessions;
+    this.messagesBySession = state.messagesBySession;
+    this.streamingBySession = state.streamingBySession;
+    this.prStatusBySession = state.prStatusBySession;
+    for (const sessionId of prunedSessionIds) {
+      this.openSessionSeq.set(sessionId, (this.openSessionSeq.get(sessionId) ?? 0) + 1);
+      this.inflightOpen.delete(sessionId);
+    }
+    return prunedSessionIds;
+  }
+
+  async refreshProjectWorktrees(projectId: string): Promise<Worktree[]> {
+    const worktrees = await daemonClient.listProjectWorktrees(projectId);
+    this.projects = this.projects.map((p) =>
+      p.id === projectId ? { ...p, worktrees } : p,
+    );
+    return worktrees;
+  }
+
+  async createSession(input: CreateCodeSessionInput): Promise<CreateCodeSessionResponse> {
+    const res = await daemonClient.createCodeSession(input);
+    const summary: CodeSessionSummary = {
+      ...res.codeSession,
+      mounts: res.mounts,
+      runtimeState: 'running',
+      pendingApprovalCount: 0,
+    };
+    this.sessions = upsertCodeSessionInList(this.sessions, summary);
+    this.messagesBySession = upsertCodeMessageInMap(
+      this.messagesBySession,
+      res.codeSession.id,
+      res.userMessage,
+    );
+    this.hasMoreBySession = {
+      ...this.hasMoreBySession,
+      [res.codeSession.id]: false,
+    };
+    // Ensure project worktrees list includes any newly created managed worktree
+    void this.refreshProjectWorktrees(input.projectId).catch(() => {});
+    return res;
+  }
+
+  openSession(id: string): Promise<void> {
+    const existing = this.inflightOpen.get(id);
+    if (existing) return existing;
+
+    const seq = (this.openSessionSeq.get(id) ?? 0) + 1;
+    this.openSessionSeq.set(id, seq);
+    this.loadingMessagesBySession = {
+      ...this.loadingMessagesBySession,
+      [id]: true,
+    };
+
+    const promise = (async () => {
+      try {
+        const [detail, messagesRes] = await Promise.all([
+          daemonClient.getCodeSession(id),
+          daemonClient.listCodeMessages(id, { limit: 50 }),
+        ]);
+        if (this.openSessionSeq.get(id) !== seq) return;
+        const summary: CodeSessionSummary = {
+          ...detail.codeSession,
+          mounts: detail.mounts,
+          runtimeState: detail.runtimeState,
+          pendingApprovalCount: detail.pendingApprovals.length,
+        };
+        this.sessions = upsertCodeSessionInList(this.sessions, summary);
+        this.messagesBySession = {
+          ...this.messagesBySession,
+          [id]: mergeCodeMessages(this.messagesBySession[id] ?? [], messagesRes.messages),
+        };
+        this.hasMoreBySession = {
+          ...this.hasMoreBySession,
+          [id]: messagesRes.hasMore,
+        };
+        void this.refreshPrStatus(id, false).catch(() => {});
+      } finally {
+        if (this.openSessionSeq.get(id) === seq) {
+          this.inflightOpen.delete(id);
+          this.loadingMessagesBySession = {
+            ...this.loadingMessagesBySession,
+            [id]: false,
+          };
+        }
+      }
+    })();
+
+    this.inflightOpen.set(id, promise);
+    return promise;
+  }
+
+  async loadOlderMessages(id: string): Promise<void> {
+    if (this.loadingOlderBySession[id]) return;
+    const current = this.messagesBySession[id] ?? [];
+    const oldest = current[0];
+    if (!oldest) return;
+
+    this.loadingOlderBySession = {
+      ...this.loadingOlderBySession,
+      [id]: true,
+    };
+    try {
+      const res = await daemonClient.listCodeMessages(id, {
+        limit: 50,
+        beforeCreatedAt: oldest.createdAt,
+        beforeId: oldest.id,
+      });
+      const existingIds = new Set(current.map((m) => m.id));
+      const older = res.messages.filter((m) => !existingIds.has(m.id));
+      this.messagesBySession = {
+        ...this.messagesBySession,
+        [id]: [...older, ...current],
+      };
+      this.hasMoreBySession = {
+        ...this.hasMoreBySession,
+        [id]: res.hasMore,
+      };
+    } finally {
+      this.loadingOlderBySession = {
+        ...this.loadingOlderBySession,
+        [id]: false,
+      };
+    }
+  }
+
+  async sendMessage(
+    id: string,
+    contentMd: string,
+    writeWorktreeIds?: string[],
+  ): Promise<void> {
+    const res = await daemonClient.sendCodeMessage(id, {
+      contentMd,
+      ...(writeWorktreeIds ? { writeWorktreeIds } : {}),
+    });
+    this.messagesBySession = upsertCodeMessageInMap(
+      this.messagesBySession,
+      id,
+      res.message,
+    );
+    const existing = this.getSession(id);
+    if (existing) {
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...existing,
+        runtimeState: 'running',
+        updatedAt: res.message.createdAt,
+      });
+    }
+  }
+
+  async stopSession(id: string): Promise<void> {
+    await daemonClient.stopCodeSession(id);
+    const existing = this.getSession(id);
+    if (existing) {
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...existing,
+        runtimeState: 'idle',
+      });
+    }
+    this.streamingBySession = {
+      ...this.streamingBySession,
+      [id]: null,
+    };
+  }
+
+  async updateSession(
+    id: string,
+    patch: UpdateCodeSessionInput,
+  ): Promise<{ handoffTriggered: boolean }> {
+    const res = await daemonClient.updateCodeSession(id, patch);
+    const existing = this.getSession(id);
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...res.codeSession,
+      mounts: existing?.mounts ?? [],
+      runtimeState: existing?.runtimeState ?? 'idle',
+      pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+    });
+    return { handoffTriggered: res.handoffTriggered };
+  }
+
+  async addMount(id: string, input: AddCodeSessionMountInput): Promise<void> {
+    const res = await daemonClient.addCodeSessionMount(id, input);
+    const existing = this.getSession(id);
+    if (existing) {
+      const hasMount = existing.mounts.some((m) => m.worktreeId === res.mount.worktreeId);
+      const nextMounts = hasMount
+        ? existing.mounts.map((m) => (m.worktreeId === res.mount.worktreeId ? res.mount : m))
+        : [...existing.mounts, res.mount];
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...existing,
+        mounts: nextMounts,
+      });
+    }
+    void this.refreshProjectWorktrees(input.projectId).catch(() => {});
+    void this.refreshPrStatus(id, false).catch(() => {});
+  }
+
+  async removeMount(id: string, worktreeId: string): Promise<void> {
+    await daemonClient.removeCodeSessionMount(id, worktreeId);
+    const existing = this.getSession(id);
+    if (existing) {
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...existing,
+        mounts: existing.mounts.filter((m) => m.worktreeId !== worktreeId),
+      });
+    }
+  }
+
+  async archiveSession(id: string, forceDirty = false): Promise<void> {
+    const res = await daemonClient.archiveCodeSession(
+      id,
+      forceDirty ? { forceDirty: true } : undefined,
+    );
+    const existing = this.getSession(id);
+    const removed = new Set(res.removedWorktreeIds);
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...res.codeSession,
+      mounts: (existing?.mounts ?? []).filter((m) => !removed.has(m.worktreeId)),
+      runtimeState: 'idle',
+      pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+    });
+    this.streamingBySession = {
+      ...this.streamingBySession,
+      [id]: null,
+    };
+  }
+
+  async reopenSession(id: string): Promise<ReopenCodeSessionResponse> {
+    const res = await daemonClient.reopenCodeSession(id);
+    const existing = this.getSession(id);
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...res.codeSession,
+      mounts: res.mounts,
+      runtimeState: 'idle',
+      pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+    });
+    if (res.warnings.length > 0) {
+      this.reopenWarningsBySession = {
+        ...this.reopenWarningsBySession,
+        [id]: res.warnings,
+      };
+    } else {
+      const next = { ...this.reopenWarningsBySession };
+      delete next[id];
+      this.reopenWarningsBySession = next;
+    }
+    void this.refreshPrStatus(id, false).catch(() => {});
+    return res;
+  }
+
+  dismissReopenWarnings(id: string): void {
+    if (!(id in this.reopenWarningsBySession)) return;
+    const next = { ...this.reopenWarningsBySession };
+    delete next[id];
+    this.reopenWarningsBySession = next;
+  }
+
+  async deleteSession(id: string, forceDirty = false): Promise<void> {
+    await daemonClient.deleteCodeSession(
+      id,
+      forceDirty ? { forceDirty: true } : undefined,
+    );
+    this.openSessionSeq.set(id, (this.openSessionSeq.get(id) ?? 0) + 1);
+    this.inflightOpen.delete(id);
+    this.sessions = this.sessions.filter((s) => s.id !== id);
+    const messagesBySession = { ...this.messagesBySession };
+    delete messagesBySession[id];
+    this.messagesBySession = messagesBySession;
+    const streamingBySession = { ...this.streamingBySession };
+    delete streamingBySession[id];
+    this.streamingBySession = streamingBySession;
+    const prStatusBySession = { ...this.prStatusBySession };
+    delete prStatusBySession[id];
+    this.prStatusBySession = prStatusBySession;
+  }
+
+  syncPendingApprovalCount(codeSessionId: string, count: number): void {
+    const existing = this.getSession(codeSessionId);
+    if (!existing) return;
+    const nextCount = Math.max(0, count);
+    const nextRuntimeState =
+      nextCount > 0 && existing.status === 'active'
+        ? 'waiting_approval'
+        : nextCount === 0 && existing.runtimeState === 'waiting_approval'
+          ? 'running'
+          : existing.runtimeState;
+    if (
+      existing.pendingApprovalCount === nextCount &&
+      existing.runtimeState === nextRuntimeState
+    ) {
+      return;
+    }
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...existing,
+      pendingApprovalCount: nextCount,
+      runtimeState: nextRuntimeState,
+    });
+  }
+
+  async refreshPrStatus(id: string, forceRefresh = false): Promise<CodeSessionPrStatusResponse | null> {
+    this.refreshingPrBySession = {
+      ...this.refreshingPrBySession,
+      [id]: true,
+    };
+    try {
+      const status = await daemonClient.getCodeSessionPrStatus(id, { refresh: forceRefresh });
+      this.prStatusBySession = {
+        ...this.prStatusBySession,
+        [id]: status,
+      };
+      return status;
+    } catch {
+      return null;
+    } finally {
+      this.refreshingPrBySession = {
+        ...this.refreshingPrBySession,
+        [id]: false,
+      };
+    }
+  }
+
+  applyWsEvent(event: WsEventEnvelope): void {
+    const next = applyCodeSessionWsEvent(
+      {
+        projects: this.projects,
+        sessions: this.sessions,
+        messagesBySession: this.messagesBySession,
+        streamingBySession: this.streamingBySession,
+        prStatusBySession: this.prStatusBySession,
+      },
+      event,
+    );
+    if (next.projects !== this.projects) this.projects = next.projects;
+    if (next.sessions !== this.sessions) this.sessions = next.sessions;
+    if (next.messagesBySession !== this.messagesBySession) {
+      this.messagesBySession = next.messagesBySession;
+    }
+    if (next.streamingBySession !== this.streamingBySession) {
+      this.streamingBySession = next.streamingBySession;
+    }
+    if (next.prStatusBySession !== this.prStatusBySession) {
+      this.prStatusBySession = next.prStatusBySession;
+    }
+  }
+}
+
+export const codeSessionsStore = new CodeSessionsStore();

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ApprovalCategorySchema } from './approvals.js';
 
 export const DriverCapabilitiesSchema = z.object({
   supportsLoadSession: z.boolean().default(false),
@@ -8,6 +9,7 @@ export const DriverCapabilitiesSchema = z.object({
   supportsMultimodal: z.boolean().default(false),
   supportsModelSelection: z.boolean().default(false),
   supportsReasoningSelection: z.boolean().optional(),
+  supportsCodeMode: z.boolean().optional(),
   supportsPermissionRequests: z.boolean().default(true),
 });
 export type DriverCapabilities = z.infer<typeof DriverCapabilitiesSchema>;
@@ -186,14 +188,7 @@ export const TurnEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('approval.requested'),
     requestId: z.string(),
-    category: z.enum([
-      'shell',
-      'file_write',
-      'mcp_tool',
-      'service_lifecycle',
-      'connector_outbound',
-      'plugin_install',
-    ]),
+    category: ApprovalCategorySchema,
     title: z.string(),
     payload: z.record(z.string(), z.unknown()).default({}),
   }),
@@ -210,6 +205,7 @@ export const SessionContextTypeSchema = z.enum([
   'channel',
   'thread',
   'routine_run',
+  'code_session',
 ]);
 export type SessionContextType = z.infer<typeof SessionContextTypeSchema>;
 
@@ -219,7 +215,7 @@ export type SessionState = z.infer<typeof SessionStateSchema>;
 export const SessionPointerSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
-  botId: z.string().min(1),
+  botId: z.string().min(1).nullable(),
   contextType: SessionContextTypeSchema,
   contextId: z.string().min(1),
   providerProfileId: z.string().min(1),

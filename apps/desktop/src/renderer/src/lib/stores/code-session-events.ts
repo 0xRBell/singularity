@@ -1,0 +1,846 @@
+import type {
+  Approval,
+  ApprovalCreatedPayload,
+  ApprovalResolvedPayload,
+  CodeMessage,
+  CodeSession,
+  CodeSessionArchivedPayload,
+  CodeSessionCreatedPayload,
+  CodeSessionDeletedPayload,
+  CodeSessionHandoffPayload,
+  CodeSessionMessageCreatedPayload,
+  CodeSessionPrStatusResponse,
+  CodeSessionReopenedPayload,
+  CodeSessionRuntimeState,
+  CodeSessionSummary,
+  CodeSessionTurnBlockPayload,
+  CodeSessionTurnCompletedPayload,
+  CodeSessionTurnDeltaPayload,
+  CodeSessionTurnFailedPayload,
+  CodeSessionTurnInterruptedPayload,
+  CodeSessionTurnStartedPayload,
+  CodeSessionUpdatedPayload,
+  DirtyWorktreeInfo,
+  MessageBlock,
+  ProjectCreatedPayload,
+  ProjectDeletedPayload,
+  ProjectWithWorktrees,
+  PullRequestStatus,
+  WsEventEnvelope,
+} from '@singularity/contracts';
+import { DaemonApiError } from '../api/client';
+import { mergeMessageBlock } from './conversation-events';
+
+export interface CodeSessionStreamingState {
+  messageId: string;
+  turnId: string;
+  contentMd: string;
+  blocks: MessageBlock[];
+}
+
+export interface CodeSessionEventState {
+  projects: ProjectWithWorktrees[];
+  sessions: CodeSessionSummary[];
+  messagesBySession: Record<string, CodeMessage[]>;
+  streamingBySession: Record<string, CodeSessionStreamingState | null>;
+  prStatusBySession: Record<string, CodeSessionPrStatusResponse>;
+}
+
+export interface CodeSessionLockConflict {
+  lockedByCodeSessionId: string;
+  lockedByTitle: string;
+  worktreeId?: string;
+}
+
+export interface CodeSessionBotCardWorktree {
+  id: string;
+  branch: string | null;
+  origin: 'mounted' | 'managed';
+  role: 'writer' | 'reader';
+  prStatus: PullRequestStatus | null;
+}
+
+export interface CodeSessionBotCardSummary {
+  id: string;
+  title: string;
+  status: CodeSession['status'];
+  runtimeState: CodeSessionRuntimeState;
+  pendingApprovalCount: number;
+  worktrees: CodeSessionBotCardWorktree[];
+}
+
+/**
+ * Rule from designs/07-code-sessions.md §1 & §5:
+ * Never show "Approve Always" on Code Session approvals or project_register approvals.
+ * Persistent loosening for Code Sessions is strictly the human code_default -> code_loose toggle.
+ */
+export function shouldShowApproveAlways(
+  approval: Pick<Approval, 'codeSessionId' | 'category'>,
+): boolean {
+  if (approval.codeSessionId) return false;
+  if (approval.category === 'project_register') return false;
+  return true;
+}
+
+export function extractDirtyWorktrees(err: unknown): DirtyWorktreeInfo[] | null {
+  if (!(err instanceof DaemonApiError) || err.status !== 409) return null;
+  if (err.code !== 'DIRTY_WORKTREES') return null;
+  const raw = err.data?.dirtyWorktrees;
+  if (!Array.isArray(raw)) return null;
+  return raw as DirtyWorktreeInfo[];
+}
+
+export function extractLockConflict(err: unknown): CodeSessionLockConflict | null {
+  if (!(err instanceof DaemonApiError) || err.status !== 409) return null;
+  const data = err.data;
+  if (!data) return null;
+  const lockedByCodeSessionId =
+    typeof data.lockedByCodeSessionId === 'string' ? data.lockedByCodeSessionId : null;
+  const lockedByTitle = typeof data.lockedByTitle === 'string' ? data.lockedByTitle : null;
+  if (!lockedByCodeSessionId && !lockedByTitle && err.code !== 'WORKTREE_LOCKED') {
+    return null;
+  }
+  return {
+    lockedByCodeSessionId: lockedByCodeSessionId ?? '',
+    lockedByTitle: lockedByTitle ?? 'another Code Session',
+    ...(typeof data.worktreeId === 'string' ? { worktreeId: data.worktreeId } : {}),
+  };
+}
+
+export function extractExistingProjectId(err: unknown): string | null {
+  if (!(err instanceof DaemonApiError) || err.status !== 409) return null;
+  const id = err.data?.existingProjectId;
+  return typeof id === 'string' ? id : null;
+}
+
+export function upsertProjectInList(
+  projects: ProjectWithWorktrees[],
+  incoming: ProjectWithWorktrees,
+): ProjectWithWorktrees[] {
+  const idx = projects.findIndex((p) => p.id === incoming.id);
+  if (idx >= 0) {
+    return projects.map((p, i) => (i === idx ? incoming : p));
+  }
+  return [...projects, incoming].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function sortCodeSessions(sessions: CodeSessionSummary[]): CodeSessionSummary[] {
+  return [...sessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function upsertCodeSessionInList(
+  sessions: CodeSessionSummary[],
+  incoming: CodeSessionSummary,
+): CodeSessionSummary[] {
+  const idx = sessions.findIndex((s) => s.id === incoming.id);
+  const next =
+    idx >= 0 ? sessions.map((s, i) => (i === idx ? incoming : s)) : [incoming, ...sessions];
+  return sortCodeSessions(next);
+}
+
+export function upsertCodeMessageInMap(
+  map: Record<string, CodeMessage[]>,
+  codeSessionId: string,
+  incoming: CodeMessage,
+): Record<string, CodeMessage[]> {
+  const existing = map[codeSessionId] ?? [];
+  const idx = existing.findIndex((m) => m.id === incoming.id);
+  const next =
+    idx >= 0 ? existing.map((m, i) => (i === idx ? incoming : m)) : [...existing, incoming];
+  return {
+    ...map,
+    [codeSessionId]: next,
+  };
+}
+
+function messageStatusRank(status: CodeMessage['status']): number {
+  return status === 'streaming' ? 0 : 1;
+}
+
+function mergeTwoCodeMessages(existing: CodeMessage, fetched: CodeMessage): CodeMessage {
+  const existingRank = messageStatusRank(existing.status);
+  const fetchedRank = messageStatusRank(fetched.status);
+  const base = fetchedRank >= existingRank ? fetched : existing;
+  const other = base === fetched ? existing : fetched;
+
+  const contentMd =
+    other.contentMd.length > base.contentMd.length ? other.contentMd : base.contentMd;
+
+  let blocks = base.blocks;
+  if (other.blocks.length > base.blocks.length) {
+    blocks = other.blocks;
+  } else if (other.blocks.length === base.blocks.length && other.blocks.length > 0) {
+    if (JSON.stringify(other.blocks).length > JSON.stringify(base.blocks).length) {
+      blocks = other.blocks;
+    }
+  }
+
+  return {
+    ...base,
+    contentMd,
+    blocks,
+    turnId: base.turnId ?? other.turnId,
+    authorId: base.authorId ?? other.authorId,
+    counterpartCodeSessionId:
+      base.counterpartCodeSessionId ?? other.counterpartCodeSessionId,
+  };
+}
+
+/**
+ * Merges fetched messages with any locally cached / WS-delivered messages by id,
+ * preserving newer WS messages not yet present in `fetched` and keeping the
+ * richer/non-empty status, content, and blocks when both exist.
+ */
+export function mergeCodeMessages(
+  existing: CodeMessage[],
+  fetched: CodeMessage[],
+): CodeMessage[] {
+  const byId = new Map<string, CodeMessage>();
+  for (const msg of existing) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of fetched) {
+    const prev = byId.get(msg.id);
+    byId.set(msg.id, prev ? mergeTwoCodeMessages(prev, msg) : msg);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+}
+
+export function pruneDeletedProjectFromState(
+  state: CodeSessionEventState,
+  projectId: string,
+): { state: CodeSessionEventState; prunedSessionIds: string[] } {
+  const prunedSessionIds: string[] = [];
+  const remainingSessions: CodeSessionSummary[] = [];
+
+  for (const session of state.sessions) {
+    const isExclusivelyDeletedProject =
+      session.mounts.length > 0 &&
+      session.mounts.every((m) => m.worktree.projectId === projectId);
+    if (isExclusivelyDeletedProject) {
+      prunedSessionIds.push(session.id);
+      continue;
+    }
+    const hasMountInDeletedProject = session.mounts.some(
+      (m) => m.worktree.projectId === projectId,
+    );
+    remainingSessions.push(
+      hasMountInDeletedProject
+        ? {
+            ...session,
+            mounts: session.mounts.filter((m) => m.worktree.projectId !== projectId),
+          }
+        : session,
+    );
+  }
+
+  let messagesBySession = state.messagesBySession;
+  let streamingBySession = state.streamingBySession;
+  let prStatusBySession = state.prStatusBySession;
+
+  if (prunedSessionIds.length > 0) {
+    messagesBySession = { ...state.messagesBySession };
+    streamingBySession = { ...state.streamingBySession };
+    prStatusBySession = { ...state.prStatusBySession };
+    for (const id of prunedSessionIds) {
+      delete messagesBySession[id];
+      delete streamingBySession[id];
+      delete prStatusBySession[id];
+    }
+  }
+
+  return {
+    state: {
+      projects: state.projects.filter((proj) => proj.id !== projectId),
+      sessions: remainingSessions,
+      messagesBySession,
+      streamingBySession,
+      prStatusBySession,
+    },
+    prunedSessionIds,
+  };
+}
+
+function updateCodeMessageInMap(
+  map: Record<string, CodeMessage[]>,
+  codeSessionId: string,
+  messageId: string,
+  updater: (msg: CodeMessage) => CodeMessage,
+): Record<string, CodeMessage[]> {
+  const existing = map[codeSessionId];
+  if (!existing) return map;
+  const idx = existing.findIndex((m) => m.id === messageId);
+  if (idx < 0) return map;
+  return {
+    ...map,
+    [codeSessionId]: existing.map((m, i) => (i === idx ? updater(m) : m)),
+  };
+}
+
+function updateSessionSummary(
+  sessions: CodeSessionSummary[],
+  codeSessionId: string,
+  updater: (summary: CodeSessionSummary) => CodeSessionSummary,
+): CodeSessionSummary[] {
+  const idx = sessions.findIndex((s) => s.id === codeSessionId);
+  if (idx < 0) return sessions;
+  return sortCodeSessions(sessions.map((s, i) => (i === idx ? updater(s) : s)));
+}
+
+function mergeCodeSessionPatch(
+  existing: CodeSessionSummary | undefined,
+  session: CodeSession,
+  overrides?: {
+    mounts?: CodeSessionSummary['mounts'];
+    runtimeState?: CodeSessionRuntimeState;
+    pendingApprovalCount?: number;
+  },
+): CodeSessionSummary {
+  return {
+    ...session,
+    mounts: overrides?.mounts ?? existing?.mounts ?? [],
+    runtimeState: overrides?.runtimeState ?? existing?.runtimeState ?? 'idle',
+    pendingApprovalCount: overrides?.pendingApprovalCount ?? existing?.pendingApprovalCount ?? 0,
+  };
+}
+
+export function countActiveCodeSessionTurns(sessions: CodeSessionSummary[]): number {
+  return sessions.filter(
+    (s) => s.runtimeState === 'running' || s.runtimeState === 'waiting_approval',
+  ).length;
+}
+
+export function filterPendingApprovalsForCodeSession(
+  approvals: Approval[],
+  codeSessionId: string,
+): Approval[] {
+  return approvals.filter((a) => a.codeSessionId === codeSessionId && a.status === 'pending');
+}
+
+/**
+ * Compact Bot conversation card projection.
+ * Intentionally excludes all message content, tool call blocks, and diffs.
+ */
+export function projectCodeSessionBotCard(
+  session: CodeSessionSummary,
+  approvals?: Approval[],
+  prStatusBySession: Record<string, CodeSessionPrStatusResponse> = {},
+  approvalsHydrated?: boolean,
+): CodeSessionBotCardSummary {
+  const prMap = prStatusBySession[session.id]?.worktrees ?? {};
+  const livePending = approvals
+    ? approvals.filter((a) => a.codeSessionId === session.id && a.status === 'pending').length
+    : 0;
+  const pendingApprovalCount = approvals
+    ? approvalsHydrated
+      ? livePending
+      : Math.max(livePending, session.pendingApprovalCount)
+    : session.pendingApprovalCount;
+
+  return {
+    id: session.id,
+    title: session.title,
+    status: session.status,
+    runtimeState: session.runtimeState,
+    pendingApprovalCount,
+    worktrees: session.mounts.map((mount) => ({
+      id: mount.worktreeId,
+      branch: mount.worktree.branch,
+      origin: mount.worktree.origin,
+      role: mount.role,
+      prStatus: prMap[mount.worktreeId] ?? null,
+    })),
+  };
+}
+
+export function applyCodeSessionWsEvent(
+  state: CodeSessionEventState,
+  event: WsEventEnvelope,
+): CodeSessionEventState {
+  switch (event.type) {
+    case 'project.created': {
+      const p = event.payload as ProjectCreatedPayload;
+      if (!p?.project) return state;
+      const existing = state.projects.find((proj) => proj.id === p.project.id);
+      const worktrees = p.primaryWorktree
+        ? existing
+          ? existing.worktrees.some((w) => w.id === p.primaryWorktree!.id)
+            ? existing.worktrees
+            : [...existing.worktrees, p.primaryWorktree]
+          : [p.primaryWorktree]
+        : (existing?.worktrees ?? []);
+      return {
+        ...state,
+        projects: upsertProjectInList(state.projects, { ...p.project, worktrees }),
+      };
+    }
+
+    case 'project.deleted': {
+      const p = event.payload as ProjectDeletedPayload;
+      if (!p?.projectId) return state;
+      return pruneDeletedProjectFromState(state, p.projectId).state;
+    }
+
+    case 'approval.created': {
+      const p = event.payload as ApprovalCreatedPayload;
+      const approval = p?.approval;
+      if (!approval?.codeSessionId || approval.status !== 'pending') return state;
+      return {
+        ...state,
+        sessions: updateSessionSummary(state.sessions, approval.codeSessionId, (s) => ({
+          ...s,
+          pendingApprovalCount: s.pendingApprovalCount + 1,
+          runtimeState: s.status === 'active' ? 'waiting_approval' : s.runtimeState,
+        })),
+      };
+    }
+
+    case 'approval.resolved': {
+      const p = event.payload as ApprovalResolvedPayload;
+      const approval = p?.approval;
+      if (!approval?.codeSessionId) return state;
+      return {
+        ...state,
+        sessions: updateSessionSummary(state.sessions, approval.codeSessionId, (s) => {
+          const nextCount = Math.max(0, s.pendingApprovalCount - 1);
+          return {
+            ...s,
+            pendingApprovalCount: nextCount,
+            runtimeState:
+              nextCount === 0 && s.runtimeState === 'waiting_approval'
+                ? 'running'
+                : s.runtimeState,
+          };
+        }),
+      };
+    }
+
+    case 'code_session.created': {
+      const p = event.payload as CodeSessionCreatedPayload;
+      if (!p?.codeSession) return state;
+      const existing = state.sessions.find((s) => s.id === p.codeSession.id);
+      const summary = mergeCodeSessionPatch(existing, p.codeSession, {
+        mounts: p.mounts ?? [],
+      });
+      return {
+        ...state,
+        sessions: upsertCodeSessionInList(state.sessions, summary),
+      };
+    }
+
+    case 'code_session.updated': {
+      const p = event.payload as CodeSessionUpdatedPayload;
+      if (!p?.codeSession) return state;
+      const existing = state.sessions.find((s) => s.id === p.codeSession.id);
+      const summary = mergeCodeSessionPatch(existing, p.codeSession, {
+        mounts: p.mounts,
+        runtimeState: p.runtimeState,
+        pendingApprovalCount: p.pendingApprovalCount,
+      });
+      return {
+        ...state,
+        sessions: upsertCodeSessionInList(state.sessions, summary),
+      };
+    }
+
+    case 'code_session.archived': {
+      const p = event.payload as CodeSessionArchivedPayload;
+      if (!p?.codeSession) return state;
+      const existing = state.sessions.find((s) => s.id === p.codeSession.id);
+      const removed = new Set(p.removedWorktreeIds ?? []);
+      const remainingMounts = (existing?.mounts ?? []).filter(
+        (m) => !removed.has(m.worktreeId),
+      );
+      const summary = mergeCodeSessionPatch(existing, p.codeSession, {
+        mounts: remainingMounts,
+        runtimeState: 'idle',
+      });
+      return {
+        ...state,
+        sessions: upsertCodeSessionInList(state.sessions, summary),
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSession.id]: null,
+        },
+      };
+    }
+
+    case 'code_session.reopened': {
+      const p = event.payload as CodeSessionReopenedPayload;
+      if (!p?.codeSession) return state;
+      const existing = state.sessions.find((s) => s.id === p.codeSession.id);
+      const summary = mergeCodeSessionPatch(existing, p.codeSession, {
+        mounts: p.mounts ?? [],
+        runtimeState: 'idle',
+      });
+      return {
+        ...state,
+        sessions: upsertCodeSessionInList(state.sessions, summary),
+      };
+    }
+
+    case 'code_session.deleted': {
+      const p = event.payload as CodeSessionDeletedPayload;
+      if (!p?.codeSessionId) return state;
+      const messagesBySession = { ...state.messagesBySession };
+      delete messagesBySession[p.codeSessionId];
+      const streamingBySession = { ...state.streamingBySession };
+      delete streamingBySession[p.codeSessionId];
+      const prStatusBySession = { ...state.prStatusBySession };
+      delete prStatusBySession[p.codeSessionId];
+      return {
+        ...state,
+        sessions: state.sessions.filter((s) => s.id !== p.codeSessionId),
+        messagesBySession,
+        streamingBySession,
+        prStatusBySession,
+      };
+    }
+
+    case 'code_session.message_created': {
+      const p = event.payload as CodeSessionMessageCreatedPayload;
+      if (!p?.codeSessionId || !p?.message) return state;
+      return {
+        ...state,
+        messagesBySession: upsertCodeMessageInMap(
+          state.messagesBySession,
+          p.codeSessionId,
+          p.message,
+        ),
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          updatedAt: p.message.createdAt > s.updatedAt ? p.message.createdAt : s.updatedAt,
+        })),
+      };
+    }
+
+    case 'code_session.turn_started': {
+      const p = event.payload as CodeSessionTurnStartedPayload;
+      if (!p?.codeSessionId) return state;
+      const existingMessages = state.messagesBySession[p.codeSessionId] ?? [];
+      let messagesBySession = state.messagesBySession;
+      if (!existingMessages.some((m) => m.id === p.messageId)) {
+        const placeholder: CodeMessage = {
+          id: p.messageId,
+          workspaceId: event.workspaceId,
+          codeSessionId: p.codeSessionId,
+          counterpartCodeSessionId: null,
+          authorKind: 'provider',
+          authorId: null,
+          turnId: p.turnId,
+          status: 'streaming',
+          contentMd: '',
+          blocks: [],
+          createdAt: event.ts,
+        };
+        messagesBySession = upsertCodeMessageInMap(
+          messagesBySession,
+          p.codeSessionId,
+          placeholder,
+        );
+      } else {
+        messagesBySession = updateCodeMessageInMap(
+          messagesBySession,
+          p.codeSessionId,
+          p.messageId,
+          (m) => ({
+            ...m,
+            turnId: p.turnId,
+            status: 'streaming',
+          }),
+        );
+      }
+
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: {
+            messageId: p.messageId,
+            turnId: p.turnId,
+            contentMd: '',
+            blocks: [],
+          },
+        },
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          runtimeState: 'running',
+          updatedAt: event.ts,
+        })),
+      };
+    }
+
+    case 'code_session.turn_delta': {
+      const p = event.payload as CodeSessionTurnDeltaPayload;
+      if (!p?.codeSessionId) return state;
+      const prevStream = state.streamingBySession[p.codeSessionId];
+      let nextStream: CodeSessionStreamingState;
+      if (prevStream && prevStream.messageId === p.messageId) {
+        if (p.channel === 'thought') {
+          const last = prevStream.blocks[prevStream.blocks.length - 1];
+          const nextThought: MessageBlock =
+            last && last.kind === 'thought'
+              ? { kind: 'thought', text: last.text + p.delta }
+              : { kind: 'thought', text: p.delta };
+          nextStream = {
+            ...prevStream,
+            blocks: mergeMessageBlock(prevStream.blocks, nextThought),
+          };
+        } else {
+          nextStream = {
+            ...prevStream,
+            contentMd: prevStream.contentMd + p.delta,
+          };
+        }
+      } else {
+        nextStream = {
+          messageId: p.messageId,
+          turnId: p.turnId,
+          contentMd: p.channel === 'thought' ? '' : p.delta,
+          blocks: p.channel === 'thought' ? [{ kind: 'thought', text: p.delta }] : [],
+        };
+      }
+
+      const messagesBySession = updateCodeMessageInMap(
+        state.messagesBySession,
+        p.codeSessionId,
+        p.messageId,
+        (m) => {
+          if (p.channel === 'thought') {
+            const last = m.blocks[m.blocks.length - 1];
+            const nextThought: MessageBlock =
+              last && last.kind === 'thought'
+                ? { kind: 'thought', text: last.text + p.delta }
+                : { kind: 'thought', text: p.delta };
+            return {
+              ...m,
+              status: 'streaming',
+              blocks: mergeMessageBlock(m.blocks, nextThought),
+            };
+          }
+          return {
+            ...m,
+            status: 'streaming',
+            contentMd: m.contentMd + p.delta,
+          };
+        },
+      );
+
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: nextStream,
+        },
+      };
+    }
+
+    case 'code_session.turn_block': {
+      const p = event.payload as CodeSessionTurnBlockPayload;
+      if (!p?.codeSessionId || !p?.block) return state;
+      const prevStream = state.streamingBySession[p.codeSessionId];
+      const nextStream: CodeSessionStreamingState =
+        prevStream && prevStream.messageId === p.messageId
+          ? {
+              ...prevStream,
+              blocks: mergeMessageBlock(prevStream.blocks, p.block),
+            }
+          : {
+              messageId: p.messageId,
+              turnId: p.turnId,
+              contentMd: '',
+              blocks: [p.block],
+            };
+
+      const messagesBySession = updateCodeMessageInMap(
+        state.messagesBySession,
+        p.codeSessionId,
+        p.messageId,
+        (m) => ({
+          ...m,
+          blocks: mergeMessageBlock(m.blocks, p.block),
+        }),
+      );
+
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: nextStream,
+        },
+      };
+    }
+
+    case 'code_session.turn_completed': {
+      const p = event.payload as CodeSessionTurnCompletedPayload;
+      if (!p?.codeSessionId) return state;
+      const messagesBySession = p.message
+        ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
+        : updateCodeMessageInMap(
+            state.messagesBySession,
+            p.codeSessionId,
+            p.messageId,
+            (m) => ({
+              ...m,
+              status: p.status ?? 'completed',
+            }),
+          );
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: null,
+        },
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          runtimeState: 'idle',
+          updatedAt: event.ts,
+        })),
+      };
+    }
+
+    case 'code_session.turn_interrupted': {
+      const p = event.payload as CodeSessionTurnInterruptedPayload;
+      if (!p?.codeSessionId) return state;
+      const messagesBySession = updateCodeMessageInMap(
+        state.messagesBySession,
+        p.codeSessionId,
+        p.messageId,
+        (m) => ({
+          ...m,
+          status: 'interrupted',
+        }),
+      );
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: null,
+        },
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          runtimeState: 'idle',
+          updatedAt: event.ts,
+        })),
+      };
+    }
+
+    case 'code_session.turn_failed': {
+      const p = event.payload as CodeSessionTurnFailedPayload;
+      if (!p?.codeSessionId) return state;
+      const messagesBySession = updateCodeMessageInMap(
+        state.messagesBySession,
+        p.codeSessionId,
+        p.messageId,
+        (m) => ({
+          ...m,
+          status: 'failed',
+          contentMd: m.contentMd
+            ? `${m.contentMd}\n\nError: ${p.error}`
+            : `Error: ${p.error}`,
+        }),
+      );
+      return {
+        ...state,
+        messagesBySession,
+        streamingBySession: {
+          ...state.streamingBySession,
+          [p.codeSessionId]: null,
+        },
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          runtimeState: 'idle',
+          updatedAt: event.ts,
+        })),
+      };
+    }
+
+    case 'code_session.handoff': {
+      const p = event.payload as CodeSessionHandoffPayload;
+      if (!p?.codeSessionId) return state;
+      const handoffBlock: MessageBlock = {
+        kind: 'handoff',
+        fromProviderProfileId: p.fromProviderProfileId,
+        toProviderProfileId: p.toProviderProfileId,
+        toProviderProfileName: p.toProviderProfileName,
+      };
+      const stream = state.streamingBySession[p.codeSessionId];
+      const existingList = state.messagesBySession[p.codeSessionId] ?? [];
+      let messagesBySession = state.messagesBySession;
+
+      if (stream && existingList.some((m) => m.id === stream.messageId)) {
+        messagesBySession = updateCodeMessageInMap(
+          messagesBySession,
+          p.codeSessionId,
+          stream.messageId,
+          (m) => ({
+            ...m,
+            blocks: mergeMessageBlock(m.blocks, handoffBlock),
+          }),
+        );
+      } else {
+        const marker: CodeMessage = {
+          id: `handoff_${event.seq}_${p.toProviderProfileId}`,
+          workspaceId: event.workspaceId,
+          codeSessionId: p.codeSessionId,
+          counterpartCodeSessionId: null,
+          authorKind: 'provider',
+          authorId: null,
+          turnId: null,
+          status: 'completed',
+          contentMd: '',
+          blocks: [handoffBlock],
+          createdAt: event.ts,
+        };
+        messagesBySession = upsertCodeMessageInMap(
+          messagesBySession,
+          p.codeSessionId,
+          marker,
+        );
+      }
+
+      return {
+        ...state,
+        messagesBySession,
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          providerProfileId: p.toProviderProfileId,
+          updatedAt: event.ts,
+        })),
+      };
+    }
+
+    case 'code_session.pr_updated': {
+      const p = event.payload as CodeSessionPrStatusResponse & {
+        codeSessionId: string;
+        worktreeId: string;
+        prStatus: PullRequestStatus | null;
+      };
+      if (!p?.codeSessionId || !p?.worktreeId) return state;
+      const existing = state.prStatusBySession[p.codeSessionId];
+      return {
+        ...state,
+        prStatusBySession: {
+          ...state.prStatusBySession,
+          [p.codeSessionId]: {
+            ghAvailable: existing?.ghAvailable ?? true,
+            worktrees: {
+              ...(existing?.worktrees ?? {}),
+              [p.worktreeId]: p.prStatus ?? null,
+            },
+          },
+        },
+      };
+    }
+
+    default:
+      return state;
+  }
+}

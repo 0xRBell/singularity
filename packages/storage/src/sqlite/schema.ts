@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   index,
   integer,
@@ -154,9 +155,7 @@ export const sessionsTable = sqliteTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => workspacesTable.id, { onDelete: 'cascade' }),
-    botId: text('bot_id')
-      .notNull()
-      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id').references(() => botsTable.id, { onDelete: 'cascade' }),
     contextType: text('context_type').notNull(),
     contextId: text('context_id').notNull(),
     providerProfileId: text('provider_profile_id').notNull(),
@@ -172,6 +171,9 @@ export const sessionsTable = sqliteTable(
       table.contextType,
       table.contextId,
     ),
+    uniqueIndex('uq_sessions_code_session')
+      .on(table.workspaceId, table.contextType, table.contextId)
+      .where(sql`${table.botId} IS NULL`),
   ],
 );
 
@@ -291,6 +293,120 @@ export const servicesTable = sqliteTable(
   (table) => [uniqueIndex('uq_services_workspace_slug').on(table.workspaceId, table.slug)],
 );
 
+export const projectsTable = sqliteTable(
+  'projects',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    rootPath: text('root_path').notNull(),
+    primaryWorktreeId: text('primary_worktree_id'),
+    defaultBranch: text('default_branch').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('uq_projects_workspace_root_path').on(table.workspaceId, table.rootPath)],
+);
+
+export const worktreesTable = sqliteTable(
+  'worktrees',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projectsTable.id, { onDelete: 'cascade' }),
+    origin: text('origin').notNull(),
+    path: text('path').notNull(),
+    branch: text('branch'),
+    createdByCodeSessionId: text('created_by_code_session_id'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('uq_worktrees_workspace_path').on(table.workspaceId, table.path)],
+);
+
+export const codeSessionsTable = sqliteTable(
+  'code_sessions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    parentCodeSessionId: text('parent_code_session_id'),
+    title: text('title').notNull(),
+    slug: text('slug').notNull(),
+    lifecycle: text('lifecycle').notNull().default('collaborative'),
+    providerProfileId: text('provider_profile_id')
+      .notNull()
+      .references(() => providerProfilesTable.id),
+    model: text('model'),
+    effort: text('effort'),
+    autonomyPolicy: text('autonomy_policy').notNull().default('code_default'),
+    codeMode: text('code_mode').notNull().default('unsupported'),
+    status: text('status').notNull().default('active'),
+    briefJson: text('brief_json'),
+    linkedConversationId: text('linked_conversation_id').references(() => conversationsTable.id, {
+      onDelete: 'set null',
+    }),
+    linkedBotId: text('linked_bot_id').references(() => botsTable.id, { onDelete: 'set null' }),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_code_sessions_workspace_status').on(table.workspaceId, table.status, table.updatedAt),
+  ],
+);
+
+export const codeSessionMountsTable = sqliteTable(
+  'code_session_mounts',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    worktreeId: text('worktree_id')
+      .notNull()
+      .references(() => worktreesTable.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(),
+    mountedAt: text('mounted_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.codeSessionId, table.worktreeId] }),
+    uniqueIndex('uq_code_session_mounts_single_writer')
+      .on(table.worktreeId)
+      .where(sql`${table.role} = 'writer'`),
+  ],
+);
+
+export const codeMessagesTable = sqliteTable(
+  'code_messages',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    counterpartCodeSessionId: text('counterpart_code_session_id'),
+    authorKind: text('author_kind').notNull(),
+    authorId: text('author_id'),
+    turnId: text('turn_id'),
+    status: text('status').notNull().default('completed'),
+    contentMd: text('content_md').notNull(),
+    blocksJson: text('blocks_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_code_messages_session_created').on(table.codeSessionId, table.createdAt, table.id),
+  ],
+);
+
 export const approvalsTable = sqliteTable(
   'approvals',
   {
@@ -298,7 +414,10 @@ export const approvalsTable = sqliteTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => workspacesTable.id, { onDelete: 'cascade' }),
-    botId: text('bot_id').notNull(),
+    botId: text('bot_id'),
+    codeSessionId: text('code_session_id').references(() => codeSessionsTable.id, {
+      onDelete: 'cascade',
+    }),
     conversationId: text('conversation_id'),
     messageId: text('message_id'),
     routineRunId: text('routine_run_id'),
@@ -317,6 +436,8 @@ export const approvalsTable = sqliteTable(
       table.status,
       table.createdAt,
     ),
+    index('idx_approvals_conversation').on(table.conversationId),
+    index('idx_approvals_code_session').on(table.codeSessionId, table.status),
   ],
 );
 

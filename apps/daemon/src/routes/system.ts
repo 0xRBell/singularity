@@ -16,12 +16,20 @@ import {
 } from '@singularity/storage';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
+export type StopAllResult =
+  | number
+  | {
+      cancelledCount: number;
+      stoppedBotTurns?: number;
+      stoppedCodeSessionTurns?: number;
+    };
+
 export interface SystemRoutesOptions {
   storage: StorageProvider;
   version: string;
   startedAt: number;
   buildMtimeMs?: number;
-  onStopAll?: () => Promise<number>;
+  onStopAll?: () => Promise<StopAllResult>;
   onSettingsUpdated?: () => Promise<void>;
   onWorkspaceInitialized?: (workspaceId: string) => Promise<void>;
   onShutdown?: () => Promise<void> | void;
@@ -139,8 +147,21 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
   });
 
   router.post('/stop-all', async (c) => {
-    const cancelledCount = options.onStopAll ? await options.onStopAll() : 0;
-    return c.json({ ok: true, cancelledCount });
+    if (!options.onStopAll) {
+      return c.json({ ok: true, cancelledCount: 0 });
+    }
+    const res = await options.onStopAll();
+    if (typeof res === 'number') {
+      return c.json({ ok: true, cancelledCount: res });
+    }
+    return c.json({
+      ok: true,
+      cancelledCount: res.cancelledCount,
+      ...(res.stoppedBotTurns !== undefined ? { stoppedBotTurns: res.stoppedBotTurns } : {}),
+      ...(res.stoppedCodeSessionTurns !== undefined
+        ? { stoppedCodeSessionTurns: res.stoppedCodeSessionTurns }
+        : {}),
+    });
   });
 
   router.post('/shutdown', (c) => {

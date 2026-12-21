@@ -1,14 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ActorKindSchema,
   ActorRefSchema,
+  AddCodeSessionMountInputSchema,
+  ApprovalCategorySchema,
   ApprovalSchema,
+  ArchiveCodeSessionInputSchema,
   AutonomyPolicySchema,
   BotAvatarSchema,
   BotSchema,
   BotSlugSchema,
   CapabilityReviewSchema,
+  CodeAutonomyPolicySchema,
+  CodeMessageSchema,
+  CodeModeSchema,
+  CodeSessionLifecycleSchema,
+  CodeSessionMountDetailSchema,
+  CodeSessionMountRoleSchema,
+  CodeSessionPrStatusResponseSchema,
+  CodeSessionRuntimeStateSchema,
+  CodeSessionSchema,
+  CodeSessionStatusSchema,
+  CodeSessionSummarySchema,
   ConversationSchema,
   CreateBotInputSchema,
+  CreateCodeSessionInputSchema,
   CreateConversationInputSchema,
   CreateMcpServerInputSchema,
   CreateProviderProfileInputSchema,
@@ -16,9 +32,13 @@ import {
   CreateServiceInputSchema,
   DaemonConfigSchema,
   DEFAULT_APP_BASE_PROMPT,
+  DeleteCodeSessionInputSchema,
+  DirtyWorktreeInfoSchema,
   DiscoveredSkillSchema,
+  DriverCapabilitiesSchema,
   GenerateBotAvatarInputSchema,
   GenerateBotAvatarResponseSchema,
+  GlobalSearchResponseSchema,
   MASCOT_BODY_IDS,
   MASCOT_COLOR_IDS,
   MASCOT_FACE_IDS,
@@ -27,6 +47,10 @@ import {
   ImportMcpJsonInputSchema,
   InitializeWorkspaceInputSchema,
   InstallPluginInputSchema,
+  ListCodeMessagesResponseSchema,
+  ListCodeSessionsResponseSchema,
+  ListProjectsResponseSchema,
+  ListWorktreesResponseSchema,
   MAX_IMAGE_AVATAR_DATA_URL_LENGTH,
   McpHealthResultSchema,
   MessageBlockSchema,
@@ -35,8 +59,12 @@ import {
   PluginFormatSchema,
   PluginPreviewInputSchema,
   PluginSourceKindSchema,
+  ProjectSchema,
+  ProjectWithWorktreesSchema,
   ProviderProfileSchema,
+  PullRequestStatusSchema,
   PutSecretInputSchema,
+  RegisterProjectInputSchema,
   ResolveApprovalInputSchema,
   RoutinePreCheckOutputSchema,
   RoutineRunSchema,
@@ -44,6 +72,7 @@ import {
   RoutineSchema,
   RulesDocumentSchema,
   SecretMetadataSchema,
+  SendCodeMessageInputSchema,
   SendMessageInputSchema,
   ServiceDetailResponseSchema,
   ServiceLogChunkPayloadSchema,
@@ -52,8 +81,12 @@ import {
   ServiceManifestSchema,
   ServiceRecordSchema,
   ServiceStatusChangedPayloadSchema,
+  SessionContextTypeSchema,
+  SessionPointerSchema,
+  StopAllResponseSchema,
   TriggerRoutineInputSchema,
   TurnEventSchema,
+  UpdateCodeSessionInputSchema,
   UpdateMcpServerInputSchema,
   UpdatePluginInputSchema,
   UpdateRoutineInputSchema,
@@ -61,8 +94,13 @@ import {
   UpdateServiceInputSchema,
   WebhookIngressStatusSchema,
   WorkspaceSchema,
+  WorktreeDiffResponseSchema,
+  WorktreeFileEntrySchema,
+  WorktreeOriginSchema,
+  WorktreeSchema,
   WsClientFrameSchema,
   WsEventEnvelopeSchema,
+  WsEventTypeSchema,
   WsServerControlFrameSchema,
 } from './index.js';
 
@@ -591,5 +629,305 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         lastError: null,
       }).listening,
     ).toBe(true);
+  });
+
+  it('validates Phase 6 Code Session contracts, invariants, search hits, and 16 WS event types', () => {
+    // Hard invariant: ActorKindSchema must NOT contain 'code_session'
+    expect(ActorKindSchema.options).not.toContain('code_session');
+    expect(ActorKindSchema.safeParse('code_session').success).toBe(false);
+
+    // StopAllResponseSchema remains backwards-compatible with optional breakdown fields
+    expect(StopAllResponseSchema.parse({ ok: true, cancelledCount: 3 })).toEqual({
+      ok: true,
+      cancelledCount: 3,
+    });
+    expect(
+      StopAllResponseSchema.parse({
+        ok: true,
+        cancelledCount: 5,
+        stoppedBotTurns: 2,
+        stoppedCodeSessionTurns: 3,
+      }).stoppedCodeSessionTurns,
+    ).toBe(3);
+
+    // Provider capabilities, SessionContextType, and nullable botId
+    expect(DriverCapabilitiesSchema.parse({ supportsCodeMode: true }).supportsCodeMode).toBe(true);
+    expect(SessionContextTypeSchema.parse('code_session')).toBe('code_session');
+    const codeSessionPtr = SessionPointerSchema.parse({
+      id: 'sess_cs_1',
+      workspaceId: 'ws_1',
+      botId: null,
+      contextType: 'code_session',
+      contextId: 'cs_1',
+      providerProfileId: 'prof_1',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    expect(codeSessionPtr.botId).toBeNull();
+
+    // Approvals: project_register category, nullable botId, codeSessionId default null
+    expect(ApprovalCategorySchema.parse('project_register')).toBe('project_register');
+    expect(
+      TurnEventSchema.parse({
+        type: 'approval.requested',
+        requestId: 'req_proj',
+        category: 'project_register',
+        title: 'Register repo',
+      }).type,
+    ).toBe('approval.requested');
+
+    const codeApproval = ApprovalSchema.parse({
+      id: 'appr_cs_1',
+      workspaceId: 'ws_1',
+      botId: null,
+      codeSessionId: 'cs_1',
+      category: 'shell',
+      title: 'Run tests',
+      createdAt: now,
+    });
+    expect(codeApproval.botId).toBeNull();
+    expect(codeApproval.codeSessionId).toBe('cs_1');
+
+    const botApproval = ApprovalSchema.parse({
+      id: 'appr_bot_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      category: 'file_write',
+      title: 'Write file',
+      createdAt: now,
+    });
+    expect(botApproval.codeSessionId).toBeNull();
+
+    // Core Code Session entities and defaults
+    expect(WorktreeOriginSchema.parse('managed')).toBe('managed');
+    expect(CodeSessionLifecycleSchema.parse('collaborative')).toBe('collaborative');
+    expect(CodeAutonomyPolicySchema.parse('code_default')).toBe('code_default');
+    expect(CodeModeSchema.parse('off')).toBe('off');
+    expect(CodeSessionStatusSchema.parse('active')).toBe('active');
+    expect(CodeSessionRuntimeStateSchema.parse('idle')).toBe('idle');
+    expect(CodeSessionMountRoleSchema.parse('writer')).toBe('writer');
+
+    const project = ProjectSchema.parse({
+      id: 'proj_1',
+      workspaceId: 'ws_1',
+      name: 'singularity',
+      rootPath: '/repos/singularity',
+      primaryWorktreeId: 'wt_1',
+      defaultBranch: 'main',
+      createdAt: now,
+    });
+
+    const worktree = WorktreeSchema.parse({
+      id: 'wt_1',
+      workspaceId: 'ws_1',
+      projectId: 'proj_1',
+      origin: 'mounted',
+      path: '/repos/singularity',
+      branch: 'main',
+      createdAt: now,
+    });
+    expect(worktree.createdByCodeSessionId).toBeNull();
+
+    const projectWithWts = ProjectWithWorktreesSchema.parse({
+      ...project,
+      worktrees: [worktree],
+    });
+    expect(ListProjectsResponseSchema.parse({ projects: [projectWithWts] }).projects).toHaveLength(1);
+    expect(ListWorktreesResponseSchema.parse({ worktrees: [worktree] }).worktrees).toHaveLength(1);
+
+    expect(
+      RegisterProjectInputSchema.parse({ path: '  /repos/app  ', name: '  app  ' }),
+    ).toEqual({ path: '/repos/app', name: 'app' });
+    expect(RegisterProjectInputSchema.safeParse({ path: '/bad\0path' }).success).toBe(false);
+    expect(RegisterProjectInputSchema.safeParse({ path: '   ' }).success).toBe(false);
+
+    const cs = CodeSessionSchema.parse({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      title: 'Fix auth',
+      slug: 'fix-auth',
+      providerProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(cs.parentCodeSessionId).toBeNull();
+    expect(cs.lifecycle).toBe('collaborative');
+    expect(cs.autonomyPolicy).toBe('code_default');
+    expect(cs.codeMode).toBe('unsupported');
+    expect(cs.status).toBe('active');
+    expect(cs.briefJson).toBeNull();
+    expect(cs.linkedConversationId).toBeNull();
+    expect(cs.linkedBotId).toBeNull();
+
+    const mountDetail = CodeSessionMountDetailSchema.parse({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      worktreeId: 'wt_1',
+      role: 'writer',
+      mountedAt: now,
+      worktree,
+      projectName: 'singularity',
+    });
+
+    const summary = CodeSessionSummarySchema.parse({
+      ...cs,
+      mounts: [mountDetail],
+      runtimeState: 'running',
+      pendingApprovalCount: 1,
+    });
+    expect(
+      ListCodeSessionsResponseSchema.parse({ codeSessions: [summary] }).codeSessions,
+    ).toHaveLength(1);
+
+    const codeMsg = CodeMessageSchema.parse({
+      id: 'cmsg_1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      authorKind: 'provider',
+      turnId: 'turn_1',
+      contentMd: 'Investigating...',
+      blocks: [{ kind: 'thought', text: 'Checking auth middleware' }],
+      createdAt: now,
+    });
+    expect(codeMsg.counterpartCodeSessionId).toBeNull();
+    expect(codeMsg.authorId).toBeNull();
+    expect(codeMsg.status).toBe('completed');
+    expect(
+      ListCodeMessagesResponseSchema.parse({ messages: [codeMsg], hasMore: true }).hasMore,
+    ).toBe(true);
+
+    const createCs = CreateCodeSessionInputSchema.parse({
+      projectId: 'proj_1',
+      prompt: '  Fix auth bug  ',
+    });
+    expect(createCs.prompt).toBe('Fix auth bug');
+    expect(createCs.createWorktree).toBe(true);
+    expect(CreateCodeSessionInputSchema.safeParse({ projectId: 'p', prompt: '   ' }).success).toBe(
+      false,
+    );
+
+    expect(
+      UpdateCodeSessionInputSchema.parse({ autonomyPolicy: 'code_loose', codeMode: 'on' })
+        .autonomyPolicy,
+    ).toBe('code_loose');
+    expect(
+      SendCodeMessageInputSchema.parse({ contentMd: '  Continue  ', writeWorktreeIds: ['wt_1'] }),
+    ).toEqual({ contentMd: 'Continue', writeWorktreeIds: ['wt_1'] });
+    expect(SendCodeMessageInputSchema.safeParse({ contentMd: '   ' }).success).toBe(false);
+    expect(
+      AddCodeSessionMountInputSchema.parse({ projectId: 'proj_2', createWorktree: false })
+        .createWorktree,
+    ).toBe(false);
+    expect(ArchiveCodeSessionInputSchema.parse({ forceDirty: true }).forceDirty).toBe(true);
+    expect(DeleteCodeSessionInputSchema.parse({ forceDirty: false }).forceDirty).toBe(false);
+
+    // Worktree inspection schemas
+    const pr = PullRequestStatusSchema.parse({
+      number: 42,
+      title: 'Fix auth bug',
+      url: 'https://github.com/acme/singularity/pull/42',
+      state: 'OPEN',
+    });
+    expect(pr.isDraft).toBe(false);
+    expect(
+      CodeSessionPrStatusResponseSchema.parse({
+        worktrees: { wt_1: pr, wt_2: null },
+        ghAvailable: true,
+      }).ghAvailable,
+    ).toBe(true);
+
+    expect(
+      WorktreeFileEntrySchema.parse({
+        name: 'index.ts',
+        path: 'src/index.ts',
+        kind: 'file',
+        size: 128,
+      }).kind,
+    ).toBe('file');
+    expect(
+      WorktreeDiffResponseSchema.parse({
+        branch: 'singularity/fix-auth',
+        headSha: 'abc123',
+        staged: '',
+        unstaged: 'diff --git a/x b/x',
+        untracked: ['new.ts'],
+        summary: { filesChanged: 1, insertions: 3, deletions: 1 },
+      }).summary.filesChanged,
+    ).toBe(1);
+    expect(
+      DirtyWorktreeInfoSchema.parse({
+        worktreeId: 'wt_1',
+        projectId: 'proj_1',
+        projectName: 'singularity',
+        path: '/tmp/wt_1',
+        branch: 'singularity/fix-auth',
+        stagedCount: 0,
+        unstagedCount: 1,
+        untrackedCount: 1,
+        summary: '1 unstaged, 1 untracked',
+      }).untrackedCount,
+    ).toBe(1);
+
+    // GlobalSearchResponseSchema defaults projects and codeSessions to []
+    const searchRes = GlobalSearchResponseSchema.parse({
+      query: 'auth',
+      messages: [],
+      bots: [],
+      conversations: [],
+      routines: [],
+      services: [],
+      files: [],
+    });
+    expect(searchRes.projects).toEqual([]);
+    expect(searchRes.codeSessions).toEqual([]);
+    const searchWithCode = GlobalSearchResponseSchema.parse({
+      query: 'auth',
+      messages: [],
+      bots: [],
+      conversations: [],
+      routines: [],
+      services: [],
+      files: [],
+      projects: [
+        { id: 'proj_1', name: 'singularity', rootPath: '/repos/singularity', defaultBranch: 'main' },
+      ],
+      codeSessions: [
+        { id: 'cs_1', title: 'Fix auth', slug: 'fix-auth', status: 'active', projectIds: ['proj_1'] },
+      ],
+    });
+    expect(searchWithCode.projects).toHaveLength(1);
+    expect(searchWithCode.codeSessions).toHaveLength(1);
+
+    // All 16 Phase 6 WebSocket event types exist in WsEventTypeSchema
+    const expectedPhase6Events = [
+      'project.created',
+      'project.deleted',
+      'code_session.created',
+      'code_session.updated',
+      'code_session.archived',
+      'code_session.reopened',
+      'code_session.deleted',
+      'code_session.message_created',
+      'code_session.turn_started',
+      'code_session.turn_delta',
+      'code_session.turn_block',
+      'code_session.turn_completed',
+      'code_session.turn_interrupted',
+      'code_session.turn_failed',
+      'code_session.handoff',
+      'code_session.pr_updated',
+    ] as const;
+    for (const eventType of expectedPhase6Events) {
+      expect(WsEventTypeSchema.safeParse(eventType).success).toBe(true);
+      expect(
+        WsEventEnvelopeSchema.parse({
+          seq: 1,
+          ts: now,
+          workspaceId: 'ws_1',
+          type: eventType,
+          payload: {},
+        }).type,
+      ).toBe(eventType);
+    }
   });
 });

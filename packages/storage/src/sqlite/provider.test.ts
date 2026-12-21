@@ -1,6 +1,8 @@
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_APP_BASE_PROMPT } from '@singularity/contracts';
 import type { StorageProvider } from '../repositories.js';
+import { SQLITE_MIGRATIONS, configureSqlitePragmas, runSqliteMigrations } from './migrations.js';
 import { createSqliteStorageProvider } from './provider.js';
 
 describe('SqliteStorageProvider', () => {
@@ -255,6 +257,7 @@ describe('SqliteStorageProvider', () => {
       id: 'appr_1',
       workspaceId: 'ws_1',
       botId: 'bot_1',
+      codeSessionId: null,
       conversationId: 'dc_1',
       messageId: 'm_3',
       routineRunId: null,
@@ -464,6 +467,7 @@ describe('SqliteStorageProvider', () => {
       id: 'ap_1',
       workspaceId: 'ws_1',
       botId: 'bot_1',
+      codeSessionId: null,
       conversationId: 'dc_1',
       messageId: null,
       routineRunId: null,
@@ -480,6 +484,7 @@ describe('SqliteStorageProvider', () => {
       id: 'ap_2',
       workspaceId: 'ws_1',
       botId: 'bot_2',
+      codeSessionId: null,
       conversationId: 'dc_2',
       messageId: null,
       routineRunId: null,
@@ -994,5 +999,463 @@ describe('SqliteStorageProvider', () => {
     expect(renamed?.title).toBe('Builder renamed');
     expect(renamed?.selectedModelId).toBe('grok-4');
     expect(renamed?.selectedReasoningLevel).toBe('high');
+  });
+
+  it('upgrades a v5 database to v6 without losing workspaces, bots, sessions, or approvals', () => {
+    const rawDb = new Database(':memory:');
+    configureSqlitePragmas(rawDb);
+    try {
+      // Apply only migrations v1..v5
+      rawDb.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 5)) {
+        rawDb.exec(m.sql);
+        rawDb
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(m.version, m.name, now);
+      }
+
+      // Seed pre-existing v5 rows
+      rawDb
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+           VALUES ('ws_v5', 'V5 WS', '/tmp/v5', '', 6, 1, '{}', 1, ?, ?)`,
+        )
+        .run(now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, command_override, args_json, default_model, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_v5', 'ws_v5', 'claude', 'Claude', NULL, '[]', NULL, '{}', '{}', 'authenticated', ?, ?)`,
+        )
+        .run(now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO bots (id, workspace_id, slug, name, description, avatar_json, default_provider_profile_id, default_model, instructions, override_base_prompt, autonomy_policy_json, isolation_enabled, mcp_overrides_json, skill_overrides_json, archived_at, created_at, updated_at)
+           VALUES ('bot_v5', 'ws_v5', 'helper', 'Helper', '', '{"kind":"icon","value":"bot"}', 'prof_v5', NULL, '', 0, '{}', 1, '{}', '{}', NULL, ?, ?)`,
+        )
+        .run(now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at)
+           VALUES ('sess_v5', 'ws_v5', 'bot_v5', 'direct_chat', 'dc_v5', 'prof_v5', 'acp_v5', 'warm', ?, ?)`,
+        )
+        .run(now, now);
+      rawDb
+        .prepare(
+          `INSERT INTO approvals (id, workspace_id, bot_id, conversation_id, message_id, routine_run_id, category, title, payload_json, status, resolved_by_actor_id, resolution_note, created_at, resolved_at)
+           VALUES ('appr_v5', 'ws_v5', 'bot_v5', 'dc_v5', NULL, NULL, 'shell', 'Old approval', '{}', 'pending', NULL, NULL, ?, NULL)`,
+        )
+        .run(now);
+
+      // Run v6 migration
+      runSqliteMigrations(rawDb);
+
+      // Verify migration recorded and all v5 rows preserved
+      const versions = rawDb
+        .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
+        .all() as { version: number }[];
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6]);
+
+      const sess = rawDb
+        .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
+        .get('sess_v5') as { id: string; bot_id: string; acp_session_id: string };
+      expect(sess).toEqual({ id: 'sess_v5', bot_id: 'bot_v5', acp_session_id: 'acp_v5' });
+
+      const appr = rawDb
+        .prepare('SELECT id, bot_id, code_session_id, title FROM approvals WHERE id = ?')
+        .get('appr_v5') as {
+        id: string;
+        bot_id: string;
+        code_session_id: string | null;
+        title: string;
+      };
+      expect(appr).toEqual({
+        id: 'appr_v5',
+        bot_id: 'bot_v5',
+        code_session_id: null,
+        title: 'Old approval',
+      });
+
+      // Verify partial unique indexes exist
+      const idxNames = (
+        rawDb
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('uq_sessions_code_session', 'uq_code_session_mounts_single_writer', 'idx_approvals_code_session', 'idx_approvals_conversation', 'idx_code_messages_session_created', 'idx_code_sessions_workspace_status')")
+          .all() as { name: string }[]
+      ).map((r) => r.name);
+      expect(idxNames.sort()).toEqual([
+        'idx_approvals_code_session',
+        'idx_approvals_conversation',
+        'idx_code_messages_session_created',
+        'idx_code_sessions_workspace_status',
+        'uq_code_session_mounts_single_writer',
+        'uq_sessions_code_session',
+      ]);
+
+      // Verify sessions accepts NULL bot_id and enforces uq_sessions_code_session
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at)
+           VALUES ('sess_cs_1', 'ws_v5', NULL, 'code_session', 'cs_1', 'prof_v5', NULL, 'warm', ?, ?)`,
+        )
+        .run(now, now);
+      expect(() =>
+        rawDb
+          .prepare(
+            `INSERT INTO sessions (id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at)
+             VALUES ('sess_cs_dup', 'ws_v5', NULL, 'code_session', 'cs_1', 'prof_v5', NULL, 'warm', ?, ?)`,
+          )
+          .run(now, now),
+      ).toThrow();
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('supports Phase 6 projects, worktrees, code sessions, single-writer locks, nullable botId sessions/approvals, and code message pagination', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_1',
+      name: 'Code WS',
+      rootPath: '/tmp/singularity',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_1',
+      workspaceId: 'ws_1',
+      driverId: 'claude',
+      name: 'Claude',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: true,
+        supportsCodeMode: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.bots.upsert({
+      id: 'bot_1',
+      workspaceId: 'ws_1',
+      slug: 'coder',
+      name: 'Coder',
+      description: '',
+      avatar: { kind: 'icon', value: 'code' },
+      defaultProviderProfileId: 'prof_1',
+      defaultModel: null,
+      instructions: '',
+      overrideBasePrompt: false,
+      autonomyPolicy: { mode: 'workspace_auto', rules: [] },
+      isolationEnabled: true,
+      mcpOverrides: {},
+      skillOverrides: {},
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Project + Worktrees
+    const proj = await storage.repos.projects.upsert({
+      id: 'proj_1',
+      workspaceId: 'ws_1',
+      name: 'singularity',
+      rootPath: '/repos/singularity',
+      primaryWorktreeId: null,
+      defaultBranch: 'main',
+      createdAt: now,
+    });
+    const wt1 = await storage.repos.worktrees.upsert({
+      id: 'wt_1',
+      workspaceId: 'ws_1',
+      projectId: proj.id,
+      origin: 'mounted',
+      path: '/repos/singularity',
+      branch: 'main',
+      createdByCodeSessionId: null,
+      createdAt: now,
+    });
+    await storage.repos.projects.upsert({ ...proj, primaryWorktreeId: wt1.id });
+    expect((await storage.repos.projects.getByRootPath('ws_1', '/repos/singularity'))?.primaryWorktreeId).toBe(
+      'wt_1',
+    );
+    expect((await storage.repos.worktrees.getByPath('ws_1', '/repos/singularity'))?.id).toBe('wt_1');
+    expect(await storage.repos.worktrees.listByProject('proj_1')).toHaveLength(1);
+    expect(await storage.repos.worktrees.listByWorkspace('ws_1')).toHaveLength(1);
+
+    // Code Sessions with Phase 7 seams
+    const cs1 = await storage.repos.codeSessions.upsert({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Fix auth',
+      slug: 'fix-auth',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: 'claude-sonnet-4',
+      effort: 'high',
+      autonomyPolicy: 'code_default',
+      codeMode: 'off',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: 'bot_1',
+      createdAt: now,
+      updatedAt: '2026-12-13T12:01:00.000Z',
+    });
+    const cs2 = await storage.repos.codeSessions.upsert({
+      id: 'cs_2',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Add tests',
+      slug: 'add-tests',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'archived',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: '2026-12-13T12:02:00.000Z',
+    });
+
+    const loadedCs1 = await storage.repos.codeSessions.getById('cs_1');
+    expect(loadedCs1).toMatchObject({
+      parentCodeSessionId: null,
+      lifecycle: 'collaborative',
+      briefJson: null,
+      linkedBotId: 'bot_1',
+      model: 'claude-sonnet-4',
+      effort: 'high',
+    });
+
+    // Multiple reader mounts on the same worktree are allowed
+    await storage.repos.codeSessions.upsertMount({
+      workspaceId: 'ws_1',
+      codeSessionId: cs1.id,
+      worktreeId: wt1.id,
+      role: 'reader',
+      mountedAt: now,
+    });
+    await storage.repos.codeSessions.upsertMount({
+      workspaceId: 'ws_1',
+      codeSessionId: cs2.id,
+      worktreeId: wt1.id,
+      role: 'reader',
+      mountedAt: now,
+    });
+    expect(await storage.repos.codeSessions.listMountsByWorktree(wt1.id)).toHaveLength(2);
+    expect(await storage.repos.codeSessions.listMountsByWorkspace('ws_1')).toHaveLength(2);
+
+    // Filter list by status, projectId, and linkedBotId
+    expect(await storage.repos.codeSessions.list('ws_1', { status: 'active' })).toHaveLength(1);
+    expect(await storage.repos.codeSessions.list('ws_1', { status: 'archived' })).toHaveLength(1);
+    expect(await storage.repos.codeSessions.list('ws_1', { status: 'all', projectId: 'proj_1' })).toHaveLength(2);
+    expect(await storage.repos.codeSessions.list('ws_1', { linkedBotId: 'bot_1' })).toHaveLength(1);
+
+    // claimWriterLocks acquires atomically and blocks a second writer with structured conflict
+    const claim1 = await storage.repos.codeSessions.claimWriterLocks(cs1.id, [wt1.id]);
+    expect(claim1).toEqual({ ok: true });
+    // Re-claiming own lock succeeds
+    expect(await storage.repos.codeSessions.claimWriterLocks(cs1.id, [wt1.id])).toEqual({ ok: true });
+
+    const claim2 = await storage.repos.codeSessions.claimWriterLocks(cs2.id, [wt1.id]);
+    expect(claim2).toEqual({
+      ok: false,
+      conflict: {
+        worktreeId: wt1.id,
+        lockedByCodeSessionId: cs1.id,
+        lockedByTitle: 'Fix auth',
+      },
+    });
+
+    // Direct upsertMount with second writer hits SQLite partial unique index constraint
+    await expect(
+      storage.repos.codeSessions.upsertMount({
+        workspaceId: 'ws_1',
+        codeSessionId: cs2.id,
+        worktreeId: wt1.id,
+        role: 'writer',
+        mountedAt: now,
+      }),
+    ).rejects.toThrow(/UNIQUE constraint failed/);
+
+    // releaseWriterLocks releases cs1 back to reader so cs2 can acquire
+    expect(await storage.repos.codeSessions.releaseWriterLocks(cs1.id)).toBe(1);
+    expect(await storage.repos.codeSessions.claimWriterLocks(cs2.id, [wt1.id])).toEqual({ ok: true });
+
+    // releaseAllWriterLocks resets workspace writers (crash recovery)
+    expect(await storage.repos.codeSessions.releaseAllWriterLocks('ws_1')).toBe(1);
+    expect(
+      (await storage.repos.codeSessions.listMounts(cs2.id)).every((m) => m.role === 'reader'),
+    ).toBe(true);
+
+    // Sessions with botId: null round-trip and upsert by key
+    const s1 = await storage.repos.sessions.upsert({
+      id: 'sess_code_1',
+      workspaceId: 'ws_1',
+      botId: null,
+      contextType: 'code_session',
+      contextId: cs1.id,
+      providerProfileId: 'prof_1',
+      acpSessionId: 'acp_code_1',
+      state: 'warm',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    expect(s1.botId).toBeNull();
+    const sFound = await storage.repos.sessions.getByKey('ws_1', null, 'code_session', cs1.id);
+    expect(sFound?.acpSessionId).toBe('acp_code_1');
+
+    // Handoff upsert with different id for same null-botId key updates in place
+    const sUpdated = await storage.repos.sessions.upsert({
+      id: 'sess_code_new_id',
+      workspaceId: 'ws_1',
+      botId: null,
+      contextType: 'code_session',
+      contextId: cs1.id,
+      providerProfileId: 'prof_2',
+      acpSessionId: 'acp_code_2',
+      state: 'warm',
+      lastActiveAt: '2026-12-13T12:05:00.000Z',
+      createdAt: '2026-12-13T12:05:00.000Z',
+    });
+    expect(sUpdated.id).toBe('sess_code_1');
+    expect(sUpdated.providerProfileId).toBe('prof_2');
+
+    // markCodeSessionsParked parks only code_session warm rows
+    await storage.repos.sessions.upsert({
+      id: 'sess_bot_warm',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      contextType: 'direct_chat',
+      contextId: 'dc_1',
+      providerProfileId: 'prof_1',
+      acpSessionId: 'acp_bot',
+      state: 'warm',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    expect(await storage.repos.sessions.markCodeSessionsParked('ws_1')).toBe(1);
+    expect(
+      (await storage.repos.sessions.getByKey('ws_1', null, 'code_session', cs1.id))?.state,
+    ).toBe('parked');
+    expect(
+      (await storage.repos.sessions.getByKey('ws_1', 'bot_1', 'direct_chat', 'dc_1'))?.state,
+    ).toBe('warm');
+
+    // Code messages: Phase 7 seam, pagination with hasMore, getByTurnId, markInFlightInterrupted
+    for (let i = 1; i <= 4; i++) {
+      await storage.repos.codeMessages.upsert({
+        id: `cmsg_${i}`,
+        workspaceId: 'ws_1',
+        codeSessionId: cs1.id,
+        counterpartCodeSessionId: null,
+        authorKind: i % 2 === 1 ? 'human' : 'provider',
+        authorId: i % 2 === 1 ? 'local-owner' : null,
+        turnId: i === 4 ? 'turn_live' : `turn_${i}`,
+        status: i === 4 ? 'streaming' : 'completed',
+        contentMd: `Msg ${i}`,
+        blocks: i === 2 ? [{ kind: 'thought', text: 'thinking' }] : [],
+        createdAt: now,
+      });
+    }
+
+    const page1 = await storage.repos.codeMessages.listByCodeSession(cs1.id, { limit: 2 });
+    expect(page1.hasMore).toBe(true);
+    expect(page1.messages.map((m) => m.id)).toEqual(['cmsg_3', 'cmsg_4']);
+    expect(page1.messages[0]?.counterpartCodeSessionId).toBeNull();
+
+    const page2 = await storage.repos.codeMessages.listByCodeSession(cs1.id, {
+      limit: 2,
+      beforeId: 'cmsg_3',
+    });
+    expect(page2.hasMore).toBe(false);
+    expect(page2.messages.map((m) => m.id)).toEqual(['cmsg_1', 'cmsg_2']);
+    expect(page2.messages[1]?.blocks).toEqual([{ kind: 'thought', text: 'thinking' }]);
+
+    expect((await storage.repos.codeMessages.getByTurnId(cs1.id, 'turn_live'))?.id).toBe('cmsg_4');
+    expect(await storage.repos.codeMessages.markInFlightInterrupted('ws_1')).toBe(1);
+    expect((await storage.repos.codeMessages.getById('cmsg_4'))?.status).toBe('interrupted');
+    await storage.repos.codeMessages.updateStatus('cmsg_4', 'completed');
+    expect((await storage.repos.codeMessages.getById('cmsg_4'))?.status).toBe('completed');
+
+    // Approvals: nullable botId, codeSessionId filtering, expirePendingByCodeSessions, cascade delete
+    await storage.repos.approvals.upsert({
+      id: 'appr_cs_pending',
+      workspaceId: 'ws_1',
+      botId: null,
+      codeSessionId: cs1.id,
+      conversationId: null,
+      messageId: null,
+      routineRunId: null,
+      category: 'shell',
+      title: 'Run pnpm test',
+      payload: { command: 'pnpm test' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+    await storage.repos.approvals.upsert({
+      id: 'appr_bot_pending',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      codeSessionId: null,
+      conversationId: 'dc_1',
+      messageId: null,
+      routineRunId: null,
+      category: 'shell',
+      title: 'Bot cmd',
+      payload: {},
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+
+    expect(
+      await storage.repos.approvals.list('ws_1', { status: 'pending', codeSessionId: cs1.id }),
+    ).toHaveLength(1);
+    expect(await storage.repos.approvals.expirePendingByCodeSessions('ws_1')).toBe(1);
+    expect((await storage.repos.approvals.getById('appr_cs_pending'))?.status).toBe('expired');
+    expect((await storage.repos.approvals.getById('appr_bot_pending'))?.status).toBe('pending');
+
+    // Deleting code session cascades to its approvals, mounts, and messages
+    await storage.repos.codeSessions.delete(cs1.id);
+    expect(await storage.repos.approvals.getById('appr_cs_pending')).toBeNull();
+    expect(await storage.repos.codeSessions.listMounts(cs1.id)).toEqual([]);
+    expect((await storage.repos.codeMessages.listByCodeSession(cs1.id)).messages).toEqual([]);
   });
 });

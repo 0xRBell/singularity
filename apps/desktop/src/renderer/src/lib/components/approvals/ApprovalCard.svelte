@@ -1,7 +1,10 @@
 <script lang="ts">
   import type { Approval, ApprovalDecision } from '@singularity/contracts';
-  import { AlertTriangle, Check, ShieldCheck, X } from '@lucide/svelte';
+  import { AlertTriangle, Check, Code2, ShieldCheck, X } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { shouldShowApproveAlways } from '$lib/stores/code-session-events';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -19,6 +22,8 @@
 
   let isResolving = $derived(Boolean(approvalsStore.resolvingIds[approval.id]));
   let bot = $derived(workspaceStore.bots.find((b) => b.id === approval.botId));
+  let codeSession = $derived(codeSessionsStore.getSession(approval.codeSessionId));
+  let allowApproveAlways = $derived(shouldShowApproveAlways(approval));
 
   const categoryLabels: Record<Approval['category'], string> = {
     shell: 'Shell Command',
@@ -27,6 +32,7 @@
     service_lifecycle: 'Service Action',
     connector_outbound: 'Connector Outbound',
     plugin_install: 'Plugin Install',
+    project_register: 'Register Project',
   };
 
   let payloadPreview = $derived.by(() => {
@@ -83,6 +89,25 @@
           {#if bot && !inline}
             <span class="font-mono-tabular text-[11px] text-base-content/45">@{bot.slug}</span>
           {/if}
+          {#if approval.codeSessionId && !inline}
+            <button
+              type="button"
+              onclick={() => {
+                const pid = codeSession?.mounts[0]?.worktree.projectId ?? null;
+                uiStore.selectCodeSession(approval.codeSessionId, pid);
+                if (approval.codeSessionId) {
+                  void codeSessionsStore.openSession(approval.codeSessionId).catch(() => {});
+                }
+              }}
+              class="inline-flex items-center gap-1 rounded-full bg-base-300/80 px-2 py-0.5 text-[10.5px] font-medium text-base-content/75 transition-colors hover:bg-primary/15 hover:text-primary"
+              title="Open Code Session"
+            >
+              <Code2 class="h-2.5 w-2.5" />
+              <span class="max-w-[160px] truncate">
+                {codeSession?.title ?? 'Code Session'}
+              </span>
+            </button>
+          {/if}
         </div>
         <div class="mt-0.5 text-[14px] font-semibold text-base-content">{approval.title}</div>
       </div>
@@ -132,14 +157,16 @@
           <Check class="h-3.5 w-3.5" />
           Approve Once
         </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={isResolving}
-          onclick={() => handleResolve('approve_always')}
-        >
-          Approve Always
-        </Button>
+        {#if allowApproveAlways}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={isResolving}
+            onclick={() => handleResolve('approve_always')}
+          >
+            Approve Always
+          </Button>
+        {/if}
         <Button
           variant="danger"
           size="sm"
