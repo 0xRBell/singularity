@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Bot, ProviderProfile, Workspace } from '@singularity/contracts';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
@@ -1157,6 +1160,100 @@ describe('ApprovalGate', () => {
           payload: { toolName },
         }),
       ).toEqual({ outcome: 'allow', forceAsk: false });
+    }
+  });
+
+  it('allows read-only access to readOnlyExtraPaths (e.g. ~/.agents) while still gating writes and hard denies', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-ag-ro-extra-'));
+    try {
+      const worktree = path.join(tmpRoot, 'worktree');
+      const agentsDir = path.join(tmpRoot, '.agents');
+      const skillFile = path.join(agentsDir, 'skills', 'implement-spec', 'SKILL.md');
+      await fs.mkdir(worktree, { recursive: true });
+      await fs.mkdir(path.dirname(skillFile), { recursive: true });
+      await fs.writeFile(skillFile, '# Implement Spec\n');
+
+      const baseInput = {
+        cwd: worktree,
+        defaultBranchesByWorktree: new Map([[worktree, 'main']]),
+        currentBranchesByWorktree: new Map([[worktree, 'feat/test']]),
+        writableWorktreePaths: [worktree],
+        readOnlyWorktreePaths: [] as string[],
+        readOnlyExtraPaths: [agentsDir],
+      };
+
+      // Without readOnlyExtraPaths, reading skillFile is denied
+      const withoutExtra = evaluateCodeSessionPolicy({
+        ...baseInput,
+        readOnlyExtraPaths: undefined,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { path: skillFile, readOnly: true, outsideWorkspace: false },
+      });
+      expect(withoutExtra.outcome).toBe('ask');
+      expect(withoutExtra.forceAsk).toBe(true);
+      expect(withoutExtra.reason).toContain('Read access denied outside mounted worktrees');
+
+      // With readOnlyExtraPaths, verified reads (absolute and relative) auto-allow in code_default & code_loose
+      const relSkillPath = path.relative(worktree, skillFile);
+      for (const policy of ['code_default', 'code_loose'] as const) {
+        for (const target of [skillFile, relSkillPath]) {
+          expect(
+            evaluateCodeSessionPolicy({
+              ...baseInput,
+              autonomyPolicy: policy,
+              category: 'mcp_tool',
+              payload: { path: target, readOnly: true, outsideWorkspace: false },
+            }),
+          ).toEqual({ outcome: 'allow', forceAsk: false });
+        }
+      }
+
+      // Writes inside readOnlyExtraPaths remain denied / forceAsk in both policies
+      for (const policy of ['code_default', 'code_loose'] as const) {
+        const writeCheck = evaluateCodeSessionPolicy({
+          ...baseInput,
+          autonomyPolicy: policy,
+          category: 'file_write',
+          payload: { path: skillFile },
+        });
+        expect(writeCheck.outcome).toBe('ask');
+        expect(writeCheck.forceAsk).toBe(true);
+        expect(writeCheck.reason).toContain('read-only extra path');
+      }
+
+      // Shell read inside readOnlyExtraPaths allowed in code_loose; write remains gated
+      expect(
+        evaluateCodeSessionPolicy({
+          ...baseInput,
+          autonomyPolicy: 'code_loose',
+          category: 'shell',
+          payload: { command: `cat "${skillFile}"` },
+        }),
+      ).toEqual({ outcome: 'allow', forceAsk: false });
+
+      const shellWrite = evaluateCodeSessionPolicy({
+        ...baseInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: `echo "pwn" > "${skillFile}"` },
+      });
+      expect(shellWrite.outcome).toBe('ask');
+      expect(shellWrite.forceAsk).toBe(true);
+
+      // requestCodeSessionPermission forwards readOnlyExtraPaths through to evaluation
+      const decision = await gate.requestCodeSessionPermission({
+        workspaceId: 'ws_1',
+        codeSessionId: 'cs_ro_extra',
+        title: `File ${relSkillPath}`,
+        ...baseInput,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { path: relSkillPath, readOnly: true, outsideWorkspace: false },
+      });
+      expect(decision).toBe('approve_once');
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });
 });
