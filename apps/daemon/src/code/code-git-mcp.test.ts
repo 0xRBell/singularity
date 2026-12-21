@@ -1,0 +1,204 @@
+import { resolveRealPathSafe } from '@singularity/acp';
+import { describe, expect, it, vi } from 'vitest';
+import { CodeGitMcpServer } from './code-git-mcp.js';
+import type { CodeSessionOrchestrator } from './code-session-orchestrator.js';
+import { GitWorktreeService, type ExecFileRunner } from './git-worktree.js';
+
+describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
+  it('resolves canonical gitDir/gitCommonDir and guards pushWorktreeBranch / openOrEditPullRequest', async () => {
+    let currentBranch = 'singularity/feat-x';
+    let hasOpenPr = false;
+    const calls: Array<{ file: string; args: string[]; cwd?: string }> = [];
+
+    const runner: ExecFileRunner = async (file, args, options) => {
+      calls.push({ file, args, cwd: options?.cwd });
+      if (file === 'git' && args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return { stdout: '/tmp/repo/.git/worktrees/feat-x\n/tmp/repo/.git\n', stderr: '' };
+      }
+      if (file === 'git' && args.includes('symbolic-ref')) {
+        if (!currentBranch) {
+          throw new Error('not a symbolic ref');
+        }
+        return { stdout: `${currentBranch}\n`, stderr: '' };
+      }
+      if (file === 'git' && args[0] === 'push') {
+        return { stdout: '', stderr: 'To origin\n * [new branch] singularity/feat-x -> singularity/feat-x' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        if (!hasOpenPr) {
+          throw new Error('no pull requests found for branch');
+        }
+        return {
+          stdout: JSON.stringify({
+            number: 42,
+            title: 'feat: native git',
+            url: 'https://github.com/org/repo/pull/42',
+            state: 'OPEN',
+            isDraft: false,
+          }),
+          stderr: '',
+        };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'create') {
+        hasOpenPr = true;
+        return { stdout: 'https://github.com/org/repo/pull/42\n', stderr: '' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'edit') {
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const svc = new GitWorktreeService({ execFile: runner });
+
+    const dirs = await svc.resolveWorktreeGitDirs('/tmp/wt');
+    expect(dirs).toEqual({
+      gitDir: resolveRealPathSafe('/tmp/repo/.git/worktrees/feat-x'),
+      gitCommonDir: resolveRealPathSafe('/tmp/repo/.git'),
+    });
+
+    // Rejects default branch
+    currentBranch = 'main';
+    await expect(
+      svc.pushWorktreeBranch({ worktreePath: '/tmp/wt', defaultBranch: 'main' }),
+    ).rejects.toThrow(/default branch/i);
+
+    // Rejects detached HEAD
+    currentBranch = '';
+    await expect(
+      svc.pushWorktreeBranch({ worktreePath: '/tmp/wt', defaultBranch: 'main' }),
+    ).rejects.toThrow(/detached/i);
+
+    // Rejects invalid remote
+    currentBranch = 'singularity/feat-x';
+    await expect(
+      svc.pushWorktreeBranch({
+        worktreePath: '/tmp/wt',
+        defaultBranch: 'main',
+        remote: '--exec=evil',
+      }),
+    ).rejects.toThrow(/invalid git remote/i);
+
+    // Pushes feature branch without force flags
+    const pushRes = await svc.pushWorktreeBranch({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+    });
+    expect(pushRes.pushed).toBe(true);
+    expect(pushRes.branch).toBe('singularity/feat-x');
+    const pushCall = calls.find((c) => c.file === 'git' && c.args[0] === 'push');
+    expect(pushCall?.args).toEqual(['push', '-u', 'origin', 'singularity/feat-x']);
+
+    // Creates PR when none exists (with pushFirst)
+    const createRes = await svc.openOrEditPullRequest({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+      title: 'feat: native git',
+      body: 'Body',
+      draft: true,
+      pushFirst: true,
+    });
+    expect(createRes.action).toBe('created');
+    expect(createRes.pushed).toBe(true);
+    expect(createRes.prStatus.number).toBe(42);
+    const createCall = calls.find((c) => c.file === 'gh' && c.args[1] === 'create');
+    expect(createCall?.args).toContain('--draft');
+    expect(createCall?.args).toContain('--base');
+    expect(createCall?.args).toContain('main');
+
+    // Updates PR when an open PR already exists
+    const updateRes = await svc.openOrEditPullRequest({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+      title: 'feat: updated title',
+    });
+    expect(updateRes.action).toBe('updated');
+    const editCall = calls.find((c) => c.file === 'gh' && c.args[1] === 'edit');
+    expect(editCall?.args).toEqual(['pr', 'edit', '42', '--title', 'feat: updated title']);
+  });
+
+  it('CodeGitMcpServer scopes tokens and exposes only push_worktree_branch and open_pull_request', async () => {
+    const server = new CodeGitMcpServer();
+    const resolveWritableWorktreeIdForSession = vi.fn(async () => 'wt_1');
+    const pushWorktreeBranch = vi.fn(async () => ({
+      branch: 'feat-a',
+      remote: 'origin',
+      pushed: true as const,
+      output: 'ok',
+    }));
+    const openOrEditPullRequest = vi.fn(async () => ({
+      action: 'created' as const,
+      prStatus: {
+        number: 7,
+        title: 'PR title',
+        url: 'https://github.com/org/repo/pull/7',
+        state: 'OPEN' as const,
+        isDraft: false,
+      },
+      pushed: true,
+    }));
+
+    server.setCodeSessionOrchestrator({
+      resolveWritableWorktreeIdForSession,
+      pushWorktreeBranch,
+      openOrEditPullRequest,
+    } as unknown as CodeSessionOrchestrator);
+
+    const token = server.issueToken({ workspaceId: 'ws_1', codeSessionId: 'cs_1' });
+
+    const listRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+    });
+    const tools = ((listRes?.result as { tools: Array<{ name: string }> })?.tools ?? []).map(
+      (t) => t.name,
+    );
+    expect(tools).toEqual(['push_worktree_branch', 'open_pull_request']);
+
+    const pushCallRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'push_worktree_branch', arguments: {} },
+    });
+    expect((pushCallRes?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect(pushWorktreeBranch).toHaveBeenCalledWith('ws_1', 'cs_1', 'wt_1', {
+      actorKind: 'provider',
+    });
+
+    const prCallRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'open_pull_request',
+        arguments: { title: 'PR title', pushFirst: true },
+      },
+    });
+    expect((prCallRes?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect(openOrEditPullRequest).toHaveBeenCalledWith(
+      'ws_1',
+      'cs_1',
+      'wt_1',
+      { title: 'PR title', pushFirst: true },
+      { actorKind: 'provider' },
+    );
+
+    const unknownRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'delete_bot', arguments: {} },
+    });
+    expect((unknownRes?.result as { isError?: boolean })?.isError).toBe(true);
+
+    server.revokeToken(token);
+    const revokedRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/list',
+    });
+    expect(revokedRes?.error).toBeDefined();
+  });
+});

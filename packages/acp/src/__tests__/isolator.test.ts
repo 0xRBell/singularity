@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -565,5 +566,108 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(writableAllowIdx).toBeGreaterThan(
       writableProfileText.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`),
     );
+  });
+
+  it('gitMetadataWritePaths allows scoped linked worktree .git writes while denying hooks/ and config without widening checkPathAccess', () => {
+    const { root, policy: botPolicy } = makeTempWorkspace();
+    const repoDir = path.join(root, 'repo');
+    const managedWt = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'feat-git');
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(path.dirname(managedWt), { recursive: true });
+
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'init\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    execFileSync('git', ['worktree', 'add', '-b', 'feat-git', managedWt, 'main'], { cwd: repoDir });
+
+    const realRepo = fs.realpathSync(repoDir);
+    const realWt = fs.realpathSync(managedWt);
+    const realGitDir = fs.realpathSync(
+      execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-dir'], {
+        cwd: realWt,
+        encoding: 'utf8',
+      }).trim(),
+    );
+    const realCommonDir = fs.realpathSync(
+      execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+        cwd: realWt,
+        encoding: 'utf8',
+      }).trim(),
+    );
+
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [realWt],
+      readOnlyWorktreePaths: [realRepo],
+      gitMetadataWritePaths: [realGitDir, realCommonDir],
+    });
+
+    const profileText = buildSeatbeltProfile(codePolicy);
+    const allowCommonIdx = profileText.indexOf(
+      `(allow file-read* file-write* (subpath "${realCommonDir}"))`,
+    );
+    const denyHooksIdx = profileText.indexOf(
+      `(deny file-write* (subpath "${path.join(realCommonDir, 'hooks')}"))`,
+    );
+    const denyConfigIdx = profileText.indexOf(
+      `(deny file-write* (literal "${path.join(realCommonDir, 'config')}"))`,
+    );
+    expect(allowCommonIdx).toBeGreaterThan(-1);
+    expect(denyHooksIdx).toBeGreaterThan(allowCommonIdx);
+    expect(denyConfigIdx).toBeGreaterThan(allowCommonIdx);
+
+    // ACP fs/write_text_file ACL must NOT widen to .git or repo working tree
+    expect(checkPathAccess(path.join(realCommonDir, 'config'), 'write', codePolicy).allowed).toBe(
+      false,
+    );
+    expect(checkPathAccess(path.join(realRepo, 'README.md'), 'write', codePolicy).allowed).toBe(
+      false,
+    );
+
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      fs.writeFileSync(path.join(realWt, 'feature.txt'), 'hello git\n', 'utf8');
+      const commitScript = [
+        'set -e',
+        `cd "${realWt}"`,
+        'git add feature.txt',
+        'git commit -m "feat: sandboxed commit"',
+      ].join('\n');
+      const wrapped = isolator.wrapSpawn('/bin/sh', ['-c', commitScript], codePolicy);
+      try {
+        execFileSync(wrapped.command, wrapped.args, { cwd: realWt, encoding: 'utf8' });
+      } finally {
+        wrapped.cleanup?.();
+      }
+
+      const logOut = execFileSync('git', ['log', '-n', '1', '--pretty=%s'], {
+        cwd: realWt,
+        encoding: 'utf8',
+      }).trim();
+      expect(logOut).toBe('feat: sandboxed commit');
+
+      // Writing to main repo working tree, .git/hooks, or .git/config must fail under Seatbelt
+      const blockedTargets = [
+        path.join(realRepo, 'escaped.txt'),
+        path.join(realCommonDir, 'hooks', 'pre-commit'),
+        path.join(realCommonDir, 'config'),
+      ];
+      for (const target of blockedTargets) {
+        const probe = isolator.wrapSpawn(
+          '/bin/sh',
+          ['-c', `printf 'evil' >> "${target}"`],
+          codePolicy,
+        );
+        try {
+          expect(() => execFileSync(probe.command, probe.args, { stdio: 'pipe' }), target).toThrow();
+        } finally {
+          probe.cleanup?.();
+        }
+      }
+    }
   });
 });

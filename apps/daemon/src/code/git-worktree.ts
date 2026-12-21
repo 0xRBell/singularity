@@ -6,8 +6,10 @@ import { promisify } from 'node:util';
 import { resolveRealPathSafe } from '@singularity/acp';
 import type {
   DirtyWorktreeInfo,
+  OpenPullRequestResponse,
   Project,
   PullRequestStatus,
+  PushWorktreeBranchResponse,
   Worktree,
   WorktreeDiffResponse,
   WorktreeFileEntry,
@@ -18,6 +20,8 @@ const execFileAsync = promisify(nodeExecFile);
 const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 const PR_CACHE_TTL_MS = 30_000;
 const GH_TIMEOUT_MS = 5_000;
+const GIT_PUSH_TIMEOUT_MS = 60_000;
+const GH_MUTATE_TIMEOUT_MS = 30_000;
 
 export interface ExecFileResult {
   stdout: string;
@@ -958,6 +962,187 @@ export class GitWorktreeService {
       value: result,
     });
     return result;
+  }
+
+  async resolveWorktreeGitDirs(
+    worktreePath: string,
+  ): Promise<{ gitDir: string; gitCommonDir: string } | null> {
+    try {
+      const res = await this.runExec(
+        'git',
+        ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+        { cwd: worktreePath },
+      );
+      const lines = res.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const rawGitDir = lines[0];
+      const rawCommonDir = lines[1];
+      if (!rawGitDir || !rawCommonDir) return null;
+      return {
+        gitDir: resolveRealPathSafe(rawGitDir),
+        gitCommonDir: resolveRealPathSafe(rawCommonDir),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async pushWorktreeBranch(params: {
+    worktreePath: string;
+    defaultBranch: string;
+    remote?: string;
+  }): Promise<PushWorktreeBranchResponse> {
+    const remote = (params.remote ?? 'origin').trim();
+    if (!remote || remote.startsWith('-') || /\s/.test(remote)) {
+      throw new GitWorktreeError('INVALID_PATH', `Invalid git remote name: ${remote}`, 400);
+    }
+
+    const branch = await this.getCurrentBranch(params.worktreePath);
+    if (!branch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot push from a detached HEAD. Checkout a feature branch first.',
+        400,
+      );
+    }
+    if (branch === params.defaultBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Refusing to push directly to default branch "${params.defaultBranch}" from Code Session.`,
+        400,
+      );
+    }
+    if (branch.startsWith('-') || branch.startsWith('+') || /\s/.test(branch)) {
+      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${branch}`, 400);
+    }
+
+    try {
+      const res = await this.runExec(
+        'git',
+        ['push', '-u', remote, branch],
+        { cwd: params.worktreePath, timeout: GIT_PUSH_TIMEOUT_MS },
+      );
+      this.invalidatePrCache(params.worktreePath);
+      const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+      return {
+        branch,
+        remote,
+        pushed: true,
+        output: combined,
+      };
+    } catch (err) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `git push failed: ${formatErrorMessage(err)}`,
+        500,
+      );
+    }
+  }
+
+  async openOrEditPullRequest(params: {
+    worktreePath: string;
+    defaultBranch: string;
+    title: string;
+    body?: string;
+    draft?: boolean;
+    base?: string;
+    pushFirst?: boolean;
+  }): Promise<OpenPullRequestResponse> {
+    const branch = await this.getCurrentBranch(params.worktreePath);
+    if (!branch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot open a pull request from a detached HEAD.',
+        400,
+      );
+    }
+    if (branch === params.defaultBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Refusing to open a pull request from default branch "${params.defaultBranch}".`,
+        400,
+      );
+    }
+
+    let pushed = false;
+    if (params.pushFirst) {
+      await this.pushWorktreeBranch({
+        worktreePath: params.worktreePath,
+        defaultBranch: params.defaultBranch,
+      });
+      pushed = true;
+    }
+
+    const existing = await this.getPullRequestStatus(params.worktreePath, { refresh: true });
+    let action: 'created' | 'updated' = 'created';
+
+    if (existing.prStatus && existing.prStatus.state === 'OPEN') {
+      action = 'updated';
+      const args = ['pr', 'edit', String(existing.prStatus.number), '--title', params.title];
+      if (params.body !== undefined) {
+        args.push('--body', params.body);
+      }
+      if (params.base) {
+        args.push('--base', params.base);
+      }
+      try {
+        await this.runExec('gh', args, {
+          cwd: params.worktreePath,
+          timeout: GH_MUTATE_TIMEOUT_MS,
+        });
+      } catch (err) {
+        throw new GitWorktreeError(
+          'WORKTREE_ERROR',
+          `gh pr edit failed: ${formatErrorMessage(err)}`,
+          500,
+        );
+      }
+    } else {
+      const baseBranch = (params.base ?? params.defaultBranch).trim();
+      const args = [
+        'pr',
+        'create',
+        '--title',
+        params.title,
+        '--body',
+        params.body ?? '',
+        '--base',
+        baseBranch,
+        '--head',
+        branch,
+      ];
+      if (params.draft) {
+        args.push('--draft');
+      }
+      try {
+        await this.runExec('gh', args, {
+          cwd: params.worktreePath,
+          timeout: GH_MUTATE_TIMEOUT_MS,
+        });
+      } catch (err) {
+        throw new GitWorktreeError(
+          'WORKTREE_ERROR',
+          `gh pr create failed: ${formatErrorMessage(err)}`,
+          500,
+        );
+      }
+    }
+
+    const refreshed = await this.getPullRequestStatus(params.worktreePath, { refresh: true });
+    if (!refreshed.prStatus) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Pull request ${action}, but failed to fetch updated PR status via gh pr view.`,
+        500,
+      );
+    }
+    return {
+      action,
+      prStatus: refreshed.prStatus,
+      ...(pushed ? { pushed: true } : {}),
+    };
   }
 
   invalidatePrCache(worktreePath?: string): void {

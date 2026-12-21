@@ -16,6 +16,7 @@
     GitPullRequest,
     Plus,
     RefreshCw,
+    Upload,
     X,
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
@@ -54,8 +55,29 @@
   let loadingDiff = $state(false);
   let diffError = $state<string | null>(null);
 
+  // Push & PR action state
+  let pushingBranch = $state(false);
+  let gitActionError = $state<string | null>(null);
+  let gitActionNotice = $state<string | null>(null);
+  let showPrForm = $state(false);
+  let prTitle = $state('');
+  let prBody = $state('');
+  let prDraft = $state(false);
+  let prPushFirst = $state(true);
+  let submittingPr = $state(false);
+
   let selectedMount = $derived(
     session.mounts.find((m) => m.worktreeId === selectedWorktreeId) ?? session.mounts[0] ?? null,
+  );
+  let selectedProject = $derived(
+    selectedMount
+      ? (codeSessionsStore.projects.find((p) => p.id === selectedMount.worktree.projectId) ?? null)
+      : null,
+  );
+  let isDetachedOrDefaultBranch = $derived(
+    !selectedMount?.worktree.branch ||
+      (selectedProject?.defaultBranch !== undefined &&
+        selectedMount.worktree.branch === selectedProject.defaultBranch),
   );
   let prResponse = $derived(codeSessionsStore.prStatusBySession[session.id] ?? null);
   let refreshingPr = $derived(Boolean(codeSessionsStore.refreshingPrBySession[session.id]));
@@ -176,6 +198,57 @@
 
   async function handleRefreshPr(): Promise<void> {
     await codeSessionsStore.refreshPrStatus(session.id, true);
+  }
+
+  async function handlePushBranch(): Promise<void> {
+    if (!selectedMount || pushingBranch || isDetachedOrDefaultBranch) return;
+    pushingBranch = true;
+    gitActionError = null;
+    gitActionNotice = null;
+    try {
+      const res = await daemonClient.pushWorktreeBranch(session.id, selectedMount.worktreeId);
+      gitActionNotice = `Pushed ${res.branch} to ${res.remote}`;
+      await codeSessionsStore.refreshPrStatus(session.id, true);
+    } catch (err) {
+      gitActionError = err instanceof Error ? err.message : 'Failed to push branch';
+    } finally {
+      pushingBranch = false;
+    }
+  }
+
+  function openPrFormToggle(): void {
+    gitActionError = null;
+    gitActionNotice = null;
+    if (!showPrForm) {
+      prTitle = selectedPr?.title ?? session.title ?? '';
+      prBody = '';
+      prDraft = selectedPr?.isDraft ?? false;
+      prPushFirst = true;
+    }
+    showPrForm = !showPrForm;
+  }
+
+  async function handleSubmitPr(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (!selectedMount || submittingPr || !prTitle.trim() || isDetachedOrDefaultBranch) return;
+    submittingPr = true;
+    gitActionError = null;
+    gitActionNotice = null;
+    try {
+      const res = await daemonClient.openOrEditPullRequest(session.id, selectedMount.worktreeId, {
+        title: prTitle.trim(),
+        ...(prBody.trim() ? { body: prBody.trim() } : {}),
+        ...(selectedPr?.state === 'OPEN' ? {} : { draft: prDraft }),
+        pushFirst: prPushFirst,
+      });
+      showPrForm = false;
+      gitActionNotice = `${res.action === 'created' ? 'Opened' : 'Updated'} PR #${res.prStatus.number}`;
+      await codeSessionsStore.refreshPrStatus(session.id, true);
+    } catch (err) {
+      gitActionError = err instanceof Error ? err.message : 'Failed to open pull request';
+    } finally {
+      submittingPr = false;
+    }
   }
 
   async function handleAddMount(e: SubmitEvent): Promise<void> {
@@ -468,6 +541,89 @@
             {/if}
           </div>
         </div>
+      {/if}
+
+      <div class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-base-content/6 pt-2">
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={pushingBranch || isDetachedOrDefaultBranch}
+          title={isDetachedOrDefaultBranch
+            ? 'Checkout a non-default feature branch before pushing'
+            : 'Push this branch to origin using host git credentials'}
+          onclick={handlePushBranch}
+        >
+          <Upload class="h-3 w-3" />
+          {pushingBranch ? 'Pushing...' : 'Push'}
+        </Button>
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={submittingPr || isDetachedOrDefaultBranch}
+          title={isDetachedOrDefaultBranch
+            ? 'Checkout a non-default feature branch before opening a PR'
+            : selectedPr?.state === 'OPEN'
+              ? 'Update the open pull request via host gh CLI'
+              : 'Open a pull request via host gh CLI'}
+          onclick={openPrFormToggle}
+        >
+          <GitPullRequest class="h-3 w-3" />
+          {selectedPr?.state === 'OPEN' ? 'Update PR' : 'Open PR'}
+        </Button>
+      </div>
+
+      {#if gitActionError}
+        <div class="mt-1.5 text-[10.5px] text-error">{gitActionError}</div>
+      {:else if gitActionNotice}
+        <div class="mt-1.5 text-[10.5px] text-success">{gitActionNotice}</div>
+      {/if}
+
+      {#if showPrForm}
+        <form onsubmit={handleSubmitPr} class="mt-2 space-y-2 border-t border-base-content/6 pt-2">
+          <input
+            type="text"
+            bind:value={prTitle}
+            placeholder="PR title"
+            required
+            class="input input-xs h-7 w-full rounded-lg bg-base-200 text-[11px]"
+          />
+          <textarea
+            bind:value={prBody}
+            placeholder="Description (optional)"
+            rows={2}
+            class="textarea textarea-xs w-full rounded-lg bg-base-200 text-[11px] leading-snug"
+          ></textarea>
+          <div class="flex flex-wrap items-center gap-3 text-[10.5px] text-base-content/70">
+            <label class="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                bind:checked={prPushFirst}
+                class="checkbox checkbox-xs checkbox-primary rounded"
+              />
+              <span>Push first</span>
+            </label>
+            {#if selectedPr?.state !== 'OPEN'}
+              <label class="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  bind:checked={prDraft}
+                  class="checkbox checkbox-xs checkbox-primary rounded"
+                />
+                <span>Draft</span>
+              </label>
+            {/if}
+          </div>
+          <div class="flex justify-end gap-1.5">
+            <Button variant="ghost" size="xs" onclick={() => (showPrForm = false)}>Cancel</Button>
+            <Button type="submit" variant="primary" size="xs" disabled={submittingPr || !prTitle.trim()}>
+              {submittingPr
+                ? 'Submitting...'
+                : selectedPr?.state === 'OPEN'
+                  ? 'Update PR'
+                  : 'Create PR'}
+            </Button>
+          </div>
+        </form>
       {/if}
     </div>
   {/if}

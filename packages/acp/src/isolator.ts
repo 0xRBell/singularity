@@ -15,6 +15,7 @@ export interface IsolationPolicy {
   extraReadWritePaths: string[];
   writableWorktreePaths?: string[];
   readOnlyWorktreePaths?: string[];
+  gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
 }
 
@@ -23,6 +24,7 @@ export function buildCodeSessionIsolationPolicy(params: {
   appInternalRoot: string;
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
+  gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
 }): IsolationPolicy {
   return {
@@ -37,6 +39,9 @@ export function buildCodeSessionIsolationPolicy(params: {
     extraReadWritePaths: [],
     writableWorktreePaths: params.writableWorktreePaths,
     readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+    ...(params.gitMetadataWritePaths && params.gitMetadataWritePaths.length > 0
+      ? { gitMetadataWritePaths: params.gitMetadataWritePaths }
+      : {}),
     ...(params.sandboxRuntimeWritePaths
       ? { sandboxRuntimeWritePaths: params.sandboxRuntimeWritePaths }
       : {}),
@@ -185,17 +190,87 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // and sensitive-path deny rules because managed worktrees live under
   // <appInternalRoot>/worktrees/<projectId>/<slug>/.
   const readOnlyRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
+  const writableRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
+
   for (const resolved of readOnlyRoots) {
     lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
-  const writableRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
   for (const resolved of writableRoots) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  // Linked git worktrees store index/refs/objects/logs in the repo's common .git dir.
+  // Allow scoped writes there while keeping hooks/ and config write-denied (last-match-wins)
+  // so a sandboxed agent cannot plant host-executed hooks or rewrite remotes/helpers.
+  appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
+
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Allows `file-read-metadata` (`lstat` traversal) only on exact ancestor directories
+ * between `appInternalRoot` and a mounted worktree (e.g., `~/.singularity`,
+ * `~/.singularity/worktrees`, `~/.singularity/worktrees/<projectId>`).
+ * Does NOT allow listing those directories or reading any sibling files (like SQLite DB).
+ */
+function appendAncestorMetadataAllows(
+  lines: string[],
+  appInternalRoot: string,
+  targetPaths: string[],
+): void {
+  if (!appInternalRoot || targetPaths.length === 0) return;
+  const internalRoots = expandCanonicalPaths([appInternalRoot]);
+  const allowedLiterals = new Set<string>();
+
+  for (const internalRoot of internalRoots) {
+    const prefix = internalRoot.endsWith(path.sep)
+      ? internalRoot
+      : `${internalRoot}${path.sep}`;
+    const normInternal = normalizeForComparison(internalRoot);
+    const normPrefix = normalizeForComparison(prefix);
+
+    for (const target of targetPaths) {
+      const normTarget = normalizeForComparison(target);
+      if (!normTarget.startsWith(normPrefix)) continue;
+      let cursor = path.dirname(target);
+      while (cursor !== path.dirname(cursor)) {
+        const normCursor = normalizeForComparison(cursor);
+        if (normCursor === normInternal) {
+          allowedLiterals.add(cursor);
+          break;
+        }
+        if (!normCursor.startsWith(normPrefix)) break;
+        allowedLiterals.add(cursor);
+        cursor = path.dirname(cursor);
+      }
+    }
+  }
+
+  for (const literalPath of allowedLiterals) {
+    lines.push(`(allow file-read-metadata (literal "${escapeSeatbeltString(literalPath)}"))`);
+  }
+}
+
+function appendGitMetadataSeatbeltRules(
+  lines: string[],
+  gitMetadataWritePaths: string[] | undefined,
+): void {
+  const gitDirs = expandCanonicalPaths(gitMetadataWritePaths ?? []);
+  for (const resolved of gitDirs) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(
+      `(deny file-write* (subpath "${escapeSeatbeltString(path.join(resolved, 'hooks'))}"))`,
+    );
+    lines.push(
+      `(deny file-write* (literal "${escapeSeatbeltString(path.join(resolved, 'config'))}"))`,
+    );
+    lines.push(
+      `(deny file-write* (literal "${escapeSeatbeltString(path.join(resolved, 'config.lock'))}"))`,
+    );
+  }
 }
 
 export function buildSeatbeltProfile(policy: IsolationPolicy): string {
