@@ -34,7 +34,7 @@
   import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
-  import ToolDrawer from '$lib/components/chat/ToolDrawer.svelte';
+  import TurnTimeline from '$lib/components/chat/TurnTimeline.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -475,7 +475,7 @@
     onscroll={handleScroll}
     class="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6 sm:px-6"
   >
-    <div class="mx-auto max-w-[760px] space-y-4">
+    <div class="mx-auto max-w-[760px] space-y-5">
       {#if actionError}
         <div
           role="alert"
@@ -560,9 +560,9 @@
 
             {#if msg.authorKind === 'human' || msg.authorKind === 'bot'}
               {@const steerBot = msg.authorKind === 'bot' ? findBot(msg.authorId) : null}
-              <div class="flex flex-col items-end">
+              <div class="flex flex-col items-end pt-1">
                 <div
-                  class="max-w-[82%] rounded-2xl bg-base-200/95 px-4 py-2.5 text-[14px] leading-relaxed text-base-content select-text"
+                  class="human-bubble max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed text-base-content select-text"
                 >
                   {#if msg.authorKind === 'bot'}
                     <div class="mb-1 text-[10.5px] font-medium text-primary/80">
@@ -577,7 +577,7 @@
               </div>
             {:else if msg.authorKind === 'bot_reply'}
               {@const replyBot = findBot(msg.authorId)}
-              <div class="flex items-start gap-3 select-text" data-testid="code-session-bot-reply">
+              <div class="flex items-start gap-3.5 select-text" data-testid="code-session-bot-reply">
                 <BotAvatar
                   avatar={replyBot?.avatar}
                   name={replyBot?.name ?? 'Bot'}
@@ -590,7 +590,7 @@
                 />
                 <div class="min-w-0 flex-1">
                   <div class="flex flex-wrap items-center gap-2 select-none">
-                    <span class="text-[12.5px] font-semibold text-base-content/95">
+                    <span class="text-[13px] font-semibold text-base-content">
                       {replyBot?.name ?? 'Bot'}
                     </span>
                     {#if replyBot}
@@ -598,7 +598,7 @@
                         @{replyBot.slug}
                       </span>
                     {/if}
-                    <span class="font-mono-tabular text-[10.5px] text-base-content/35">
+                    <span class="font-mono-tabular text-[11px] text-base-content/32">
                       {formatTime(msg.createdAt)}
                     </span>
                     {#if msg.status === 'streaming'}
@@ -606,36 +606,21 @@
                         <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
                         streaming
                       </span>
-                    {:else if msg.status === 'interrupted'}
-                      <Badge tone="warn">Interrupted</Badge>
-                    {:else if msg.status === 'failed'}
-                      <Badge tone="err">Failed</Badge>
                     {/if}
                   </div>
 
-                  {#if drawerBlocks.length > 0}
-                    <ToolDrawer blocks={drawerBlocks} />
-                  {/if}
-
-                  {#if msg.contentMd}
-                    <div class="mt-1.5">
-                      <MarkdownContent
-                        content={msg.contentMd}
-                        streaming={msg.status === 'streaming'}
-                      />
-                    </div>
-                  {:else if msg.status === 'streaming'}
-                    <div class="mt-2 flex items-center gap-2 text-[13px] text-base-content/50">
-                      <span class="loading loading-dots loading-xs text-primary"></span>
-                      <span>Thinking...</span>
-                    </div>
-                  {/if}
+                  <TurnTimeline
+                    blocks={drawerBlocks}
+                    contentMd={msg.contentMd}
+                    status={msg.status}
+                    resetKey={`${msg.id}:${msg.turnId ?? ''}`}
+                  />
                 </div>
               </div>
-            {:else if msg.contentMd || drawerBlocks.length > 0 || msg.status === 'streaming'}
+            {:else if msg.contentMd || drawerBlocks.length > 0 || msg.status === 'streaming' || msg.status === 'failed' || msg.status === 'interrupted'}
               <div class="min-w-0 select-text">
                 <div class="flex flex-wrap items-center gap-2 select-none">
-                  <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-base-content/90">
+                  <span class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content">
                     <ModelIcon
                       modelId={session.model}
                       modelName={modelLabel}
@@ -645,7 +630,7 @@
                     />
                     {modelLabel ?? activeProfile?.name ?? 'Provider'}
                   </span>
-                  <span class="font-mono-tabular text-[10.5px] text-base-content/35">
+                  <span class="font-mono-tabular text-[11px] text-base-content/32">
                     {formatTime(msg.createdAt)}
                   </span>
                   {#if msg.status === 'streaming'}
@@ -653,30 +638,15 @@
                       <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
                       streaming
                     </span>
-                  {:else if msg.status === 'interrupted'}
-                    <Badge tone="warn">Interrupted</Badge>
-                  {:else if msg.status === 'failed'}
-                    <Badge tone="err">Failed</Badge>
                   {/if}
                 </div>
 
-                {#if drawerBlocks.length > 0}
-                  <ToolDrawer blocks={drawerBlocks} />
-                {/if}
-
-                {#if msg.contentMd}
-                  <div class="mt-2">
-                    <MarkdownContent
-                      content={msg.contentMd}
-                      streaming={msg.status === 'streaming'}
-                    />
-                  </div>
-                {:else if msg.status === 'streaming'}
-                  <div class="mt-2 flex items-center gap-2 text-[13px] text-base-content/50">
-                    <span class="loading loading-dots loading-xs text-primary"></span>
-                    <span>Working...</span>
-                  </div>
-                {/if}
+                <TurnTimeline
+                  blocks={drawerBlocks}
+                  contentMd={msg.contentMd}
+                  status={msg.status}
+                  resetKey={`${msg.id}:${msg.turnId ?? ''}`}
+                />
               </div>
             {/if}
           </article>
@@ -685,7 +655,7 @@
         {#if showStreamingBubble && activeStreaming}
           <article class="min-w-0 select-text">
             <div class="flex items-center gap-2 select-none">
-              <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-base-content/90">
+              <span class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content">
                 <ModelIcon
                   modelId={session.model}
                   modelName={modelLabel}
@@ -700,19 +670,12 @@
                 streaming
               </span>
             </div>
-            {#if activeStreaming.blocks.length > 0}
-              <ToolDrawer blocks={activeStreaming.blocks} />
-            {/if}
-            {#if activeStreaming.contentMd}
-              <div class="mt-2">
-                <MarkdownContent content={activeStreaming.contentMd} streaming={true} />
-              </div>
-            {:else}
-              <div class="mt-2 flex items-center gap-2 text-[13px] text-base-content/50">
-                <span class="loading loading-dots loading-xs text-primary"></span>
-                <span>Working...</span>
-              </div>
-            {/if}
+            <TurnTimeline
+              blocks={activeStreaming.blocks}
+              contentMd={activeStreaming.contentMd}
+              status="streaming"
+              resetKey={`${activeStreaming.messageId}:${activeStreaming.turnId}`}
+            />
           </article>
         {/if}
       {/if}

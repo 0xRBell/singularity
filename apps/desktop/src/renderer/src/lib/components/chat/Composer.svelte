@@ -8,6 +8,11 @@
     type ComposerMentionCandidate,
     type ComposerSkillCandidate,
   } from '$lib/composer';
+  import {
+    detectListLine,
+    handleListShiftEnter,
+    handleListTab,
+  } from '$lib/composer-lists';
   import type { ComposerBotRef } from '$lib/mentions';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import {
@@ -79,10 +84,12 @@
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
   let cursorPos = $state(0);
   let scrollTop = $state(0);
+  let composerHeight = $state<number | null>(null);
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastResetKey = '';
+  let suppressNextLineBreak = false;
 
   let mentionTrigger = $derived(
     promptHistoryState.index !== null ? null : findMentionTrigger(value, cursorPos),
@@ -140,6 +147,55 @@
   );
 
   let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
+  let activeListLine = $derived(detectListLine(value, cursorPos));
+
+  function syncComposerSize(): void {
+    if (!textareaEl) return;
+    const style = getComputedStyle(textareaEl);
+    const fontSize = Number.parseFloat(style.fontSize) || 14;
+    const lineHeight =
+      style.lineHeight === 'normal'
+        ? fontSize * 1.625
+        : Number.parseFloat(style.lineHeight) || fontSize * 1.625;
+    const paddingY =
+      (Number.parseFloat(style.paddingTop) || 0) +
+      (Number.parseFloat(style.paddingBottom) || 0);
+    const borderY =
+      (Number.parseFloat(style.borderTopWidth) || 0) +
+      (Number.parseFloat(style.borderBottomWidth) || 0);
+    const minRows = Math.max(1, rows);
+    const maxRows = Math.max(minRows, 8);
+    const minHeight = Math.ceil(minRows * lineHeight + paddingY + borderY);
+    const maxHeight = Math.ceil(maxRows * lineHeight + paddingY + borderY);
+
+    const prevScrollTop = textareaEl.scrollTop;
+    textareaEl.style.height = `${minHeight}px`;
+    const nextHeight = Math.min(maxHeight, Math.max(minHeight, textareaEl.scrollHeight));
+    textareaEl.style.height = `${nextHeight}px`;
+    textareaEl.scrollTop = prevScrollTop;
+    composerHeight = nextHeight;
+    scrollTop = textareaEl.scrollTop;
+  }
+
+  $effect(() => {
+    void value;
+    void rows;
+    if (!textareaEl) return;
+    syncComposerSize();
+  });
+
+  $effect(() => {
+    const el = textareaEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return;
+      lastWidth = el.clientWidth;
+      syncComposerSize();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   $effect(() => {
     void mentionCandidates.length;
@@ -240,7 +296,7 @@
         mentionIndex = (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
         return;
       }
-      if (e.key === 'Enter' || e.key === 'Tab') {
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) {
         const picked = mentionCandidates[mentionIndex];
         if (picked) {
           e.preventDefault();
@@ -264,7 +320,7 @@
         skillIndex = (skillIndex - 1 + skillCandidates.length) % skillCandidates.length;
         return;
       }
-      if (e.key === 'Enter' || e.key === 'Tab') {
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) {
         const picked = skillCandidates[skillIndex];
         if (picked) {
           e.preventDefault();
@@ -309,9 +365,84 @@
       }
     }
 
+    if (
+      e.key === 'Tab' &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.isComposing &&
+      !hasAutocomplete
+    ) {
+      const el = e.currentTarget as HTMLTextAreaElement;
+      const result = handleListTab(
+        value,
+        el.selectionStart ?? cursorPos,
+        el.selectionEnd ?? cursorPos,
+        e.shiftKey,
+      );
+      if (result) {
+        e.preventDefault();
+        promptHistoryState = createPromptHistoryState();
+        value = result.value;
+        cursorPos = result.cursorPos;
+        el.value = result.value;
+        el.setSelectionRange(result.cursorPos, result.cursorPos);
+        void tick().then(() => {
+          if (!textareaEl) return;
+          textareaEl.setSelectionRange(result.cursorPos, result.cursorPos);
+          scrollTop = textareaEl.scrollTop;
+        });
+        return;
+      }
+    }
+
+    if (
+      e.key === 'Enter' &&
+      e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.isComposing
+    ) {
+      const el = e.currentTarget as HTMLTextAreaElement;
+      const result = handleListShiftEnter(
+        value,
+        el.selectionStart ?? cursorPos,
+        el.selectionEnd ?? cursorPos,
+      );
+      if (result) {
+        e.preventDefault();
+        suppressNextLineBreak = true;
+        setTimeout(() => {
+          suppressNextLineBreak = false;
+        }, 50);
+        promptHistoryState = createPromptHistoryState();
+        value = result.value;
+        cursorPos = result.cursorPos;
+        el.value = result.value;
+        el.setSelectionRange(result.cursorPos, result.cursorPos);
+        void tick().then(() => {
+          if (!textareaEl) return;
+          textareaEl.setSelectionRange(result.cursorPos, result.cursorPos);
+          scrollTop = textareaEl.scrollTop;
+        });
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       onSend?.();
+    }
+  }
+
+  function handleBeforeInput(e: InputEvent): void {
+    if (
+      suppressNextLineBreak &&
+      (e.inputType === 'insertLineBreak' || e.data === '\n' || e.data === '\r')
+    ) {
+      e.preventDefault();
+      suppressNextLineBreak = false;
     }
   }
 </script>
@@ -352,13 +483,17 @@
       mentionExcludeStart={mentionTrigger?.startIndex}
       mentionExcludeEnd={mentionTrigger?.endIndex}
       {scrollTop}
+      height={composerHeight}
     >
       <textarea
         bind:this={textareaEl}
         {rows}
         bind:value
         oninput={handleInput}
+        onbeforeinput={handleBeforeInput}
         onclick={updateCursor}
+        onfocus={updateCursor}
+        onselect={updateCursor}
         onkeyup={updateCursor}
         onkeydown={handleKeydown}
         onscroll={handleScroll}
@@ -397,6 +532,11 @@
         {/if}
         {#if toolbarLeft}
           {@render toolbarLeft()}
+        {/if}
+        {#if activeListLine !== null}
+          <span class="ml-1.5 select-none truncate text-[11px] text-base-content/45">
+            Shift+Enter · next item
+          </span>
         {/if}
       </div>
 

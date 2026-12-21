@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
+  finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
   type ActorKind,
   type Approval,
@@ -82,6 +83,18 @@ function parseJson<T>(raw: string): T {
 
 function parseNullableJson<T>(raw: string | null): T | null {
   return raw === null ? null : (JSON.parse(raw) as T);
+}
+
+function finalizeInFlightBlocksJson(rawBlocksJson: string): string {
+  if (!rawBlocksJson) return rawBlocksJson;
+  try {
+    const parsed = JSON.parse(rawBlocksJson) as unknown;
+    if (!Array.isArray(parsed)) return rawBlocksJson;
+    const finalized = finalizeInFlightBlocks(parsed as MessageBlock[], 'cancelled');
+    return JSON.stringify(finalized);
+  } catch {
+    return rawBlocksJson;
+  }
 }
 
 /**
@@ -944,17 +957,34 @@ function buildRepositories(
         return message;
       },
       async markInFlightInterrupted(workspaceId) {
-        const res = db
-          .update(schema.messagesTable)
-          .set({ status: 'interrupted', updatedAt: new Date().toISOString() })
-          .where(
-            and(
-              eq(schema.messagesTable.workspaceId, workspaceId),
-              eq(schema.messagesTable.status, 'streaming'),
-            ),
-          )
-          .run();
-        return res.changes;
+        return sqlite.transaction(() => {
+          const rows = db
+            .select({
+              id: schema.messagesTable.id,
+              blocksJson: schema.messagesTable.blocksJson,
+            })
+            .from(schema.messagesTable)
+            .where(
+              and(
+                eq(schema.messagesTable.workspaceId, workspaceId),
+                eq(schema.messagesTable.status, 'streaming'),
+              ),
+            )
+            .all();
+          if (rows.length === 0) return 0;
+          const now = new Date().toISOString();
+          for (const row of rows) {
+            db.update(schema.messagesTable)
+              .set({
+                status: 'interrupted',
+                blocksJson: finalizeInFlightBlocksJson(row.blocksJson),
+                updatedAt: now,
+              })
+              .where(eq(schema.messagesTable.id, row.id))
+              .run();
+          }
+          return rows.length;
+        })();
       },
       async updateStatus(id, status) {
         db.update(schema.messagesTable)
@@ -2165,17 +2195,32 @@ function buildRepositories(
         return message;
       },
       async markInFlightInterrupted(workspaceId) {
-        const res = db
-          .update(schema.codeMessagesTable)
-          .set({ status: 'interrupted' })
-          .where(
-            and(
-              eq(schema.codeMessagesTable.workspaceId, workspaceId),
-              eq(schema.codeMessagesTable.status, 'streaming'),
-            ),
-          )
-          .run();
-        return res.changes;
+        return sqlite.transaction(() => {
+          const rows = db
+            .select({
+              id: schema.codeMessagesTable.id,
+              blocksJson: schema.codeMessagesTable.blocksJson,
+            })
+            .from(schema.codeMessagesTable)
+            .where(
+              and(
+                eq(schema.codeMessagesTable.workspaceId, workspaceId),
+                eq(schema.codeMessagesTable.status, 'streaming'),
+              ),
+            )
+            .all();
+          if (rows.length === 0) return 0;
+          for (const row of rows) {
+            db.update(schema.codeMessagesTable)
+              .set({
+                status: 'interrupted',
+                blocksJson: finalizeInFlightBlocksJson(row.blocksJson),
+              })
+              .where(eq(schema.codeMessagesTable.id, row.id))
+              .run();
+          }
+          return rows.length;
+        })();
       },
       async updateStatus(id, status) {
         db.update(schema.codeMessagesTable)

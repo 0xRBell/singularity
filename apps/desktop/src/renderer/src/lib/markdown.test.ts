@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMarkdownBlocks } from './markdown';
+import { parseGitHubPrUrl, parseMarkdownBlocks } from './markdown';
 
 describe('parseMarkdownBlocks', () => {
   it('parses headings, lists, paragraphs, and fenced code blocks', () => {
@@ -282,5 +282,243 @@ describe('parseMarkdownBlocks', () => {
         ],
       },
     ]);
+  });
+
+  it('parses bare GitHub PR URLs, subpaths, anchors, and raw-URL markdown links into pr_link nodes', () => {
+    expect(parseMarkdownBlocks('Check https://github.com/org/repo/pull/123 for details')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'Check ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+          { kind: 'text', text: ' for details' },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('<https://www.github.com/my-org/my_repo.v2/pull/42>')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'pr_link',
+            href: 'https://www.github.com/my-org/my_repo.v2/pull/42',
+            owner: 'my-org',
+            repo: 'my_repo.v2',
+            number: 42,
+          },
+        ],
+      },
+    ]);
+
+    expect(
+      parseMarkdownBlocks(
+        'Diff https://github.com/org/repo/pull/123/files and https://github.com/org/repo/pull/123/commits and https://github.com/org/repo/pull/123#discussion_r99',
+      ),
+    ).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'Diff ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123/files',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+            subpath: 'files',
+          },
+          { kind: 'text', text: ' and ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123/commits',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+            subpath: 'commits',
+          },
+          { kind: 'text', text: ' and ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123#discussion_r99',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+        ],
+      },
+    ]);
+
+    expect(
+      parseMarkdownBlocks(
+        '[https://github.com/org/repo/pull/123](https://github.com/org/repo/pull/123)',
+      ),
+    ).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+        ],
+      },
+    ]);
+
+    expect(
+      parseMarkdownBlocks(
+        '[https://github.com/org/repo/pull/123/](https://github.com/org/repo/pull/123)',
+      ),
+    ).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+        ],
+      },
+    ]);
+
+    // Trailing sentence punctuation stays outside the PR link
+    expect(parseMarkdownBlocks('Merged in https://github.com/org/repo/pull/123.')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'Merged in ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+          { kind: 'text', text: '.' },
+        ],
+      },
+    ]);
+
+    // Uppercase scheme/host and query params
+    expect(parseMarkdownBlocks('<HTTPS://GITHUB.COM/org/repo/pull/123>')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'pr_link',
+            href: 'HTTPS://GITHUB.COM/org/repo/pull/123',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+        ],
+      },
+    ]);
+
+    expect(
+      parseMarkdownBlocks('Ignore whitespace diff: https://github.com/org/repo/pull/123?w=1'),
+    ).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'Ignore whitespace diff: ' },
+          {
+            kind: 'pr_link',
+            href: 'https://github.com/org/repo/pull/123?w=1',
+            owner: 'org',
+            repo: 'repo',
+            number: 123,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps custom-labeled PR links, non-GitHub URLs, bare tokens, and unsafe schemes out of pr_link', () => {
+    expect(parseMarkdownBlocks('[fix PR](https://github.com/org/repo/pull/123)')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          {
+            kind: 'link',
+            href: 'https://github.com/org/repo/pull/123',
+            children: [{ kind: 'text', text: 'fix PR' }],
+          },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('See https://gitlab.com/org/repo/-/merge_requests/12')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [
+          { kind: 'text', text: 'See ' },
+          {
+            kind: 'link',
+            href: 'https://gitlab.com/org/repo/-/merge_requests/12',
+            children: [{ kind: 'text', text: 'https://gitlab.com/org/repo/-/merge_requests/12' }],
+          },
+        ],
+      },
+    ]);
+
+    expect(parseMarkdownBlocks('Issue #123 and org/repo#123')).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'Issue #123 and org/repo#123' }],
+      },
+    ]);
+
+    expect(
+      parseMarkdownBlocks('[https://github.com/org/repo/pull/123](javascript:alert(1))'),
+    ).toEqual([
+      {
+        kind: 'paragraph',
+        spans: [{ kind: 'text', text: 'https://github.com/org/repo/pull/123' }],
+      },
+    ]);
+  });
+});
+
+describe('parseGitHubPrUrl', () => {
+  it('validates GitHub PR URLs and rejects invalid hosts, paths, and schemes', () => {
+    expect(parseGitHubPrUrl('https://github.com/org/repo/pull/123')).toEqual({
+      href: 'https://github.com/org/repo/pull/123',
+      owner: 'org',
+      repo: 'repo',
+      number: 123,
+    });
+    expect(parseGitHubPrUrl('http://www.github.com/org/repo/pull/123/files')).toEqual({
+      href: 'http://www.github.com/org/repo/pull/123/files',
+      owner: 'org',
+      repo: 'repo',
+      number: 123,
+      subpath: 'files',
+    });
+    expect(parseGitHubPrUrl('https://github.com/org/repo/pull/123/')).toEqual({
+      href: 'https://github.com/org/repo/pull/123/',
+      owner: 'org',
+      repo: 'repo',
+      number: 123,
+    });
+
+    expect(parseGitHubPrUrl('https://gitlab.com/org/repo/-/merge_requests/12')).toBeNull();
+    expect(parseGitHubPrUrl('https://gist.github.com/org/123')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/org/repo/issues/123')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/org/repo/pull/0')).toBeNull();
+    expect(parseGitHubPrUrl('javascript:alert(1)')).toBeNull();
+    expect(parseGitHubPrUrl('#123')).toBeNull();
   });
 });

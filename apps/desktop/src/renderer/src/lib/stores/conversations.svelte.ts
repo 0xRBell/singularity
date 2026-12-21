@@ -14,6 +14,7 @@ import type { BotRuntimeStatus } from '../api/types';
 import {
   applyConversationWsEvent,
   mergeInitialMessageInMap,
+  mergeResumedMessageInMap,
   upsertMessageInMap,
   type ActiveTurnInfo,
 } from './conversation-events';
@@ -482,10 +483,11 @@ class ConversationsStore {
       delete nextReasons[result.assistantMessage.id];
       this.interruptionReasonByMessage = nextReasons;
 
-      this.messagesByConversation = mergeInitialMessageInMap(
+      this.messagesByConversation = mergeResumedMessageInMap(
         this.messagesByConversation,
         conversationId,
         result.assistantMessage,
+        mode,
       );
       if (result.turnId) {
         const info: ActiveTurnInfo = {

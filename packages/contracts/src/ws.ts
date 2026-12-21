@@ -193,6 +193,7 @@ export const TurnInterruptedPayloadSchema = z.object({
   messageId: z.string().min(1),
   turnId: z.string().min(1),
   reason: z.string().optional(),
+  message: MessageSchema.optional(),
 });
 export type TurnInterruptedPayload = z.infer<typeof TurnInterruptedPayloadSchema>;
 
@@ -201,6 +202,7 @@ export const TurnFailedPayloadSchema = z.object({
   messageId: z.string().min(1),
   turnId: z.string().min(1),
   error: z.string(),
+  message: MessageSchema.optional(),
 });
 export type TurnFailedPayload = z.infer<typeof TurnFailedPayloadSchema>;
 
@@ -381,6 +383,7 @@ export const CodeSessionTurnInterruptedPayloadSchema = z.object({
   messageId: z.string().min(1),
   turnId: z.string().min(1),
   reason: z.string().optional(),
+  message: CodeMessageSchema.optional(),
 });
 export type CodeSessionTurnInterruptedPayload = z.infer<
   typeof CodeSessionTurnInterruptedPayloadSchema
@@ -391,6 +394,7 @@ export const CodeSessionTurnFailedPayloadSchema = z.object({
   messageId: z.string().min(1),
   turnId: z.string().min(1),
   error: z.string(),
+  message: CodeMessageSchema.optional(),
 });
 export type CodeSessionTurnFailedPayload = z.infer<typeof CodeSessionTurnFailedPayloadSchema>;
 

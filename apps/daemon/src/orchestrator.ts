@@ -3,7 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  appendTextBlock,
+  finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
+  stripTrailingErrorBlocks,
   type Bot,
   type Conversation,
   type McpServerConfig,
@@ -65,6 +68,24 @@ import {
 import type { WsHub } from './ws-hub.js';
 
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
+
+function appendDeltaToContentMd(
+  currentContentMd: string,
+  prevBlocks: readonly MessageBlock[],
+  safeDelta: string,
+): string {
+  if (!safeDelta) return currentContentMd;
+  const lastBlock = prevBlocks[prevBlocks.length - 1];
+  const needsSeparator =
+    currentContentMd.length > 0 &&
+    lastBlock !== undefined &&
+    lastBlock.kind !== 'text' &&
+    !/\s$/.test(currentContentMd) &&
+    !/^\s/.test(safeDelta);
+  return needsSeparator
+    ? `${currentContentMd}\n\n${safeDelta}`
+    : currentContentMd + safeDelta;
+}
 
 export interface TurnOrchestratorOptions {
   storage: StorageProvider;
@@ -948,6 +969,7 @@ export class TurnOrchestrator {
       };
     } else {
       let preservedContent = params.interruptedMessage.contentMd;
+      const preservedBlocks = stripTrailingErrorBlocks(params.interruptedMessage.blocks);
       if (params.interruptedMessage.status === 'failed') {
         preservedContent = preservedContent
           .replace(/(?:\n\n|^)Error: [^\n]*$/, '')
@@ -981,6 +1003,7 @@ export class TurnOrchestrator {
         reasoningLevel: effectiveReasoningLevel,
         status: 'streaming',
         contentMd: preservedContent,
+        blocks: preservedBlocks,
         updatedAt: now,
       };
     }
@@ -1394,7 +1417,7 @@ export class TurnOrchestrator {
     let handle: AcpSessionHandle | null = null;
     let driverTerminal: DriverTerminalState = null;
     let contentMd = '';
-    const blocks: MessageBlock[] = [];
+    let blocks: MessageBlock[] = [];
 
     params.onCancelHandle(async () => {
       cancelled = true;
@@ -1437,7 +1460,8 @@ export class TurnOrchestrator {
           if (cancelled) return;
           if (event.type === 'message.delta' && event.delta) {
             const safeDelta = this.redactText(event.delta);
-            contentMd += safeDelta;
+            contentMd = appendDeltaToContentMd(contentMd, blocks, safeDelta);
+            blocks = appendTextBlock(blocks, safeDelta);
             params.onDelta(safeDelta);
             return;
           }
@@ -1534,27 +1558,48 @@ export class TurnOrchestrator {
       });
 
       if (cancelled) {
-        return { status: 'interrupted', contentMd, blocks };
+        return {
+          status: 'interrupted',
+          contentMd,
+          blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+        };
       }
 
       await handle.prompt(consultPrompt, turnId);
 
       const terminal = driverTerminal as DriverTerminalState;
       if (cancelled || terminal?.kind === 'interrupted') {
-        return { status: 'interrupted', contentMd, blocks };
+        return {
+          status: 'interrupted',
+          contentMd,
+          blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+        };
       }
       if (terminal?.kind === 'failed') {
-        return { status: 'failed', contentMd, blocks, error: terminal.error };
+        return {
+          status: 'failed',
+          contentMd,
+          blocks: finalizeInFlightBlocks(blocks, 'failed'),
+          error: terminal.error,
+        };
       }
-      return { status: 'completed', contentMd, blocks };
+      return {
+        status: 'completed',
+        contentMd,
+        blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+      };
     } catch (err) {
       if (cancelled) {
-        return { status: 'interrupted', contentMd, blocks };
+        return {
+          status: 'interrupted',
+          contentMd,
+          blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+        };
       }
       return {
         status: 'failed',
         contentMd,
-        blocks,
+        blocks: finalizeInFlightBlocks(blocks, 'failed'),
         error: this.redactText(err instanceof Error ? err.message : String(err)),
       };
     } finally {
@@ -2522,11 +2567,16 @@ export class TurnOrchestrator {
         }
 
         if (finalMsg?.status === 'failed') {
+          const errorBlockMessage = [...finalMsg.blocks]
+            .reverse()
+            .find((b): b is Extract<MessageBlock, { kind: 'error' }> => b.kind === 'error')
+            ?.message?.trim();
           const strippedError = finalMsg.contentMd
             .match(/(?:^|\n\n)Error: ([^\n]+)$/)?.[1]
             ?.trim();
           const errorMessage =
             capturedFailureError ||
+            errorBlockMessage ||
             strippedError ||
             finalMsg.contentMd.trim() ||
             'Delegated Bot turn failed';
@@ -2568,7 +2618,8 @@ export class TurnOrchestrator {
         };
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : String(err);
-        await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+        const safeErr = this.redactText(errorMessage);
+        await emitParentDelegationBlock('failed', `Error: ${safeErr}`);
         this.activeDelegations.delete(delegationId);
         this.broadcastBotIdleIfUnbusy(
           session.workspaceId,
@@ -2582,7 +2633,7 @@ export class TurnOrchestrator {
           targetBotSlug: targetBot.slug,
           targetConversationId: targetDirectChat.id,
           targetMessageId,
-          error: errorMessage,
+          error: safeErr,
           traceId,
           hopCount: nextHopCount,
         };
@@ -2713,9 +2764,15 @@ export class TurnOrchestrator {
           if (activeDelegation.cancelled) return;
           if (event.type === 'message.delta' && event.delta) {
             const safeDelta = this.redactText(event.delta);
+            const nextContentMd = appendDeltaToContentMd(
+              mutableMessage.contentMd,
+              mutableMessage.blocks,
+              safeDelta,
+            );
             mutableMessage = {
               ...mutableMessage,
-              contentMd: mutableMessage.contentMd + safeDelta,
+              contentMd: nextContentMd,
+              blocks: appendTextBlock(mutableMessage.blocks, safeDelta),
               updatedAt: new Date().toISOString(),
             };
             this.options.wsHub.broadcast(session.workspaceId, 'turn.delta', {
@@ -2831,6 +2888,7 @@ export class TurnOrchestrator {
 
       const completed: Message = {
         ...mutableMessage,
+        blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
         status: 'completed',
         updatedAt: new Date().toISOString(),
       };
@@ -2864,9 +2922,11 @@ export class TurnOrchestrator {
       };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
+      const safeErr = this.redactText(errorMessage);
       if (activeDelegation.cancelled) {
         const interrupted: Message = {
           ...mutableMessage,
+          blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
           status: 'interrupted',
           updatedAt: new Date().toISOString(),
         };
@@ -2876,16 +2936,16 @@ export class TurnOrchestrator {
           messageId: interrupted.id,
           turnId: delegationTurnId,
           reason: 'cancelled',
+          message: interrupted,
         });
       } else {
-        const safeErr = this.redactText(errorMessage);
-        const suffix = `Error: ${safeErr}`;
         const failed: Message = {
           ...mutableMessage,
           status: 'failed',
-          contentMd: mutableMessage.contentMd
-            ? `${mutableMessage.contentMd}\n\n${suffix}`
-            : suffix,
+          blocks: [
+            ...finalizeInFlightBlocks(mutableMessage.blocks, 'failed'),
+            { kind: 'error', message: safeErr },
+          ],
           updatedAt: new Date().toISOString(),
         };
         await this.options.storage.repos.messages.upsert(failed);
@@ -2894,9 +2954,10 @@ export class TurnOrchestrator {
           messageId: failed.id,
           turnId: delegationTurnId,
           error: safeErr,
+          message: failed,
         });
       }
-      await emitParentDelegationBlock('failed', `Error: ${errorMessage}`);
+      await emitParentDelegationBlock('failed', `Error: ${safeErr}`);
       this.activeDelegations.delete(delegationId);
       if (activeDelegation.cancelled) {
         this.broadcastBotIdleIfUnbusy(
@@ -2918,7 +2979,7 @@ export class TurnOrchestrator {
         targetBotSlug: targetBot.slug,
         targetConversationId: targetDirectChat.id,
         targetMessageId: mutableMessage.id,
-        error: errorMessage,
+        error: safeErr,
         traceId,
         hopCount: nextHopCount,
       };
@@ -3083,9 +3144,15 @@ export class TurnOrchestrator {
 
       if (event.type === 'message.delta' && event.delta) {
         const safeDelta = this.redactText(event.delta);
+        const nextContentMd = appendDeltaToContentMd(
+          mutableMessage.contentMd,
+          mutableMessage.blocks,
+          safeDelta,
+        );
         mutableMessage = {
           ...mutableMessage,
-          contentMd: mutableMessage.contentMd + safeDelta,
+          contentMd: nextContentMd,
+          blocks: appendTextBlock(mutableMessage.blocks, safeDelta),
           updatedAt: new Date().toISOString(),
         };
         this.options.wsHub.broadcast(workspaceId, 'turn.delta', {
@@ -3362,6 +3429,7 @@ export class TurnOrchestrator {
 
       const completed: Message = {
         ...mutableMessage,
+        blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
         status: 'completed',
         updatedAt: new Date().toISOString(),
       };
@@ -3461,6 +3529,7 @@ export class TurnOrchestrator {
   ): Promise<void> {
     const interrupted: Message = {
       ...mutableMessage,
+      blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
       status: 'interrupted',
       updatedAt: new Date().toISOString(),
     };
@@ -3471,6 +3540,7 @@ export class TurnOrchestrator {
       messageId: interrupted.id,
       turnId: activeTurn.turnId,
       ...(reason ? { reason } : {}),
+      message: interrupted,
     });
     this.broadcastBotIdleIfUnbusy(
       activeTurn.workspaceId,
@@ -3490,17 +3560,15 @@ export class TurnOrchestrator {
     await this.sessionPool.evict(sessionKey);
 
     const safeErrorMessage = this.redactText(errorMessage);
-    const suffix = `Error: ${safeErrorMessage}`;
-    const persistedContent = mutableMessage.contentMd.endsWith(suffix)
-      ? mutableMessage.contentMd
-      : mutableMessage.contentMd
-        ? `${mutableMessage.contentMd}\n\n${suffix}`
-        : suffix;
+    const finalizedBlocks: MessageBlock[] = [
+      ...finalizeInFlightBlocks(mutableMessage.blocks, 'failed'),
+      { kind: 'error', message: safeErrorMessage },
+    ];
 
     const failed: Message = {
       ...mutableMessage,
       status: 'failed',
-      contentMd: persistedContent,
+      blocks: finalizedBlocks,
       updatedAt: new Date().toISOString(),
     };
     await this.options.storage.repos.messages.upsert(failed);
@@ -3510,6 +3578,7 @@ export class TurnOrchestrator {
       messageId: failed.id,
       turnId: activeTurn.turnId,
       error: safeErrorMessage,
+      message: failed,
     });
     this.options.wsHub.broadcast(activeTurn.workspaceId, 'bot.status_changed', {
       botId: activeTurn.botId,

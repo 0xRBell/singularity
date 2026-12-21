@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AddCodeSessionMountInput,
+import {
+  appendTextBlock,
+  finalizeInFlightBlocks,
+  type AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   ArchiveCodeSessionResponse,
   Bot,
@@ -76,6 +78,24 @@ import {
 
 const CODE_SESSION_POOL_BOT_ID = '__code_session__';
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
+
+function appendDeltaToContentMd(
+  currentContentMd: string,
+  prevBlocks: readonly MessageBlock[],
+  safeDelta: string,
+): string {
+  if (!safeDelta) return currentContentMd;
+  const lastBlock = prevBlocks[prevBlocks.length - 1];
+  const needsSeparator =
+    currentContentMd.length > 0 &&
+    lastBlock !== undefined &&
+    lastBlock.kind !== 'text' &&
+    !/\s$/.test(currentContentMd) &&
+    !/^\s/.test(safeDelta);
+  return needsSeparator
+    ? `${currentContentMd}\n\n${safeDelta}`
+    : currentContentMd + safeDelta;
+}
 const REPO_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 const MAX_INSTRUCTION_FILE_BYTES = 64 * 1024;
 const PR_TRIGGER_COMMAND_RE = /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
@@ -1609,9 +1629,15 @@ export class CodeSessionOrchestrator {
         }
         if (event.type === 'message.delta' && event.delta) {
           const safeDelta = this.redactText(event.delta);
+          const nextContentMd = appendDeltaToContentMd(
+            mutableMessage.contentMd,
+            mutableMessage.blocks,
+            safeDelta,
+          );
           mutableMessage = {
             ...mutableMessage,
-            contentMd: mutableMessage.contentMd + safeDelta,
+            contentMd: nextContentMd,
+            blocks: appendTextBlock(mutableMessage.blocks, safeDelta),
           };
           this.options.wsHub.broadcast(workspaceId, 'code_session.turn_delta', {
             codeSessionId,
@@ -1864,6 +1890,7 @@ export class CodeSessionOrchestrator {
 
       const completed: CodeMessage = {
         ...mutableMessage,
+        blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
         status: 'completed',
       };
       await this.options.storage.repos.codeMessages.upsert(completed);
@@ -1910,6 +1937,7 @@ export class CodeSessionOrchestrator {
   ): Promise<void> {
     const interrupted: CodeMessage = {
       ...mutableMessage,
+      blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
       status: 'interrupted',
     };
     await this.options.storage.repos.codeMessages.upsert(interrupted);
@@ -1918,6 +1946,7 @@ export class CodeSessionOrchestrator {
       messageId: interrupted.id,
       turnId: activeTurn.turnId,
       ...(reason ? { reason } : {}),
+      message: interrupted,
     });
   }
 
@@ -1926,18 +1955,22 @@ export class CodeSessionOrchestrator {
     mutableMessage: CodeMessage,
     error: string,
   ): Promise<void> {
-    const suffix = `Error: ${error}`;
+    const safeError = this.redactText(error);
     const failed: CodeMessage = {
       ...mutableMessage,
       status: 'failed',
-      contentMd: mutableMessage.contentMd ? `${mutableMessage.contentMd}\n\n${suffix}` : suffix,
+      blocks: [
+        ...finalizeInFlightBlocks(mutableMessage.blocks, 'failed'),
+        { kind: 'error', message: safeError },
+      ],
     };
     await this.options.storage.repos.codeMessages.upsert(failed);
     this.options.wsHub.broadcast(activeTurn.workspaceId, 'code_session.turn_failed', {
       codeSessionId: activeTurn.codeSessionId,
       messageId: failed.id,
       turnId: activeTurn.turnId,
-      error,
+      error: safeError,
+      message: failed,
     });
   }
 
@@ -2261,9 +2294,15 @@ export class CodeSessionOrchestrator {
                 onDelta: (delta) => {
                   if (activeTurn.cancelled) return;
                   const safeDelta = this.redactText(delta);
+                  const nextContentMd = appendDeltaToContentMd(
+                    mutableMessage.contentMd,
+                    mutableMessage.blocks,
+                    safeDelta,
+                  );
                   mutableMessage = {
                     ...mutableMessage,
-                    contentMd: mutableMessage.contentMd + safeDelta,
+                    contentMd: nextContentMd,
+                    blocks: appendTextBlock(mutableMessage.blocks, safeDelta),
                   };
                   this.options.wsHub.broadcast(workspaceId, 'code_session.turn_delta', {
                     codeSessionId,
@@ -2281,6 +2320,20 @@ export class CodeSessionOrchestrator {
                     );
                     if (idx >= 0) {
                       mutableMessage.blocks[idx] = block;
+                    } else {
+                      mutableMessage.blocks.push(block);
+                    }
+                  } else if (block.kind === 'plan') {
+                    const idx = mutableMessage.blocks.findIndex((b) => b.kind === 'plan');
+                    if (idx >= 0) {
+                      mutableMessage.blocks[idx] = block;
+                    } else {
+                      mutableMessage.blocks.push(block);
+                    }
+                  } else if (block.kind === 'thought') {
+                    const last = mutableMessage.blocks[mutableMessage.blocks.length - 1];
+                    if (last && last.kind === 'thought') {
+                      mutableMessage.blocks[mutableMessage.blocks.length - 1] = block;
                     } else {
                       mutableMessage.blocks.push(block);
                     }
@@ -2315,10 +2368,12 @@ export class CodeSessionOrchestrator {
               clearCheckpoint();
 
               if (activeTurn.cancelled || result.status === 'interrupted') {
+                const baseBlocks =
+                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const interrupted: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
-                  blocks: result.blocks.length > 0 ? result.blocks : mutableMessage.blocks,
+                  blocks: finalizeInFlightBlocks(baseBlocks, 'cancelled'),
                   status: 'interrupted',
                 };
                 await this.options.storage.repos.codeMessages.upsert(interrupted);
@@ -2327,14 +2382,19 @@ export class CodeSessionOrchestrator {
                   messageId: interrupted.id,
                   turnId: entry.turnId,
                   reason: 'cancelled',
+                  message: interrupted,
                 });
               } else if (result.status === 'failed') {
                 const errText = this.redactText(result.error ?? 'Bot consult failed');
+                const baseBlocks =
+                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const failed: CodeMessage = {
                   ...mutableMessage,
-                  contentMd: mutableMessage.contentMd
-                    ? `${mutableMessage.contentMd}\n\nError: ${errText}`
-                    : `Error: ${errText}`,
+                  contentMd: result.contentMd || mutableMessage.contentMd,
+                  blocks: [
+                    ...finalizeInFlightBlocks(baseBlocks, 'failed'),
+                    { kind: 'error', message: errText },
+                  ],
                   status: 'failed',
                 };
                 await this.options.storage.repos.codeMessages.upsert(failed);
@@ -2343,12 +2403,15 @@ export class CodeSessionOrchestrator {
                   messageId: failed.id,
                   turnId: entry.turnId,
                   error: errText,
+                  message: failed,
                 });
               } else {
+                const baseBlocks =
+                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const completed: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
-                  blocks: result.blocks.length > 0 ? result.blocks : mutableMessage.blocks,
+                  blocks: finalizeInFlightBlocks(baseBlocks, 'cancelled'),
                   status: 'completed',
                 };
                 await this.options.storage.repos.codeMessages.upsert(completed);
@@ -2365,9 +2428,10 @@ export class CodeSessionOrchestrator {
               const errText = this.redactText(err instanceof Error ? err.message : String(err));
               const failed: CodeMessage = {
                 ...mutableMessage,
-                contentMd: mutableMessage.contentMd
-                  ? `${mutableMessage.contentMd}\n\nError: ${errText}`
-                  : `Error: ${errText}`,
+                blocks: [
+                  ...finalizeInFlightBlocks(mutableMessage.blocks, 'failed'),
+                  { kind: 'error', message: errText },
+                ],
                 status: 'failed',
               };
               await this.options.storage.repos.codeMessages.upsert(failed);
@@ -2376,6 +2440,7 @@ export class CodeSessionOrchestrator {
                 messageId: failed.id,
                 turnId: entry.turnId,
                 error: errText,
+                message: failed,
               });
             }
           }),

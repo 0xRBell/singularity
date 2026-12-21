@@ -269,14 +269,16 @@
         Start a focused Thread conversation below.
       </div>
     {:else}
-      {#each messages as message, idx (message.id)}
-        <TimelineEntry
-          {message}
-          approvals={threadApprovals.filter((a) => a.messageId === message.id)}
-          compact={true}
-          isLast={idx === messages.length - 1 && unattachedApprovals.length === 0}
-        />
-      {/each}
+      <div class="space-y-1">
+        {#each messages as message, idx (message.id)}
+          <TimelineEntry
+            {message}
+            approvals={threadApprovals.filter((a) => a.messageId === message.id)}
+            compact={true}
+            isLast={idx === messages.length - 1 && unattachedApprovals.length === 0}
+          />
+        {/each}
+      </div>
     {/if}
 
     {#if unattachedApprovals.length > 0}
