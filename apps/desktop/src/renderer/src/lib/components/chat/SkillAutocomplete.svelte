@@ -1,11 +1,12 @@
 <script lang="ts">
   import { BookOpen } from '@lucide/svelte';
+  import type { SkillSourceLayer } from '$lib/api/types';
   import Badge from '$lib/components/ui/Badge.svelte';
 
   export interface SkillCandidate {
     name: string;
     description: string;
-    sourceLayer: 'bot' | 'workspace' | 'plugin';
+    sourceLayer: SkillSourceLayer;
     pluginId?: string;
   }
 
@@ -21,6 +22,7 @@
   function layerLabel(layer: SkillCandidate['sourceLayer']): string {
     if (layer === 'bot') return 'Bot';
     if (layer === 'workspace') return 'Workspace';
+    if (layer === 'user') return 'User';
     return 'Plugin';
   }
 
@@ -28,6 +30,11 @@
     if (layer === 'bot') return 'accent';
     if (layer === 'workspace') return 'ok';
     return 'neutral';
+  }
+
+  function layerClass(layer: SkillCandidate['sourceLayer']): string {
+    if (layer === 'user') return 'border-info/25 bg-info/12 text-info';
+    return '';
   }
 </script>
 
@@ -67,7 +74,9 @@
             {/if}
           </div>
         </div>
-        <Badge tone={layerTone(item.sourceLayer)}>{layerLabel(item.sourceLayer)}</Badge>
+        <Badge tone={layerTone(item.sourceLayer)} class={layerClass(item.sourceLayer)}>
+          {layerLabel(item.sourceLayer)}
+        </Badge>
       </button>
     {/each}
   </div>

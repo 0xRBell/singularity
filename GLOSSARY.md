@@ -76,6 +76,10 @@ _Avoid_: Provider switch, context transfer
 
 ### Extensions
 
+**User Layer**:
+A personal, cross-harness extension directory on the host machine shared across agent tools and loaded read-only alongside **Workspace** and **Bot** configuration.
+_Avoid_: Global config, home plugins, dotfiles
+
 **Plugin**:
 An installable, versioned bundle that contributes any combination of **MCP Servers**, **Skills**, hooks, and **Connectors**.
 _Avoid_: Extension, add-on, module

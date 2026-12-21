@@ -57,7 +57,7 @@ import {
   type PermissionResolution,
   type ProviderDriver,
 } from '@singularity/acp';
-import { resolveBotMcpServers, resolveHttpMcpProxyPath } from '@singularity/plugins';
+import { resolveHttpMcpProxyPath } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
 import { parseBotMentions } from '../mentions.js';
@@ -680,6 +680,7 @@ export class CodeSessionOrchestrator {
   private computeMountFingerprint(
     writableWorktrees: Worktree[],
     readOnlyWorktrees: Worktree[],
+    readOnlyExtraPaths: string[] = [],
   ): string {
     const safeReal = (p: string): string => {
       try {
@@ -690,7 +691,27 @@ export class CodeSessionOrchestrator {
     };
     const writable = writableWorktrees.map((wt) => safeReal(wt.path)).sort();
     const readOnly = readOnlyWorktrees.map((wt) => safeReal(wt.path)).sort();
-    return JSON.stringify({ writable, readOnly });
+    const extraReadOnly = readOnlyExtraPaths.map((p) => safeReal(p)).sort();
+    return JSON.stringify({
+      epoch: this.warmSessionEpoch,
+      writable,
+      readOnly,
+      extraReadOnly,
+    });
+  }
+
+  private warmSessionEpoch = 0;
+
+  public async invalidateWarmSessions(): Promise<void> {
+    this.warmSessionEpoch += 1;
+    const entries = this.sessionPool.listEntries();
+    for (const entry of entries) {
+      if (this.activeTurns.has(entry.contextId)) {
+        continue;
+      }
+      await this.sessionPool.evict(entry.key);
+      this.sessionMountFingerprint.delete(entry.contextId);
+    }
   }
 
   private async resolveIsolator(workspaceId: string): Promise<ExecutionIsolator> {
@@ -1326,15 +1347,21 @@ export class CodeSessionOrchestrator {
   ): Promise<string | undefined> {
     const sections: string[] = [];
 
-    // 1. Enabled Workspace & Plugin Skills ONLY (NO botId!)
+    // 1. Enabled Workspace, User Layer & Plugin Skills ONLY (NO botId!)
     if (this.options.pluginManager) {
-      const skills = await this.options.pluginManager.listSkills(workspaceId);
+      const [skills, userRules] = await Promise.all([
+        this.options.pluginManager.listSkills(workspaceId),
+        this.options.pluginManager.getRules(workspaceId, { scope: 'user' }),
+      ]);
       const enabledSkills = skills.filter((s) => s.enabled);
       if (enabledSkills.length > 0) {
         const skillLines = enabledSkills.map((s) =>
           s.description ? `- **${s.name}**: ${s.description} (${s.path})` : `- **${s.name}** (${s.path})`,
         );
         sections.push(['## Available Skills', ...skillLines].join('\n'));
+      }
+      if (userRules?.exists && userRules.content.trim().length > 0) {
+        sections.push(`## User Rules (AGENTS.md)\n${userRules.content.trim()}`);
       }
     }
 
@@ -1426,19 +1453,10 @@ export class CodeSessionOrchestrator {
     if (!this.options.pluginManager) {
       return [];
     }
-    const [servers, plugins] = await Promise.all([
-      this.options.storage.repos.plugins.listMcpServers(workspaceId),
-      this.options.storage.repos.plugins.listPlugins(workspaceId),
-    ]);
-    const resolved = await resolveBotMcpServers({
-      servers,
-      plugins,
-      bot: { mcpOverrides: {} },
-      secretStore: this.options.pluginManager.getSecretStore(workspaceId),
-      redactor: this.options.pluginManager.getRedactor(),
-      supportsMcpHttp: profile.capabilities.supportsMcpHttp,
-    });
-    return resolved.mcpServers;
+    return this.options.pluginManager.resolveMcpServersForCodeSession(
+      workspaceId,
+      profile.capabilities.supportsMcpHttp,
+    );
   }
 
   private async runTurnInBackground(params: {
@@ -1542,7 +1560,7 @@ export class CodeSessionOrchestrator {
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
 
-      const [systemPromptText, workspaceMcpServers, providerEnv, isolator, existingPointer, gitDirLists] =
+      const [systemPromptText, workspaceMcpServers, providerEnv, isolator, existingPointer, gitDirLists, readOnlyExtraPaths] =
         await Promise.all([
           this.buildCodeSessionSystemPrompt(workspaceId, writableWorktrees, readOnlyWorktrees),
           this.resolveWorkspaceMcpServers(workspaceId, profile),
@@ -1559,6 +1577,9 @@ export class CodeSessionOrchestrator {
           Promise.all(
             writableWorktrees.map((wt) => this.options.gitWorktree.resolveWorktreeGitDirs(wt.path)),
           ),
+          this.options.pluginManager
+            ? this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
+            : Promise.resolve([]),
         ]);
 
       const gitMetadataWritePaths = Array.from(
@@ -1580,6 +1601,7 @@ export class CodeSessionOrchestrator {
         writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
         readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
         gitMetadataWritePaths,
+        ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
       });
 
       const handleEvent = (event: AcpTurnEvent) => {
@@ -1700,6 +1722,7 @@ export class CodeSessionOrchestrator {
       const mountFingerprint = this.computeMountFingerprint(
         writableWorktrees,
         readOnlyWorktrees,
+        readOnlyExtraPaths,
       );
       const previousFingerprint = this.sessionMountFingerprint.get(codeSessionId);
       if (previousFingerprint !== undefined && previousFingerprint !== mountFingerprint) {

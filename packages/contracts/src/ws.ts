@@ -61,6 +61,7 @@ export const WsEventTypeSchema = z.enum([
   'code_session.turn_failed',
   'code_session.handoff',
   'code_session.pr_updated',
+  'user_layer.updated',
 ]);
 export type WsEventType = z.infer<typeof WsEventTypeSchema>;
 
@@ -408,6 +409,16 @@ export const CodeSessionPrUpdatedPayloadSchema = z.object({
 });
 export type CodeSessionPrUpdatedPayload = z.infer<typeof CodeSessionPrUpdatedPayloadSchema>;
 
+export const UserLayerUpdatedPayloadSchema = z.object({
+  workspaceId: z.string().min(1),
+  enabled: z.boolean(),
+  pendingReviewCount: z.number().int().nonnegative(),
+  skillCount: z.number().int().nonnegative(),
+  warningCount: z.number().int().nonnegative(),
+  scannedAt: z.string().datetime(),
+});
+export type UserLayerUpdatedPayload = z.infer<typeof UserLayerUpdatedPayloadSchema>;
+
 export const WsPongFrameSchema = z.object({
   type: z.literal('pong'),
   ts: z.string().datetime(),
@@ -468,6 +479,7 @@ export interface WsEventPayloadMap {
   'code_session.turn_failed': CodeSessionTurnFailedPayload;
   'code_session.handoff': CodeSessionHandoffPayload;
   'code_session.pr_updated': CodeSessionPrUpdatedPayload;
+  'user_layer.updated': UserLayerUpdatedPayload;
 }
 
 export type TypedWsEventEnvelope<K extends keyof WsEventPayloadMap = keyof WsEventPayloadMap> =

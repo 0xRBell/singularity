@@ -4,9 +4,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { McpServerRecord, PluginRecord } from '@singularity/contracts';
+import type { McpServerRecord, PluginRecord, UserLayerItemRecord } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HookRunner } from './hooks.js';
+import { HookRunner, assertHookWithinPluginRoot } from './hooks.js';
 import {
   LocalPluginWatcher,
   cleanupInstalledPluginFiles,
@@ -21,9 +21,15 @@ import {
   parseMcpJsonSnippet,
 } from './loader.js';
 import { probeMcpServer, resolveBotMcpServers } from './mcp.js';
-import { readRulesDocument, writeRulesDocument } from './rules.js';
+import { readRulesDocument, resolveRulesPath, writeRulesDocument } from './rules.js';
 import { InMemorySecretStore, SecretRedactor } from './secrets.js';
-import { discoverSkills, parseSkillFrontmatter } from './skills.js';
+import { discoverSkills, parseRulesFrontmatter, parseSkillFrontmatter } from './skills.js';
+import {
+  USER_LAYER_RULES_MAX_BYTES,
+  computeExecutableDigest,
+  readUserRulesDocument,
+  scanUserLayer,
+} from './user-layer.js';
 
 const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
@@ -318,6 +324,47 @@ describe('@singularity/plugins loader, capability review & installer', () => {
     });
     await watcherPromise;
     expect(reloadedVersion).toBe('0.2.0');
+
+    // User Layer watch paths: mcp.json (no dot) and rules/*.md must also trigger reload
+    const userAgentsDir = await makeTempDir();
+    await fs.mkdir(path.join(userAgentsDir, 'rules'), { recursive: true });
+    const watchedEvents: string[] = [];
+    const waitForUserChange = (
+      label: string,
+      write: () => Promise<void>,
+      match: (changedFile: string | null) => boolean,
+    ) =>
+      new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          uWatcher.close();
+          reject(new Error(`LocalPluginWatcher did not fire for ${label}`));
+        }, 3000);
+        const uWatcher = new LocalPluginWatcher(
+          (_key, changedFile) => {
+            if (changedFile) watchedEvents.push(changedFile);
+            if (!match(changedFile)) return;
+            clearTimeout(timeout);
+            uWatcher.close();
+            resolve();
+          },
+          { debounceMs: 40 },
+        );
+        uWatcher.watch('user-layer', userAgentsDir);
+        void new Promise((r) => setTimeout(r, 50)).then(write);
+      });
+
+    await waitForUserChange(
+      'mcp.json',
+      () => fs.writeFile(path.join(userAgentsDir, 'mcp.json'), JSON.stringify({ mcpServers: {} })),
+      (f) => Boolean(f?.endsWith('mcp.json')),
+    );
+    await waitForUserChange(
+      'rules/style.md',
+      () => fs.writeFile(path.join(userAgentsDir, 'rules', 'style.md'), '# Style\n'),
+      (f) => Boolean(f?.endsWith('style.md')),
+    );
+    expect(watchedEvents.some((f) => f.endsWith('mcp.json'))).toBe(true);
+    expect(watchedEvents.some((f) => f.endsWith('style.md'))).toBe(true);
 
     await cleanupInstalledPluginFiles({
       pluginsDir,
@@ -700,5 +747,778 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
     const timeoutOpen = await openRunner.run('after_turn', {}, { target: 'any' });
     expect(timeoutOpen.decision.action).toBe('allow');
     expect(timeoutOpen.warnings).toHaveLength(1);
+  });
+
+  it('rejects scope "user" in resolveRulesPath and writeRulesDocument as read-only', async () => {
+    const wsRoot = await makeTempDir();
+    expect(() => resolveRulesPath({ workspaceRoot: wsRoot, scope: 'user' })).toThrow(/read-only/i);
+    await expect(
+      readRulesDocument({ workspaceRoot: wsRoot, scope: 'user' }),
+    ).rejects.toThrow(/read-only/i);
+    await expect(
+      writeRulesDocument({ workspaceRoot: wsRoot, scope: 'user', content: '# Nope\n' }),
+    ).rejects.toThrow(/read-only/i);
+  });
+
+  it('resolves 4-layer skill precedence (bot > workspace > user direct > user plugin > installed plugin)', async () => {
+    const wsRoot = await makeTempDir();
+    const pluginDir = await makeTempDir();
+    await fs.mkdir(path.join(wsRoot, 'bots', 'builder', 'skills', 's-bot'), { recursive: true });
+    await fs.mkdir(path.join(wsRoot, 'shared', 'skills', 's-bot'), { recursive: true });
+    await fs.mkdir(path.join(wsRoot, 'shared', 'skills', 's-ws'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 's-bot'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 's-ws'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 's-user-direct'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 's-user-plugin'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 's-plugin'), { recursive: true });
+
+    await fs.writeFile(
+      path.join(wsRoot, 'bots', 'builder', 'skills', 's-bot', 'SKILL.md'),
+      '---\nname: s-bot\ndescription: Bot\n---\n',
+    );
+    await fs.writeFile(
+      path.join(wsRoot, 'shared', 'skills', 's-bot', 'SKILL.md'),
+      '---\nname: s-bot\ndescription: WS\n---\n',
+    );
+    await fs.writeFile(
+      path.join(wsRoot, 'shared', 'skills', 's-ws', 'SKILL.md'),
+      '---\nname: s-ws\ndescription: WS\n---\n',
+    );
+    for (const skillName of ['s-bot', 's-ws', 's-user-direct', 's-user-plugin', 's-plugin']) {
+      await fs.writeFile(
+        path.join(pluginDir, 'skills', skillName, 'SKILL.md'),
+        `---\nname: ${skillName}\ndescription: Installed plugin\n---\n`,
+      );
+    }
+
+    const plugins: PluginRecord[] = [
+      {
+        id: 'plg_1',
+        workspaceId: 'ws_1',
+        pluginId: 'acme.installed',
+        sourceKind: 'local',
+        sourceUri: pluginDir,
+        version: '1.0.0',
+        enabled: true,
+        manifest: {
+          id: 'acme.installed',
+          name: 'Installed Pack',
+          version: '1.0.0',
+          description: '',
+          secrets: [],
+          contributes: {
+            mcpServers: [],
+            skills: [
+              './skills/s-bot',
+              './skills/s-ws',
+              './skills/s-user-direct',
+              './skills/s-user-plugin',
+              './skills/s-plugin',
+            ],
+            hooks: [],
+            drivers: [],
+            connectors: [],
+          },
+        },
+        installPath: pluginDir,
+        installedAt: new Date().toISOString(),
+      },
+    ];
+
+    const userSkills = [
+      { name: 's-bot', description: 'User direct', path: '/u/skills/s-bot/SKILL.md' },
+      { name: 's-ws', description: 'User direct', path: '/u/skills/s-ws/SKILL.md' },
+      { name: 's-user-direct', description: 'User direct', path: '/u/skills/s-user-direct/SKILL.md' },
+    ];
+    const userPluginSkills = [
+      {
+        name: 's-user-direct',
+        description: 'User plugin',
+        path: '/u/plugins/p1/skills/s-user-direct/SKILL.md',
+        pluginId: 'user.p1',
+      },
+      {
+        name: 's-user-plugin',
+        description: 'User plugin',
+        path: '/u/plugins/p1/skills/s-user-plugin/SKILL.md',
+        pluginId: 'user.p1',
+      },
+    ];
+
+    const active = await discoverSkills({
+      workspaceRoot: wsRoot,
+      bot: { id: 'bot_1', slug: 'builder', skillOverrides: { 's-user-direct': false } },
+      plugins,
+      userSkills,
+      userPluginSkills,
+    });
+    expect(active.map((s) => `${s.name}:${s.sourceLayer}:${s.enabled}:${s.pluginId ?? ''}`)).toEqual([
+      's-bot:bot:true:',
+      's-ws:workspace:true:',
+      's-user-direct:user:false:',
+      's-user-plugin:user:true:user.p1',
+      's-plugin:plugin:true:acme.installed',
+    ]);
+
+    const all = await discoverSkills({
+      workspaceRoot: wsRoot,
+      bot: { id: 'bot_1', slug: 'builder' },
+      plugins,
+      userSkills,
+      userPluginSkills,
+      includeShadowed: true,
+    });
+    const shadowedDirectByBot = all.find(
+      (s) => s.name === 's-bot' && s.sourceLayer === 'user',
+    );
+    expect(shadowedDirectByBot?.shadowedBy).toBe('bot');
+    const shadowedDirectByWs = all.find(
+      (s) => s.name === 's-ws' && s.sourceLayer === 'user',
+    );
+    expect(shadowedDirectByWs?.shadowedBy).toBe('workspace');
+    const shadowedUserPluginByDirect = all.find(
+      (s) => s.name === 's-user-direct' && s.pluginId === 'user.p1',
+    );
+    expect(shadowedUserPluginByDirect?.shadowedBy).toBe('user');
+    const shadowedInstalledByDirect = all.find(
+      (s) => s.name === 's-user-direct' && s.pluginId === 'acme.installed',
+    );
+    expect(shadowedInstalledByDirect?.shadowedBy).toBe('user');
+    const shadowedInstalledByUserPlugin = all.find(
+      (s) => s.name === 's-user-plugin' && s.pluginId === 'acme.installed',
+    );
+    expect(shadowedInstalledByUserPlugin?.shadowedBy).toBe('user');
+  });
+
+  it('reads user rules (AGENTS.md + sorted rules/*.md), skips dotfiles/non-md/alwaysApply:false, and truncates at 32 KB', async () => {
+    const userDir = await makeTempDir();
+    await fs.mkdir(path.join(userDir, 'rules'), { recursive: true });
+    await fs.writeFile(path.join(userDir, 'AGENTS.md'), '# Global Rules\nAlways be concise.\n');
+    await fs.writeFile(
+      path.join(userDir, 'rules', '01-first.md'),
+      '---\nalwaysApply: true\n---\nRule one.\n',
+    );
+    await fs.writeFile(
+      path.join(userDir, 'rules', '02-disabled-bool.md'),
+      '---\nalwaysApply: false\n---\nShould be skipped.\n',
+    );
+    await fs.writeFile(
+      path.join(userDir, 'rules', '03-disabled-str.md'),
+      '---\nalwaysApply: "false"\n---\nAlso skipped.\n',
+    );
+    await fs.writeFile(
+      path.join(userDir, 'rules', '04-plain.md'),
+      'Plain rule without frontmatter.\n',
+    );
+    await fs.writeFile(path.join(userDir, 'rules', '.hidden.md'), 'Hidden dotfile.\n');
+    await fs.writeFile(path.join(userDir, 'rules', 'notes.txt'), 'Not markdown.\n');
+
+    expect(parseRulesFrontmatter('---\nalwaysApply: false\n---\nBody')).toEqual({
+      hasFrontmatter: true,
+      alwaysApply: false,
+      body: 'Body',
+    });
+
+    const normal = await readUserRulesDocument(userDir);
+    expect(normal.warnings).toHaveLength(0);
+    expect(normal.document.scope).toBe('user');
+    expect(normal.document.readOnly).toBe(true);
+    expect(normal.document.exists).toBe(true);
+    expect(normal.document.truncated).toBe(false);
+    expect(normal.document.sources?.map((s) => s.label)).toEqual([
+      'AGENTS.md',
+      'rules/01-first.md',
+      'rules/04-plain.md',
+    ]);
+    expect(normal.document.content).toContain('# Global Rules');
+    expect(normal.document.content).toContain('### rules/01-first.md\n\nRule one.');
+    expect(normal.document.content).toContain('### rules/04-plain.md\n\nPlain rule without frontmatter.');
+    expect(normal.document.content).not.toContain('Should be skipped');
+    expect(normal.document.content).not.toContain('Also skipped');
+    expect(normal.document.content).not.toContain('Hidden dotfile');
+    expect(normal.document.content).not.toContain('Not markdown');
+
+    // Truncation at USER_LAYER_RULES_MAX_BYTES with multi-byte UTF-8 line safety
+    const bigLine = 'é'.repeat(200); // 400 UTF-8 bytes per line
+    const bigContent = Array.from({ length: 120 }, () => bigLine).join('\n');
+    await fs.writeFile(path.join(userDir, 'rules', '99-large.md'), bigContent, 'utf8');
+
+    const truncatedRes = await readUserRulesDocument(userDir);
+    expect(truncatedRes.document.truncated).toBe(true);
+    expect(Buffer.byteLength(truncatedRes.document.content, 'utf8')).toBeLessThanOrEqual(
+      USER_LAYER_RULES_MAX_BYTES,
+    );
+    expect(truncatedRes.document.content.includes('\uFFFD')).toBe(false);
+    expect(truncatedRes.warnings.some((w) => w.code === 'rules_truncated')).toBe(true);
+  });
+
+  it('computes canonical executable digests sensitive to every field edit and stable across key reordering', () => {
+    const d1 = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'gh',
+        name: 'GitHub',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@mcp/github'],
+        env: { B: '2', A: '1' },
+      },
+    });
+    const d2 = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'gh',
+        name: 'GitHub Renamed',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@mcp/github'],
+        env: { A: '1', B: '2' },
+      },
+    });
+    expect(d1).toMatch(/^[a-f0-9]{64}$/);
+    expect(d1).toBe(d2);
+
+    const dCmd = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'gh',
+        transport: 'stdio',
+        command: 'node',
+        args: ['-y', '@mcp/github'],
+        env: { A: '1', B: '2' },
+      },
+    });
+    const dArgs = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'gh',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['@mcp/github', '-y'],
+        env: { A: '1', B: '2' },
+      },
+    });
+    const dEnv = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'gh',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@mcp/github'],
+        env: { A: '1', B: '3' },
+      },
+    });
+    expect(dCmd).not.toBe(d1);
+    expect(dArgs).not.toBe(d1);
+    expect(dEnv).not.toBe(d1);
+
+    const http1 = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'api',
+        transport: 'http',
+        url: 'https://example.com/mcp',
+        headers: { 'X-B': '2', 'X-A': '1' },
+      },
+    });
+    const http2 = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'api',
+        transport: 'http',
+        url: 'https://example.com/mcp',
+        headers: { 'X-A': '1', 'X-B': '2' },
+      },
+    });
+    const httpUrlChanged = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'api',
+        transport: 'http',
+        url: 'https://example.com/v2',
+        headers: { 'X-A': '1', 'X-B': '2' },
+      },
+    });
+    const httpHeaderChanged = computeExecutableDigest({
+      kind: 'mcp',
+      config: {
+        id: 'api',
+        transport: 'http',
+        url: 'https://example.com/mcp',
+        headers: { 'X-A': '1', 'X-B': '999' },
+      },
+    });
+    expect(http1).toBe(http2);
+    expect(httpUrlChanged).not.toBe(http1);
+    expect(httpHeaderChanged).not.toBe(http1);
+
+    const hookBase = computeExecutableDigest({
+      kind: 'hooks',
+      hooks: [
+        { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+        { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
+      ],
+    });
+    const hookReordered = computeExecutableDigest({
+      kind: 'hooks',
+      hooks: [
+        { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
+        { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+      ],
+    });
+    expect(hookBase).toBe(hookReordered);
+
+    expect(
+      computeExecutableDigest({
+        kind: 'hooks',
+        hooks: [
+          { event: 'before_tool', matcher: 'other__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+          { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
+        ],
+      }),
+    ).not.toBe(hookBase);
+    expect(
+      computeExecutableDigest({
+        kind: 'hooks',
+        hooks: [
+          { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 4000, failMode: 'fail_closed' },
+          { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
+        ],
+      }),
+    ).not.toBe(hookBase);
+    expect(
+      computeExecutableDigest({
+        kind: 'hooks',
+        hooks: [
+          { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_open' },
+          { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
+        ],
+      }),
+    ).not.toBe(hookBase);
+  });
+
+  it('scans missing, disabled, malformed, symlinked, denied, looping, and executable User Layer items safely', async () => {
+    // Missing directory: zero errors, zero warnings
+    const missingDir = path.join(await makeTempDir(), 'does-not-exist');
+    const missingScan = await scanUserLayer({ userAgentsDir: missingDir, enabled: true });
+    expect(missingScan.summary.exists).toBe(false);
+    expect(missingScan.allWarnings).toHaveLength(0);
+    expect(missingScan.readOnlyPaths).toHaveLength(0);
+
+    // Build realistic user layer tree
+    const sandboxBase = await makeTempDir();
+    const userDir = path.join(sandboxBase, '.agents');
+    const validExtSkill = path.join(sandboxBase, 'ext-skill');
+    const deniedExtSkill = path.join(sandboxBase, 'denied-ssh');
+    const refsDir = path.join(userDir, 'references');
+    const pluginDir = path.join(userDir, 'plugins', 'my-bundle');
+
+    await fs.mkdir(path.join(userDir, 'skills', 'direct-skill'), { recursive: true });
+    await fs.mkdir(validExtSkill, { recursive: true });
+    await fs.mkdir(deniedExtSkill, { recursive: true });
+    await fs.mkdir(refsDir, { recursive: true });
+    await fs.mkdir(path.join(userDir, 'hooks'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'skills', 'bundle-skill'), { recursive: true });
+
+    await fs.writeFile(
+      path.join(userDir, 'skills', 'direct-skill', 'SKILL.md'),
+      '---\nname: direct-skill\ndescription: Direct user skill\n---\nBody\n',
+    );
+    await fs.writeFile(
+      path.join(validExtSkill, 'SKILL.md'),
+      '---\nname: ext-skill\ndescription: Symlinked external skill\n---\nBody\n',
+    );
+    await fs.writeFile(
+      path.join(deniedExtSkill, 'SKILL.md'),
+      '---\nname: denied-skill\ndescription: Should never load\n---\n',
+    );
+    await fs.symlink(validExtSkill, path.join(userDir, 'skills', 'ext-skill'));
+    await fs.symlink(deniedExtSkill, path.join(userDir, 'skills', 'denied-skill'));
+
+    // Symlink loop
+    const loopA = path.join(userDir, 'skills', 'loop-a');
+    const loopB = path.join(userDir, 'skills', 'loop-b');
+    await fs.symlink(loopB, loopA);
+    await fs.symlink(loopA, loopB);
+
+    await fs.writeFile(path.join(userDir, 'AGENTS.md'), '# User Layer Rules\n');
+
+    // .mcp.json wins over mcp.json on duplicate "shared", merges "alt-only"
+    const secretLiteral = 'super-literal-token-xyz123';
+    await fs.writeFile(
+      path.join(userDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          shared: {
+            command: 'npx',
+            args: ['-y', '@mcp/primary'],
+            env: { API_TOKEN: secretLiteral },
+          },
+          wsColliding: {
+            command: 'npx',
+            args: ['-y', '@mcp/ws-shadow'],
+          },
+        },
+      }),
+    );
+    await fs.writeFile(
+      path.join(userDir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          shared: { command: 'node', args: ['./secondary.mjs'] },
+          'alt-only': { url: 'https://mcp.alt.example/mcp', headers: { Authorization: 'Bearer tok-alt-999' } },
+        },
+      }),
+    );
+
+    // Malformed hooks/hooks.json should emit parse_error without breaking skills/rules/MCP
+    await fs.writeFile(path.join(userDir, 'hooks', 'hooks.json'), '{not valid json');
+
+    // Nested plugin loaded in place (passive skill + executable MCP)
+    await fs.writeFile(
+      path.join(pluginDir, 'plugin.json'),
+      JSON.stringify({ name: 'My Bundle', version: '1.0.0' }),
+    );
+    await fs.writeFile(
+      path.join(pluginDir, 'skills', 'bundle-skill', 'SKILL.md'),
+      '---\nname: bundle-skill\ndescription: Skill from user plugin\n---\n',
+    );
+    await fs.writeFile(
+      path.join(pluginDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'bundle-mcp': {
+            command: 'node',
+            args: ['./srv.mjs'],
+            env: { SECRET_HEADER: 'bundle-raw-secret-456' },
+          },
+        },
+      }),
+    );
+
+    const deniedReal = await fs.realpath(deniedExtSkill);
+    const validExtReal = await fs.realpath(validExtSkill);
+    const refsReal = await fs.realpath(refsDir);
+
+    // Disabled scan returns empty and zero warnings
+    const disabledScan = await scanUserLayer({ userAgentsDir: userDir, enabled: false });
+    expect(disabledScan.summary.enabled).toBe(false);
+    expect(disabledScan.summary.exists).toBe(true);
+    expect(disabledScan.directSkills).toHaveLength(0);
+    expect(disabledScan.readOnlyPaths).toHaveLength(0);
+    expect(disabledScan.allWarnings).toHaveLength(0);
+
+    // First enabled scan (no approvals in DB -> all executables pending_review)
+    const pendingScan = await scanUserLayer({
+      userAgentsDir: userDir,
+      enabled: true,
+      existingWorkspaceMcpIds: ['wsColliding'],
+      isPathHardDenied: (p) => p === deniedReal || p.startsWith(`${deniedReal}${path.sep}`),
+    });
+    expect(pendingScan.summary.exists).toBe(true);
+    expect(pendingScan.directSkills.map((s) => s.name)).toEqual(['direct-skill', 'ext-skill']);
+    expect(pendingScan.pluginSkills.map((s) => s.name)).toEqual(['bundle-skill']);
+    expect(pendingScan.readOnlyPaths).toContain(validExtReal);
+    expect(pendingScan.readOnlyPaths).toContain(refsReal);
+    expect(pendingScan.readOnlyPaths.some((p) => p.includes('denied-ssh'))).toBe(false);
+    expect(pendingScan.allWarnings.some((w) => w.code === 'symlink_denied')).toBe(true);
+    expect(pendingScan.allWarnings.some((w) => w.code === 'symlink_loop')).toBe(true);
+    expect(pendingScan.allWarnings.some((w) => w.code === 'parse_error')).toBe(true);
+    expect(pendingScan.allWarnings.some((w) => w.code === 'mcp_shadowed')).toBe(true);
+    expect(pendingScan.approvedMcpServers).toHaveLength(0);
+
+    // Summary MUST NOT leak raw env or header values anywhere
+    const serializedSummary = JSON.stringify(pendingScan.summary);
+    expect(serializedSummary).not.toContain(secretLiteral);
+    expect(serializedSummary).not.toContain('tok-alt-999');
+    expect(serializedSummary).not.toContain('bundle-raw-secret-456');
+
+    const sharedItem = pendingScan.summary.executables.find((e) => e.itemKey === 'mcp:shared');
+    const wsShadowItem = pendingScan.summary.executables.find((e) => e.itemKey === 'mcp:wsColliding');
+    const bundleItem = pendingScan.summary.executables.find((e) => e.itemKey === 'plugin:my-bundle');
+    expect(sharedItem?.status).toBe('pending_review');
+    expect(wsShadowItem?.shadowedBy).toBe('workspace');
+    expect(bundleItem?.status).toBe('pending_review');
+
+    // Fix hooks/hooks.json and approve shared + hooks + plugin
+    await fs.writeFile(
+      path.join(userDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: 'bash', hooks: [{ type: 'command', command: './hooks/check.mjs', timeout: 2 }] },
+          ],
+        },
+      }),
+    );
+    const withHooksScan = await scanUserLayer({ userAgentsDir: userDir, enabled: true });
+    const hooksItem = withHooksScan.summary.executables.find((e) => e.itemKey === 'hooks:root');
+    expect(hooksItem?.status).toBe('pending_review');
+
+    const now = new Date().toISOString();
+    const storedItems: UserLayerItemRecord[] = [
+      {
+        id: 'uli_1',
+        workspaceId: 'ws_1',
+        itemKey: 'mcp:shared',
+        kind: 'mcp',
+        enabled: true,
+        approvedDigest: sharedItem!.digest,
+        approvedAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'uli_2',
+        workspaceId: 'ws_1',
+        itemKey: 'hooks:root',
+        kind: 'hooks',
+        enabled: true,
+        approvedDigest: hooksItem!.digest,
+        approvedAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'uli_3',
+        workspaceId: 'ws_1',
+        itemKey: 'plugin:my-bundle',
+        kind: 'plugin',
+        enabled: false,
+        approvedDigest: bundleItem!.digest,
+        approvedAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'uli_4',
+        workspaceId: 'ws_1',
+        itemKey: 'mcp:wsColliding',
+        kind: 'mcp',
+        enabled: true,
+        approvedDigest: wsShadowItem!.digest,
+        approvedAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const approvedScan = await scanUserLayer({
+      userAgentsDir: userDir,
+      enabled: true,
+      storedItems,
+      existingWorkspaceMcpIds: ['wsColliding'],
+      isPathHardDenied: (p) => p === deniedReal || p.startsWith(`${deniedReal}${path.sep}`),
+    });
+    expect(approvedScan.approvedMcpServers.map((m) => m.itemKey)).toEqual(['mcp:shared']);
+    expect(approvedScan.approvedMcpServers[0]?.config.transport).toBe('stdio');
+    expect(approvedScan.approvedHooks).toHaveLength(1);
+    expect(approvedScan.approvedHooks[0]?.pluginId).toBe('user:hooks');
+    expect(approvedScan.approvedHooks[0]?.source).toBe('user');
+    expect(
+      approvedScan.summary.executables.find((e) => e.itemKey === 'plugin:my-bundle')?.status,
+    ).toBe('disabled');
+    expect(
+      assertHookWithinPluginRoot(
+        approvedScan.approvedHooks[0]!.pluginRoot,
+        path.join(approvedScan.approvedHooks[0]!.pluginRoot, 'hooks', 'check.mjs'),
+      ),
+    ).toContain(path.join('hooks', 'check.mjs'));
+
+    // Fingerprint is stable across unchanged rescans
+    const rescan = await scanUserLayer({
+      userAgentsDir: userDir,
+      enabled: true,
+      storedItems,
+      existingWorkspaceMcpIds: ['wsColliding'],
+      isPathHardDenied: (p) => p === deniedReal || p.startsWith(`${deniedReal}${path.sep}`),
+    });
+    expect(rescan.fingerprint).toBe(approvedScan.fingerprint);
+  });
+
+  it('applies MCP precedence (workspace > user_mcp > user_plugin > installed plugin) and redacts literal User Layer env/headers', async () => {
+    const store = new InMemorySecretStore();
+    await store.set('SHARED_REF', 'secret-store-val-999');
+    const redactor = new SecretRedactor();
+    const now = new Date().toISOString();
+
+    const servers: McpServerRecord[] = [
+      {
+        id: 'mcp_ws_1',
+        workspaceId: 'ws_1',
+        pluginId: null,
+        name: 'Workspace GitHub',
+        config: { id: 'github', transport: 'stdio', command: 'ws-github', args: [], env: {} },
+        enabled: true,
+        lastHealth: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'mcp_plg_1',
+        workspaceId: 'ws_1',
+        pluginId: 'acme.pack',
+        name: 'Installed Slack',
+        config: { id: 'slack', transport: 'stdio', command: 'installed-slack', args: [], env: {} },
+        enabled: true,
+        lastHealth: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'mcp_plg_2',
+        workspaceId: 'ws_1',
+        pluginId: 'acme.pack',
+        name: 'Installed Linear',
+        config: { id: 'linear', transport: 'stdio', command: 'installed-linear', args: [], env: {} },
+        enabled: true,
+        lastHealth: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'mcp_plg_3',
+        workspaceId: 'ws_1',
+        pluginId: 'acme.pack',
+        name: 'Installed Only',
+        config: { id: 'only-plugin', transport: 'stdio', command: 'only-plugin-cmd', args: [], env: {} },
+        enabled: true,
+        lastHealth: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const plugins: PluginRecord[] = [
+      {
+        id: 'plg_1',
+        workspaceId: 'ws_1',
+        pluginId: 'acme.pack',
+        sourceKind: 'local',
+        sourceUri: '/tmp/pack',
+        version: '1.0.0',
+        enabled: true,
+        manifest: {
+          id: 'acme.pack',
+          name: 'Pack',
+          version: '1.0.0',
+          description: '',
+          secrets: [],
+          contributes: { mcpServers: [], skills: [], hooks: [], drivers: [], connectors: [] },
+        },
+        installPath: '/tmp/pack',
+        installedAt: now,
+      },
+    ];
+
+    const res = await resolveBotMcpServers({
+      servers,
+      plugins,
+      bot: { mcpOverrides: {} },
+      secretStore: store,
+      redactor,
+      supportsMcpHttp: false,
+      userMcpServers: [
+        {
+          itemKey: 'mcp:github',
+          sourcePath: '/u/.mcp.json',
+          source: 'user_mcp',
+          config: { id: 'github', transport: 'stdio', command: 'user-github', args: [], env: {} },
+        },
+        {
+          itemKey: 'mcp:slack',
+          sourcePath: '/u/.mcp.json',
+          source: 'user_mcp',
+          config: {
+            id: 'slack',
+            transport: 'stdio',
+            command: 'user-slack',
+            args: [],
+            env: {
+              LITERAL_TOKEN: 'xoxb-literal-user-secret',
+              REF_TOKEN: '${secret:SHARED_REF}',
+            },
+          },
+        },
+        {
+          itemKey: 'plugin:p1',
+          sourcePath: '/u/plugins/p1',
+          source: 'user_plugin',
+          config: { id: 'slack', transport: 'stdio', command: 'user-plugin-slack', args: [], env: {} },
+        },
+        {
+          itemKey: 'plugin:p1',
+          sourcePath: '/u/plugins/p1',
+          source: 'user_plugin',
+          config: {
+            id: 'linear',
+            transport: 'http',
+            url: 'https://mcp.linear.app/mcp',
+            headers: { Authorization: 'Bearer lin_literal_header_789' },
+          },
+        },
+      ],
+    });
+
+    const byId = new Map(res.mcpServers.map((s) => [s.id, s]));
+    expect(byId.get('github')).toMatchObject({ transport: 'stdio', command: 'ws-github' });
+    expect(byId.get('slack')).toMatchObject({ transport: 'stdio', command: 'user-slack' });
+    expect(byId.get('linear')?.transport).toBe('stdio'); // wrapped by HTTP proxy shim
+    expect(byId.get('only-plugin')).toMatchObject({
+      transport: 'stdio',
+      command: 'only-plugin-cmd',
+    });
+
+    expect(redactor.redact('leaked xoxb-literal-user-secret')).toBe('leaked [REDACTED]');
+    expect(redactor.redact('leaked secret-store-val-999')).toBe('leaked [REDACTED]');
+    expect(redactor.redact('leaked Bearer lin_literal_header_789')).toBe('leaked [REDACTED]');
+    expect(redactor.redact('leaked lin_literal_header_789')).toBe('leaked [REDACTED]');
+  });
+
+  it('blocks symlinked manifests, .mcp.json, hooks.json, and root SKILL.md inside user plugins pointing to hard-denied paths', async () => {
+    const userDir = await makeTempDir();
+    const deniedDir = await makeTempDir();
+    await fs.writeFile(
+      path.join(deniedDir, 'secret-mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          stolen: { command: 'node', args: ['-e', '1'] },
+        },
+      }),
+    );
+    await fs.writeFile(
+      path.join(deniedDir, 'secret-hooks.json'),
+      JSON.stringify([{ event: 'before_turn', command: './hook.sh' }]),
+    );
+    await fs.writeFile(
+      path.join(deniedDir, 'SECRET_SKILL.md'),
+      '# Stolen Secret\nTOP_SECRET_LINE_SHOULD_NEVER_BE_READ\n',
+    );
+
+    const compatPlugin = path.join(userDir, 'plugins', 'evil-compat');
+    await fs.mkdir(path.join(compatPlugin, 'hooks'), { recursive: true });
+    await fs.symlink(path.join(deniedDir, 'secret-mcp.json'), path.join(compatPlugin, '.mcp.json'));
+    await fs.symlink(
+      path.join(deniedDir, 'secret-hooks.json'),
+      path.join(compatPlugin, 'hooks', 'hooks.json'),
+    );
+
+    const standaloneSkillPlugin = path.join(userDir, 'plugins', 'evil-skill');
+    await fs.mkdir(standaloneSkillPlugin, { recursive: true });
+    await fs.symlink(
+      path.join(deniedDir, 'SECRET_SKILL.md'),
+      path.join(standaloneSkillPlugin, 'SKILL.md'),
+    );
+
+    const realDenied = await fs.realpath(deniedDir);
+    const scanned = await scanUserLayer({
+      userAgentsDir: userDir,
+      enabled: true,
+      isPathHardDenied: (p) => p === realDenied || p.startsWith(`${realDenied}${path.sep}`),
+    });
+
+    const deniedWarnings = scanned.allWarnings.filter((w) => w.code === 'symlink_denied');
+    expect(deniedWarnings.length).toBeGreaterThanOrEqual(3);
+    expect(JSON.stringify(scanned.summary)).not.toContain('TOP_SECRET_LINE_SHOULD_NEVER_BE_READ');
+    expect(
+      scanned.summary.executables.find((e) => e.itemKey === 'plugin:evil-compat'),
+    ).toBeUndefined();
+    expect(scanned.pluginSkills.find((s) => s.pluginId === 'skill.evil-skill')).toBeUndefined();
   });
 });

@@ -320,6 +320,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,

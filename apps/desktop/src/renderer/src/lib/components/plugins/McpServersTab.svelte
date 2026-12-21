@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Activity,
+    AlertTriangle,
     Check,
     FileJson,
     Plug,
@@ -9,7 +10,7 @@
     XCircle,
   } from '@lucide/svelte';
   import type { Bot } from '@singularity/contracts';
-  import type { McpServerConfig, McpServerRecord } from '$lib/api/types';
+  import type { McpServerConfig, McpServerRecord, UserLayerExecutableItem } from '$lib/api/types';
   import {
     formatMcpEndpoint,
     isMcpEnabledForBot,
@@ -21,6 +22,7 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CapabilityReviewCard from './CapabilityReviewCard.svelte';
 
   let activePanel = $state<'none' | 'add' | 'import'>('none');
 
@@ -41,11 +43,35 @@
 
   let testingIds = $state<Record<string, boolean>>({});
   let busyIds = $state<Record<string, boolean>>({});
+  let busyUserItemKeys = $state<Record<string, boolean>>({});
   let busyMatrixCells = $state<Record<string, boolean>>({});
   let actionError = $state<string | null>(null);
   let actionNotice = $state<string | null>(null);
 
   let enabledServers = $derived(pluginsStore.mcpServers.filter((s) => s.enabled));
+  let pendingUserItems = $derived(
+    (pluginsStore.userLayer?.executables ?? []).filter(
+      (item) =>
+        (item.kind === 'mcp' || item.kind === 'hooks') &&
+        item.status === 'pending_review' &&
+        !item.shadowedBy,
+    ),
+  );
+  let otherUserItems = $derived(
+    (pluginsStore.userLayer?.executables ?? []).filter(
+      (item) =>
+        (item.kind === 'mcp' || item.kind === 'hooks') &&
+        (item.status !== 'pending_review' || Boolean(item.shadowedBy)),
+    ),
+  );
+  let mcpWarnings = $derived(
+    pluginsStore.userLayerWarnings.filter(
+      (w) =>
+        w.code === 'mcp_shadowed' ||
+        ((w.code === 'parse_error' || w.code === 'symlink_denied' || w.code === 'symlink_loop') &&
+          (w.path.includes('mcp') || w.path.includes('hooks'))),
+    ),
+  );
 
   function slugifyId(name: string): string {
     return name
@@ -213,6 +239,55 @@
         .name ?? pluginId
     );
   }
+
+  function safeUserItemEndpoint(item: UserLayerExecutableItem): string {
+    const cmd = item.review.executables.mcpCommands[0];
+    if (cmd) {
+      if (cmd.transport === 'http') return cmd.url ?? 'HTTP endpoint';
+      return [cmd.command, ...(cmd.args ?? [])].filter(Boolean).join(' ');
+    }
+    const hooks = item.review.executables.hooks;
+    if (hooks.length > 0) {
+      return `${hooks.length} hook${hooks.length === 1 ? '' : 's'}: ${hooks
+        .map((h) => h.event)
+        .join(', ')}`;
+    }
+    return item.sourcePath;
+  }
+
+  async function handleApproveUserItem(item: UserLayerExecutableItem): Promise<void> {
+    busyUserItemKeys = { ...busyUserItemKeys, [item.itemKey]: true };
+    actionError = null;
+    actionNotice = null;
+    try {
+      await pluginsStore.approveUserLayerItem(item.itemKey, item.digest, true);
+      actionNotice = `Approved User Layer ${item.kind === 'hooks' ? 'hooks' : 'MCP server'} "${item.name}".`;
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : `Failed to approve "${item.name}"`;
+    } finally {
+      const next = { ...busyUserItemKeys };
+      delete next[item.itemKey];
+      busyUserItemKeys = next;
+    }
+  }
+
+  async function handleToggleUserItem(
+    item: UserLayerExecutableItem,
+    enabled: boolean,
+  ): Promise<void> {
+    busyUserItemKeys = { ...busyUserItemKeys, [item.itemKey]: true };
+    actionError = null;
+    actionNotice = null;
+    try {
+      await pluginsStore.toggleUserLayerItem(item.itemKey, enabled);
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : `Failed to update "${item.name}"`;
+    } finally {
+      const next = { ...busyUserItemKeys };
+      delete next[item.itemKey];
+      busyUserItemKeys = next;
+    }
+  }
 </script>
 
 <div class="space-y-6">
@@ -259,6 +334,49 @@
     <div class="alert alert-success alert-soft rounded-2xl py-2.5 text-[12px]">
       <span>{actionNotice}</span>
     </div>
+  {/if}
+
+  {#if pluginsStore.userLayer?.enabled === false}
+    <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+      User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled. Toggle it on in the
+      header to discover read-only MCP Servers and Hooks.
+    </div>
+  {/if}
+
+  {#if mcpWarnings.length > 0}
+    <div class="space-y-2">
+      {#each mcpWarnings as warning (`${warning.code}:${warning.path}`)}
+        <div
+          class="flex items-start gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] text-base-content/80 ring-1 ring-warning/25"
+        >
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+          <div class="min-w-0">
+            <span class="font-medium">{warning.message}</span>
+            <div class="font-mono-tabular mt-0.5 break-all text-[11px] text-base-content/50">
+              {warning.code} · {warning.path}
+            </div>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if pendingUserItems.length > 0}
+    <section class="space-y-3">
+      <div class="text-[12px] font-semibold text-base-content/80">
+        Pending User Layer Review
+      </div>
+      {#each pendingUserItems as item (item.itemKey)}
+        <CapabilityReviewCard
+          review={item.review}
+          mode="user_layer"
+          subtitle="Pending User Layer Review · {item.kind === 'hooks' ? 'Hooks' : 'MCP Server'} · {item.sourcePath}"
+          installing={Boolean(busyUserItemKeys[item.itemKey])}
+          onApprove={() => handleApproveUserItem(item)}
+          onCancel={() => handleToggleUserItem(item, false)}
+        />
+      {/each}
+    </section>
   {/if}
 
   {#if activePanel === 'add'}
@@ -535,6 +653,70 @@
         </div>
       {/each}
     </div>
+  {/if}
+
+  {#if otherUserItems.length > 0}
+    <section class="space-y-3 border-t border-base-content/6 pt-5">
+      <div>
+        <h3 class="text-[13px] font-semibold text-base-content">
+          User Layer MCP Servers &amp; Hooks (<span class="font-mono-tabular">~/.agents/</span>)
+        </h3>
+        <p class="mt-0.5 text-[12px] text-base-content/55">
+          Read-in-place definitions discovered from <span class="font-mono-tabular">~/.agents/</span>.
+          Toggle items on or off without modifying files on disk.
+        </p>
+      </div>
+      <div class="space-y-3">
+        {#each otherUserItems as item (item.itemKey)}
+          {@const busy = Boolean(busyUserItemKeys[item.itemKey])}
+          <div
+            class="rounded-2xl bg-base-200/75 p-4 ring-1 ring-base-content/6 {item.shadowedBy
+              ? 'opacity-70'
+              : ''}"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[14px] font-semibold text-base-content">{item.name}</span>
+                  <Badge tone="neutral">{item.kind === 'hooks' ? 'Hooks' : 'MCP Server'}</Badge>
+                  <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">
+                    User (~/.agents)
+                  </Badge>
+                  {#if item.shadowedBy}
+                    <Badge tone="warn">
+                      Shadowed by {item.shadowedBy === 'workspace' ? 'Workspace' : '.mcp.json'}
+                    </Badge>
+                  {:else if item.status === 'approved'}
+                    <Badge tone="ok">Approved</Badge>
+                  {:else if item.status === 'pending_review'}
+                    <Badge tone="warn">Pending Review</Badge>
+                  {:else}
+                    <Badge tone="neutral">Disabled</Badge>
+                  {/if}
+                </div>
+                <div class="font-mono-tabular mt-1.5 break-all text-[11px] text-base-content/60">
+                  {safeUserItemEndpoint(item)}
+                </div>
+                <div class="font-mono-tabular mt-1 break-all text-[11px] text-base-content/45">
+                  {item.sourcePath}
+                </div>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-2">
+                <input
+                  type="checkbox"
+                  class="toggle toggle-primary toggle-sm"
+                  checked={item.enabled}
+                  disabled={busy}
+                  aria-label="Enable or disable User Layer item {item.name}"
+                  onchange={() => handleToggleUserItem(item, !item.enabled)}
+                />
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
   {/if}
 
   <!-- Per-Bot MCP Access Matrix -->

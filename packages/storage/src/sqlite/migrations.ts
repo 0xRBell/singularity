@@ -450,6 +450,26 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON approvals(code_session_id, status);
     `,
   },
+  {
+    version: 7,
+    name: '0007_user_layer_state',
+    sql: `
+      CREATE TABLE IF NOT EXISTS user_layer_items (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        item_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        approved_digest TEXT,
+        approved_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_user_layer_items_ws_key
+        ON user_layer_items(workspace_id, item_key);
+      CREATE INDEX IF NOT EXISTS idx_user_layer_items_ws_kind
+        ON user_layer_items(workspace_id, kind);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

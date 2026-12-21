@@ -12,6 +12,7 @@ import type {
   PluginRecord,
 } from '@singularity/contracts';
 import {
+  extractSecretRefs,
   resolveRecordSecretPlaceholders,
   type SecretRedactor,
   type SecretStore,
@@ -22,9 +23,17 @@ export function resolveHttpMcpProxyPath(): string {
   return path.resolve(here, '..', 'bin', 'http-mcp-proxy.mjs');
 }
 
+export interface UserMcpServerInput {
+  itemKey: string;
+  config: McpServerConfig;
+  sourcePath: string;
+  source?: 'user_mcp' | 'user_plugin';
+}
+
 export interface ResolveBotMcpServersInput {
   servers: McpServerRecord[];
   plugins: PluginRecord[];
+  userMcpServers?: UserMcpServerInput[];
   bot: Pick<Bot, 'mcpOverrides'>;
   secretStore: SecretStore;
   redactor?: SecretRedactor;
@@ -37,12 +46,104 @@ export interface ResolveBotMcpServersResult {
   missingSecrets: Array<{ serverId: string; serverName: string; refs: string[] }>;
 }
 
+function registerLiteralValues(
+  record: Record<string, string>,
+  redactor?: SecretRedactor,
+): void {
+  if (!redactor) return;
+  for (const rawValue of Object.values(record)) {
+    if (rawValue.length > 0 && extractSecretRefs(rawValue).length === 0) {
+      redactor.register(rawValue);
+      const authPrefixMatch = /^(?:Bearer|Basic|Token)\s+(.+)$/i.exec(rawValue.trim());
+      if (authPrefixMatch?.[1]) {
+        redactor.register(authPrefixMatch[1].trim());
+      }
+    }
+  }
+}
+
+async function resolveSingleMcpServer(params: {
+  serverId: string;
+  serverName: string;
+  config: McpServerConfig;
+  secretStore: SecretStore;
+  redactor?: SecretRedactor;
+  supportsMcpHttp: boolean;
+  proxyScriptPath: string;
+  redactLiterals: boolean;
+}): Promise<{
+  resolved: McpServerConfig;
+  missingRefs: string[];
+}> {
+  if (params.config.transport === 'stdio') {
+    const envRes = await resolveRecordSecretPlaceholders(
+      params.config.env,
+      params.secretStore,
+      { redactor: params.redactor },
+    );
+    if (params.redactLiterals) {
+      registerLiteralValues(params.config.env, params.redactor);
+    }
+    return {
+      resolved: {
+        id: params.config.id,
+        name: params.config.name ?? params.serverName,
+        transport: 'stdio',
+        command: params.config.command,
+        args: [...params.config.args],
+        env: envRes.resolved,
+      },
+      missingRefs: envRes.missingRefs,
+    };
+  }
+
+  const headerRes = await resolveRecordSecretPlaceholders(
+    params.config.headers,
+    params.secretStore,
+    { redactor: params.redactor },
+  );
+  if (params.redactLiterals) {
+    registerLiteralValues(params.config.headers, params.redactor);
+  }
+
+  if (params.supportsMcpHttp) {
+    return {
+      resolved: {
+        id: params.config.id,
+        name: params.config.name ?? params.serverName,
+        transport: 'http',
+        url: params.config.url,
+        headers: headerRes.resolved,
+      },
+      missingRefs: headerRes.missingRefs,
+    };
+  }
+
+  // Capability negotiation fallback: wrap HTTP MCP behind local stdio-to-HTTP proxy shim
+  return {
+    resolved: {
+      id: params.config.id,
+      name: params.config.name ?? params.serverName,
+      transport: 'stdio',
+      command: process.execPath,
+      args: [params.proxyScriptPath],
+      env: {
+        SINGULARITY_MCP_HTTP_URL: params.config.url,
+        SINGULARITY_MCP_HTTP_HEADERS_JSON: JSON.stringify(headerRes.resolved),
+      },
+    },
+    missingRefs: headerRes.missingRefs,
+  };
+}
+
 /**
- * Resolves enabled app-level and plugin-contributed MCP Servers for a specific Bot:
+ * Resolves enabled Workspace, User Layer, and Plugin MCP Servers for a specific Bot:
+ * - Precedence (deduplicated by case-sensitive `config.id`):
+ *   standalone Workspace > User `.mcp.json`/`mcp.json` > User `plugins/*\/` > installed Plugin
  * - Filters disabled servers & servers owned by disabled plugins
  * - Applies per-Bot `mcpOverrides` opt-outs
  * - Resolves `${secret:...}` strictly into that server's scoped `env` or `headers`
- * - Registers resolved secret values into `SecretRedactor`
+ * - Registers resolved secret values (and literal `env`/`headers` from User Layer servers) into `SecretRedactor`
  * - Wraps `http` MCP servers with the local stdio-to-HTTP proxy shim when
  *   the active ACP Driver does not support HTTP MCP (`supportsMcpHttp === false`),
  *   passing resolved headers exclusively via scoped env vars (never CLI args).
@@ -57,80 +158,109 @@ export async function resolveBotMcpServers(
 
   const resolvedServers: McpServerConfig[] = [];
   const missingSecrets: Array<{ serverId: string; serverName: string; refs: string[] }> = [];
+  const seenConfigIds = new Set<string>();
 
+  // Pass 1: Standalone Workspace MCP Servers (highest precedence)
   for (const server of input.servers) {
-    if (!server.enabled) continue;
-    if (server.pluginId && !enabledPluginIds.has(server.pluginId)) {
-      continue;
-    }
-
-    // Check per-Bot opt-out override (match by record id OR config id)
+    if (!server.enabled || server.pluginId !== null) continue;
     if (
       input.bot.mcpOverrides[server.id] === false ||
       input.bot.mcpOverrides[server.config.id] === false
     ) {
       continue;
     }
+    if (seenConfigIds.has(server.config.id)) continue;
+    seenConfigIds.add(server.config.id);
 
-    if (server.config.transport === 'stdio') {
-      const envRes = await resolveRecordSecretPlaceholders(
-        server.config.env,
-        input.secretStore,
-        { redactor: input.redactor },
-      );
-      if (envRes.missingRefs.length > 0) {
-        missingSecrets.push({
-          serverId: server.id,
-          serverName: server.name,
-          refs: envRes.missingRefs,
-        });
-      }
-      resolvedServers.push({
-        id: server.config.id,
-        ...(server.config.name ? { name: server.config.name } : { name: server.name }),
-        transport: 'stdio',
-        command: server.config.command,
-        args: [...server.config.args],
-        env: envRes.resolved,
-      });
-      continue;
-    }
-
-    const headerRes = await resolveRecordSecretPlaceholders(
-      server.config.headers,
-      input.secretStore,
-      { redactor: input.redactor },
-    );
-    if (headerRes.missingRefs.length > 0) {
+    const out = await resolveSingleMcpServer({
+      serverId: server.id,
+      serverName: server.name,
+      config: server.config,
+      secretStore: input.secretStore,
+      redactor: input.redactor,
+      supportsMcpHttp: input.supportsMcpHttp,
+      proxyScriptPath,
+      redactLiterals: false,
+    });
+    if (out.missingRefs.length > 0) {
       missingSecrets.push({
         serverId: server.id,
         serverName: server.name,
-        refs: headerRes.missingRefs,
+        refs: out.missingRefs,
       });
     }
+    resolvedServers.push(out.resolved);
+  }
 
-    if (input.supportsMcpHttp) {
-      resolvedServers.push({
-        id: server.config.id,
-        ...(server.config.name ? { name: server.config.name } : { name: server.name }),
-        transport: 'http',
-        url: server.config.url,
-        headers: headerRes.resolved,
-      });
-    } else {
-      // Capability negotiation fallback: wrap HTTP MCP behind local stdio-to-HTTP proxy shim
-      resolvedServers.push({
-        id: server.config.id,
-        ...(server.config.name ? { name: server.config.name } : { name: server.name }),
-        transport: 'stdio',
-        command: process.execPath,
-        args: [proxyScriptPath],
-        env: {
-          SINGULARITY_MCP_HTTP_URL: server.config.url,
-          SINGULARITY_MCP_HTTP_HEADERS_JSON: JSON.stringify(headerRes.resolved),
-        },
+  // Pass 2: User Layer direct MCP Servers (`~/.agents/.mcp.json` / `mcp.json`)
+  const userDirectMcp = (input.userMcpServers ?? []).filter(
+    (s) => (s.source ?? 'user_mcp') === 'user_mcp',
+  );
+  // Pass 3: User Layer plugin MCP Servers (`~/.agents/plugins/*/`)
+  const userPluginMcp = (input.userMcpServers ?? []).filter((s) => s.source === 'user_plugin');
+
+  for (const item of [...userDirectMcp, ...userPluginMcp]) {
+    if (
+      input.bot.mcpOverrides[item.itemKey] === false ||
+      input.bot.mcpOverrides[item.config.id] === false
+    ) {
+      continue;
+    }
+    if (seenConfigIds.has(item.config.id)) continue;
+    seenConfigIds.add(item.config.id);
+
+    const serverName = item.config.name ?? item.config.id;
+    const out = await resolveSingleMcpServer({
+      serverId: item.itemKey,
+      serverName,
+      config: item.config,
+      secretStore: input.secretStore,
+      redactor: input.redactor,
+      supportsMcpHttp: input.supportsMcpHttp,
+      proxyScriptPath,
+      redactLiterals: true,
+    });
+    if (out.missingRefs.length > 0) {
+      missingSecrets.push({
+        serverId: item.itemKey,
+        serverName,
+        refs: out.missingRefs,
       });
     }
+    resolvedServers.push(out.resolved);
+  }
+
+  // Pass 4: Installed Plugin MCP Servers (lowest precedence)
+  for (const server of input.servers) {
+    if (!server.enabled || server.pluginId === null) continue;
+    if (!enabledPluginIds.has(server.pluginId)) continue;
+    if (
+      input.bot.mcpOverrides[server.id] === false ||
+      input.bot.mcpOverrides[server.config.id] === false
+    ) {
+      continue;
+    }
+    if (seenConfigIds.has(server.config.id)) continue;
+    seenConfigIds.add(server.config.id);
+
+    const out = await resolveSingleMcpServer({
+      serverId: server.id,
+      serverName: server.name,
+      config: server.config,
+      secretStore: input.secretStore,
+      redactor: input.redactor,
+      supportsMcpHttp: input.supportsMcpHttp,
+      proxyScriptPath,
+      redactLiterals: false,
+    });
+    if (out.missingRefs.length > 0) {
+      missingSecrets.push({
+        serverId: server.id,
+        serverName: server.name,
+        refs: out.missingRefs,
+      });
+    }
+    resolvedServers.push(out.resolved);
   }
 
   return {

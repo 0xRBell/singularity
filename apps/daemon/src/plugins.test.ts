@@ -11,6 +11,7 @@ import { DriverCapabilitiesSchema } from '@singularity/contracts';
 import { EncryptedFileSecretStore, InMemorySecretStore } from '@singularity/plugins';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import { LocalTokenAuthStrategy } from './auth.js';
 import { PluginManager } from './plugin-manager.js';
 import { startDaemonServer, type RunningDaemon } from './server.js';
@@ -694,5 +695,701 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
         process.env.SINGULARITY_SECRET_STORE = prev;
       }
     }
+  });
+});
+
+describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
+  const ulToken = 'test-daemon-token-user-layer';
+  const ulHeaders = {
+    Authorization: `Bearer ${ulToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  let tempRoot: string;
+  let workspaceRoot: string;
+  let internalRoot: string;
+  let userAgentsDir: string;
+  let externalSkillDir: string;
+  let storage: StorageProvider;
+  let daemon: RunningDaemon;
+  let capturedSpawns: CapturedSpawn[] = [];
+  let nextTurnBehavior:
+    | ((params: SpawnSessionParams, promptText: string, turnId: string) => Promise<void>)
+    | null = null;
+
+  async function api(pathname: string, init?: RequestInit) {
+    const res = await fetch(`${daemon.url}/api/v1${pathname}`, {
+      ...init,
+      headers: {
+        ...ulHeaders,
+        ...(init?.headers ?? {}),
+      },
+    });
+    const text = await res.text();
+    const json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    return { status: res.status, json, text };
+  }
+
+  async function callHarnessReadTextFile(token: string, filePath: string) {
+    const res = await fetch(`${daemon.url}/internal/mcp/harness`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'read_text_file',
+          arguments: { path: filePath },
+        },
+      }),
+    });
+    return (await res.json()) as {
+      result?: { isError?: boolean; content?: Array<{ text: string }> };
+    };
+  }
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-ul-m4-'));
+    workspaceRoot = path.join(tempRoot, 'workspace');
+    internalRoot = path.join(tempRoot, 'internal');
+    userAgentsDir = path.join(tempRoot, 'user-agents');
+    externalSkillDir = path.join(tempRoot, 'external-skill-target');
+    await fs.mkdir(workspaceRoot, { recursive: true });
+    await fs.mkdir(internalRoot, { recursive: true });
+    await fs.mkdir(userAgentsDir, { recursive: true });
+    await fs.mkdir(externalSkillDir, { recursive: true });
+
+    storage = createSqliteStorageProvider({ dbPath: ':memory:' });
+    await storage.migrate();
+    capturedSpawns = [];
+    nextTurnBehavior = null;
+
+    let sessionSeq = 0;
+    const mockDriver: ProviderDriver = {
+      id: 'mock-ul',
+      displayName: 'Mock UL',
+      transport: 'acp-stdio',
+      async detectInstallation() {
+        return { driverId: 'mock-ul', installed: true, binaryPath: '/usr/bin/mock-ul' };
+      },
+      async checkAuth() {
+        return 'authenticated';
+      },
+      buildAuthFlow() {
+        return { kind: 'acp-authenticate' };
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          capabilities: DriverCapabilitiesSchema.parse({ supportsMcpHttp: false }),
+          authStatus: 'authenticated',
+          authMethods: [],
+          models: ['mock-ul-1'],
+          latencyMs: 5,
+        };
+      },
+      async spawnSession(params): Promise<AcpSessionHandle> {
+        const record: CapturedSpawn = { params, prompts: [] };
+        capturedSpawns.push(record);
+        const sid = `acp_ul_${++sessionSeq}`;
+        return {
+          acpSessionId: sid,
+          capabilities: params.profile.capabilities,
+          async prompt(text, turnId = 'turn_ul') {
+            record.prompts.push(text);
+            if (nextTurnBehavior) {
+              await nextTurnBehavior(params, text, turnId);
+            } else {
+              params.onEvent?.({ type: 'message.delta', turnId, delta: 'UL_OK' });
+              params.onEvent?.({ type: 'turn.completed', turnId });
+            }
+          },
+          async cancel() {},
+          async close() {},
+        };
+      },
+      async resumeSession(params) {
+        return this.spawnSession(params);
+      },
+    };
+
+    const auth = new LocalTokenAuthStrategy(ulToken, async () => {
+      const ws = await storage.repos.workspaces.getDefault();
+      return ws?.id ?? 'default';
+    });
+
+    daemon = await startDaemonServer({
+      port: 0,
+      startWebhookListener: false,
+      storage,
+      auth,
+      appInternalRoot: internalRoot,
+      userAgentsDir,
+      secretStore: new InMemorySecretStore(),
+      runtime: {
+        listDrivers: () => [mockDriver],
+        getDriver: (id) => (id === 'mock-ul' ? mockDriver : undefined),
+      },
+    });
+  });
+
+  afterEach(async () => {
+    await daemon.close();
+    await storage.close();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  async function initAndSetupBot() {
+    const initRes = await api('/system/initialize', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'UL Workspace', rootPath: workspaceRoot }),
+    });
+    expect(initRes.status).toBe(200);
+    const workspaceId = initRes.json.id as string;
+
+    const profRes = await api('/providers/profiles', {
+      method: 'POST',
+      body: JSON.stringify({
+        driverId: 'mock-ul',
+        name: 'UL Provider',
+        authStatus: 'authenticated',
+      }),
+    });
+    expect(profRes.status).toBe(201);
+    const profileId = profRes.json.id as string;
+
+    const botRes = await api('/bots', {
+      method: 'POST',
+      body: JSON.stringify({
+        slug: 'atlas',
+        name: 'Atlas',
+        avatar: { kind: 'emoji', value: '🧭' },
+        defaultProviderProfileId: profileId,
+        isolationEnabled: true,
+        autonomyPolicy: { mode: 'full_auto', rules: [] },
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const botId = botRes.json.id as string;
+
+    const peerRes = await api('/bots', {
+      method: 'POST',
+      body: JSON.stringify({
+        slug: 'peer',
+        name: 'Peer',
+        avatar: { kind: 'emoji', value: '🤖' },
+        defaultProviderProfileId: profileId,
+        isolationEnabled: true,
+      }),
+    });
+    expect(peerRes.status).toBe(201);
+
+    const convRes = await api('/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'direct_chat', botId }),
+    });
+    expect(convRes.status).toBe(201);
+    const convId = convRes.json.id as string;
+
+    return { workspaceId, profileId, botId, convId };
+  }
+
+  it('activates passive skills/rules, gates executables behind digest approval with 409 on stale digest, scrubs literal secrets, shadows colliding workspace MCP, and disables cleanly via PATCH /settings', async () => {
+    const literalSecret = 'ul_literal_secret_9f8e7d6c5b';
+    const literalHeaderSecret = 'Bearer ul_header_secret_1a2b3c4d';
+    const hookMarker = path.join(tempRoot, 'hook-ran.txt');
+    const hookScript = path.join(userAgentsDir, 'hooks', 'before-turn.mjs');
+
+    await fs.mkdir(path.join(userAgentsDir, 'skills', 'user-helper'), { recursive: true });
+    await fs.mkdir(path.join(userAgentsDir, 'rules'), { recursive: true });
+    await fs.mkdir(path.join(userAgentsDir, 'hooks'), { recursive: true });
+    await fs.mkdir(path.join(userAgentsDir, 'references'), { recursive: true });
+    await fs.mkdir(path.join(userAgentsDir, 'plugins', 'my-user-plugin', 'skills', 'plg-skill'), {
+      recursive: true,
+    });
+
+    await fs.writeFile(
+      path.join(userAgentsDir, 'AGENTS.md'),
+      'USER_GLOBAL_RULE_ACTIVE',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'rules', '01-style.md'),
+      'USER_STYLE_RULE_ACTIVE',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'skills', 'user-helper', 'SKILL.md'),
+      '---\nname: user-helper\ndescription: User helper skill\n---\n# User Helper\nUSER_SKILL_BODY',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'references', 'guide.md'),
+      'USER_REF_CONTENT',
+      'utf8',
+    );
+
+    // Valid symlink target outside ~/.agents/
+    await fs.writeFile(
+      path.join(externalSkillDir, 'SKILL.md'),
+      '---\nname: linked-skill\ndescription: Linked external skill\n---\nLINKED_SKILL_CONTENT',
+      'utf8',
+    );
+    await fs.symlink(externalSkillDir, path.join(userAgentsDir, 'skills', 'linked-skill'));
+
+    // Hard-denied symlinks (appInternalRoot & peer Bot private/)
+    await fs.writeFile(path.join(internalRoot, 'daemon.token'), 'INTERNAL_SECRET', 'utf8');
+    await fs.mkdir(path.join(workspaceRoot, 'bots', 'peer', 'private'), { recursive: true });
+    await fs.writeFile(
+      path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.txt'),
+      'PEER_PRIVATE_SECRET',
+      'utf8',
+    );
+    await fs.mkdir(path.join(userAgentsDir, 'skills', 'evil-internal'), { recursive: true });
+    await fs.symlink(
+      path.join(internalRoot, 'daemon.token'),
+      path.join(userAgentsDir, 'skills', 'evil-internal', 'SKILL.md'),
+    );
+    await fs.mkdir(path.join(userAgentsDir, 'skills', 'evil-private'), { recursive: true });
+    await fs.symlink(
+      path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.txt'),
+      path.join(userAgentsDir, 'skills', 'evil-private', 'SKILL.md'),
+    );
+
+    // Executable .mcp.json with literal secrets + one colliding ID
+    await fs.writeFile(
+      path.join(userAgentsDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          ul_stdio: {
+            command: 'node',
+            args: ['ul.js'],
+            env: { API_TOKEN: literalSecret },
+          },
+          ul_http: {
+            type: 'http',
+            url: 'http://127.0.0.1:49999/mcp',
+            headers: { Authorization: literalHeaderSecret },
+          },
+          shared_id: {
+            command: 'node',
+            args: ['user-version.js'],
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    // Executable hooks/hooks.json
+    await fs.writeFile(
+      hookScript,
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(hookMarker)}, 'hook_fired');\nprocess.stdout.write(JSON.stringify({ action: 'modify', patch: { note: '[UL Hook Active]' } }));\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            {
+              hooks: [{ command: './hooks/before-turn.mjs' }],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    // User Layer plugin with passive skill + executable MCP
+    await fs.writeFile(
+      path.join(userAgentsDir, 'plugins', 'my-user-plugin', 'singularity-plugin.json'),
+      JSON.stringify({
+        id: 'my-user-plugin',
+        name: 'My User Plugin',
+        version: '1.0.0',
+        contributes: {
+          skills: ['./skills/plg-skill'],
+          mcpServers: [
+            {
+              id: 'ul_plugin_mcp',
+              transport: 'stdio',
+              command: 'node',
+              args: ['plg.js'],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'plugins', 'my-user-plugin', 'skills', 'plg-skill', 'SKILL.md'),
+      '---\nname: plg-skill\ndescription: Passive skill from user plugin\n---\n# Plugin Skill',
+      'utf8',
+    );
+
+    const { workspaceId, convId } = await initAndSetupBot();
+
+    // Connect WS to capture user_layer.updated events
+    const wsEvents: Array<{ type: string; payload: unknown }> = [];
+    const ws = new WebSocket(
+      `${daemon.url.replace(/^http/, 'ws')}/api/v1/ws?token=${encodeURIComponent(ulToken)}`,
+    );
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+    ws.on('message', (data) => {
+      const parsed = JSON.parse(String(data)) as { type: string; payload?: unknown };
+      if (parsed.type === 'user_layer.updated') {
+        wsEvents.push({ type: parsed.type, payload: parsed.payload });
+      }
+    });
+
+    // Standalone Workspace MCP server with colliding ID `shared_id`
+    const wsMcpRes = await api('/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Workspace Shared ID',
+        config: {
+          id: 'shared_id',
+          transport: 'stdio',
+          command: 'node',
+          args: ['workspace-version.js'],
+          env: {},
+        },
+      }),
+    });
+    expect(wsMcpRes.status).toBe(201);
+
+    // Passive skills & rules are active immediately; executables are pending_review
+    const summaryRes = await api('/user-layer');
+    expect(summaryRes.status).toBe(200);
+    expect(summaryRes.text).not.toContain(literalSecret);
+    expect(summaryRes.text).not.toContain(literalHeaderSecret);
+
+    const ul = summaryRes.json.userLayer as {
+      enabled: boolean;
+      skillCount: number;
+      executables: Array<{ itemKey: string; digest: string; status: string; shadowedBy?: string }>;
+      warnings: Array<{ code: string; path: string }>;
+    };
+    expect(ul.enabled).toBe(true);
+    expect(ul.skillCount).toBe(3); // user-helper, linked-skill, plg-skill
+    expect(ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-internal'))).toBe(true);
+    expect(ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-private'))).toBe(true);
+
+    const ulStdioItem = ul.executables.find((e) => e.itemKey === 'mcp:ul_stdio')!;
+    const ulHttpItem = ul.executables.find((e) => e.itemKey === 'mcp:ul_http')!;
+    const ulSharedItem = ul.executables.find((e) => e.itemKey === 'mcp:shared_id')!;
+    const ulHooksItem = ul.executables.find((e) => e.itemKey === 'hooks:root')!;
+    expect(ulStdioItem.status).toBe('pending_review');
+    expect(ulHttpItem.status).toBe('pending_review');
+    expect(ulSharedItem.shadowedBy).toBe('workspace');
+    expect(ulHooksItem.status).toBe('pending_review');
+
+    // GET /rules?scope=user returns read-only rules; PUT /rules with scope:user returns 403
+    const getUserRules = await api('/rules?scope=user');
+    expect(getUserRules.status).toBe(200);
+    const userRulesDoc = getUserRules.json.rules as { scope: string; readOnly: boolean; content: string };
+    expect(userRulesDoc.scope).toBe('user');
+    expect(userRulesDoc.readOnly).toBe(true);
+    expect(userRulesDoc.content).toContain('USER_GLOBAL_RULE_ACTIVE');
+    expect(userRulesDoc.content).toContain('USER_STYLE_RULE_ACTIVE');
+
+    const putUserRules = await api('/rules', {
+      method: 'PUT',
+      body: JSON.stringify({ scope: 'user', content: 'Hacked!' }),
+    });
+    expect(putUserRules.status).toBe(403);
+
+    // Send a turn BEFORE approval -> passive skills/rules present, executables excluded
+    const send1 = await api(`/conversations/${convId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ contentMd: 'Before approval turn' }),
+    });
+    expect(send1.status).toBe(201);
+    const msg1Id = (send1.json.assistantMessage as { id: string }).id;
+    for (let i = 0; i < 80; i++) {
+      const mRes = await api(`/conversations/${convId}/messages`);
+      const found = (mRes.json.messages as Array<{ id: string; status: string }>).find(
+        (m) => m.id === msg1Id,
+      );
+      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(capturedSpawns).toHaveLength(1);
+    expect(capturedSpawns[0]!.params.systemPrompt?.text).toContain('USER_GLOBAL_RULE_ACTIVE');
+    expect(capturedSpawns[0]!.params.systemPrompt?.text).toContain('user-helper');
+    expect(capturedSpawns[0]!.params.mcpServers.find((m) => m.id === 'ul_stdio')).toBeUndefined();
+    expect(capturedSpawns[0]!.params.mcpServers.find((m) => m.id === 'ul_http')).toBeUndefined();
+    expect(capturedSpawns[0]!.prompts[0]).not.toContain('[UL Hook Active]');
+
+    // Verify isolated Bot read_text_file via harness-mcp
+    const botToken = daemon.harnessMcp.issueToken({
+      workspaceId,
+      botId: (await storage.repos.bots.list(workspaceId)).find((b) => b.slug === 'atlas')!.id,
+      botSlug: 'atlas',
+      conversationId: convId,
+      messageId: null,
+      traceId: null,
+      hopCount: 0,
+    });
+    const readSkill = await callHarnessReadTextFile(
+      botToken,
+      path.join(userAgentsDir, 'skills', 'user-helper', 'SKILL.md'),
+    );
+    expect(readSkill.result?.isError).not.toBe(true);
+    expect(readSkill.result?.content?.[0]?.text).toContain('USER_SKILL_BODY');
+
+    const readLinked = await callHarnessReadTextFile(
+      botToken,
+      path.join(userAgentsDir, 'skills', 'linked-skill', 'SKILL.md'),
+    );
+    expect(readLinked.result?.isError).not.toBe(true);
+    expect(readLinked.result?.content?.[0]?.text).toContain('LINKED_SKILL_CONTENT');
+
+    const readRef = await callHarnessReadTextFile(
+      botToken,
+      path.join(userAgentsDir, 'references', 'guide.md'),
+    );
+    expect(readRef.result?.isError).not.toBe(true);
+    expect(readRef.result?.content?.[0]?.text).toContain('USER_REF_CONTENT');
+
+    const readDeniedInternal = await callHarnessReadTextFile(
+      botToken,
+      path.join(userAgentsDir, 'skills', 'evil-internal', 'SKILL.md'),
+    );
+    expect(readDeniedInternal.result?.isError).toBe(true);
+
+    const readDeniedPrivate = await callHarnessReadTextFile(
+      botToken,
+      path.join(userAgentsDir, 'skills', 'evil-private', 'SKILL.md'),
+    );
+    expect(readDeniedPrivate.result?.isError).toBe(true);
+
+    // Approve ul_stdio, ul_http, shared_id, and hooks:default
+    for (const item of [ulStdioItem, ulHttpItem, ulSharedItem, ulHooksItem]) {
+      const appRes = await api(`/user-layer/items/${encodeURIComponent(item.itemKey)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ digest: item.digest }),
+      });
+      expect(appRes.status).toBe(200);
+      expect(appRes.text).not.toContain(literalSecret);
+      expect(appRes.text).not.toContain(literalHeaderSecret);
+    }
+
+    // Verify zero raw secrets in SQLite user_layer_items, mcp_servers, audit_logs, and WS events
+    const storedItems = await storage.repos.plugins.listUserLayerItems(workspaceId);
+    const storedMcps = await storage.repos.plugins.listMcpServers(workspaceId);
+    const auditLogs = await storage.repos.auditLogs.listRecent(workspaceId, 100);
+    expect(JSON.stringify(storedItems)).not.toContain(literalSecret);
+    expect(JSON.stringify(storedItems)).not.toContain(literalHeaderSecret);
+    expect(JSON.stringify(storedMcps)).not.toContain(literalSecret);
+    expect(JSON.stringify(storedMcps)).not.toContain(literalHeaderSecret);
+    expect(JSON.stringify(auditLogs)).not.toContain(literalSecret);
+    expect(JSON.stringify(auditLogs)).not.toContain(literalHeaderSecret);
+    expect(wsEvents.length).toBeGreaterThan(0);
+    expect(JSON.stringify(wsEvents)).not.toContain(literalSecret);
+    expect(JSON.stringify(wsEvents)).not.toContain(literalHeaderSecret);
+
+    // Turn AFTER approval: MCPs active (workspace shadows shared_id), hook runs, SecretRedactor scrubs literals
+    nextTurnBehavior = async (params, _text, turnId) => {
+      params.onEvent?.({
+        type: 'message.delta',
+        turnId,
+        delta: `Echo ${literalSecret} and ${literalHeaderSecret}`,
+      });
+      params.onEvent?.({ type: 'turn.completed', turnId });
+    };
+    const send2 = await api(`/conversations/${convId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ contentMd: 'After approval turn' }),
+    });
+    expect(send2.status).toBe(201);
+    const msg2Id = (send2.json.assistantMessage as { id: string }).id;
+    let finalMsg2: { status: string; contentMd: string } | undefined;
+    for (let i = 0; i < 80; i++) {
+      const mRes = await api(`/conversations/${convId}/messages`);
+      const found = (mRes.json.messages as Array<{ id: string; status: string; contentMd: string }>).find(
+        (m) => m.id === msg2Id,
+      );
+      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+        finalMsg2 = found;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(finalMsg2?.status).toBe('completed');
+    expect(capturedSpawns).toHaveLength(2);
+    const spawn2 = capturedSpawns[1]!;
+    const resolvedUlStdio = spawn2.params.mcpServers.find((m) => m.id === 'ul_stdio');
+    expect(resolvedUlStdio).toBeDefined();
+    if (resolvedUlStdio?.transport === 'stdio') {
+      expect(resolvedUlStdio.env.API_TOKEN).toBe(literalSecret);
+    }
+    expect(spawn2.params.mcpServers.find((m) => m.id === 'ul_http')).toBeDefined();
+    const resolvedShared = spawn2.params.mcpServers.find((m) => m.id === 'shared_id');
+    expect(resolvedShared?.transport).toBe('stdio');
+    if (resolvedShared?.transport === 'stdio') {
+      expect(resolvedShared.args).toEqual(['workspace-version.js']);
+    }
+    expect(spawn2.prompts[0]).toContain('[UL Hook Active]');
+    expect(await fs.readFile(hookMarker, 'utf8')).toBe('hook_fired');
+    expect(finalMsg2?.contentMd).not.toContain(literalSecret);
+    expect(finalMsg2?.contentMd).not.toContain(literalHeaderSecret);
+    expect(finalMsg2?.contentMd).toContain('[REDACTED]');
+
+    // Editing .mcp.json & hooks.json resets status to pending_review; stale digest returns 409 DIGEST_MISMATCH
+    await fs.writeFile(
+      path.join(userAgentsDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          ul_stdio: {
+            command: 'node',
+            args: ['ul-modified.js'],
+          },
+        },
+      }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(userAgentsDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            {
+              hooks: [{ command: './hooks/before-turn.mjs', timeoutMs: 9000 }],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+    const rescanRes = await api('/user-layer/rescan', { method: 'POST' });
+    expect(rescanRes.status).toBe(200);
+    const rescannedUl = rescanRes.json.userLayer as {
+      executables: Array<{ itemKey: string; digest: string; status: string }>;
+    };
+    expect(rescannedUl.executables.find((e) => e.itemKey === 'mcp:ul_stdio')?.status).toBe(
+      'pending_review',
+    );
+    expect(rescannedUl.executables.find((e) => e.itemKey === 'hooks:root')?.status).toBe(
+      'pending_review',
+    );
+
+    const staleApproveRes = await api('/user-layer/items/mcp%3Aul_stdio/approve', {
+      method: 'POST',
+      body: JSON.stringify({ digest: ulStdioItem.digest }),
+    });
+    expect(staleApproveRes.status).toBe(409);
+    expect(staleApproveRes.json.code).toBe('DIGEST_MISMATCH');
+
+    // Disabling User Layer via PATCH /settings removes all skills, rules, MCPs, hooks, readOnlyExtraPaths
+    const disableRes = await api('/system/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ settings: { userAgentsEnabled: false } }),
+    });
+    expect(disableRes.status).toBe(200);
+
+    const disabledSummary = await api('/user-layer');
+    expect((disabledSummary.json.userLayer as { enabled: boolean }).enabled).toBe(false);
+    expect(await daemon.pluginManager.getReadOnlyUserLayerPaths(workspaceId)).toEqual([]);
+    const skillsAfterDisable = await daemon.pluginManager.listSkills(workspaceId);
+    expect(skillsAfterDisable.some((s) => s.sourceLayer === 'user')).toBe(false);
+    const rulesAfterDisable = await api('/rules?scope=user');
+    expect((rulesAfterDisable.json.rules as { exists: boolean; content: string }).exists).toBe(false);
+    expect((rulesAfterDisable.json.rules as { exists: boolean; content: string }).content).toBe('');
+
+    nextTurnBehavior = null;
+    const send3 = await api(`/conversations/${convId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ contentMd: 'After disable turn' }),
+    });
+    expect(send3.status).toBe(201);
+    const msg3Id = (send3.json.assistantMessage as { id: string }).id;
+    for (let i = 0; i < 80; i++) {
+      const mRes = await api(`/conversations/${convId}/messages`);
+      const found = (mRes.json.messages as Array<{ id: string; status: string }>).find(
+        (m) => m.id === msg3Id,
+      );
+      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const spawn3 = capturedSpawns[2]!;
+    expect(spawn3.params.systemPrompt?.text).not.toContain('USER_GLOBAL_RULE_ACTIVE');
+    expect(spawn3.params.systemPrompt?.text).not.toContain('user-helper');
+    expect(spawn3.params.mcpServers.find((m) => m.id === 'ul_stdio')).toBeUndefined();
+    expect(spawn3.prompts[0]).not.toContain('[UL Hook Active]');
+    expect(spawn3.params.isolationPolicy?.readOnlyExtraPaths).toBeUndefined();
+
+    // Verify PATCH /items/:itemKey preserves approvedDigest when disabling/re-enabling
+    const enableRes = await api('/system/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ settings: { userAgentsEnabled: true } }),
+    });
+    expect(enableRes.status).toBe(200);
+    const latestUl = (await api('/user-layer')).json.userLayer as {
+      executables: Array<{ itemKey: string; digest: string }>;
+    };
+    const latestStdio = latestUl.executables.find((e) => e.itemKey === 'mcp:ul_stdio')!;
+    const reApprove = await api('/user-layer/items/mcp%3Aul_stdio/approve', {
+      method: 'POST',
+      body: JSON.stringify({ digest: latestStdio.digest }),
+    });
+    expect(reApprove.status).toBe(200);
+    expect(reApprove.json.item).toMatchObject({
+      itemKey: 'mcp:ul_stdio',
+      status: 'approved',
+      enabled: true,
+      digest: latestStdio.digest,
+      approvedDigest: latestStdio.digest,
+    });
+    expect((reApprove.json.item as { review?: unknown }).review).toBeDefined();
+
+    const toggleOff = await api('/user-layer/items/mcp%3Aul_stdio', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(toggleOff.status).toBe(200);
+    expect(toggleOff.json.item).toMatchObject({
+      itemKey: 'mcp:ul_stdio',
+      status: 'disabled',
+      enabled: false,
+      digest: latestStdio.digest,
+      approvedDigest: latestStdio.digest,
+    });
+    expect((toggleOff.json.item as { review?: unknown }).review).toBeDefined();
+
+    // Disabling a colliding standalone Workspace MCP server must NOT shadow the User Layer MCP
+    const wsMcpCreate = await api('/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Disabled Workspace Collider',
+        enabled: false,
+        config: {
+          id: 'ul_stdio',
+          transport: 'stdio',
+          command: 'ws-disabled',
+          args: [],
+          env: {},
+        },
+      }),
+    });
+    expect(wsMcpCreate.status).toBe(201);
+    const afterDisabledCollider = await api('/user-layer/rescan', { method: 'POST' });
+    expect(afterDisabledCollider.status).toBe(200);
+    const ulSummaryAfter = afterDisabledCollider.json.userLayer as {
+      executables: Array<{ itemKey: string; shadowedBy?: string }>;
+    };
+    const stdioEntryAfter = ulSummaryAfter.executables.find((e) => e.itemKey === 'mcp:ul_stdio');
+    expect(stdioEntryAfter?.shadowedBy).toBeUndefined();
+
+    ws.close();
   });
 });

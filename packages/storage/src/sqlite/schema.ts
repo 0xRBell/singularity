@@ -214,6 +214,26 @@ export const mcpServersTable = sqliteTable(
   (table) => [index('idx_mcp_servers_workspace').on(table.workspaceId)],
 );
 
+export const userLayerItemsTable = sqliteTable(
+  'user_layer_items',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    itemKey: text('item_key').notNull(),
+    kind: text('kind').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    approvedDigest: text('approved_digest'),
+    approvedAt: text('approved_at'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_user_layer_items_ws_key').on(table.workspaceId, table.itemKey),
+    index('idx_user_layer_items_ws_kind').on(table.workspaceId, table.kind),
+  ],
+);
+
 export const routinesTable = sqliteTable(
   'routines',
   {

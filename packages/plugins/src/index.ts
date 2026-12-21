@@ -6,3 +6,4 @@ export * from './mcp.js';
 export * from './skills.js';
 export * from './rules.js';
 export * from './hooks.js';
+export * from './user-layer.js';

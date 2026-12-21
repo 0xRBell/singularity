@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  ApproveUserLayerItemInputSchema,
   CreateMcpServerInputSchema,
   FetchPluginCatalogInputSchema,
   ImportMcpJsonInputSchema,
@@ -9,6 +10,7 @@ import {
   UpdateMcpServerInputSchema,
   UpdatePluginInputSchema,
   UpdateRulesDocumentInputSchema,
+  UpdateUserLayerItemInputSchema,
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import {
@@ -310,6 +312,11 @@ export function createRulesRoutes(options: PluginRoutesOptions): Hono<DaemonAppE
       options.storage,
       c.get('requestContext').workspaceId,
     );
+    const scopeParam = c.req.query('scope');
+    if (scopeParam === 'user') {
+      const rules = await options.pluginManager.getRules(workspaceId, { scope: 'user' });
+      return c.json({ rules });
+    }
     const botId = c.req.query('botId') || undefined;
     const rules = await options.pluginManager.getRules(workspaceId, { botId });
     if (!rules) {
@@ -321,6 +328,10 @@ export function createRulesRoutes(options: PluginRoutesOptions): Hono<DaemonAppE
   router.put('/', async (c) => {
     const body = await parseJsonBody(c, UpdateRulesDocumentInputSchema);
     if (!body.ok) return body.response;
+
+    if (body.data.scope === 'user') {
+      return c.json({ error: 'User Layer rules (~/.agents/) are read-only' }, 403);
+    }
 
     const reqCtx = c.get('requestContext');
     const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
@@ -341,6 +352,79 @@ export function createRulesRoutes(options: PluginRoutesOptions): Hono<DaemonAppE
         400,
       );
     }
+  });
+
+  return router;
+}
+
+export function createUserLayerRoutes(options: PluginRoutesOptions): Hono<DaemonAppEnv> {
+  const router = new Hono<DaemonAppEnv>();
+
+  router.get('/', async (c) => {
+    const workspaceId = await resolveWorkspaceId(
+      options.storage,
+      c.get('requestContext').workspaceId,
+    );
+    const userLayer = await options.pluginManager.getUserLayerSummary(workspaceId);
+    return c.json({ userLayer });
+  });
+
+  router.post('/rescan', async (c) => {
+    const reqCtx = c.get('requestContext');
+    const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
+    const userLayer = await options.pluginManager.rescanUserLayer(workspaceId, reqCtx.actor);
+    return c.json({ userLayer });
+  });
+
+  router.post('/items/:itemKey/approve', async (c) => {
+    const body = await parseJsonBody(c, ApproveUserLayerItemInputSchema);
+    if (!body.ok) return body.response;
+
+    const reqCtx = c.get('requestContext');
+    const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
+    const itemKey = decodeURIComponent(c.req.param('itemKey'));
+
+    const result = await options.pluginManager.approveUserLayerItem(
+      workspaceId,
+      itemKey,
+      body.data,
+      reqCtx.actor,
+    );
+    if (result.status === 'not_found') {
+      return c.json({ error: 'User Layer item not found' }, 404);
+    }
+    if (result.status === 'conflict') {
+      return c.json(
+        {
+          error: 'User Layer item digest does not match current file contents on disk',
+          code: 'DIGEST_MISMATCH',
+          item: result.item,
+          userLayer: result.userLayer,
+        },
+        409,
+      );
+    }
+    return c.json({ item: result.item, userLayer: result.userLayer });
+  });
+
+  router.patch('/items/:itemKey', async (c) => {
+    const body = await parseJsonBody(c, UpdateUserLayerItemInputSchema);
+    if (!body.ok) return body.response;
+
+    const reqCtx = c.get('requestContext');
+    const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
+    const itemKey = decodeURIComponent(c.req.param('itemKey'));
+
+    const result = await options.pluginManager.updateUserLayerItemEnabled(
+      workspaceId,
+      itemKey,
+      body.data.enabled,
+      reqCtx.actor,
+    );
+    if (!result) {
+      return c.json({ error: 'User Layer item not found' }, 404);
+    }
+    return c.json(result);
   });
 
   return router;

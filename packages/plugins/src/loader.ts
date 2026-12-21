@@ -43,18 +43,51 @@ const CLAUDE_EVENT_MAP: Record<string, HookEvent> = {
   on_routine_trigger: 'on_routine_trigger',
 };
 
-async function fileExists(filePath: string): Promise<boolean> {
+export interface LoadPluginOptions {
+  /**
+   * Optional hard-deny predicate (e.g. `@singularity/acp`'s `isHardDeniedPath`).
+   * When provided, every symlinked manifest, MCP config, hooks config, AGENTS.md,
+   * or SKILL.md inside the plugin directory is realpath-checked before reading.
+   */
+  isPathHardDenied?: (resolvedRealPath: string) => boolean;
+  onDeniedSymlink?: (candidatePath: string, realPath: string) => void;
+}
+
+async function resolveAllowedPluginPath(
+  candidatePath: string,
+  opts?: LoadPluginOptions,
+): Promise<string | null> {
+  if (!opts?.isPathHardDenied) {
+    return candidatePath;
+  }
   try {
-    const stat = await fs.stat(filePath);
+    const real = await fs.realpath(candidatePath);
+    if (opts.isPathHardDenied(real)) {
+      opts.onDeniedSymlink?.(candidatePath, real);
+      return null;
+    }
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+async function fileExists(filePath: string, opts?: LoadPluginOptions): Promise<boolean> {
+  try {
+    const allowed = await resolveAllowedPluginPath(filePath, opts);
+    if (!allowed) return false;
+    const stat = await fs.stat(allowed);
     return stat.isFile();
   } catch {
     return false;
   }
 }
 
-async function dirExists(dirPath: string): Promise<boolean> {
+async function dirExists(dirPath: string, opts?: LoadPluginOptions): Promise<boolean> {
   try {
-    const stat = await fs.stat(dirPath);
+    const allowed = await resolveAllowedPluginPath(dirPath, opts);
+    if (!allowed) return false;
+    const stat = await fs.stat(allowed);
     return stat.isDirectory();
   } catch {
     return false;
@@ -198,7 +231,10 @@ function parseCompatHooksJson(raw: unknown): HookConfig[] {
   return results;
 }
 
-async function discoverRelativeSkillFolders(pluginDir: string): Promise<string[]> {
+async function discoverRelativeSkillFolders(
+  pluginDir: string,
+  opts?: LoadPluginOptions,
+): Promise<string[]> {
   const skillPaths: string[] = [];
   const candidates = [
     path.join(pluginDir, 'skills'),
@@ -206,15 +242,17 @@ async function discoverRelativeSkillFolders(pluginDir: string): Promise<string[]
   ];
 
   for (const base of candidates) {
-    if (!(await dirExists(base))) continue;
+    if (!(await dirExists(base, opts))) continue;
     const entries = await fs.readdir(base, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const skillMd = path.join(base, entry.name, 'SKILL.md');
-      if (await fileExists(skillMd)) {
-        const rel = `./${path.relative(pluginDir, path.join(base, entry.name)).split(path.sep).join('/')}`;
+      const skillDir = path.join(base, entry.name);
+      if (!(await resolveAllowedPluginPath(skillDir, opts))) continue;
+      const skillMd = path.join(skillDir, 'SKILL.md');
+      if (await fileExists(skillMd, opts)) {
+        const rel = `./${path.relative(pluginDir, skillDir).split(path.sep).join('/')}`;
         skillPaths.push(rel);
       }
     }
@@ -251,7 +289,10 @@ function mergeSecretDeclarations(
  *      `.agents/plugin.json`, `plugin.json`, `.mcp.json`, `hooks/hooks.json`, `skills/*\/SKILL.md`, `AGENTS.md`)
  *   3. Standalone Skill folders (`SKILL.md` at directory root)
  */
-export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPluginBundle> {
+export async function loadPluginFromDirectory(
+  dirPath: string,
+  opts?: LoadPluginOptions,
+): Promise<LoadedPluginBundle> {
   const installPath = path.resolve(dirPath);
   const stat = await fs.stat(installPath);
   if (!stat.isDirectory()) {
@@ -259,11 +300,11 @@ export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPl
   }
 
   const agentsPath = path.join(installPath, 'AGENTS.md');
-  const hasAgentsRules = await fileExists(agentsPath);
+  const hasAgentsRules = await fileExists(agentsPath, opts);
 
   // 1. Native manifest (`singularity-plugin.json`)
   const nativeManifestPath = path.join(installPath, 'singularity-plugin.json');
-  if (await fileExists(nativeManifestPath)) {
+  if (await fileExists(nativeManifestPath, opts)) {
     const raw = await readJsonFile(nativeManifestPath);
     const parsed = PluginManifestSchema.parse(raw);
     const mergedSecrets = mergeSecretDeclarations(parsed.secrets, parsed.contributes.mcpServers);
@@ -283,10 +324,10 @@ export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPl
   const claudeManifestPath = path.join(installPath, '.claude-plugin', 'plugin.json');
   const agentsManifestPath = path.join(installPath, '.agents', 'plugin.json');
   const rootPluginJsonPath = path.join(installPath, 'plugin.json');
-  const hasClaudeManifest = await fileExists(claudeManifestPath);
-  const hasAgentsManifest = await fileExists(agentsManifestPath);
-  const hasRootPluginJson = await fileExists(rootPluginJsonPath);
-  const hasAgentsDir = await dirExists(path.join(installPath, '.agents'));
+  const hasClaudeManifest = await fileExists(claudeManifestPath, opts);
+  const hasAgentsManifest = await fileExists(agentsManifestPath, opts);
+  const hasRootPluginJson = await fileExists(rootPluginJsonPath, opts);
+  const hasAgentsDir = await dirExists(path.join(installPath, '.agents'), opts);
 
   const mcpCandidatePaths = [
     path.join(installPath, '.mcp.json'),
@@ -295,7 +336,7 @@ export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPl
   ];
   let mcpJsonPath: string | null = null;
   for (const candidate of mcpCandidatePaths) {
-    if (await fileExists(candidate)) {
+    if (await fileExists(candidate, opts)) {
       mcpJsonPath = candidate;
       break;
     }
@@ -308,13 +349,13 @@ export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPl
   ];
   let hooksJsonPath: string | null = null;
   for (const candidate of hooksCandidatePaths) {
-    if (await fileExists(candidate)) {
+    if (await fileExists(candidate, opts)) {
       hooksJsonPath = candidate;
       break;
     }
   }
 
-  const discoveredSkills = await discoverRelativeSkillFolders(installPath);
+  const discoveredSkills = await discoverRelativeSkillFolders(installPath, opts);
   const isCompatBundle =
     hasClaudeManifest ||
     hasAgentsManifest ||
@@ -395,7 +436,7 @@ export async function loadPluginFromDirectory(dirPath: string): Promise<LoadedPl
 
   // 3. Standalone Skill folder (`SKILL.md` at root)
   const rootSkillMdPath = path.join(installPath, 'SKILL.md');
-  if (await fileExists(rootSkillMdPath)) {
+  if (await fileExists(rootSkillMdPath, opts)) {
     const rawSkill = await fs.readFile(rootSkillMdPath, 'utf8');
     const parsedSkill = parseSkillFrontmatter(rawSkill, path.basename(installPath));
     const manifest = PluginManifestSchema.parse({

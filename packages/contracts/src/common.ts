@@ -47,6 +47,7 @@ export const WorkspaceSettingsSchema = z.object({
   webhookPort: z.number().int().min(1024).max(65535).default(43020),
   tunnelProvider: z.enum(['none', 'cloudflare', 'tailscale', 'ngrok']).default('none'),
   tunnelConfig: z.record(z.string(), z.unknown()).default({}),
+  userAgentsEnabled: z.boolean().default(true),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

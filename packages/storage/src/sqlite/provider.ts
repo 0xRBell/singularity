@@ -35,6 +35,8 @@ import {
   type MessageStatus,
   type PluginManifest,
   type PluginRecord,
+  type UserLayerItemKind,
+  type UserLayerItemRecord,
   type PolicyRule,
   type Project,
   type ProviderModelCatalog,
@@ -1281,6 +1283,86 @@ function buildRepositories(
             and(
               eq(schema.mcpServersTable.workspaceId, workspaceId),
               eq(schema.mcpServersTable.pluginId, pluginId),
+            ),
+          )
+          .run();
+      },
+      async listUserLayerItems(workspaceId) {
+        return db
+          .select()
+          .from(schema.userLayerItemsTable)
+          .where(eq(schema.userLayerItemsTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.userLayerItemsTable.itemKey))
+          .all()
+          .map(
+            (row): UserLayerItemRecord => ({
+              id: row.id,
+              workspaceId: row.workspaceId,
+              itemKey: row.itemKey,
+              kind: row.kind as UserLayerItemKind,
+              enabled: Boolean(row.enabled),
+              approvedDigest: row.approvedDigest ?? null,
+              approvedAt: row.approvedAt ?? null,
+              updatedAt: row.updatedAt,
+            }),
+          );
+      },
+      async getUserLayerItem(workspaceId, itemKey) {
+        const row = db
+          .select()
+          .from(schema.userLayerItemsTable)
+          .where(
+            and(
+              eq(schema.userLayerItemsTable.workspaceId, workspaceId),
+              eq(schema.userLayerItemsTable.itemKey, itemKey),
+            ),
+          )
+          .get();
+        if (!row) return null;
+        return {
+          id: row.id,
+          workspaceId: row.workspaceId,
+          itemKey: row.itemKey,
+          kind: row.kind as UserLayerItemKind,
+          enabled: Boolean(row.enabled),
+          approvedDigest: row.approvedDigest ?? null,
+          approvedAt: row.approvedAt ?? null,
+          updatedAt: row.updatedAt,
+        };
+      },
+      async upsertUserLayerItem(item) {
+        const values = {
+          id: item.id,
+          workspaceId: item.workspaceId,
+          itemKey: item.itemKey,
+          kind: item.kind,
+          enabled: item.enabled,
+          approvedDigest: item.approvedDigest,
+          approvedAt: item.approvedAt,
+          updatedAt: item.updatedAt,
+        };
+        db.insert(schema.userLayerItemsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: [schema.userLayerItemsTable.workspaceId, schema.userLayerItemsTable.itemKey],
+            set: {
+              kind: values.kind,
+              enabled: values.enabled,
+              approvedDigest: values.approvedDigest,
+              approvedAt: values.approvedAt,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        const saved = await this.getUserLayerItem(item.workspaceId, item.itemKey);
+        return saved ?? item;
+      },
+      async deleteUserLayerItem(workspaceId, itemKey) {
+        db.delete(schema.userLayerItemsTable)
+          .where(
+            and(
+              eq(schema.userLayerItemsTable.workspaceId, workspaceId),
+              eq(schema.userLayerItemsTable.itemKey, itemKey),
             ),
           )
           .run();

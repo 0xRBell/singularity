@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { Bot } from '@singularity/contracts';
-  import { BookOpen, Check, FileText, Layers, RefreshCw } from '@lucide/svelte';
-  import type { DiscoveredSkill, RulesDocument } from '$lib/api/types';
+  import { AlertTriangle, BookOpen, Check, FileText, Layers, RefreshCw } from '@lucide/svelte';
+  import type { DiscoveredSkill, RulesDocument, RulesScope } from '$lib/api/types';
   import { isSkillEnabledForBot, nextBotSkillOverrides } from '$lib/plugins-helpers';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
@@ -36,6 +36,16 @@
       ? (workspaceStore.bots.find((b) => b.id === skillFilterBotId) ?? null)
       : null,
   );
+  let isUserRulesScope = $derived(rulesScopeKey === 'user');
+  let userRulesWarnings = $derived(
+    pluginsStore.userLayerWarnings.filter(
+      (w) =>
+        w.code === 'rules_truncated' ||
+        w.code === 'symlink_denied' ||
+        w.code === 'symlink_loop' ||
+        (w.code === 'parse_error' && (w.path.includes('AGENTS.md') || w.path.includes('rules'))),
+    ),
+  );
 
   $effect(() => {
     const botId = skillFilterBotId;
@@ -55,13 +65,13 @@
 
   $effect(() => {
     const key = rulesScopeKey;
-    const isBotScope = key.startsWith('bot:');
-    const botId = isBotScope ? key.slice(4) : undefined;
+    const scope: RulesScope = key === 'user' ? 'user' : key.startsWith('bot:') ? 'bot' : 'workspace';
+    const botId = scope === 'bot' ? key.slice(4) : undefined;
     untrack(() => {
       loadingRules = true;
       rulesError = null;
       void pluginsStore
-        .loadRules(isBotScope ? 'bot' : 'workspace', botId)
+        .loadRules(scope, botId)
         .then((doc) => {
           if (rulesScopeKey !== key) return;
           rulesDoc = doc;
@@ -91,6 +101,7 @@
   function layerLabel(layer: DiscoveredSkill['sourceLayer']): string {
     if (layer === 'bot') return 'Bot';
     if (layer === 'workspace') return 'Workspace';
+    if (layer === 'user') return 'User';
     return 'Plugin';
   }
 
@@ -100,10 +111,27 @@
     return 'neutral';
   }
 
+  function layerBadgeClass(layer: DiscoveredSkill['sourceLayer']): string {
+    if (layer === 'user') return 'border-info/25 bg-info/12 text-info';
+    return '';
+  }
+
+  function shadowedByLabel(shadowedBy: NonNullable<DiscoveredSkill['shadowedBy']>): string {
+    if (shadowedBy === 'bot') return 'Bot';
+    if (shadowedBy === 'workspace') return 'Workspace';
+    return 'User';
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
   async function handleRefreshSkills(): Promise<void> {
     loadingSkills = true;
     skillError = null;
     try {
+      await pluginsStore.rescanUserLayer().catch(() => null);
       await pluginsStore.refreshSkills(skillFilterBotId || undefined);
     } catch (err) {
       skillError = err instanceof Error ? err.message : 'Failed to refresh Skills';
@@ -135,6 +163,7 @@
 
   async function handleSaveRules(e: SubmitEvent): Promise<void> {
     e.preventDefault();
+    if (isUserRulesScope) return;
     savingRules = true;
     rulesError = null;
     rulesSavedFlash = false;
@@ -171,6 +200,7 @@
         <p class="mt-0.5 text-[12px] text-base-content/55">
           Precedence order: <span class="font-medium text-base-content/80">Bot</span> &gt;
           <span class="font-medium text-base-content/80">Workspace</span> &gt;
+          <span class="font-medium text-base-content/80">User</span> &gt;
           <span class="font-medium text-base-content/80">Plugin</span>. Invoke any enabled Skill in
           chat with <span class="font-mono-tabular text-base-content/80">/skill-name</span>.
         </p>
@@ -199,6 +229,12 @@
         </Button>
       </div>
     </div>
+
+    {#if pluginsStore.userLayer?.enabled === false}
+      <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+        User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled.
+      </div>
+    {/if}
 
     {#if skillError}
       <div class="alert alert-error alert-soft rounded-2xl py-2.5 text-[12px]">
@@ -232,7 +268,7 @@
                   <span class="font-mono-tabular text-[13px] font-semibold text-base-content">
                     /{skill.name}
                   </span>
-                  <Badge tone={layerTone(skill.sourceLayer)}>
+                  <Badge tone={layerTone(skill.sourceLayer)} class={layerBadgeClass(skill.sourceLayer)}>
                     <Layers class="h-3 w-3" />
                     {layerLabel(skill.sourceLayer)}
                   </Badge>
@@ -243,7 +279,7 @@
                   {/if}
                   {#if skill.shadowedBy}
                     <Badge tone="warn">
-                      Shadowed by {skill.shadowedBy === 'bot' ? 'Bot' : 'Workspace'}
+                      Shadowed by {shadowedByLabel(skill.shadowedBy)}
                     </Badge>
                   {/if}
                 </div>
@@ -328,6 +364,7 @@
         class="select select-xs h-8 rounded-full bg-base-200 px-3 text-[12px] text-base-content/85"
       >
         <option value="workspace">Workspace AGENTS.md</option>
+        <option value="user">User (~/.agents/) — Read-only</option>
         {#each workspaceStore.bots as bot (bot.id)}
           <option value={`bot:${bot.id}`}>Bot @{bot.slug} — AGENTS.md</option>
         {/each}
@@ -340,6 +377,37 @@
       </div>
     {/if}
 
+    {#if isUserRulesScope && (rulesDoc?.truncated || userRulesWarnings.length > 0)}
+      <div class="space-y-2">
+        {#if rulesDoc?.truncated}
+          <div
+            class="flex items-start gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] text-base-content/80 ring-1 ring-warning/25"
+          >
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+            <span>
+              User Layer rules exceeded the 32 KB prompt budget and were truncated on a line
+              boundary.
+            </span>
+          </div>
+        {/if}
+        {#each userRulesWarnings as warning (`${warning.code}:${warning.path}`)}
+          {#if !(rulesDoc?.truncated && warning.code === 'rules_truncated')}
+            <div
+              class="flex items-start gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] text-base-content/80 ring-1 ring-warning/25"
+            >
+              <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+              <div class="min-w-0">
+                <span class="font-medium">{warning.message}</span>
+                <div class="font-mono-tabular mt-0.5 break-all text-[11px] text-base-content/50">
+                  {warning.code} · {warning.path}
+                </div>
+              </div>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+
     <form
       onsubmit={handleSaveRules}
       class="space-y-3 rounded-3xl bg-base-200/70 p-5 ring-1 ring-base-content/6"
@@ -348,33 +416,67 @@
         <span class="font-mono-tabular truncate text-base-content/55">
           {rulesDoc?.path ?? 'Loading path...'}
         </span>
-        {#if rulesDoc}
-          <Badge tone={rulesDoc.exists ? 'ok' : 'neutral'}>
-            {rulesDoc.exists ? 'Exists' : 'Not created yet'}
-          </Badge>
-        {/if}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if isUserRulesScope || rulesDoc?.readOnly}
+            <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">Read-only</Badge>
+          {/if}
+          {#if rulesDoc}
+            <Badge tone={rulesDoc.exists ? 'ok' : 'neutral'}>
+              {rulesDoc.exists ? 'Exists' : 'Not created yet'}
+            </Badge>
+          {/if}
+        </div>
       </div>
+
+      {#if isUserRulesScope && rulesDoc?.sources && rulesDoc.sources.length > 0}
+        <div class="rounded-2xl bg-base-100/70 px-3.5 py-2.5 ring-1 ring-base-content/6">
+          <div class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+            Loaded Sources ({rulesDoc.sources.length})
+          </div>
+          <div class="mt-1.5 space-y-1">
+            {#each rulesDoc.sources as source (source.path)}
+              <div class="flex items-center justify-between gap-3 text-[11px]">
+                <span class="font-mono-tabular min-w-0 truncate text-base-content/75">
+                  {source.label}
+                </span>
+                <span class="font-mono-tabular shrink-0 text-base-content/45">
+                  {formatBytes(source.byteSize)}
+                </span>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <textarea
         rows="9"
         bind:value={rulesContent}
         disabled={loadingRules}
-        placeholder="# Workspace Rules&#10;&#10;Add conventions, coding standards, or guardrails for Bots..."
+        readonly={isUserRulesScope || rulesDoc?.readOnly}
+        placeholder={isUserRulesScope
+          ? 'No ~/.agents/AGENTS.md or rules/*.md files discovered.'
+          : '# Workspace Rules\n\nAdd conventions, coding standards, or guardrails for Bots...'}
         aria-label="AGENTS.md content"
-        class="textarea font-mono-tabular w-full resize-y rounded-2xl bg-base-100 text-[12px] leading-relaxed"
+        class="textarea font-mono-tabular w-full resize-y rounded-2xl bg-base-100 text-[12px] leading-relaxed {isUserRulesScope
+          ? 'text-base-content/80'
+          : ''}"
       ></textarea>
 
       <div class="flex items-center justify-between gap-2">
         <span class="font-mono-tabular text-[11px] text-base-content/45">
-          {#if rulesDoc?.updatedAt}
+          {#if isUserRulesScope}
+            Read-only view of ~/.agents/AGENTS.md and rules/*.md (32 KB cap).
+          {:else if rulesDoc?.updatedAt}
             Last updated {new Date(rulesDoc.updatedAt).toLocaleString()}
           {:else}
             Saving creates the AGENTS.md file on disk.
           {/if}
         </span>
-        <Button type="submit" variant="primary" size="sm" disabled={savingRules || loadingRules}>
-          {savingRules ? 'Saving...' : 'Save Rules'}
-        </Button>
+        {#if !isUserRulesScope && !rulesDoc?.readOnly}
+          <Button type="submit" variant="primary" size="sm" disabled={savingRules || loadingRules}>
+            {savingRules ? 'Saving...' : 'Save Rules'}
+          </Button>
+        {/if}
       </div>
     </form>
   </section>

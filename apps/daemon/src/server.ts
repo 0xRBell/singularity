@@ -34,6 +34,7 @@ import {
   createRulesRoutes,
   createSecretRoutes,
   createSkillRoutes,
+  createUserLayerRoutes,
 } from './routes/plugins.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
@@ -61,6 +62,7 @@ export interface DaemonServerOptions {
   gitWorktree?: GitWorktreeService;
   fetchImpl?: typeof fetch;
   appInternalRoot?: string;
+  userAgentsDir?: string;
   wsBufferSize?: number;
   sessionIdleTtlMs?: number;
   sessionReapIntervalMs?: number;
@@ -123,15 +125,23 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     appInternalRoot,
   });
   let orchestratorRef: TurnOrchestrator | null = null;
+  let codeSessionOrchestratorRef: CodeSessionOrchestrator | null = null;
   const pluginManager = new PluginManager({
     storage: options.storage,
     appInternalRoot,
+    userAgentsDir: options.userAgentsDir,
     secretStore: options.secretStore,
     secretStoreBackend: options.secretStoreBackend,
     gitRunner: options.gitRunner,
     fetchImpl: options.fetchImpl,
     onInvalidateSessions: async (botId) => {
       await orchestratorRef?.invalidateWarmSessions(botId);
+      if (!botId) {
+        await codeSessionOrchestratorRef?.invalidateWarmSessions();
+      }
+    },
+    onUserLayerUpdated: (payload) => {
+      wsHub.broadcast(payload.workspaceId, 'user_layer.updated', payload);
     },
   });
   approvalGate.setOnApprovalCreated(async (approval) => {
@@ -179,6 +189,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     sessionIdleTtlMs: options.sessionIdleTtlMs,
     sessionReapIntervalMs: options.sessionReapIntervalMs,
   });
+  codeSessionOrchestratorRef = codeSessionOrchestrator;
   codeGitMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
 
   harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
@@ -373,7 +384,16 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
           stoppedCodeSessionTurns,
         };
       },
-      onSettingsUpdated: () => orchestrator.invalidateWarmSessions(),
+      onSettingsUpdated: async () => {
+        const ws = await options.storage.repos.workspaces.getDefault();
+        if (ws) {
+          await pluginManager.handleWorkspaceSettingsUpdated(ws.id);
+        }
+        await Promise.all([
+          orchestrator.invalidateWarmSessions(),
+          codeSessionOrchestrator.invalidateWarmSessions(),
+        ]);
+      },
       onWorkspaceInitialized: async (workspaceId) => {
         await pluginManager.initialize(workspaceId);
         await serviceManager.discoverWorkspaceManifests(workspaceId);
@@ -464,6 +484,14 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   app.route(
     '/api/v1/rules',
     createRulesRoutes({
+      storage: options.storage,
+      pluginManager,
+    }),
+  );
+
+  app.route(
+    '/api/v1/user-layer',
+    createUserLayerRoutes({
       storage: options.storage,
       pluginManager,
     }),
