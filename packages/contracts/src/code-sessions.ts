@@ -230,6 +230,7 @@ export const CreateCodeSessionResponseSchema = z.object({
   mounts: z.array(CodeSessionMountDetailSchema),
   userMessage: CodeMessageSchema,
   turnId: z.string().min(1),
+  botReplyMessages: z.array(CodeMessageSchema).optional(),
 });
 export type CreateCodeSessionResponse = z.infer<typeof CreateCodeSessionResponseSchema>;
 

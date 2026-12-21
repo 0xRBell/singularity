@@ -132,6 +132,7 @@
   $effect(() => {
     if (session.id !== lastSessionId) {
       lastSessionId = session.id;
+      cursorPos = 0;
       actionError = null;
       editingTitle = false;
       dirtyDialog = null;
@@ -257,7 +258,7 @@
 
   function updateCursor(e: Event): void {
     const el = e.currentTarget as HTMLTextAreaElement;
-    cursorPos = el.selectionStart ?? composerText.length;
+    cursorPos = el.selectionStart ?? el.value.length;
   }
 
   function selectMention(candidate: MentionCandidate): void {
