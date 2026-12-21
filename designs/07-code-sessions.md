@@ -15,7 +15,7 @@ Phase 6 implements **root Code Sessions only**. Nesting, **Briefs**, and multi-s
 - Do **NOT** allow a **Routine** to launch a **Code Session** directly (a **Routine** wakes a **Bot**, and that **Bot** launches the **Code Session**).
 - Do **NOT** register non-git directories or bare git repositories as **Projects** in v1.
 - Do **NOT** add a Singularity cross-provider script runner for Code Mode (expose a Code Mode switch only when the **Driver** advertises support; default `off`).
-- Do **NOT** add an embedded terminal, stored pull-request DB tables, or any GitHub client other than the `gh` CLI.
+- Do **NOT** add an embedded terminal or any GitHub client other than the `gh` CLI. Stored **Pull Request Binding** tables are specified in [11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md) and [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md).
 - Do **NOT** add `Approve Always` to **Code Session** **Approvals** in Phase 6 (persistent loosening is the explicit human `code_default` → `code_loose` toggle).
 - Do **NOT** auto-wake a linked **Bot** when a **Code Session** turn completes in Phase 6 (conversation cards update live via WebSocket; **Bots** inspect via `read_code_session`).
 - Do **NOT** add a second full-width title bar in `apps/desktop` (keep the single hidden-inset titlebar from [06-ui-ux-design.md](./06-ui-ux-design.md)).
