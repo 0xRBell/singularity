@@ -22,7 +22,7 @@
   import ServicesView from '$lib/components/automation/ServicesView.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import CodeSessionCanvas from '$lib/components/code/CodeSessionCanvas.svelte';
-  import NewCodeSessionModal from '$lib/components/code/NewCodeSessionModal.svelte';
+  import NewCodeSessionView from '$lib/components/code/NewCodeSessionView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -86,7 +86,7 @@
   let isChatView = $derived(
     uiStore.activeView === 'chat' &&
       (uiStore.activeSurface === 'code'
-        ? Boolean(selectedCodeSession)
+        ? Boolean(selectedCodeSession) || codeSessionsStore.projects.length > 0
         : Boolean(selectedConversation || selectedBot)),
   );
   // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
@@ -294,8 +294,7 @@
       if (
         canUseWorkbench &&
         !uiStore.newBotModalOpen &&
-        !uiStore.newChannelModalOpen &&
-        !uiStore.newCodeSessionModalOpen
+        !uiStore.newChannelModalOpen
       ) {
         e.preventDefault();
         uiStore.toggleCommandPalette();
@@ -334,7 +333,6 @@
       !uiStore.commandPaletteOpen &&
       !uiStore.newBotModalOpen &&
       !uiStore.newChannelModalOpen &&
-      !uiStore.newCodeSessionModalOpen &&
       e.key >= '1' &&
       e.key <= '9'
     ) {
@@ -513,31 +511,18 @@
       {:else if uiStore.activeSurface === 'code'}
         {#if selectedCodeSession}
           <CodeSessionCanvas session={selectedCodeSession} />
+        {:else if codeSessionsStore.projects.length > 0}
+          <NewCodeSessionView />
         {:else}
           <div
             class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
           >
             <h2 class="text-[24px] font-normal tracking-tight text-base-content">
-              {codeSessionsStore.projects.length === 0 ? 'No Projects registered' : 'Code Sessions'}
+              No Projects registered
             </h2>
             <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
-              {#if codeSessionsStore.projects.length === 0}
-                Register a git repository from the sidebar to start durable coding sessions on isolated Worktrees.
-              {:else}
-                Select a Code Session from the sidebar, or start a new one.
-              {/if}
+              Register a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
             </p>
-            {#if codeSessionsStore.projects.length > 0}
-              <div class="mt-5">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onclick={() => uiStore.openNewCodeSessionModal()}
-                >
-                  New Code Session
-                </Button>
-              </div>
-            {/if}
           </div>
         {/if}
       {:else if selectedConversation || selectedBot}
@@ -578,9 +563,5 @@
 
   {#if uiStore.newChannelModalOpen}
     <NewChannelModal />
-  {/if}
-
-  {#if uiStore.newCodeSessionModalOpen}
-    <NewCodeSessionModal />
   {/if}
 </div>

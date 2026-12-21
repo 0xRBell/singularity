@@ -78,6 +78,7 @@ function createMockDriver(opts: {
   displayName?: string;
   supportsCodeMode?: boolean;
   onSpawn?: (params: SpawnSessionParams) => void;
+  onSetPermissionMode?: (mode: 'supervised' | 'auto') => void;
   onPrompt?: (
     text: string,
     params: SpawnSessionParams,
@@ -146,6 +147,10 @@ function createMockDriver(opts: {
           supportsModelSelection: true,
           supportsCodeMode: Boolean(opts.supportsCodeMode),
           supportsPermissionRequests: true,
+        },
+        async setPermissionMode(mode) {
+          opts.onSetPermissionMode?.(mode);
+          return true;
         },
         async prompt(text: string, turnId?: string) {
           cancelSignal.cancelled = false;
@@ -1568,6 +1573,152 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     const statuses = [res1.status, res2.status].sort();
     expect(statuses).toEqual([202, 409]);
     releaseSecondTurn();
+
+    ws.close();
+  });
+
+  it('supports human autonomyPolicy=code_loose and codeMode=on at creation, rejects unsupported codeMode=on before creating worktree, and forbids non-human code_loose', async () => {
+    const driverNoCodeMode = createMockDriver({
+      id: 'driver-no-cm',
+      supportsCodeMode: false,
+      onPrompt: async (_text, params, turnId) => {
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+    const driverWithCodeMode = createMockDriver({
+      id: 'driver-with-cm',
+      supportsCodeMode: true,
+      onPrompt: async (_text, params, turnId) => {
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't2' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driverNoCodeMode, driverWithCodeMode] });
+    const profNo = await createProfile(daemon, 'driver-no-cm', 'No CM', false);
+    const profYes = await createProfile(daemon, 'driver-with-cm', 'Yes CM', true);
+    const repoPath = await initTempGitRepo(tmpDir, 'creation-opts-repo');
+    const proj = await registerProject(daemon, repoPath, 'Creation Opts');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Unsupported codeMode=on returns 400 and does NOT create any session or managed worktree
+    const badRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: profNo.id,
+        prompt: 'Should fail cleanly',
+        codeMode: 'on',
+      }),
+    });
+    expect(badRes.status).toBe(400);
+    const sessionsAfterBad = await storage.repos.codeSessions.list('ws_default');
+    expect(sessionsAfterBad).toHaveLength(0);
+    const worktreesAfterBad = await storage.repos.worktrees.listByProject(proj.project.id);
+    expect(worktreesAfterBad).toHaveLength(1); // primary worktree only
+
+    // Human creation with code_loose + codeMode=on on supported profile succeeds
+    const okRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: profYes.id,
+        prompt: 'Run tests loosely',
+        autonomyPolicy: 'code_loose',
+        codeMode: 'on',
+      }),
+    });
+    expect(okRes.status).toBe(201);
+    const created = (await okRes.json()) as CreateCodeSessionResponse;
+    expect(created.codeSession.autonomyPolicy).toBe('code_loose');
+    expect(created.codeSession.codeMode).toBe('on');
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Orchestrator refuses code_loose from non-human actors
+    await expect(
+      daemon.codeSessionOrchestrator.createCodeSession(
+        'ws_default',
+        {
+          projectId: proj.project.id,
+          providerProfileId: profYes.id,
+          prompt: 'Bot attempt',
+          autonomyPolicy: 'code_loose',
+          createWorktree: true,
+        },
+        { actorKind: 'bot', actorId: 'bot_1' },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    ws.close();
+  });
+
+  it('forwards permissionMode at spawn and syncs warm ACP handle on autonomyPolicy PATCH', async () => {
+    const spawnedModes: Array<string | undefined> = [];
+    const liveModeUpdates: Array<'supervised' | 'auto'> = [];
+
+    const driver = createMockDriver({
+      id: 'driver-perm-mode',
+      onSpawn: (params) => {
+        spawnedModes.push(params.permissionMode);
+      },
+      onSetPermissionMode: (mode) => {
+        liveModeUpdates.push(mode);
+      },
+      onPrompt: async (_text, params, turnId) => {
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-perm-mode', 'Perm Mode Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'perm-mode-repo');
+    const proj = await registerProject(daemon, repoPath, 'Perm Mode Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'Start supervised',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    expect(spawnedModes).toEqual(['supervised']);
+
+    // PATCH to code_loose syncs live warm ACP handle to 'auto'
+    const patchAuto = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ autonomyPolicy: 'code_loose' }),
+      },
+    );
+    expect(patchAuto.status).toBe(200);
+    expect(liveModeUpdates).toEqual(['auto']);
+
+    // PATCH back to code_default syncs live warm ACP handle to 'supervised'
+    const patchSup = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ autonomyPolicy: 'code_default' }),
+      },
+    );
+    expect(patchSup.status).toBe(200);
+    expect(liveModeUpdates).toEqual(['auto', 'supervised']);
 
     ws.close();
   });

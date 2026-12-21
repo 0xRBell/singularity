@@ -7,6 +7,7 @@
     FolderGit2,
     FolderPlus,
     Plus,
+    SquarePen,
     Trash2,
   } from '@lucide/svelte';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -112,8 +113,25 @@
   }
 </script>
 
-<!-- Unified Approvals shortcut (shared across Bots & Code surfaces) -->
+<!-- Primary Code surface shortcuts -->
 <div class="space-y-0.5 px-2.5 pb-3">
+  {#if codeSessionsStore.projects.length > 0}
+    {@const isNewDraft =
+      uiStore.activeView === 'chat' &&
+      uiStore.activeSurface === 'code' &&
+      !uiStore.selectedCodeSessionId}
+    <button
+      type="button"
+      onclick={() => uiStore.openNewCodeSession()}
+      class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors {isNewDraft
+        ? 'bg-base-300/90 font-medium text-base-content'
+        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <SquarePen class="h-4 w-4 shrink-0 opacity-75" />
+      <span>New Session</span>
+    </button>
+  {/if}
+
   <button
     type="button"
     onclick={() => uiStore.setView('approvals')}
@@ -262,10 +280,10 @@
               {/if}
               <button
                 type="button"
-                onclick={() => uiStore.openNewCodeSessionModal(project.id)}
+                onclick={() => uiStore.openNewCodeSession(project.id)}
                 class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-                title="New Code Session in {project.name}"
-                aria-label="New Code Session in {project.name}"
+                title="New Session in {project.name}"
+                aria-label="New Session in {project.name}"
               >
                 <Plus class="h-3.5 w-3.5" />
               </button>
@@ -275,11 +293,11 @@
           {#if activeList.length === 0}
             <button
               type="button"
-              onclick={() => uiStore.openNewCodeSessionModal(project.id)}
+              onclick={() => uiStore.openNewCodeSession(project.id)}
               class="flex w-full items-center gap-2 rounded-xl px-4 py-1.5 text-left text-[12px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
             >
               <Plus class="h-3 w-3" />
-              <span>New Code Session</span>
+              <span>New Session</span>
             </button>
           {:else}
             {#each activeList as session (session.id)}

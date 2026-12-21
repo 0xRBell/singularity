@@ -622,6 +622,9 @@ describe('DaemonClient Projects & Code Sessions', () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ projects: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({ branches: ['main', 'feat/x'], currentBranch: 'main', defaultBranch: 'main' }),
+      )
       .mockResolvedValueOnce(jsonResponse({ codeSessions: [] }))
       .mockResolvedValueOnce(jsonResponse({ entries: [] }))
       .mockResolvedValueOnce(
@@ -638,6 +641,7 @@ describe('DaemonClient Projects & Code Sessions', () => {
 
     const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
     await client.listProjects();
+    const branchesRes = await client.listProjectBranches('proj_1');
     await client.listCodeSessions({ status: 'all', projectId: 'proj_1' });
     await client.listWorktreeFiles('cs_1', 'wt_1', 'src/lib');
     await client.getWorktreeDiff('cs_1', 'wt_1');
@@ -645,15 +649,19 @@ describe('DaemonClient Projects & Code Sessions', () => {
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43010/api/v1/projects');
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/projects/proj_1/branches',
+    );
+    expect(branchesRes.branches).toEqual(['main', 'feat/x']);
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions?status=all&projectId=proj_1',
     );
-    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/worktrees/wt_1/files?path=src%2Flib',
     );
-    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/worktrees/wt_1/diff',
     );
-    expect(fetchMock.mock.calls[4]?.[0]).toBe(
+    expect(fetchMock.mock.calls[5]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pr-status?refresh=1',
     );
     expect(pr.ghAvailable).toBe(false);

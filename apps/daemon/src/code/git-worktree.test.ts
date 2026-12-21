@@ -519,4 +519,50 @@ describe('GitWorktreeService & /projects routes', () => {
     const timedOut = await timeoutService.getPullRequestStatus(repoRoot);
     expect(timedOut).toEqual({ ghAvailable: false, prStatus: null });
   });
+
+  it('lists local branches with default and current branches pinned first and handles unborn repos', async () => {
+    await runGit(repoRoot, ['branch', 'zebra']);
+    await runGit(repoRoot, ['branch', 'alpha']);
+    await runGit(repoRoot, ['checkout', '-b', 'feature/active']);
+
+    const listed = await service.listLocalBranches(repoRoot, 'main');
+    expect(listed).toEqual({
+      branches: ['main', 'feature/active', 'alpha', 'zebra'],
+      currentBranch: 'feature/active',
+      defaultBranch: 'main',
+    });
+
+    // Unborn repository (no commits yet) returns empty branches cleanly
+    const unbornRepo = path.join(tempRoot, 'unborn-repo');
+    fs.mkdirSync(unbornRepo, { recursive: true });
+    await runGit(unbornRepo, ['init', '-b', 'main']);
+    const unborn = await service.listLocalBranches(unbornRepo, 'main');
+    expect(unborn.branches).toEqual([]);
+    expect(unborn.defaultBranch).toBe('main');
+
+    // Also test GET /projects/:id/branches route
+    const app = makeApp();
+
+    const regRes = await app.request('/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: repoRoot }),
+    });
+    expect(regRes.status).toBe(201);
+    const registered = (await regRes.json()) as { project: Project };
+
+    const branchesRes = await app.request(`/projects/${registered.project.id}/branches`);
+    expect(branchesRes.status).toBe(200);
+    const branchesBody = (await branchesRes.json()) as {
+      branches: string[];
+      currentBranch: string | null;
+      defaultBranch: string;
+    };
+    expect(branchesBody.branches).toEqual(['main', 'feature/active', 'alpha', 'zebra']);
+    expect(branchesBody.currentBranch).toBe('feature/active');
+    expect(branchesBody.defaultBranch).toBe('main');
+
+    const missingRes = await app.request('/projects/proj_missing/branches');
+    expect(missingRes.status).toBe(404);
+  });
 });

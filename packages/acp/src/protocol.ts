@@ -107,6 +107,22 @@ export interface AcpSetModelParams {
   modelId: string;
 }
 
+export interface AcpSessionModeInfo {
+  id: string;
+  name?: string;
+  description?: string;
+}
+
+export interface AcpSessionModesState {
+  currentModeId?: string;
+  availableModes?: AcpSessionModeInfo[];
+}
+
+export interface AcpSetModeParams {
+  sessionId: string;
+  modeId: string;
+}
+
 export interface AcpAgentCapabilities {
   loadSession?: boolean;
   promptCapabilities?: {
@@ -174,6 +190,7 @@ export interface AcpNewSessionResult {
     currentModelId?: string;
     availableModels?: AcpModelInfo[];
   };
+  modes?: AcpSessionModesState;
   configOptions?: AcpSessionConfigOption[];
 }
 
@@ -189,6 +206,7 @@ export interface AcpLoadSessionResult {
     currentModelId?: string;
     availableModels?: AcpModelInfo[];
   };
+  modes?: AcpSessionModesState;
   configOptions?: AcpSessionConfigOption[];
 }
 

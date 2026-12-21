@@ -374,10 +374,10 @@
         {/if}
 
         {#if !isArchived}
-          <!-- Autonomy Policy human toggle (code_default <-> code_loose) -->
+          <!-- Autonomy Policy human toggle (Supervised <-> Auto) -->
           <div
             class="ml-1 inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-200/80 p-0.5 text-[10.5px]"
-            title="Code Session Autonomy Policy"
+            title="Supervised asks Approval for shell commands; Auto allows shell, commit, and non-default push inside the Worktree"
           >
             <button
               type="button"
@@ -388,7 +388,7 @@
                 ? 'bg-base-300 text-base-content'
                 : 'text-base-content/50 hover:text-base-content'}"
             >
-              Default
+              Supervised
             </button>
             <button
               type="button"
@@ -400,7 +400,7 @@
                 : 'text-base-content/50 hover:text-base-content'}"
             >
               <Shield class="h-2.5 w-2.5" />
-              Loose
+              Auto
             </button>
           </div>
 

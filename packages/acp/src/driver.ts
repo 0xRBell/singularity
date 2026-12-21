@@ -9,7 +9,13 @@ import type {
   ProviderModelCatalog,
   ProviderProfile,
 } from '@singularity/contracts';
-import { extractModelCatalog } from './config-options.js';
+import {
+  extractModelCatalog,
+  extractSessionModeCatalog,
+  resolveAcpModeForPermissionMode,
+  type AcpPermissionMode,
+  type AcpSessionModeCatalog,
+} from './config-options.js';
 import {
   extractVersion,
   findBinary,
@@ -62,6 +68,7 @@ export interface SpawnSessionParams {
   model?: string;
   reasoningLevel?: string;
   codeMode?: 'off' | 'on';
+  permissionMode?: AcpPermissionMode;
   systemPrompt?: {
     mode: 'append' | 'override';
     text: string;
@@ -96,11 +103,13 @@ export interface AcpSessionHandle {
   readonly modelCatalog?: ProviderModelCatalog;
   readonly activeModel?: string | null;
   readonly activeReasoningLevel?: string | null;
+  readonly activeModeId?: string | null;
   readonly stderrLog?: string[];
   isAlive?(): boolean;
   onEvent?(listener: (event: AcpTurnEvent) => void): () => void;
   setModel?(modelId: string): Promise<boolean>;
   setReasoningLevel?(level: string): Promise<boolean>;
+  setPermissionMode?(mode: AcpPermissionMode): Promise<boolean>;
   prompt(text: string, turnId?: string): Promise<void>;
   cancel(): Promise<void>;
   close(): Promise<void>;
@@ -362,6 +371,69 @@ async function applyCodeModeOptionIfSupported(params: {
   } catch {
     // Tolerate agents that advertise codeMode without exposing a mutable config option
   }
+}
+
+async function applyPermissionModeIfSupported(params: {
+  transport: JsonRpcStdioTransport;
+  sessionId: string;
+  modeCatalog: AcpSessionModeCatalog;
+  permissionMode?: AcpPermissionMode;
+  timeoutMs: number;
+}): Promise<{ modeCatalog: AcpSessionModeCatalog; activeModeId: string | null }> {
+  let modeCatalog = params.modeCatalog;
+  let activeModeId = modeCatalog.currentModeId ?? null;
+  if (!params.permissionMode) {
+    return { modeCatalog, activeModeId };
+  }
+
+  const targetModeId = resolveAcpModeForPermissionMode(modeCatalog, params.permissionMode);
+  if (!targetModeId || targetModeId === activeModeId) {
+    return { modeCatalog, activeModeId };
+  }
+
+  if (modeCatalog.modeConfigId) {
+    try {
+      const res = await params.transport.request<AcpSetConfigOptionResult>(
+        'session/set_config_option',
+        {
+          sessionId: params.sessionId,
+          configId: modeCatalog.modeConfigId,
+          value: targetModeId,
+        },
+        { timeoutMs: params.timeoutMs },
+      );
+      if (Array.isArray(res?.configOptions)) {
+        modeCatalog = extractSessionModeCatalog({
+          configOptions: res.configOptions,
+          previous: modeCatalog,
+        });
+        activeModeId = modeCatalog.currentModeId ?? targetModeId;
+      } else {
+        activeModeId = targetModeId;
+        modeCatalog = { ...modeCatalog, currentModeId: targetModeId };
+      }
+      return { modeCatalog, activeModeId };
+    } catch {
+      // Fall through to legacy session/set_mode if agent prefers it
+    }
+  }
+
+  try {
+    await params.transport.request(
+      'session/set_mode',
+      {
+        sessionId: params.sessionId,
+        modeId: targetModeId,
+      },
+      { timeoutMs: params.timeoutMs },
+    );
+    activeModeId = targetModeId;
+    modeCatalog = { ...modeCatalog, currentModeId: targetModeId };
+  } catch {
+    // Tolerate agents that reject live mode switching
+  }
+
+  return { modeCatalog, activeModeId };
 }
 
 export function normalizeAgentCapabilities(
@@ -762,6 +834,18 @@ export class BaseAcpDriver implements ProviderDriver {
         timeoutMs: params.initializeTimeoutMs ?? 15_000,
       });
 
+      const initialModeCatalog = extractSessionModeCatalog({
+        configOptions: sessionResult.configOptions ?? asyncConfigOptions,
+        legacyModes: sessionResult.modes,
+      });
+      const appliedMode = await applyPermissionModeIfSupported({
+        transport: spawned.transport,
+        sessionId: sessionResult.sessionId,
+        modeCatalog: initialModeCatalog,
+        permissionMode: params.permissionMode,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
+
       await applyCodeModeOptionIfSupported({
         transport: spawned.transport,
         sessionId: sessionResult.sessionId,
@@ -778,6 +862,8 @@ export class BaseAcpDriver implements ProviderDriver {
         modelCatalog: appliedOptions.catalog,
         activeModel: appliedOptions.activeModel,
         activeReasoningLevel: appliedOptions.activeReasoningLevel,
+        modeCatalog: appliedMode.modeCatalog,
+        activeModeId: appliedMode.activeModeId,
         transport: spawned.transport,
         child: spawned.child,
         cwd: params.cwd,
@@ -873,6 +959,18 @@ export class BaseAcpDriver implements ProviderDriver {
         timeoutMs: params.initializeTimeoutMs ?? 15_000,
       });
 
+      const initialModeCatalog = extractSessionModeCatalog({
+        configOptions: loadResult?.configOptions,
+        legacyModes: loadResult?.modes,
+      });
+      const appliedMode = await applyPermissionModeIfSupported({
+        transport: spawned.transport,
+        sessionId: params.acpSessionId,
+        modeCatalog: initialModeCatalog,
+        permissionMode: params.permissionMode,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
+
       await applyCodeModeOptionIfSupported({
         transport: spawned.transport,
         sessionId: params.acpSessionId,
@@ -889,6 +987,8 @@ export class BaseAcpDriver implements ProviderDriver {
         modelCatalog: appliedOptions.catalog,
         activeModel: appliedOptions.activeModel,
         activeReasoningLevel: appliedOptions.activeReasoningLevel,
+        modeCatalog: appliedMode.modeCatalog,
+        activeModeId: appliedMode.activeModeId,
         transport: spawned.transport,
         child: spawned.child,
         cwd: params.cwd,

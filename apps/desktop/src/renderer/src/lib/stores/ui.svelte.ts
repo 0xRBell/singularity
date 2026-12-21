@@ -59,8 +59,6 @@ class UiStore {
   newBotModalOpen = $state(false);
   editingBotId = $state<string | null>(null);
   newChannelModalOpen = $state(false);
-  newCodeSessionModalOpen = $state(false);
-  newCodeSessionProjectId = $state<string | null>(null);
   globalError = $state<string | null>(null);
 
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,14 +186,13 @@ class UiStore {
     this.activeView = 'chat';
   }
 
-  openNewCodeSessionModal(projectId?: string | null): void {
-    this.newCodeSessionProjectId = projectId ?? this.selectedProjectId ?? null;
-    this.newCodeSessionModalOpen = true;
-  }
-
-  closeNewCodeSessionModal(): void {
-    this.newCodeSessionModalOpen = false;
-    this.newCodeSessionProjectId = null;
+  openNewCodeSession(projectId?: string | null): void {
+    this.activeSurface = 'code';
+    this.activeView = 'chat';
+    this.selectedCodeSessionId = null;
+    if (projectId !== undefined) {
+      this.selectedProjectId = projectId;
+    }
   }
 
   clearDeletedConversations(ids: ReadonlySet<string>): void {

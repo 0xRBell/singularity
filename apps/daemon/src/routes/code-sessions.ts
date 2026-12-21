@@ -111,6 +111,16 @@ export function createCodeSessionRoutes(
     const body = await parseJsonBody(c, CreateCodeSessionInputSchema);
     if (!body.ok) return body.response;
 
+    if (
+      body.data.autonomyPolicy === 'code_loose' &&
+      (ctx.actor.kind as string) !== 'human'
+    ) {
+      return c.json(
+        { error: 'Only human actors may enable code_loose Autonomy Policy' },
+        403,
+      );
+    }
+
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
 
     try {

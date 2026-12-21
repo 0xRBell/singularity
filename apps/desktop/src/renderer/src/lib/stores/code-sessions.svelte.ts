@@ -5,6 +5,7 @@ import type {
   CodeSessionSummary,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
+  ListProjectBranchesResponse,
   ProjectWithWorktrees,
   ReopenCodeSessionResponse,
   UpdateCodeSessionInput,
@@ -35,6 +36,8 @@ class CodeSessionsStore {
   prStatusBySession = $state<Record<string, CodeSessionPrStatusResponse>>({});
   refreshingPrBySession = $state<Record<string, boolean>>({});
   reopenWarningsBySession = $state<Record<string, string[]>>({});
+  branchesByProject = $state<Record<string, ListProjectBranchesResponse>>({});
+  loadingBranchesByProject = $state<Record<string, boolean>>({});
   loading = $state(false);
   error = $state<string | null>(null);
 
@@ -114,6 +117,11 @@ class CodeSessionsStore {
     this.messagesBySession = state.messagesBySession;
     this.streamingBySession = state.streamingBySession;
     this.prStatusBySession = state.prStatusBySession;
+    if (id in this.branchesByProject) {
+      const nextBranches = { ...this.branchesByProject };
+      delete nextBranches[id];
+      this.branchesByProject = nextBranches;
+    }
     for (const sessionId of prunedSessionIds) {
       this.openSessionSeq.set(sessionId, (this.openSessionSeq.get(sessionId) ?? 0) + 1);
       this.inflightOpen.delete(sessionId);
@@ -127,6 +135,26 @@ class CodeSessionsStore {
       p.id === projectId ? { ...p, worktrees } : p,
     );
     return worktrees;
+  }
+
+  async loadProjectBranches(projectId: string): Promise<ListProjectBranchesResponse> {
+    this.loadingBranchesByProject = {
+      ...this.loadingBranchesByProject,
+      [projectId]: true,
+    };
+    try {
+      const res = await daemonClient.listProjectBranches(projectId);
+      this.branchesByProject = {
+        ...this.branchesByProject,
+        [projectId]: res,
+      };
+      return res;
+    } finally {
+      this.loadingBranchesByProject = {
+        ...this.loadingBranchesByProject,
+        [projectId]: false,
+      };
+    }
   }
 
   async createSession(input: CreateCodeSessionInput): Promise<CreateCodeSessionResponse> {

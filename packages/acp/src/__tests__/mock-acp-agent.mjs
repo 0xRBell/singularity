@@ -21,10 +21,12 @@ const pendingClientRequests = new Map();
 let activeCancel = false;
 let currentModel = 'mock-pro';
 let currentThoughtLevel = 'medium';
+let currentMode = process.env.MOCK_INITIAL_MODE ?? 'default';
+const modeStyle = process.env.MOCK_MODE_STYLE ?? 'none'; // 'none' | 'config' | 'legacy'
 let lastSystemPrompt = null;
 
 function buildConfigOptions() {
-  return [
+  const opts = [
     {
       id: 'model',
       name: 'Model',
@@ -49,6 +51,35 @@ function buildConfigOptions() {
       ],
     },
   ];
+  if (modeStyle === 'config') {
+    opts.push({
+      id: 'mode',
+      name: 'Session Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: currentMode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Accept Edits' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'bypassPermissions', name: 'Bypass Permissions' },
+      ],
+    });
+  }
+  return opts;
+}
+
+function buildLegacyModes() {
+  if (modeStyle !== 'legacy') return undefined;
+  return {
+    currentModeId: currentMode,
+    availableModes: [
+      { id: 'default', name: 'Default' },
+      { id: 'acceptEdits', name: 'Accept Edits' },
+      { id: 'plan', name: 'Plan' },
+      { id: 'bypassPermissions', name: 'Bypass Permissions' },
+    ],
+  };
 }
 
 function requestClient(method, params) {
@@ -135,6 +166,7 @@ rl.on('line', async (line) => {
           currentModelId: currentModel,
           availableModels: [{ modelId: 'mock-pro' }, { modelId: 'mock-flash' }],
         },
+        ...(buildLegacyModes() ? { modes: buildLegacyModes() } : {}),
         configOptions: buildConfigOptions(),
       },
     });
@@ -164,10 +196,41 @@ rl.on('line', async (line) => {
       });
       return;
     }
+    if (
+      modeStyle === 'config' &&
+      configId === 'mode' &&
+      (value === 'default' || value === 'acceptEdits' || value === 'plan' || value === 'bypassPermissions')
+    ) {
+      currentMode = value;
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { configOptions: buildConfigOptions() },
+      });
+      return;
+    }
     send({
       jsonrpc: '2.0',
       id: msg.id,
       error: { code: -32602, message: `Invalid config option: ${configId}=${value}` },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/set_mode') {
+    if (modeStyle === 'legacy' && typeof msg.params?.modeId === 'string') {
+      currentMode = msg.params.modeId;
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {},
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32601, message: 'Method not found' },
     });
     return;
   }

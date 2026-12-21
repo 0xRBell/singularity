@@ -765,9 +765,7 @@
         uiStore.selectCodeSession(target.codeSessionId, target.projectId);
         await codeSessionsStore.openSession(target.codeSessionId).catch(() => {});
       } else {
-        uiStore.setSurface('code');
-        uiStore.selectedProjectId = target.projectId;
-        uiStore.openNewCodeSessionModal(target.projectId);
+        uiStore.openNewCodeSession(target.projectId);
       }
       return;
     }
