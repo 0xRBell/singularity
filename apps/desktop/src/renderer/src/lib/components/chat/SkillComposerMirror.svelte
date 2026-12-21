@@ -34,6 +34,7 @@
     mentionExcludeStart?: number | null;
     mentionExcludeEnd?: number | null;
     scrollTop?: number;
+    height?: number | null;
     pointer?: Pointer | null;
     children?: Snippet;
   }
@@ -48,6 +49,7 @@
     mentionExcludeStart = null,
     mentionExcludeEnd = null,
     scrollTop = 0,
+    height = null,
     pointer = null,
     children,
   }: Props = $props();
@@ -211,6 +213,8 @@
 
   $effect(() => {
     const top = scrollTop;
+    void text;
+    void height;
     if (mirrorEl && mirrorEl.scrollTop !== top) {
       mirrorEl.scrollTop = top;
     }
@@ -220,11 +224,17 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="relative"
+  style:height={height != null ? `${height}px` : undefined}
   bind:this={host}
   onmousemove={handleHostMouseMove}
   onmouseleave={handleHostMouseLeave}
 >
-  <div bind:this={mirrorEl} class="composer-mirror absolute inset-0" aria-hidden="true">
+  <div
+    bind:this={mirrorEl}
+    class="composer-mirror absolute inset-0"
+    style:height={height != null ? `${height}px` : undefined}
+    aria-hidden="true"
+  >
     {#each segments as segment, index (`${segment.kind}-${segment.kind !== 'text' ? segment.start : index}`)}{#if segment.kind === 'skill'}<span class="composer-skill-token">{segment.text}</span>{:else if segment.kind === 'mention'}<span class="composer-mention-token">{segment.text}</span>{:else}{segment.text}{/if}{/each}{#if text.endsWith('\n')}<br />{/if}
   </div>
   {@render children?.()}

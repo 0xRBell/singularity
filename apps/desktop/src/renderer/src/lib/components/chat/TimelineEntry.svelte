@@ -1,7 +1,11 @@
 <script lang="ts">
-  import type { Approval, Conversation, Message } from '@singularity/contracts';
   import {
-    AlertTriangle,
+    extractFinalResponseMd,
+    type Approval,
+    type Conversation,
+    type Message,
+  } from '@singularity/contracts';
+  import {
     ArrowUpRight,
     Check,
     Code2,
@@ -22,7 +26,7 @@
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import DelegationCard from './DelegationCard.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
-  import ToolDrawer from './ToolDrawer.svelte';
+  import TurnTimeline from './TurnTimeline.svelte';
 
   interface Props {
     message: Message;
@@ -92,7 +96,7 @@
   let codeSessionRefBlocks = $derived(
     message.blocks.filter((b) => b.kind === 'code_session_ref'),
   );
-  let drawerBlocks = $derived(
+  let timelineBlocks = $derived(
     message.blocks.filter(
       (b) => b.kind !== 'handoff' && b.kind !== 'delegation' && b.kind !== 'code_session_ref',
     ),
@@ -109,8 +113,11 @@
       Boolean(message.turnId) &&
       (message.status === 'interrupted' || message.status === 'failed'),
   );
+  let finalResponseForCopy = $derived(
+    extractFinalResponseMd(message.blocks, message.contentMd),
+  );
   let canCopyResponse = $derived(
-    !isHuman && message.status !== 'streaming' && message.contentMd.trim().length > 0,
+    !isHuman && message.status !== 'streaming' && finalResponseForCopy.trim().length > 0,
   );
 
   let threadMessageCount = $derived(
@@ -126,7 +133,7 @@
   });
 
   async function copyResponseText(): Promise<void> {
-    const text = message.contentMd;
+    const text = finalResponseForCopy;
     if (!text.trim()) return;
     let ok = false;
     try {
@@ -183,7 +190,11 @@
 
 <article
   data-message-id={message.id}
-  class="group rounded-2xl transition-all duration-300 {compact ? 'py-2' : 'py-3'} {isLast
+  class="group rounded-2xl transition-all duration-300 {compact
+    ? 'py-2'
+    : isHuman
+      ? 'pt-4 pb-2'
+      : 'py-3.5'} {isLast
     ? 'pb-4'
     : ''} {isHighlighted ? 'bg-primary/8 px-3 ring-1 ring-primary/45' : ''}"
 >
@@ -225,9 +236,9 @@
         </div>
       {/if}
       <div
-        class="{compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl bg-base-200/95 leading-relaxed text-base-content select-text"
+        class="human-bubble {compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl leading-relaxed text-base-content select-text"
       >
-        <p class="whitespace-pre-wrap break-words">{message.contentMd}</p>
+        <MarkdownContent content={message.contentMd} />
       </div>
       <div class="mt-1 flex items-center gap-2 px-1">
         {#if onOpenThread}
@@ -314,10 +325,6 @@
               <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
               streaming
             </span>
-          {:else if message.status === 'interrupted'}
-            <Badge tone="warn">Interrupted</Badge>
-          {:else if message.status === 'failed'}
-            <Badge tone="err">Failed</Badge>
           {/if}
 
           {#if onOpenThread}
@@ -340,23 +347,46 @@
           {/if}
         </div>
 
-        {#if drawerBlocks.length > 0}
-          <ToolDrawer blocks={drawerBlocks} />
-        {/if}
+        {#snippet recoveryButtons()}
+          {#if canResume}
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={activeRecoveryMode !== null}
+              onclick={() => handleRecovery('resume')}
+            >
+              <Play class="h-3 w-3" />
+              {activeRecoveryMode === 'resume' ? 'Resuming...' : 'Resume'}
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={activeRecoveryMode !== null}
+              onclick={() => handleRecovery('retry')}
+            >
+              <RotateCcw class="h-3 w-3" />
+              {activeRecoveryMode === 'retry' ? 'Retrying...' : 'Retry Turn'}
+            </Button>
+          {/if}
+        {/snippet}
 
         {#each delegationBlocks as delegation (delegation.delegationId)}
           <DelegationCard {delegation} />
         {/each}
 
-        {#if message.contentMd}
-          <div class="mt-2">
-            <MarkdownContent content={message.contentMd} streaming={message.status === 'streaming'} />
-          </div>
-        {:else if message.status === 'streaming'}
-          <div class="mt-2 flex items-center gap-2 text-[13px] text-base-content/50">
-            <span class="loading loading-dots loading-xs text-primary"></span>
-            <span>Thinking...</span>
-          </div>
+        <TurnTimeline
+          blocks={timelineBlocks}
+          contentMd={message.contentMd}
+          status={message.status}
+          {compact}
+          {interruptionReason}
+          resetKey={`${message.id}:${message.turnId ?? ''}`}
+          interruptedActions={canResume ? recoveryButtons : undefined}
+          errorActions={canResume ? recoveryButtons : undefined}
+        />
+
+        {#if resumeError}
+          <div class="mt-1.5 text-[11px] text-error">{resumeError}</div>
         {/if}
 
         {#if canCopyResponse}
@@ -379,55 +409,6 @@
                 <span>Copy</span>
               {/if}
             </button>
-          </div>
-        {/if}
-
-        {#if canResume}
-          <div
-            class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] ring-1 ring-warning/25"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="flex min-w-0 items-center gap-2 text-base-content/85">
-                <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
-                <span>
-                  {#if message.status === 'failed'}
-                    Turn failed before completion.
-                  {:else if message.contentMd.trim().length > 0}
-                    Turn was interrupted with partial output saved.
-                  {:else}
-                    Turn was interrupted before producing output.
-                  {/if}
-                </span>
-              </div>
-              {#if interruptionReason && interruptionReason !== 'cancelled'}
-                <p class="font-mono-tabular mt-1 pl-5.5 text-[11px] break-words text-base-content/60">
-                  {interruptionReason}
-                </p>
-              {/if}
-            </div>
-            <div class="flex shrink-0 items-center gap-2">
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={activeRecoveryMode !== null}
-                onclick={() => handleRecovery('resume')}
-              >
-                <Play class="h-3 w-3" />
-                {activeRecoveryMode === 'resume' ? 'Resuming...' : 'Resume'}
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={activeRecoveryMode !== null}
-                onclick={() => handleRecovery('retry')}
-              >
-                <RotateCcw class="h-3 w-3" />
-                {activeRecoveryMode === 'retry' ? 'Retrying...' : 'Retry Turn'}
-              </Button>
-            </div>
-            {#if resumeError}
-              <div class="w-full text-[11px] text-error">{resumeError}</div>
-            {/if}
           </div>
         {/if}
 

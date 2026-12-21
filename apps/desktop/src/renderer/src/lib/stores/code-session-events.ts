@@ -1,35 +1,37 @@
-import type {
-  Approval,
-  ApprovalCreatedPayload,
-  ApprovalResolvedPayload,
-  CodeMessage,
-  CodeSession,
-  CodeSessionArchivedPayload,
-  CodeSessionCreatedPayload,
-  CodeSessionDeletedPayload,
-  CodeSessionHandoffPayload,
-  CodeSessionMessageCreatedPayload,
-  CodeSessionPrStatusResponse,
-  CodeSessionReopenedPayload,
-  CodeSessionRuntimeState,
-  CodeSessionSummary,
-  CodeSessionTurnBlockPayload,
-  CodeSessionTurnCompletedPayload,
-  CodeSessionTurnDeltaPayload,
-  CodeSessionTurnFailedPayload,
-  CodeSessionTurnInterruptedPayload,
-  CodeSessionTurnStartedPayload,
-  CodeSessionUpdatedPayload,
-  DirtyWorktreeInfo,
-  MessageBlock,
-  ProjectCreatedPayload,
-  ProjectDeletedPayload,
-  ProjectWithWorktrees,
-  PullRequestStatus,
-  WsEventEnvelope,
+import {
+  appendTextBlock,
+  finalizeInFlightBlocks,
+  type Approval,
+  type ApprovalCreatedPayload,
+  type ApprovalResolvedPayload,
+  type CodeMessage,
+  type CodeSession,
+  type CodeSessionArchivedPayload,
+  type CodeSessionCreatedPayload,
+  type CodeSessionDeletedPayload,
+  type CodeSessionHandoffPayload,
+  type CodeSessionMessageCreatedPayload,
+  type CodeSessionPrStatusResponse,
+  type CodeSessionReopenedPayload,
+  type CodeSessionRuntimeState,
+  type CodeSessionSummary,
+  type CodeSessionTurnBlockPayload,
+  type CodeSessionTurnCompletedPayload,
+  type CodeSessionTurnDeltaPayload,
+  type CodeSessionTurnFailedPayload,
+  type CodeSessionTurnInterruptedPayload,
+  type CodeSessionTurnStartedPayload,
+  type CodeSessionUpdatedPayload,
+  type DirtyWorktreeInfo,
+  type MessageBlock,
+  type ProjectCreatedPayload,
+  type ProjectDeletedPayload,
+  type ProjectWithWorktrees,
+  type PullRequestStatus,
+  type WsEventEnvelope,
 } from '@singularity/contracts';
 import { DaemonApiError } from '../api/client';
-import { mergeMessageBlock } from './conversation-events';
+import { appendDeltaToContentMd, mergeMessageBlock } from './conversation-events';
 
 export interface CodeSessionStreamingState {
   messageId: string;
@@ -166,8 +168,18 @@ function mergeTwoCodeMessages(existing: CodeMessage, fetched: CodeMessage): Code
   const contentMd =
     other.contentMd.length > base.contentMd.length ? other.contentMd : base.contentMd;
 
+  const baseIsTerminal = base.status !== 'streaming';
+  const otherIsStreaming = other.status === 'streaming';
+
   let blocks = base.blocks;
-  if (other.blocks.length > base.blocks.length) {
+  if (baseIsTerminal && otherIsStreaming) {
+    if (base.blocks.length === 0 && other.blocks.length > 0) {
+      blocks = finalizeInFlightBlocks(
+        other.blocks,
+        base.status === 'failed' ? 'failed' : 'cancelled',
+      );
+    }
+  } else if (other.blocks.length > base.blocks.length) {
     blocks = other.blocks;
   } else if (other.blocks.length === base.blocks.length && other.blocks.length > 0) {
     if (JSON.stringify(other.blocks).length > JSON.stringify(base.blocks).length) {
@@ -592,7 +604,8 @@ export function applyCodeSessionWsEvent(
         } else {
           nextStream = {
             ...prevStream,
-            contentMd: prevStream.contentMd + p.delta,
+            contentMd: appendDeltaToContentMd(prevStream.contentMd, prevStream.blocks, p.delta),
+            blocks: appendTextBlock(prevStream.blocks, p.delta),
           };
         }
       } else {
@@ -600,7 +613,10 @@ export function applyCodeSessionWsEvent(
           messageId: p.messageId,
           turnId: p.turnId,
           contentMd: p.channel === 'thought' ? '' : p.delta,
-          blocks: p.channel === 'thought' ? [{ kind: 'thought', text: p.delta }] : [],
+          blocks:
+            p.channel === 'thought'
+              ? [{ kind: 'thought', text: p.delta }]
+              : appendTextBlock([], p.delta),
         };
       }
 
@@ -624,7 +640,8 @@ export function applyCodeSessionWsEvent(
           return {
             ...m,
             status: 'streaming',
-            contentMd: m.contentMd + p.delta,
+            contentMd: appendDeltaToContentMd(m.contentMd, m.blocks, p.delta),
+            blocks: appendTextBlock(m.blocks, p.delta),
           };
         },
       );
@@ -713,15 +730,18 @@ export function applyCodeSessionWsEvent(
     case 'code_session.turn_interrupted': {
       const p = event.payload as CodeSessionTurnInterruptedPayload;
       if (!p?.codeSessionId) return state;
-      const messagesBySession = updateCodeMessageInMap(
-        state.messagesBySession,
-        p.codeSessionId,
-        p.messageId,
-        (m) => ({
-          ...m,
-          status: 'interrupted',
-        }),
-      );
+      const messagesBySession = p.message
+        ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
+        : updateCodeMessageInMap(
+            state.messagesBySession,
+            p.codeSessionId,
+            p.messageId,
+            (m) => ({
+              ...m,
+              status: 'interrupted',
+              blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
+            }),
+          );
       const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
         (m) => m.status === 'streaming',
       );
@@ -745,18 +765,26 @@ export function applyCodeSessionWsEvent(
     case 'code_session.turn_failed': {
       const p = event.payload as CodeSessionTurnFailedPayload;
       if (!p?.codeSessionId) return state;
-      const messagesBySession = updateCodeMessageInMap(
-        state.messagesBySession,
-        p.codeSessionId,
-        p.messageId,
-        (m) => ({
-          ...m,
-          status: 'failed',
-          contentMd: m.contentMd
-            ? `${m.contentMd}\n\nError: ${p.error}`
-            : `Error: ${p.error}`,
-        }),
-      );
+      const messagesBySession = p.message
+        ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
+        : updateCodeMessageInMap(
+            state.messagesBySession,
+            p.codeSessionId,
+            p.messageId,
+            (m) => {
+              const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
+              const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
+              const nextBlocks: MessageBlock[] =
+                lastBlock && lastBlock.kind === 'error'
+                  ? finalizedBlocks
+                  : [...finalizedBlocks, { kind: 'error', message: p.error }];
+              return {
+                ...m,
+                status: 'failed',
+                blocks: nextBlocks,
+              };
+            },
+          );
       const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
         (m) => m.status === 'streaming',
       );

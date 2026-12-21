@@ -2,6 +2,14 @@ import { lexer, type Token, type Tokens } from 'marked';
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
 
+export type GitHubPrLink = {
+  href: string;
+  owner: string;
+  repo: string;
+  number: number;
+  subpath?: string;
+};
+
 export type InlineNode =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
@@ -9,6 +17,7 @@ export type InlineNode =
   | { kind: 'italic'; children: InlineNode[] }
   | { kind: 'strikethrough'; children: InlineNode[] }
   | { kind: 'link'; href: string; children: InlineNode[] }
+  | ({ kind: 'pr_link' } & GitHubPrLink)
   | { kind: 'break' };
 
 export type MarkdownListItem = {
@@ -196,6 +205,10 @@ function mapInlineToken(token: Token): InlineNode[] {
       if (!isSafeHref(link.href)) {
         return children.length > 0 ? children : [{ kind: 'text', text: link.text }];
       }
+      const prLink = parseGitHubPrUrl(link.href);
+      if (prLink && isAutolinkOrRawUrlLabel(link, children)) {
+        return [{ kind: 'pr_link', ...prLink }];
+      }
       return [{ kind: 'link', href: link.href, children }];
     }
     case 'image': {
@@ -234,6 +247,44 @@ function isInlineToken(token: Token): boolean {
     default:
       return false;
   }
+}
+
+const GITHUB_PR_PATH_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:\/(.*))?$/;
+
+export function parseGitHubPrUrl(href: string): GitHubPrLink | null {
+  if (!isSafeHref(href)) return null;
+  try {
+    const url = new URL(href);
+    const hostname = url.hostname.toLowerCase();
+    if (hostname !== 'github.com' && hostname !== 'www.github.com') return null;
+    const match = GITHUB_PR_PATH_RE.exec(url.pathname);
+    if (!match) return null;
+    const [, owner, repo, numberText, rawSubpath] = match;
+    if (!owner || !repo || !numberText) return null;
+    const prNumber = Number(numberText);
+    if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
+    const subpath = rawSubpath?.replace(/\/+$/, '') || undefined;
+    return {
+      href,
+      owner,
+      repo,
+      number: prNumber,
+      ...(subpath !== undefined ? { subpath } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isAutolinkOrRawUrlLabel(link: Tokens.Link, children: InlineNode[]): boolean {
+  if (link.autolink) return true;
+  const label = stripTrailingSlash(flattenInlineText(children).trim());
+  const href = stripTrailingSlash(link.href.trim());
+  return label.length > 0 && label === href;
+}
+
+function stripTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, '');
 }
 
 function isSafeHref(href: string): boolean {
@@ -279,6 +330,8 @@ function flattenInlineText(nodes: InlineNode[]): string {
         case 'text':
         case 'code':
           return node.text;
+        case 'pr_link':
+          return node.href;
         case 'break':
           return '\n';
         case 'bold':

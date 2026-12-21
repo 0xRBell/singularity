@@ -764,7 +764,7 @@
       onscroll={handleScroll}
       class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6 sm:px-6"
     >
-      <div class="mx-auto max-w-[740px]">
+      <div class="mx-auto max-w-[740px] space-y-1.5">
         {#if isLoading && messages.length === 0}
           <div class="flex items-center justify-center py-20 text-[13px] text-base-content/50">
             <span class="loading loading-spinner loading-sm mr-2 text-primary"></span>

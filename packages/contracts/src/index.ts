@@ -8,4 +8,5 @@ export * from './automation.js';
 export * from './plugins.js';
 export * from './files.js';
 export * from './search.js';
+export * from './turn-blocks.js';
 export * from './ws.js';

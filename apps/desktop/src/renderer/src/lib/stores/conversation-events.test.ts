@@ -6,6 +6,7 @@ import {
   filterPendingApprovalsForConversation,
   mergeInitialMessageInMap,
   mergeMessageBlock,
+  mergeResumedMessageInMap,
   type ConversationEventState,
 } from './conversation-events';
 
@@ -163,8 +164,185 @@ describe('applyConversationWsEvent', () => {
 
     const msg = state.messagesByConversation.conv_1?.[0];
     expect(msg?.status).toBe('failed');
-    expect(msg?.contentMd).toBe('Partial text\n\nError: Process exited');
+    expect(msg?.contentMd).toBe('Partial text');
+    expect(msg?.blocks).toEqual([
+      { kind: 'text', text: 'Partial text' },
+      { kind: 'error', message: 'Process exited' },
+    ]);
     expect(state.activeTurnByConversation.conv_1).toBeUndefined();
+  });
+
+  it('interleaves text blocks with tool_call blocks and separates contentMd with blank lines', () => {
+    let state = emptyState();
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        botId: 'bot_1',
+        providerProfileId: 'prof_1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-01-01T00:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.delta',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        delta: 'Checking files.',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.block',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        block: {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          status: 'completed',
+        },
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-01-01T00:00:03.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.delta',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        delta: 'All done!',
+      },
+    });
+
+    const msg = state.messagesByConversation.conv_1?.[0];
+    expect(msg?.contentMd).toBe('Checking files.\n\nAll done!');
+    expect(msg?.blocks).toEqual([
+      { kind: 'text', text: 'Checking files.' },
+      { kind: 'tool_call', callId: 'c1', name: 'read_file', status: 'completed' },
+      { kind: 'text', text: 'All done!' },
+    ]);
+  });
+
+  it('finalizes in-flight tool blocks on turn.interrupted / turn.failed and upserts terminal message snapshots when present', () => {
+    let state = emptyState();
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_int',
+        turnId: 'turn_int',
+        botId: 'bot_1',
+        providerProfileId: 'prof_1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-01-01T00:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.block',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_int',
+        turnId: 'turn_int',
+        block: {
+          kind: 'tool_call',
+          callId: 'tc_run',
+          name: 'run_command',
+          status: 'running',
+        },
+      },
+    });
+    // Fallback interruption (no message snapshot)
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.interrupted',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_int',
+        turnId: 'turn_int',
+        reason: 'cancelled',
+      },
+    });
+    const interrupted = state.messagesByConversation.conv_1?.find((m) => m.id === 'msg_int');
+    expect(interrupted?.status).toBe('interrupted');
+    expect(interrupted?.blocks).toEqual([
+      { kind: 'tool_call', callId: 'tc_run', name: 'run_command', status: 'cancelled' },
+    ]);
+
+    // Terminal message snapshot replaces wholesale on turn.failed
+    state = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-01-01T00:00:03.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_fail',
+        turnId: 'turn_fail',
+        botId: 'bot_1',
+        providerProfileId: 'prof_1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 5,
+      ts: '2026-01-01T00:00:04.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.failed',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_fail',
+        turnId: 'turn_fail',
+        error: 'Rate limited',
+        message: {
+          id: 'msg_fail',
+          workspaceId: 'ws_1',
+          conversationId: 'conv_1',
+          actor: { kind: 'bot', id: 'bot_1' },
+          turnId: 'turn_fail',
+          providerProfileId: 'prof_1',
+          status: 'failed',
+          contentMd: 'Before failure',
+          blocks: [
+            { kind: 'text', text: 'Before failure' },
+            { kind: 'tool_call', callId: 'tc_f', name: 'bash', status: 'failed' },
+            { kind: 'error', message: 'Rate limited' },
+          ],
+          traceId: null,
+          hopCount: 0,
+          parentDelegationId: null,
+          createdAt: '2026-01-01T00:00:03.000Z',
+          updatedAt: '2026-01-01T00:00:04.000Z',
+        },
+      },
+    });
+    const failed = state.messagesByConversation.conv_1?.find((m) => m.id === 'msg_fail');
+    expect(failed?.status).toBe('failed');
+    expect(failed?.contentMd).toBe('Before failure');
+    expect(failed?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running')).toBe(false);
+    expect(failed?.blocks[failed.blocks.length - 1]).toEqual({
+      kind: 'error',
+      message: 'Rate limited',
+    });
   });
 
   it('deduplicates handoff blocks when both turn.block and session.handoff arrive', () => {
@@ -520,6 +698,135 @@ describe('applyConversationWsEvent', () => {
     expect(state.messagesByConversation.c1?.[0]?.turnId).toBe('t2');
     expect(state.messagesByConversation.c1?.[0]?.status).toBe('streaming');
     expect(state.interruptionReasonByMessage?.m1).toBeUndefined();
+  });
+
+  it('handles WS turn.started-before-HTTP race cleanly on Resume and Retry', () => {
+    // Setup a failed message with partial output and a trailing error block
+    let state = emptyState();
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        botId: 'bot_1',
+        providerProfileId: 'p1',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-01-01T00:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.delta',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        delta: 'Old failed output',
+      },
+    });
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-01-01T00:00:02.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.failed',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't1',
+        error: 'Rate limited',
+      },
+    });
+
+    // --- Case 1: Resume when WS turn.started (and a delta) arrive BEFORE HTTP response ---
+    let resumeState = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-01-01T00:00:03.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't2',
+        botId: 'bot_1',
+        providerProfileId: 'p1',
+      },
+    });
+    // turn.started immediately strips trailing error blocks
+    expect(resumeState.messagesByConversation.c1?.[0]?.blocks).toEqual([
+      { kind: 'text', text: 'Old failed output' },
+    ]);
+
+    resumeState = applyConversationWsEvent(resumeState, {
+      seq: 5,
+      ts: '2026-01-01T00:00:04.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.delta',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't2',
+        delta: ' + resumed text',
+      },
+    });
+
+    const httpResumeMsg = {
+      ...state.messagesByConversation.c1![0]!,
+      turnId: 't2',
+      status: 'streaming' as const,
+      contentMd: 'Old failed output',
+      blocks: [{ kind: 'text' as const, text: 'Old failed output' }],
+    };
+    const afterResumeHttp = mergeResumedMessageInMap(
+      resumeState.messagesByConversation,
+      'c1',
+      httpResumeMsg,
+      'resume',
+    );
+    expect(afterResumeHttp.c1?.[0]?.turnId).toBe('t2');
+    expect(afterResumeHttp.c1?.[0]?.status).toBe('streaming');
+    expect(afterResumeHttp.c1?.[0]?.contentMd).toBe('Old failed output + resumed text');
+    expect(afterResumeHttp.c1?.[0]?.blocks.some((b) => b.kind === 'error')).toBe(false);
+
+    // --- Case 2: Retry when WS turn.started arrives BEFORE HTTP response ---
+    const retryState = applyConversationWsEvent(state, {
+      seq: 6,
+      ts: '2026-01-01T00:00:05.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'c1',
+        messageId: 'm1',
+        turnId: 't3',
+        botId: 'bot_1',
+        providerProfileId: 'p1',
+      },
+    });
+    expect(retryState.messagesByConversation.c1?.[0]?.turnId).toBe('t3');
+    expect(retryState.messagesByConversation.c1?.[0]?.blocks.some((b) => b.kind === 'error')).toBe(
+      false,
+    );
+
+    const httpRetryMsg = {
+      ...state.messagesByConversation.c1![0]!,
+      turnId: 't3',
+      status: 'streaming' as const,
+      contentMd: '',
+      blocks: [],
+    };
+    const afterRetryHttp = mergeResumedMessageInMap(
+      retryState.messagesByConversation,
+      'c1',
+      httpRetryMsg,
+      'retry',
+    );
+    expect(afterRetryHttp.c1?.[0]?.turnId).toBe('t3');
+    expect(afterRetryHttp.c1?.[0]?.status).toBe('streaming');
+    expect(afterRetryHttp.c1?.[0]?.contentMd).toBe('');
+    expect(afterRetryHttp.c1?.[0]?.blocks).toEqual([]);
   });
 });
 

@@ -42,6 +42,14 @@ export type MessageStatus = z.infer<typeof MessageStatusSchema>;
 
 export const MessageBlockSchema = z.discriminatedUnion('kind', [
   z.object({
+    kind: z.literal('text'),
+    text: z.string(),
+  }),
+  z.object({
+    kind: z.literal('error'),
+    message: z.string(),
+  }),
+  z.object({
     kind: z.literal('thought'),
     text: z.string(),
   }),
@@ -60,7 +68,7 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     name: z.string(),
     input: z.unknown().optional(),
     output: z.string().optional(),
-    status: z.enum(['running', 'completed', 'failed', 'denied']),
+    status: z.enum(['running', 'completed', 'failed', 'denied', 'cancelled']),
     durationMs: z.number().optional(),
   }),
   z.object({
@@ -83,7 +91,7 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
         z.object({
           callId: z.string(),
           name: z.string(),
-          status: z.enum(['running', 'completed', 'failed', 'denied']),
+          status: z.enum(['running', 'completed', 'failed', 'denied', 'cancelled']),
           output: z.string().optional(),
         }),
       )

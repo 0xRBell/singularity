@@ -485,7 +485,8 @@ describe('applyCodeSessionWsEvent', () => {
     expect(state.sessions[0]?.runtimeState).toBe('idle');
     const failed = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_f1');
     expect(failed?.status).toBe('failed');
-    expect(failed?.contentMd).toContain('process exited');
+    expect(failed?.contentMd).toBe('');
+    expect(failed?.blocks).toEqual([{ kind: 'error', message: 'process exited' }]);
 
     // Handoff marker
     state = applyCodeSessionWsEvent(
@@ -686,6 +687,126 @@ describe('applyCodeSessionWsEvent', () => {
     );
     expect(state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_bot2')?.contentMd).toBe(
       'Bot 2 advice',
+    );
+  });
+
+  it('interleaves text blocks in both messagesBySession and streamingBySession and finalizes in-flight tools on interrupt/fail', () => {
+    const session = makeSession();
+    const mount = makeMount();
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_interleaved',
+        turnId: 'turn_1',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_interleaved',
+        turnId: 'turn_1',
+        delta: 'Inspecting code.',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.turn_block', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_interleaved',
+        turnId: 'turn_1',
+        block: {
+          kind: 'tool_call',
+          callId: 'tc_run',
+          name: 'run_command',
+          status: 'running',
+        },
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_interleaved',
+        turnId: 'turn_1',
+        delta: 'Done.',
+      }),
+    );
+
+    const streaming = state.streamingBySession['cs_1'];
+    expect(streaming?.contentMd).toBe('Inspecting code.\n\nDone.');
+    expect(streaming?.blocks).toEqual([
+      { kind: 'text', text: 'Inspecting code.' },
+      { kind: 'tool_call', callId: 'tc_run', name: 'run_command', status: 'running' },
+      { kind: 'text', text: 'Done.' },
+    ]);
+
+    // Fallback interrupt cancels running tool
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.turn_interrupted', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_interleaved',
+        turnId: 'turn_1',
+        reason: 'cancelled',
+      }),
+    );
+    const interrupted = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_interleaved');
+    expect(interrupted?.status).toBe('interrupted');
+    expect(interrupted?.blocks).toEqual([
+      { kind: 'text', text: 'Inspecting code.' },
+      { kind: 'tool_call', callId: 'tc_run', name: 'run_command', status: 'cancelled' },
+      { kind: 'text', text: 'Done.' },
+    ]);
+
+    // Snapshot upsert on turn_failed replaces message cleanly
+    const failedSnapshot: CodeMessage = {
+      id: 'msg_snap_fail',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 'turn_2',
+      status: 'failed',
+      contentMd: 'Partial',
+      blocks: [
+        { kind: 'text', text: 'Partial' },
+        { kind: 'tool_call', callId: 'tc_2', name: 'bash', status: 'failed' },
+        { kind: 'error', message: 'Command timed out' },
+      ],
+      createdAt: LATER,
+    };
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_snap_fail',
+        turnId: 'turn_2',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'code_session.turn_failed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_snap_fail',
+        turnId: 'turn_2',
+        error: 'Command timed out',
+        message: failedSnapshot,
+      }),
+    );
+    const failedMsg = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_snap_fail');
+    expect(failedMsg).toEqual(failedSnapshot);
+    expect(failedMsg?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running')).toBe(
+      false,
     );
   });
 });
@@ -919,6 +1040,58 @@ describe('mergeCodeMessages', () => {
     expect(mergedReverse[0]?.status).toBe('completed');
     expect(mergedReverse[0]?.contentMd).toBe('Finished output');
     expect(mergedReverse[0]?.blocks).toEqual(existing[0]?.blocks);
+  });
+
+  it('does not reintroduce running tools when merging a terminal DB message with a stale local streaming message', () => {
+    const staleLocalStreaming = [
+      makeMsg({
+        id: 'msg_term',
+        status: 'streaming',
+        contentMd: 'Working on it...',
+        blocks: [
+          { kind: 'text', text: 'Working on it...' },
+          { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'running' },
+          { kind: 'tool_call', callId: 'tc_2', name: 'edit_file', status: 'running' },
+        ],
+      }),
+    ];
+    const terminalFetched = [
+      makeMsg({
+        id: 'msg_term',
+        status: 'interrupted',
+        contentMd: 'Working on it...',
+        blocks: [
+          { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'cancelled' },
+        ],
+      }),
+    ];
+
+    const merged = mergeCodeMessages(staleLocalStreaming, terminalFetched);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.status).toBe('interrupted');
+    expect(merged[0]?.blocks).toEqual(terminalFetched[0]?.blocks);
+    expect(merged[0]?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running')).toBe(
+      false,
+    );
+
+    // When terminal message has empty blocks, fallback finalizes in-flight tools from streaming copy
+    const emptyTerminalFailed = [
+      makeMsg({
+        id: 'msg_term',
+        status: 'failed',
+        contentMd: 'Working on it...',
+        blocks: [],
+      }),
+    ];
+    const mergedFallback = mergeCodeMessages(staleLocalStreaming, emptyTerminalFailed);
+    expect(mergedFallback[0]?.status).toBe('failed');
+    expect(
+      mergedFallback[0]?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running'),
+    ).toBe(false);
+    expect(mergedFallback[0]?.blocks.filter((b) => b.kind === 'tool_call')).toEqual([
+      { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'failed' },
+      { kind: 'tool_call', callId: 'tc_2', name: 'edit_file', status: 'failed' },
+    ]);
   });
 
   it('breaks createdAt ties deterministically by id', () => {

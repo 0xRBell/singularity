@@ -1541,4 +1541,198 @@ describe('SqliteStorageProvider', () => {
     await storage.repos.plugins.deleteUserLayerItem('ws_ul', 'mcp:github');
     expect(await storage.repos.plugins.getUserLayerItem('ws_ul', 'mcp:github')).toBeNull();
   });
+
+  it('markInFlightInterrupted flips streaming rows to interrupted and cancels running tool blocks for both messages and code_messages', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_crash',
+      name: 'Crash Recovery WS',
+      rootPath: '/tmp/ws_crash',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.providerProfiles.upsert({
+      id: 'pp_crash',
+      workspaceId: 'ws_crash',
+      driverId: 'mock-acp',
+      name: 'Mock',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      defaultReasoningLevel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: false,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsReasoningSelection: false,
+        supportsCodeMode: false,
+        supportsPermissionRequests: true,
+      },
+      modelCatalog: {
+        modelConfigId: null,
+        currentModelId: null,
+        models: [],
+        reasoningConfigId: null,
+        reasoningLabel: null,
+        currentReasoningLevel: null,
+        reasoningLevels: [],
+        probedAt: null,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_crash',
+      workspaceId: 'ws_crash',
+      kind: 'direct_chat',
+      title: 'Crash Chat',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Streaming message with completed + running tool_call and running delegation
+    await storage.repos.messages.upsert({
+      id: 'msg_crash_streaming',
+      workspaceId: 'ws_crash',
+      conversationId: 'conv_crash',
+      actor: { kind: 'bot', id: 'bot_1' },
+      turnId: 'turn_crash_1',
+      providerProfileId: 'pp_crash',
+      status: 'streaming',
+      contentMd: 'Inspecting files...',
+      blocks: [
+        { kind: 'text', text: 'Inspecting files...' },
+        { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
+        { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'running' },
+        {
+          kind: 'delegation',
+          delegationId: 'del_1',
+          targetBotId: 'bot_2',
+          targetBotSlug: 'reviewer',
+          task: 'Review diff',
+          status: 'running',
+          toolCalls: [
+            { callId: 'dtc_1', name: 'git_diff', status: 'completed' },
+            { callId: 'dtc_2', name: 'lint', status: 'running' },
+          ],
+        },
+      ],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Completed message with a tool_call should NOT be touched
+    await storage.repos.messages.upsert({
+      id: 'msg_crash_completed',
+      workspaceId: 'ws_crash',
+      conversationId: 'conv_crash',
+      actor: { kind: 'bot', id: 'bot_1' },
+      turnId: 'turn_crash_0',
+      providerProfileId: 'pp_crash',
+      status: 'completed',
+      contentMd: 'All done',
+      blocks: [{ kind: 'text', text: 'All done' }],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Code Session with streaming code_message containing a running tool_call
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_crash',
+      workspaceId: 'ws_crash',
+      parentCodeSessionId: null,
+      title: 'Crash Code Session',
+      slug: 'crash-code-session',
+      lifecycle: 'collaborative',
+      providerProfileId: 'pp_crash',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'off',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'cmsg_crash_streaming',
+      workspaceId: 'ws_crash',
+      codeSessionId: 'cs_crash',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: 'pp_crash',
+      turnId: 'cturn_crash_1',
+      status: 'streaming',
+      contentMd: 'Running tests...',
+      blocks: [
+        { kind: 'text', text: 'Running tests...' },
+        { kind: 'tool_call', callId: 'ctc_done', name: 'read_file', status: 'completed' },
+        { kind: 'tool_call', callId: 'ctc_run', name: 'shell', status: 'running' },
+      ],
+      createdAt: now,
+    });
+
+    expect(await storage.repos.messages.markInFlightInterrupted('ws_crash')).toBe(1);
+    expect(await storage.repos.codeMessages.markInFlightInterrupted('ws_crash')).toBe(1);
+
+    const recoveredMsg = await storage.repos.messages.getById('msg_crash_streaming');
+    expect(recoveredMsg?.status).toBe('interrupted');
+    expect(recoveredMsg?.blocks).toEqual([
+      { kind: 'text', text: 'Inspecting files...' },
+      { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
+      { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'cancelled' },
+      {
+        kind: 'delegation',
+        delegationId: 'del_1',
+        targetBotId: 'bot_2',
+        targetBotSlug: 'reviewer',
+        task: 'Review diff',
+        status: 'failed',
+        toolCalls: [
+          { callId: 'dtc_1', name: 'git_diff', status: 'completed' },
+          { callId: 'dtc_2', name: 'lint', status: 'cancelled' },
+        ],
+      },
+    ]);
+
+    const untouchedMsg = await storage.repos.messages.getById('msg_crash_completed');
+    expect(untouchedMsg?.status).toBe('completed');
+
+    const recoveredCodeMsg = await storage.repos.codeMessages.getById('cmsg_crash_streaming');
+    expect(recoveredCodeMsg?.status).toBe('interrupted');
+    expect(recoveredCodeMsg?.blocks).toEqual([
+      { kind: 'text', text: 'Running tests...' },
+      { kind: 'tool_call', callId: 'ctc_done', name: 'read_file', status: 'completed' },
+      { kind: 'tool_call', callId: 'ctc_run', name: 'shell', status: 'cancelled' },
+    ]);
+  });
 });

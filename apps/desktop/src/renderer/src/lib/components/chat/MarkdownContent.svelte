@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy, Users } from '@lucide/svelte';
+  import { Check, Copy, GitPullRequest, Users } from '@lucide/svelte';
   import {
     parseMarkdownBlocks,
     type InlineNode,
@@ -40,6 +40,11 @@
     }
   }
 
+  function prLinkTitle(node: Extract<InlineNode, { kind: 'pr_link' }>): string {
+    const base = `${node.owner}/${node.repo}#${node.number}`;
+    return node.subpath ? `${base}/${node.subpath}` : base;
+  }
+
   function alignClass(align: TableAlign): string {
     if (align === 'center') return 'text-center';
     if (align === 'right') return 'text-right';
@@ -78,6 +83,18 @@
         class="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
       >
         {@render renderInlines(node.children)}
+      </a>
+    {:else if node.kind === 'pr_link'}
+      <a
+        href={node.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={prLinkTitle(node)}
+        onclick={(e) => handleLinkClick(e, node.href)}
+        class="inline-flex items-center gap-1 rounded-md border border-base-content/12 bg-base-200/80 px-1.5 py-0.5 align-[-0.18em] text-[12px] font-medium leading-none text-base-content/85 no-underline transition-colors hover:border-primary/35 hover:bg-primary/10 hover:text-primary"
+      >
+        <GitPullRequest size={12} class="shrink-0 opacity-80" />
+        <span class="font-mono-tabular">#{node.number}</span>
       </a>
     {:else if node.kind === 'break'}
       <br />

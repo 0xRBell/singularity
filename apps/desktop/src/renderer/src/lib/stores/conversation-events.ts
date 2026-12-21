@@ -1,9 +1,12 @@
-import type {
-  Approval,
-  Message,
-  MessageBlock,
-  QueuedTurnSummary,
-  WsEventEnvelope,
+import {
+  appendTextBlock,
+  finalizeInFlightBlocks,
+  stripTrailingErrorBlocks,
+  type Approval,
+  type Message,
+  type MessageBlock,
+  type QueuedTurnSummary,
+  type WsEventEnvelope,
 } from '@singularity/contracts';
 import type {
   ApprovalCreatedPayload,
@@ -37,6 +40,22 @@ export interface ConversationEventState {
   queuedTurnsByConversation?: Record<string, QueuedTurnSummary[]>;
   pausedTracesByConversation?: Record<string, TraceHopLimitReachedPayload[]>;
   interruptionReasonByMessage?: Record<string, string | undefined>;
+}
+
+export function appendDeltaToContentMd(
+  currentContentMd: string,
+  prevBlocks: readonly MessageBlock[],
+  delta: string,
+): string {
+  if (!delta) return currentContentMd;
+  const lastBlock = prevBlocks[prevBlocks.length - 1];
+  const needsSeparator =
+    currentContentMd.length > 0 &&
+    lastBlock !== undefined &&
+    lastBlock.kind !== 'text' &&
+    !/\s$/.test(currentContentMd) &&
+    !/^\s/.test(delta);
+  return needsSeparator ? `${currentContentMd}\n\n${delta}` : currentContentMd + delta;
 }
 
 export function mergeMessageBlock(
@@ -132,6 +151,30 @@ export function mergeInitialMessageInMap(
     ...map,
     [conversationId]: existing.map((m, i) => (i === idx ? merged : m)),
   };
+}
+
+export function mergeResumedMessageInMap(
+  map: Record<string, Message[]>,
+  conversationId: string,
+  incoming: Message,
+  mode: 'resume' | 'retry',
+): Record<string, Message[]> {
+  if (mode === 'retry') {
+    return upsertMessageInMap(map, conversationId, incoming);
+  }
+  const cleanedIncoming: Message = {
+    ...incoming,
+    blocks: stripTrailingErrorBlocks(incoming.blocks),
+  };
+  const mergedMap = mergeInitialMessageInMap(map, conversationId, cleanedIncoming);
+  return updateMessageInMap(mergedMap, conversationId, incoming.id, (m) =>
+    m.status === 'streaming'
+      ? {
+          ...m,
+          blocks: stripTrailingErrorBlocks(m.blocks),
+        }
+      : m,
+  );
 }
 
 export function upsertMessageInMap(
@@ -340,6 +383,7 @@ export function applyConversationWsEvent(
             reasoningLevel: p.reasoningLevel ?? m.reasoningLevel ?? null,
             parentDelegationId: p.parentDelegationId ?? m.parentDelegationId ?? null,
             status: 'streaming',
+            blocks: stripTrailingErrorBlocks(m.blocks),
             updatedAt: event.ts,
           }),
         );
@@ -388,7 +432,8 @@ export function applyConversationWsEvent(
           return {
             ...m,
             status: 'streaming',
-            contentMd: m.contentMd + p.delta,
+            contentMd: appendDeltaToContentMd(m.contentMd, m.blocks, p.delta),
+            blocks: appendTextBlock(m.blocks, p.delta),
             updatedAt: event.ts,
           };
         },
@@ -445,16 +490,19 @@ export function applyConversationWsEvent(
 
     case 'turn.interrupted': {
       const p = event.payload as TurnInterruptedPayload;
-      const messagesByConversation = updateMessageInMap(
-        state.messagesByConversation,
-        p.conversationId,
-        p.messageId,
-        (m) => ({
-          ...m,
-          status: 'interrupted',
-          updatedAt: event.ts,
-        }),
-      );
+      const messagesByConversation = p.message
+        ? upsertMessageInMap(state.messagesByConversation, p.conversationId, p.message)
+        : updateMessageInMap(
+            state.messagesByConversation,
+            p.conversationId,
+            p.messageId,
+            (m) => ({
+              ...m,
+              status: 'interrupted',
+              blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
+              updatedAt: event.ts,
+            }),
+          );
       const interruptionReasonByMessage = {
         ...(state.interruptionReasonByMessage ?? {}),
         ...(p.reason ? { [p.messageId]: p.reason } : {}),
@@ -474,19 +522,27 @@ export function applyConversationWsEvent(
 
     case 'turn.failed': {
       const p = event.payload as TurnFailedPayload;
-      const messagesByConversation = updateMessageInMap(
-        state.messagesByConversation,
-        p.conversationId,
-        p.messageId,
-        (m) => ({
-          ...m,
-          status: 'failed',
-          contentMd: m.contentMd
-            ? `${m.contentMd}\n\nError: ${p.error}`
-            : `Error: ${p.error}`,
-          updatedAt: event.ts,
-        }),
-      );
+      const messagesByConversation = p.message
+        ? upsertMessageInMap(state.messagesByConversation, p.conversationId, p.message)
+        : updateMessageInMap(
+            state.messagesByConversation,
+            p.conversationId,
+            p.messageId,
+            (m) => {
+              const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
+              const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
+              const nextBlocks: MessageBlock[] =
+                lastBlock && lastBlock.kind === 'error'
+                  ? finalizedBlocks
+                  : [...finalizedBlocks, { kind: 'error', message: p.error }];
+              return {
+                ...m,
+                status: 'failed',
+                blocks: nextBlocks,
+                updatedAt: event.ts,
+              };
+            },
+          );
       return {
         ...state,
         messagesByConversation,
