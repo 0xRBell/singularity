@@ -14,6 +14,7 @@ import type {
   WorktreeDiffResponse,
   WorktreeFileEntry,
 } from '@singularity/contracts';
+import { generateManagedWorktreeName } from './worktree-name.js';
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -449,14 +450,17 @@ export class GitWorktreeService {
   async createManagedWorktree(opts: {
     project: Project;
     appInternalRoot: string;
-    slug: string;
+    slug?: string;
     baseBranch?: string;
     explicitBranch?: string;
   }): Promise<CreateManagedWorktreeResult> {
     const managedParent = path.join(opts.appInternalRoot, 'worktrees', opts.project.id);
     await fs.promises.mkdir(managedParent, { recursive: true });
 
-    const baseSlug = deriveCodeSessionSlug(opts.slug);
+    const requestedSlug = opts.slug?.trim() ?? '';
+    const baseSlug = requestedSlug
+      ? deriveCodeSessionSlug(requestedSlug)
+      : generateManagedWorktreeName();
 
     if (opts.explicitBranch) {
       const explicitBranch = opts.explicitBranch.trim();

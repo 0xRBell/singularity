@@ -16,6 +16,7 @@ import {
   GitWorktreeService,
   type ExecFileRunner,
 } from './git-worktree.js';
+import { WORKTREE_NAME_PATTERN } from './worktree-name.js';
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -303,6 +304,20 @@ describe('GitWorktreeService & /projects routes', () => {
     expect(fs.existsSync(path.join(created.path, 'escape-top'))).toBe(false);
     expect(fs.existsSync(path.join(created.path, 'missing-file.txt'))).toBe(false);
     expect(created.warnings.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('auto-generates adjective-verb-noun branch and directory names when slug is omitted', async () => {
+    const project = makeProject();
+    const created = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+    });
+
+    const dirName = path.basename(created.path);
+    expect(dirName).toMatch(WORKTREE_NAME_PATTERN);
+    expect(created.branch).toBe(`singularity/${dirName}`);
+    expect(created.branch).not.toContain('ux-guru');
+    expect(created.reusedExisting).toBe(false);
   });
 
   it('auto-suffixes colliding generated singularity/<slug> branches & dirs and handles explicitBranch rules', async () => {

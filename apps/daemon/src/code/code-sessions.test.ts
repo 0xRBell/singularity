@@ -392,6 +392,15 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(created.codeSession.codeMode).toBe('unsupported');
     expect(created.mounts).toHaveLength(1);
     expect(created.mounts[0]!.worktree.origin).toBe('managed');
+    expect(created.codeSession.title).toBe('Inspect the README and summarize it');
+    expect(created.codeSession.slug).toBe('inspect-the-readme-and-summarize-it');
+    expect(created.mounts[0]!.worktree.branch).toMatch(
+      /^singularity\/[a-z]+-[a-z]+-[a-z]+-\d{2}$/,
+    );
+    expect(created.mounts[0]!.worktree.branch).not.toContain('inspect-the-readme');
+    expect(path.basename(created.mounts[0]!.worktree.path)).toBe(
+      created.mounts[0]!.worktree.branch!.slice('singularity/'.length),
+    );
 
     await waitForEvent(events, (e) => e.type === 'code_session.turn_delta');
     await waitForEvent(events, (e) => e.type === 'code_session.turn_block');
