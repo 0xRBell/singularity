@@ -911,6 +911,7 @@ export class CodeSessionOrchestrator {
       mounts,
       userMessage: sent.message,
       turnId: sent.turnId,
+      ...(sent.botReplyMessages ? { botReplyMessages: sent.botReplyMessages } : {}),
     };
   }
 

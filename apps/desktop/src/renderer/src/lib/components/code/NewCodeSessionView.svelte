@@ -2,6 +2,7 @@
   import type { CodeAutonomyPolicy } from '@singularity/contracts';
   import {
     ArrowUp,
+    AtSign,
     Check,
     ChevronDown,
     Code2,
@@ -13,6 +14,7 @@
     Shield,
     X,
   } from '@lucide/svelte';
+  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
   import {
     filterBranches,
     formatShortPath,
@@ -23,10 +25,15 @@
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import MentionAutocomplete, {
+    type MentionCandidate,
+  } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
   let prompt = $state('');
+  let cursorPos = $state(0);
+  let mentionIndex = $state(0);
   let createWorktree = $state(true);
   let selectedBranch = $state('');
   let selectedWorktreeId = $state('');
@@ -96,6 +103,34 @@
     workspaceStore.profiles.find((p) => p.id === selectedProfileId) ?? null,
   );
   let supportsCodeMode = $derived(Boolean(activeProfile?.capabilities.supportsCodeMode));
+
+  let mentionTrigger = $derived(findMentionTrigger(prompt, cursorPos));
+  let mentionCandidates = $derived.by((): MentionCandidate[] => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query;
+    const list: MentionCandidate[] = [];
+    for (const candidate of workspaceStore.bots) {
+      if (
+        !q ||
+        candidate.slug.toLowerCase().includes(q) ||
+        candidate.name.toLowerCase().includes(q)
+      ) {
+        list.push({
+          handle: candidate.slug,
+          label: candidate.name,
+          description: candidate.description || `@${candidate.slug}`,
+          avatar: candidate.avatar,
+          seed: candidate.id,
+        });
+      }
+    }
+    return list.slice(0, 8);
+  });
+
+  $effect(() => {
+    void mentionCandidates.length;
+    mentionIndex = 0;
+  });
 
   // Sync default provider profile once workspace profiles hydrate
   $effect(() => {
@@ -299,6 +334,7 @@
         ...(!createWorktree && effectiveWorktree ? { worktreeId: effectiveWorktree.id } : {}),
       });
       prompt = '';
+      cursorPos = 0;
       uiStore.selectCodeSession(res.codeSession.id, selectedProjectId);
       void codeSessionsStore.openSession(res.codeSession.id).catch(() => {});
     } catch (err) {
@@ -313,7 +349,64 @@
     }
   }
 
+  function updateCursor(e: Event): void {
+    const el = e.currentTarget as HTMLTextAreaElement;
+    cursorPos = el.selectionStart ?? el.value.length;
+  }
+
+  function selectMention(candidate: MentionCandidate): void {
+    if (!mentionTrigger) return;
+    const next = applyMentionSelection(prompt, mentionTrigger, candidate.handle);
+    prompt = next.text;
+    cursorPos = next.cursorPos;
+    queueMicrotask(() => {
+      if (promptEl) {
+        promptEl.focus();
+        promptEl.setSelectionRange(next.cursorPos, next.cursorPos);
+      }
+    });
+  }
+
+  function insertMentionTrigger(): void {
+    const needsSpace = prompt.length > 0 && !/\s$/.test(prompt);
+    const nextText = `${prompt}${needsSpace ? ' ' : ''}@`;
+    prompt = nextText;
+    cursorPos = nextText.length;
+    queueMicrotask(() => {
+      if (promptEl) {
+        promptEl.focus();
+        promptEl.setSelectionRange(nextText.length, nextText.length);
+      }
+    });
+  }
+
   function handleComposerKeydown(e: KeyboardEvent): void {
+    if (mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const picked = mentionCandidates[mentionIndex];
+        if (picked) {
+          e.preventDefault();
+          selectMention(picked);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cursorPos = 0;
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void handleSubmit();
@@ -722,27 +815,45 @@
         </div>
 
         <!-- Nested Inner Floating Composer Card -->
-        <div
-          class="floating-composer rounded-[14px] bg-base-200 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
-        >
-          <textarea
-            bind:this={promptEl}
-            rows="3"
-            bind:value={prompt}
-            onkeydown={handleComposerKeydown}
-            disabled={submitting || !selectedProject}
-            placeholder={selectedProject
-              ? `Ask for a change in ${selectedProject.name}…`
-              : 'Ask for a change…'}
-            aria-label="Opening prompt for Code Session"
-            class="block w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content outline-none placeholder:text-base-content/38"
-          ></textarea>
+        <div class="relative">
+          <div
+            class="floating-composer rounded-[14px] bg-base-200 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55"
+          >
+            <textarea
+              bind:this={promptEl}
+              rows="3"
+              bind:value={prompt}
+              oninput={updateCursor}
+              onclick={updateCursor}
+              onkeyup={updateCursor}
+              onkeydown={handleComposerKeydown}
+              disabled={submitting || !selectedProject}
+              placeholder={selectedProject
+                ? workspaceStore.bots.length > 0
+                  ? `Ask for a change in ${selectedProject.name}, or @bot to consult a Bot…`
+                  : `Ask for a change in ${selectedProject.name}…`
+                : 'Ask for a change…'}
+              aria-label="Opening prompt for Code Session"
+              class="block w-full resize-none bg-transparent text-[14px] leading-relaxed text-base-content outline-none placeholder:text-base-content/38"
+            ></textarea>
 
-          <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <!-- Execution Settings: Autonomy Policy (+ optional Code Mode) -->
-            <div class="flex shrink-0 items-center gap-1.5">
-              <div
-                class="inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-100/70 p-0.5 text-[10.5px]"
+            <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <!-- Execution Settings: @bot consult + Autonomy Policy (+ optional Code Mode) -->
+              <div class="flex shrink-0 items-center gap-1.5">
+                {#if workspaceStore.bots.length > 0}
+                  <button
+                    type="button"
+                    disabled={submitting || !selectedProject}
+                    onclick={insertMentionTrigger}
+                    class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-base-content/55 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40"
+                    title="Consult a Bot (@)"
+                    aria-label="Consult a Bot"
+                  >
+                    <AtSign class="h-3.5 w-3.5" />
+                  </button>
+                {/if}
+                <div
+                  class="inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-100/70 p-0.5 text-[10.5px]"
                 role="group"
                 aria-label="Autonomy Policy"
                 title="Supervised asks Approval for shell commands; Auto allows shell, commit, and non-default push inside the Worktree"
@@ -822,6 +933,18 @@
               </button>
             </div>
           </div>
+        </div>
+
+        {#if mentionCandidates.length > 0}
+          <div class="absolute top-full right-0 left-0 z-30 mt-2">
+            <MentionAutocomplete
+              candidates={mentionCandidates}
+              selectedIndex={mentionIndex}
+              onSelect={selectMention}
+              onHover={(idx) => (mentionIndex = idx)}
+            />
+          </div>
+        {/if}
         </div>
       </div>
     </div>
