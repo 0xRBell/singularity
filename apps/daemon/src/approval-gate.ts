@@ -790,52 +790,6 @@ function inspectHttpClientArgs(bin: string, args: string[]): CodeSessionShellIns
   return null;
 }
 
-function hasUnquotedSubshellOrSubstitution(command: string): boolean {
-  let quote: "'" | '"' | null = null;
-  let escaping = false;
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!;
-    const next = command[i + 1];
-
-    if (escaping) {
-      escaping = false;
-      continue;
-    }
-    if (ch === '\\' && quote !== "'") {
-      escaping = true;
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null;
-      } else if ((ch === '$' && next === '(') || ch === '`') {
-        return true;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (
-      (ch === '$' && next === '(') ||
-      (ch === '<' && next === '(') ||
-      (ch === '>' && next === '(') ||
-      ch === '`' ||
-      ch === '(' ||
-      ch === ')'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function isInPlaceScriptMutation(bin: string, args: string[]): boolean {
   if (bin !== 'sed' && bin !== 'perl') return false;
   for (const arg of args) {
@@ -1039,57 +993,6 @@ function unwrapCommandWrappers(
   return { cmdIdx, chdirArgs };
 }
 
-function splitShellChain(command: string): string[] {
-  const segments: string[] = [];
-  let current = '';
-  let quote: "'" | '"' | null = null;
-  let escaping = false;
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!;
-    const next = command[i + 1];
-
-    if (escaping) {
-      current += ch;
-      escaping = false;
-      continue;
-    }
-    if (ch === '\\' && quote !== "'") {
-      current += ch;
-      escaping = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      current += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-      const trimmed = current.trim();
-      if (trimmed) segments.push(trimmed);
-      current = '';
-      i += 1;
-      continue;
-    }
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
-      const trimmed = current.trim();
-      if (trimmed) segments.push(trimmed);
-      current = '';
-      continue;
-    }
-    current += ch;
-  }
-
-  const trimmed = current.trim();
-  if (trimmed) segments.push(trimmed);
-  return segments;
-}
-
 function isAllowedTempOrNullPath(rawPath: string): boolean {
   if (rawPath === '/dev/null') return true;
   if (rawPath === '/tmp' || rawPath.startsWith('/tmp/')) return true;
@@ -1230,26 +1133,6 @@ interface ParsedHeredoc {
   quoted: boolean;
   stripTabs: boolean;
   body: string;
-}
-
-function heredocHasCommandSubstitution(body: string): boolean {
-  let escaping = false;
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i]!;
-    const next = body[i + 1];
-    if (escaping) {
-      escaping = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaping = true;
-      continue;
-    }
-    if ((ch === '$' && next === '(') || ch === '`') {
-      return true;
-    }
-  }
-  return false;
 }
 
 function parseHeredocDelimiter(
@@ -1555,10 +1438,381 @@ function extractPathFromToken(token: string): string | null {
   return null;
 }
 
+const DYNAMIC_SUBST_SENTINEL = '__SINGULARITY_DYNAMIC_SUBST__';
+const MAX_SUBST_INSPECT_DEPTH = 5;
+const SHELL_INTERPRETER_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+
+function findClosingParen(
+  command: string,
+  openParenIdx: number,
+): number {
+  let depth = 1;
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  for (let i = openParenIdx + 1; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '`') {
+      const closeBt = findClosingBacktick(command, i);
+      if (closeBt === -1) return -1;
+      i = closeBt;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingBacktick(command: string, openIdx: number): number {
+  let escaping = false;
+  for (let i = openIdx + 1; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaping = true;
+      continue;
+    }
+    if (ch === '`') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function unescapeBacktickBody(body: string): string {
+  let out = '';
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    const next = body[i + 1];
+    if (ch === '\\' && (next === '\\' || next === '`' || next === '$')) {
+      out += next;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Splits a shell command chain on `&&`, `||`, `;`, `|`, and newlines while
+ * keeping quotes, escapes, backticks, and parenthesized subshells/substitutions intact.
+ */
+function splitShellChainRespectingSubstitutions(
+  command: string,
+): Array<{ text: string; pipedFromPrev: boolean }> {
+  const segments: Array<{ text: string; pipedFromPrev: boolean }> = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let parenDepth = 0;
+  let inBacktick = false;
+  let nextPipedFromPrev = false;
+
+  const pushCurrent = (pipedAfter: boolean) => {
+    const trimmed = current.trim();
+    if (trimmed) {
+      segments.push({ text: trimmed, pipedFromPrev: nextPipedFromPrev });
+    }
+    current = '';
+    nextPipedFromPrev = pipedAfter;
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const next = command[i + 1];
+
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      current += ch;
+      escaping = true;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      current += ch;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === '`') inBacktick = false;
+      current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        current += ch;
+        continue;
+      }
+      if (ch === '`') {
+        inBacktick = true;
+        current += ch;
+        continue;
+      }
+      if (ch === '$' && next === '(') {
+        const closeIdx = findClosingParen(command, i + 1);
+        if (closeIdx !== -1) {
+          current += command.slice(i, closeIdx + 1);
+          i = closeIdx;
+          continue;
+        }
+      }
+      current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '`') {
+      inBacktick = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0) {
+      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+        pushCurrent(false);
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        pushCurrent(true);
+        continue;
+      }
+      if (ch === ';' || ch === '\n' || ch === '\r') {
+        pushCurrent(false);
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  pushCurrent(false);
+  return segments;
+}
+
+function extractHeredocSubstitutions(body: string):
+  | { ok: true; substitutions: string[] }
+  | { ok: false; reason: string } {
+  const substitutions: string[] = [];
+  let escaping = false;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    const next = body[i + 1];
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaping = true;
+      continue;
+    }
+    if (ch === '$' && next === '(') {
+      const closeIdx = findClosingParen(body, i + 1);
+      if (closeIdx === -1) {
+        return { ok: false, reason: 'Unbalanced command substitution inside unquoted heredoc requires approval' };
+      }
+      substitutions.push(body.slice(i + 2, closeIdx));
+      i = closeIdx;
+      continue;
+    }
+    if (ch === '`') {
+      const closeBt = findClosingBacktick(body, i);
+      if (closeBt === -1) {
+        return { ok: false, reason: 'Unbalanced backtick substitution inside unquoted heredoc requires approval' };
+      }
+      substitutions.push(unescapeBacktickBody(body.slice(i + 1, closeBt)));
+      i = closeBt;
+    }
+  }
+  return { ok: true, substitutions };
+}
+
+function extractAndStripShellSubstitutions(
+  segment: string,
+):
+  | {
+      ok: true;
+      cleaned: string;
+      substitutions: string[];
+      hadSubstitution: boolean;
+    }
+  | { ok: false; reason: string } {
+  const substitutions: string[] = [];
+  let hadSubstitution = false;
+  let cleaned = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    const next = segment[i + 1];
+
+    if (escaping) {
+      cleaned += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      cleaned += ch;
+      escaping = true;
+      continue;
+    }
+    if (quote === "'") {
+      cleaned += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '$' && next === '(') {
+      // Arithmetic expansion `$(( ... ))` — only inspect nested command substitutions
+      if (segment[i + 2] === '(') {
+        const outerClose = findClosingParen(segment, i + 1);
+        if (outerClose === -1 || segment[outerClose - 1] !== ')') {
+          return { ok: false, reason: 'Unbalanced arithmetic expansion requires approval' };
+        }
+        const innerExpr = segment.slice(i + 3, outerClose - 1);
+        const nested = extractHeredocSubstitutions(innerExpr);
+        if (!nested.ok) return nested;
+        substitutions.push(...nested.substitutions);
+        hadSubstitution = true;
+        cleaned += quote === '"' ? '' : DYNAMIC_SUBST_SENTINEL;
+        i = outerClose;
+        continue;
+      }
+      const closeIdx = findClosingParen(segment, i + 1);
+      if (closeIdx === -1) {
+        return { ok: false, reason: 'Unbalanced command substitution requires approval' };
+      }
+      substitutions.push(segment.slice(i + 2, closeIdx));
+      hadSubstitution = true;
+      cleaned += quote === '"' ? '' : DYNAMIC_SUBST_SENTINEL;
+      i = closeIdx;
+      continue;
+    }
+    if (ch === '`') {
+      const closeBt = findClosingBacktick(segment, i);
+      if (closeBt === -1) {
+        return { ok: false, reason: 'Unbalanced backtick substitution requires approval' };
+      }
+      substitutions.push(unescapeBacktickBody(segment.slice(i + 1, closeBt)));
+      hadSubstitution = true;
+      cleaned += quote === '"' ? '' : DYNAMIC_SUBST_SENTINEL;
+      i = closeBt;
+      continue;
+    }
+    if (quote === '"') {
+      cleaned += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      cleaned += ch;
+      quote = ch;
+      continue;
+    }
+    // Process substitution `<(cmd)` / `>(cmd)`
+    if ((ch === '<' || ch === '>') && next === '(') {
+      const closeIdx = findClosingParen(segment, i + 1);
+      if (closeIdx === -1) {
+        return { ok: false, reason: 'Unbalanced process substitution requires approval' };
+      }
+      substitutions.push(segment.slice(i + 2, closeIdx));
+      hadSubstitution = true;
+      cleaned += DYNAMIC_SUBST_SENTINEL;
+      i = closeIdx;
+      continue;
+    }
+    // Grouping subshell `( ... )`
+    if (ch === '(') {
+      const closeIdx = findClosingParen(segment, i);
+      if (closeIdx === -1) {
+        return { ok: false, reason: 'Unbalanced subshell parenthesis requires approval' };
+      }
+      substitutions.push(segment.slice(i + 1, closeIdx));
+      hadSubstitution = true;
+      cleaned += 'true';
+      i = closeIdx;
+      continue;
+    }
+    if (ch === ')') {
+      return { ok: false, reason: 'Unbalanced subshell parenthesis requires approval' };
+    }
+    cleaned += ch;
+  }
+
+  return { ok: true, cleaned, substitutions, hadSubstitution };
+}
+
 export function inspectCodeLooseShellCommand(
   rawCommand: string,
   ctx: CodeSessionShellInspectContext,
 ): CodeSessionShellInspectResult {
+  return inspectCodeLooseShellCommandInternal(
+    rawCommand,
+    ctx,
+    0,
+    ctx.cwd,
+    new Map<string, string>([['HOME', os.homedir()]]),
+  );
+}
+
+function inspectCodeLooseShellCommandInternal(
+  rawCommand: string,
+  ctx: CodeSessionShellInspectContext,
+  depth: number,
+  initialCwd: string,
+  initialEnvVars: Map<string, string>,
+): CodeSessionShellInspectResult {
+  if (depth > MAX_SUBST_INSPECT_DEPTH) {
+    return {
+      allowed: false,
+      forceAsk: true,
+      reason: 'Nested subshell or command substitution depth exceeded',
+    };
+  }
+
   const unwrapped = unwrapSingleShellWrapper(rawCommand);
   if (!unwrapped) {
     return { allowed: false, forceAsk: true, reason: 'Empty shell command' };
@@ -1576,23 +1830,31 @@ export function inspectCodeLooseShellCommand(
   // Unquoted heredocs still evaluate `$(...)` and backticks in POSIX shells.
   // Quoted heredocs (`<< 'PY'`, `<< "PY"`, `<< \PY`) are pure stdin data.
   for (const hd of heredocParsed.heredocs) {
-    if (!hd.quoted && heredocHasCommandSubstitution(hd.body)) {
-      return {
-        allowed: false,
-        forceAsk: true,
-        reason: 'Command substitution inside unquoted heredoc requires approval',
-      };
+    if (!hd.quoted) {
+      const hdSubst = extractHeredocSubstitutions(hd.body);
+      if (!hdSubst.ok) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: hdSubst.reason,
+        };
+      }
+      for (const innerCmd of hdSubst.substitutions) {
+        const innerRes = inspectCodeLooseShellCommandInternal(
+          innerCmd,
+          ctx,
+          depth + 1,
+          initialCwd,
+          new Map(initialEnvVars),
+        );
+        if (!innerRes.allowed) {
+          return innerRes;
+        }
+      }
     }
   }
 
   const cleanedCommand = heredocParsed.cleanedCommand;
-  if (hasUnquotedSubshellOrSubstitution(cleanedCommand)) {
-    return {
-      allowed: false,
-      forceAsk: true,
-      reason: 'Subshell or command substitution requires approval',
-    };
-  }
 
   const codePolicy = buildCodeSessionIsolationPolicy({
     workspaceRoot: '',
@@ -1601,22 +1863,35 @@ export function inspectCodeLooseShellCommand(
     readOnlyWorktreePaths: ctx.readOnlyWorktreePaths,
   });
 
-  const segments = splitShellChain(cleanedCommand);
-  let effectiveCwd = ctx.cwd;
+  const segments = splitShellChainRespectingSubstitutions(cleanedCommand);
+  let effectiveCwd = initialCwd;
   const hasReadOnlyWorktrees = ctx.readOnlyWorktreePaths.length > 0;
-  const envVars = new Map<string, string>([['HOME', os.homedir()]]);
+  const envVars = new Map<string, string>(initialEnvVars);
 
   for (const segment of segments) {
-    const segUnwrapped = unwrapSingleShellWrapper(segment);
-    if (hasUnquotedSubshellOrSubstitution(segUnwrapped)) {
+    const segUnwrapped = unwrapSingleShellWrapper(segment.text);
+    const substParsed = extractAndStripShellSubstitutions(segUnwrapped);
+    if (!substParsed.ok) {
       return {
         allowed: false,
         forceAsk: true,
-        reason: 'Subshell or command substitution requires approval',
+        reason: substParsed.reason,
       };
     }
+    for (const innerCmd of substParsed.substitutions) {
+      const innerRes = inspectCodeLooseShellCommandInternal(
+        innerCmd,
+        ctx,
+        depth + 1,
+        effectiveCwd,
+        new Map(envVars),
+      );
+      if (!innerRes.allowed) {
+        return innerRes;
+      }
+    }
 
-    const tokens = tokenizeShellCommandWithVars(segUnwrapped, envVars);
+    const tokens = tokenizeShellCommandWithVars(substParsed.cleaned, envVars);
     if (!tokens || tokens.length === 0) {
       return { allowed: false, forceAsk: true, reason: 'Unparseable shell command' };
     }
@@ -1624,6 +1899,13 @@ export function inspectCodeLooseShellCommand(
     const { cmdIdx, chdirArgs } = unwrapCommandWrappers(tokens);
     let commandCwd = effectiveCwd;
     for (const dirArg of chdirArgs) {
+      if (dirArg.includes(DYNAMIC_SUBST_SENTINEL)) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: 'Dynamic chdir target requires approval',
+        };
+      }
       if (dirArg.startsWith('~')) {
         return {
           allowed: false,
@@ -1647,13 +1929,43 @@ export function inspectCodeLooseShellCommand(
       for (const token of tokens) {
         const assignment = parseSimpleAssignment(token);
         if (assignment) {
-          envVars.set(assignment.name, assignment.value);
+          if (substParsed.hadSubstitution || assignment.value.includes(DYNAMIC_SUBST_SENTINEL)) {
+            envVars.delete(assignment.name);
+          } else {
+            envVars.set(assignment.name, assignment.value);
+          }
         }
       }
       continue;
     }
-    const bin = path.basename(tokens[cmdIdx]!);
+    const rawBinToken = tokens[cmdIdx]!;
+    if (rawBinToken.includes(DYNAMIC_SUBST_SENTINEL)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: 'Dynamic command name requires approval',
+      };
+    }
+    const bin = path.basename(rawBinToken);
     const args = tokens.slice(cmdIdx + 1);
+
+    // Block piping arbitrary stdin into a shell interpreter (e.g. `cat <<'EOF' | sh`)
+    if (segment.pipedFromPrev && SHELL_INTERPRETER_BINS.has(bin)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Piping into shell interpreter (${bin}) requires approval`,
+      };
+    }
+
+    // Block dynamic substitutions inside network commands (cannot statically verify URL)
+    if (substParsed.hadSubstitution && HTTP_CLIENT_BINS.has(bin)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Dynamic command substitution in network command (${bin}) requires approval`,
+      };
+    }
 
     // Track `export WT="/path/..."` literal assignments
     if (bin === 'export' && args.length > 0 && args.every((a) => !a.startsWith('-'))) {
@@ -1667,7 +1979,11 @@ export function inspectCodeLooseShellCommand(
       if (allAssignments) {
         for (const a of args) {
           const assignment = parseSimpleAssignment(a)!;
-          envVars.set(assignment.name, assignment.value);
+          if (substParsed.hadSubstitution || assignment.value.includes(DYNAMIC_SUBST_SENTINEL)) {
+            envVars.delete(assignment.name);
+          } else {
+            envVars.set(assignment.name, assignment.value);
+          }
         }
         continue;
       }
@@ -1690,6 +2006,13 @@ export function inspectCodeLooseShellCommand(
 
     // Track `cd <dir>` while enforcing mounted worktree boundary
     if (bin === 'cd') {
+      if (substParsed.hadSubstitution) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: 'Dynamic cd target requires approval',
+        };
+      }
       const target = args[0] ?? '~';
       if (target.startsWith('~')) {
         return {
@@ -1921,6 +2244,13 @@ export function inspectCodeLooseShellCommand(
       }
 
       if (subcommand === 'push') {
+        if (substParsed.hadSubstitution) {
+          return {
+            allowed: false,
+            forceAsk: true,
+            reason: 'Dynamic command substitution in git push requires approval',
+          };
+        }
         const pushArgs = args.slice(subIdx + 1);
         const positionals: string[] = [];
         let afterDoubleDash = false;

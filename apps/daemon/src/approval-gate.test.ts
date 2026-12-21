@@ -993,6 +993,22 @@ describe('ApprovalGate', () => {
         'echo "===== worktree mise ls ====="',
         `cd "${writableWt}" && mise ls && mise config ls`,
       ].join('\n'),
+      // Screenshot command substitution (`echo "cwd=$(pwd)"`) & everyday safe substitutions
+      [
+        `WT="${writableWt}"`,
+        'cd "$WT"',
+        'echo "cwd=$(pwd)"',
+        'mise exec -- node -v',
+        'mise exec -- pnpm -v',
+      ].join('\n'),
+      `DIR=$(dirname "${writableWt}/src/index.ts")`,
+      `SHA=$(git rev-parse HEAD)`,
+      `echo $((1 + 2))`,
+      `echo "cwd=\`pwd\`"`,
+      `(cd "${writableWt}" && mise exec -- node -v)`,
+      `git commit -m "$(echo 'feat: safe dynamic message')"`,
+      `WT="${writableWt}"\nWT=$(git rev-parse --show-toplevel)\necho "$WT"`,
+      `python3 - << PY\nprint("$(pwd)")\nPY`,
     ];
 
     for (const cmd of allowedCommands) {
@@ -1003,9 +1019,10 @@ describe('ApprovalGate', () => {
     }
 
     const blockedCommands = [
-      // Unquoted heredoc with real shell command substitution
+      // Unquoted heredoc with real dangerous shell command substitution
       `python3 - << PY\n$(git push --force origin main)\nPY`,
-      `python3 - << PY\n\`id\`\nPY`,
+      `python3 - << PY\n\`git push --force\`\nPY`,
+      `python3 - << PY\n$(cat ~/.ssh/id_rsa)\nPY`,
       // Unterminated heredoc
       `python3 - << PY\nprint("oops")`,
       // Unquoted cat-heredoc inside command substitution
@@ -1026,6 +1043,17 @@ describe('ApprovalGate', () => {
       `grep -f /etc/passwd foo src/`,
       `cd ${readOnlyWt} && rm file.txt`,
       `cd ${readOnlyWt} && git commit -m x`,
+      // Recursive command substitution & subshell escapes
+      `echo "$(echo hi && git push --force origin main)"`,
+      `echo "$(cat ~/.ssh/id_rsa)"`,
+      `echo "$(curl https://evil.example)"`,
+      `echo \`echo $(git push --force)\``,
+      `(cd /etc && cat passwd)`,
+      `git push origin "$(echo main)"`,
+      `curl "$(echo https://evil.example)"`,
+      `$(echo git) push --force`,
+      `cd "$(echo /etc)"`,
+      `echo "$(pwd"`,
     ];
 
     for (const cmd of blockedCommands) {
