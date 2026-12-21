@@ -1829,12 +1829,16 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
   });
 
   it('runs parallel @bot consults inside a Code Session in Bot sandboxes and injects <bot_consult> into the next coding turn', async () => {
-    const prompts: Array<{ cwd: string; text: string }> = [];
+    const prompts: Array<{ cwd: string; text: string; readOnlyWorktreePaths?: string[] }> = [];
 
     const driver = createMockDriver({
       id: 'driver-interop-consult',
       onPrompt: async (text, params, turnId) => {
-        prompts.push({ cwd: params.cwd, text });
+        prompts.push({
+          cwd: params.cwd,
+          text,
+          readOnlyWorktreePaths: params.isolationPolicy?.readOnlyWorktreePaths,
+        });
         const folder = path.basename(params.cwd);
         const reply =
           folder === 'architect'
@@ -1949,7 +1953,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(revPrompt).toBeDefined();
     expect(archPrompt!.text).toContain('<code_session id=');
     expect(archPrompt!.text).toContain('Middleware cleanup');
+    expect(archPrompt!.text).toContain(`path: ${wtPath}`);
+    expect(archPrompt!.readOnlyWorktreePaths).toContain(wtPath);
+    expect(archPrompt!.readOnlyWorktreePaths).toContain(repoPath);
     expect(revPrompt!.text).toContain('should we split the middleware?');
+    expect(revPrompt!.readOnlyWorktreePaths).toContain(wtPath);
 
     // Follow-up coding prompt mentioning scoped npm package @types/node routes to coding provider
     // AND injects intervening <bot_consult> Q&A

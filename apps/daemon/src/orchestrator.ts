@@ -116,6 +116,7 @@ interface QueuedTurnJob {
   handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
   forceFreshSession?: boolean;
   suppressAutoMentions?: boolean;
+  readOnlyWorktreePaths?: string[];
   routineContext?: RoutineTurnContext;
   onTurnEvent?: (event: AcpTurnEvent) => void;
 }
@@ -236,6 +237,7 @@ export class TurnOrchestrator {
   private readonly traceBudgets = new Map<string, TraceBudgetState>();
   private readonly harnessTokensBySession = new Map<string, string>();
   private readonly sessionSpawnEpoch = new Map<string, number>();
+  private readonly sessionReadOnlyFingerprint = new Map<string, string>();
   private readonly botConfigEpoch = new Map<string, number>();
   private readonly inFlightDirectChats = new Map<string, Promise<Conversation>>();
   private globalConfigEpoch = 0;
@@ -467,6 +469,7 @@ export class TurnOrchestrator {
 
     const refBlocks: MessageBlock[] = [];
     const refContextSections: string[] = [];
+    const referencedReadOnlyPaths = new Set<string>();
     if (
       this.codeSessionOrchestrator &&
       Array.isArray(params.referencedCodeSessionIds) &&
@@ -490,6 +493,9 @@ export class TurnOrchestrator {
           branch: primaryMount?.worktree.branch ?? null,
         });
         refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+        for (const roPath of snapshot.readOnlyPaths) {
+          referencedReadOnlyPaths.add(roPath);
+        }
       }
     }
 
@@ -577,6 +583,8 @@ export class TurnOrchestrator {
           traceId,
           hopCount: 0,
           mode,
+          readOnlyWorktreePaths:
+            referencedReadOnlyPaths.size > 0 ? Array.from(referencedReadOnlyPaths) : undefined,
           triggeringUserMessageId: userMessage.id,
           createdAtMs: nowMs + 1 + index,
         }),
@@ -629,6 +637,7 @@ export class TurnOrchestrator {
 
     const refBlocks: MessageBlock[] = [];
     const refContextSections: string[] = [];
+    const referencedReadOnlyPaths = new Set<string>();
     if (
       this.codeSessionOrchestrator &&
       Array.isArray(params.referencedCodeSessionIds) &&
@@ -652,6 +661,9 @@ export class TurnOrchestrator {
           branch: primaryMount?.worktree.branch ?? null,
         });
         refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+        for (const roPath of snapshot.readOnlyPaths) {
+          referencedReadOnlyPaths.add(roPath);
+        }
       }
     }
 
@@ -1331,7 +1343,12 @@ export class TurnOrchestrator {
     const directChat = await this.ensureDirectChat(workspaceId, bot);
     const allBots = await this.options.storage.repos.bots.list(workspaceId);
     const cwd = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
-    const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+    const isolationPolicy = await this.buildIsolationPolicy(
+      ws,
+      workspaceId,
+      bot,
+      params.readOnlyWorktreePaths,
+    );
     const isolator =
       this.explicitIsolator ??
       createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
@@ -1356,6 +1373,9 @@ export class TurnOrchestrator {
       messageId,
       traceId: null,
       hopCount: 0,
+      ...(params.readOnlyWorktreePaths.length > 0
+        ? { readOnlyWorktreePaths: params.readOnlyWorktreePaths }
+        : {}),
     });
 
     const [mcpServers, providerEnv] = await Promise.all([
@@ -1712,6 +1732,7 @@ export class TurnOrchestrator {
     triggeringUserMessageId?: string;
     createdAtMs?: number;
     suppressAutoMentions?: boolean;
+    readOnlyWorktreePaths?: string[];
     routineContext?: RoutineTurnContext;
     onTurnEvent?: (event: AcpTurnEvent) => void;
   }): Promise<{
@@ -1787,6 +1808,7 @@ export class TurnOrchestrator {
       assistantMessage,
       triggeringUserMessageId: params.triggeringUserMessageId,
       suppressAutoMentions: params.suppressAutoMentions,
+      readOnlyWorktreePaths: params.readOnlyWorktreePaths,
       routineContext: params.routineContext,
       onTurnEvent: params.onTurnEvent,
     };
@@ -3130,6 +3152,7 @@ export class TurnOrchestrator {
           ],
           handoffReason,
           forceFreshSession: job.forceFreshSession,
+          readOnlyWorktreePaths: job.readOnlyWorktreePaths,
           routineTriggerPayload: job.routineContext?.routineTriggerPayload,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
@@ -3137,7 +3160,12 @@ export class TurnOrchestrator {
             const cwd = ws?.rootPath
               ? path.join(ws.rootPath, 'bots', bot.slug)
               : process.cwd();
-            const policy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+            const policy = await this.buildIsolationPolicy(
+              ws,
+              workspaceId,
+              bot,
+              job.readOnlyWorktreePaths,
+            );
             const checkMode = payload.readOnly === true ? 'read' : 'write';
             if (
               (request.category === 'file_write' || payload.readOnly === true) &&
@@ -3524,6 +3552,7 @@ export class TurnOrchestrator {
     excludeMessageIds: string[];
     handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
     forceFreshSession?: boolean;
+    readOnlyWorktreePaths?: string[];
     routineTriggerPayload?: unknown;
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
@@ -3539,9 +3568,19 @@ export class TurnOrchestrator {
     const warmEpochStale =
       Boolean(warmEntry) &&
       this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch;
-    if (warmEntry && (params.forceFreshSession || warmEpochStale)) {
+    const requestedRoPaths = Array.from(
+      new Set((params.readOnlyWorktreePaths ?? []).filter(Boolean)),
+    ).sort();
+    const requestedRoFingerprint = requestedRoPaths.join('\0');
+    const prevRoFingerprint = this.sessionReadOnlyFingerprint.get(params.sessionKey) ?? '';
+    const readOnlyPathsChanged =
+      Boolean(warmEntry) &&
+      requestedRoPaths.length > 0 &&
+      requestedRoFingerprint !== prevRoFingerprint;
+    if (warmEntry && (params.forceFreshSession || warmEpochStale || readOnlyPathsChanged)) {
       this.revokeHarnessToken(params.sessionKey);
       this.sessionSpawnEpoch.delete(params.sessionKey);
+      this.sessionReadOnlyFingerprint.delete(params.sessionKey);
       await this.sessionPool.evict(params.sessionKey);
     }
 
@@ -3551,7 +3590,9 @@ export class TurnOrchestrator {
       params.contextType,
       params.contextId,
     );
-    const shouldForceFresh = Boolean(params.forceFreshSession || warmEpochStale);
+    const shouldForceFresh = Boolean(
+      params.forceFreshSession || warmEpochStale || readOnlyPathsChanged,
+    );
     const acquirePointer =
       shouldForceFresh && existingPointer
         ? { ...existingPointer, acpSessionId: null }
@@ -3565,6 +3606,7 @@ export class TurnOrchestrator {
       params.workspace,
       params.workspaceId,
       params.bot,
+      requestedRoPaths,
     );
     const isolator =
       this.explicitIsolator ??
@@ -3608,10 +3650,12 @@ export class TurnOrchestrator {
         messageId: params.messageId,
         traceId: params.traceId,
         hopCount: params.hopCount,
+        ...(requestedRoPaths.length > 0 ? { readOnlyWorktreePaths: requestedRoPaths } : {}),
       });
       if (token) {
         this.harnessTokensBySession.set(params.sessionKey, token);
       }
+      this.sessionReadOnlyFingerprint.set(params.sessionKey, requestedRoFingerprint);
 
       return {
         profile: params.profile,
@@ -3857,6 +3901,7 @@ export class TurnOrchestrator {
     workspace: Workspace | null,
     workspaceId: string,
     bot: Bot,
+    readOnlyWorktreePaths?: string[],
   ): Promise<IsolationPolicy | undefined> {
     if (!workspace?.rootPath) return undefined;
     const allBots = await this.options.storage.repos.bots.list(workspaceId, {
@@ -3877,6 +3922,9 @@ export class TurnOrchestrator {
       ),
       sharedDir: path.join(workspace.rootPath, 'shared'),
       extraReadWritePaths: [],
+      ...(readOnlyWorktreePaths && readOnlyWorktreePaths.length > 0
+        ? { readOnlyWorktreePaths }
+        : {}),
     };
   }
 

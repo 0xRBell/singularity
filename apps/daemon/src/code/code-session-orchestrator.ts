@@ -147,12 +147,14 @@ export interface CodeSessionContextSnapshot {
   worktrees: Array<{
     id: string;
     projectName?: string;
+    path: string;
     branch: string | null;
     origin: 'mounted' | 'managed';
     role: 'writer' | 'reader';
     prStatus: PullRequestStatus | null;
     diffSummary: CodeSessionDiffSummary | null;
   }>;
+  readOnlyPaths: string[];
   lastMessageSummary: string | null;
   recentMessages: Array<{
     authorKind: CodeMessage['authorKind'];
@@ -167,6 +169,7 @@ export interface BotConsultRunParams {
   codeSessionId: string;
   bot: Bot;
   consultPrompt: string;
+  readOnlyWorktreePaths: string[];
   messageId: string;
   turnId: string;
   onCancelHandle: (cancelFn: () => Promise<void>) => void;
@@ -489,6 +492,7 @@ export class CodeSessionOrchestrator {
         return {
           id: mount.worktree.id,
           ...(mount.projectName ? { projectName: mount.projectName } : {}),
+          path: mount.worktree.path,
           branch: mount.worktree.branch,
           origin: mount.worktree.origin,
           role: mount.role,
@@ -497,6 +501,13 @@ export class CodeSessionOrchestrator {
         };
       }),
     );
+
+    const readOnlyPathSet = new Set<string>();
+    for (const mount of detail.mounts) {
+      if (mount.worktree.path) readOnlyPathSet.add(mount.worktree.path);
+      const proj = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+      if (proj?.rootPath) readOnlyPathSet.add(proj.rootPath);
+    }
 
     const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
       codeSessionId,
@@ -525,6 +536,7 @@ export class CodeSessionOrchestrator {
       runtimeState: detail.runtimeState,
       pendingApprovalCount: detail.pendingApprovals.length,
       worktrees,
+      readOnlyPaths: Array.from(readOnlyPathSet),
       lastMessageSummary,
       recentMessages,
     };
@@ -540,7 +552,7 @@ export class CodeSessionOrchestrator {
       lines.push('Mounted Worktrees:');
       for (const wt of snapshot.worktrees) {
         const parts = [
-          `- ${wt.projectName ? `${wt.projectName} ` : ''}(branch: ${wt.branch ?? 'HEAD'}, origin: ${wt.origin}, role: ${wt.role})`,
+          `- ${wt.projectName ? `${wt.projectName} ` : ''}(branch: ${wt.branch ?? 'HEAD'}, origin: ${wt.origin}, role: ${wt.role}, path: ${wt.path})`,
         ];
         if (wt.prStatus) {
           parts.push(
@@ -2042,7 +2054,7 @@ export class CodeSessionOrchestrator {
 
             const otherPeers = peerHandles.filter((h) => h !== `@${entry.bot.slug}`);
             const promptSections = [
-              `[Singularity Code Session Consult: You were @mentioned by the human inside Code Session "${codeSession.title}" (ID: ${codeSession.id}). You are running in your own Bot sandbox with read-only context about the Code Session — you do not have write access to its git Worktrees. Answer concisely and directly using your instructions, memory, Workspace files, and tools (you may call read_code_session if you need fresher metadata).${otherPeers.length > 0 ? ` Other Bots also mentioned in parallel: ${otherPeers.join(', ')}. Answer only the part addressed to @${entry.bot.slug}.` : ''}]`,
+              `[Singularity Code Session Consult: You were @mentioned by the human inside Code Session "${codeSession.title}" (ID: ${codeSession.id}). You are running in your own Bot sandbox with read-only filesystem access to the mounted Worktree path(s) listed below (you cannot write to git Worktrees). You may inspect and search files directly under those path(s) using read/search tools or read_text_file, and answer concisely using your instructions, memory, Workspace files, and tools.${otherPeers.length > 0 ? ` Other Bots also mentioned in parallel: ${otherPeers.join(', ')}. Answer only the part addressed to @${entry.bot.slug}.` : ''}]`,
               ...(contextBlock ? [contextBlock] : []),
               `Human message:\n${contentMd}`,
             ];
@@ -2062,6 +2074,7 @@ export class CodeSessionOrchestrator {
                 codeSessionId,
                 bot: entry.bot,
                 consultPrompt: promptSections.join('\n\n'),
+                readOnlyWorktreePaths: snapshot?.readOnlyPaths ?? [],
                 messageId: mutableMessage.id,
                 turnId: entry.turnId,
                 onCancelHandle: (fn) => {

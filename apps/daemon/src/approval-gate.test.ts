@@ -393,7 +393,32 @@ describe('ApprovalGate', () => {
       ),
     ).toBe('ask');
 
-    // Read-only harness tools auto-approve in workspace_auto
+    // Read-only harness tools auto-approve in BOTH ask and workspace_auto (including PascalCase rawInput.ToolName)
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        {
+          kind: 'execute',
+          rawInput: {
+            ServerName: 'singularity-harness',
+            ToolName: 'search_workspace',
+            Arguments: { query: 'UX' },
+          },
+        },
+        'MCP Tool search_workspace',
+        ctx,
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        bot,
+        'mcp_tool',
+        { toolName: 'singularity-harness__read_code_session' },
+        'read_code_session',
+        ctx,
+      ),
+    ).toBe('allow');
     expect(
       gate.evaluatePolicy(
         wsAutoBot,
@@ -741,6 +766,62 @@ describe('ApprovalGate', () => {
     );
     expect(resolved.status).toBe('ok');
     expect(await permPromise).toBe('approve_once');
+
+    // Inline Bot consult approval inside a Code Session (botId !== null && codeSessionId !== null)
+    // DOES support approve_always and persists the allow rule to that Bot's AutonomyPolicy.
+    const botConsultPerm = gate.requestPermission({
+      workspaceId: 'ws_1',
+      bot,
+      conversationId: 'conv_1',
+      codeSessionId: 'cs_1',
+      messageId: 'cmsg_bot_1',
+      turnId: 'cbot_1',
+      category: 'mcp_tool',
+      title: 'MCP Tool external_lookup',
+      payload: {
+        rawInput: {
+          ServerName: 'linear',
+          ToolName: 'external_lookup',
+          Arguments: { id: 'LIN-1' },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const botConsultPending = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_1',
+    });
+    expect(botConsultPending).toHaveLength(1);
+    expect(botConsultPending[0]!.botId).toBe(bot.id);
+    const botConsultResolved = await gate.resolveApproval(
+      botConsultPending[0]!.id,
+      'approve_always',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(botConsultResolved.status).toBe('ok');
+    expect(await botConsultPerm).toBe('approve_always');
+
+    const repeatBotConsult = await gate.requestPermission({
+      workspaceId: 'ws_1',
+      bot,
+      conversationId: 'conv_1',
+      codeSessionId: 'cs_1',
+      messageId: 'cmsg_bot_2',
+      turnId: 'cbot_2',
+      category: 'mcp_tool',
+      title: 'MCP Tool external_lookup',
+      payload: {
+        rawInput: {
+          ServerName: 'linear',
+          ToolName: 'external_lookup',
+          Arguments: { id: 'LIN-2' },
+        },
+      },
+    });
+    expect(repeatBotConsult).toBe('approve_once');
+    expect(gate.pendingCount).toBe(0);
 
     // cancelForCodeSession expires pending Code Session approvals and denies waiter
     const cancelPromise = gate.requestCodeSessionPermission({

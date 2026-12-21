@@ -31,6 +31,7 @@ export interface HarnessSessionContext {
   messageId: string | null;
   traceId: string | null;
   hopCount: number;
+  readOnlyWorktreePaths?: string[];
 }
 
 export interface HarnessPingResult {
@@ -829,6 +830,9 @@ export class HarnessMcpServer {
         ),
         sharedDir: path.join(realWsRoot, 'shared'),
         extraReadWritePaths: [],
+        ...(session.readOnlyWorktreePaths && session.readOnlyWorktreePaths.length > 0
+          ? { readOnlyWorktreePaths: session.readOnlyWorktreePaths }
+          : {}),
       },
       cwd: botHomeDir,
       realWsRoot,

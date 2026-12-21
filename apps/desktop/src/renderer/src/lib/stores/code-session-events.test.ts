@@ -691,17 +691,28 @@ describe('applyCodeSessionWsEvent', () => {
 });
 
 describe('shouldShowApproveAlways', () => {
-  it('omits Approve Always on Code Session approvals and project_register approvals', () => {
-    expect(shouldShowApproveAlways({ codeSessionId: 'cs_1', category: 'shell' })).toBe(false);
-    expect(shouldShowApproveAlways({ codeSessionId: 'cs_1', category: 'file_write' })).toBe(false);
-    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'project_register' })).toBe(
+  it('omits Approve Always on Code Session provider approvals and project_register approvals', () => {
+    expect(shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'shell' })).toBe(
       false,
     );
+    expect(
+      shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'file_write' }),
+    ).toBe(false);
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'project_register' }),
+    ).toBe(false);
   });
 
-  it('keeps Approve Always on normal Bot approvals', () => {
-    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'shell' })).toBe(true);
-    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'mcp_tool' })).toBe(true);
+  it('keeps Approve Always on normal Bot approvals and inline Bot consults inside a Code Session', () => {
+    expect(shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'shell' })).toBe(
+      true,
+    );
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'mcp_tool' }),
+    ).toBe(true);
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: 'cs_1', category: 'mcp_tool' }),
+    ).toBe(true);
   });
 });
 

@@ -289,6 +289,15 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  // Last-match-wins: explicitly grant read-only access to attached Code Session Worktrees /
+  // Project roots (including managed worktrees under <appInternalRoot>/worktrees/...),
+  // while strictly denying any writes to them.
+  const readOnlyWorktreeRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
+  for (const resolved of readOnlyWorktreeRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
   return `${lines.join('\n')}\n`;
 }
 
@@ -510,6 +519,20 @@ export function checkPathAccess(
       resolvedPath: resolved,
       reason: `Read access denied outside mounted worktrees: ${resolved}`,
     };
+  }
+
+  // Check explicitly granted read-only Worktree / Project paths BEFORE rejecting
+  // appInternalRoot, since managed Worktrees live under <appInternalRoot>/worktrees/...
+  const botReadOnlyWorktrees = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
+  if (botReadOnlyWorktrees.some((root) => isSubpath(resolved, root))) {
+    if (mode === 'write') {
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: `Write access denied to read-only mounted worktree: ${resolved}`,
+      };
+    }
+    return { allowed: true, resolvedPath: resolved };
   }
 
   if (policy.appInternalRoot && isSubpath(resolved, policy.appInternalRoot)) {

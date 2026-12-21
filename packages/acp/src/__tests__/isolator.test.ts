@@ -475,4 +475,64 @@ describe('ExecutionIsolator & Path ACL', () => {
       false,
     );
   });
+
+  it('Bot mode readOnlyWorktreePaths grants read-only access (including managed worktrees under appInternalRoot) while denying writes and appInternalRoot DB', () => {
+    const { root, policy: baseBotPolicy } = makeTempWorkspace();
+    const managedWorktree = path.join(
+      baseBotPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'ux-review',
+    );
+    const projectRepo = path.join(root, 'singularity-repo');
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    fs.mkdirSync(projectRepo, { recursive: true });
+
+    const consultPolicy = {
+      ...baseBotPolicy,
+      readOnlyWorktreePaths: [managedWorktree, projectRepo],
+    };
+
+    // Reading inside managed Worktree and Project repo is allowed
+    expect(
+      checkPathAccess(path.join(managedWorktree, 'package.json'), 'read', consultPolicy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(projectRepo, 'README.md'), 'read', consultPolicy).allowed,
+    ).toBe(true);
+
+    // Writing inside managed Worktree or Project repo is strictly denied
+    expect(
+      checkPathAccess(path.join(managedWorktree, 'package.json'), 'write', consultPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(projectRepo, 'README.md'), 'write', consultPolicy).allowed,
+    ).toBe(false);
+
+    // Rest of appInternalRoot (SQLite DB, secrets, tokens) remains strictly denied
+    expect(
+      checkPathAccess(
+        path.join(baseBotPolicy.appInternalRoot, 'singularity.db'),
+        'read',
+        consultPolicy,
+      ).allowed,
+    ).toBe(false);
+
+    // Seatbelt profile emits read-only allow AFTER appInternalRoot deny
+    const profileText = buildSeatbeltProfile(consultPolicy);
+    const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
+    const realManaged = fs.realpathSync(managedWorktree);
+    const internalDenyIdx = profileText.indexOf(
+      `(deny file-read* file-write* (subpath "${realInternal}"))`,
+    );
+    const managedWriteDenyIdx = profileText.indexOf(
+      `(deny file-write* (subpath "${realManaged}"))`,
+    );
+    const managedReadAllowIdx = profileText.indexOf(
+      `(allow file-read* (subpath "${realManaged}"))`,
+    );
+    expect(internalDenyIdx).toBeGreaterThan(-1);
+    expect(managedWriteDenyIdx).toBeGreaterThan(internalDenyIdx);
+    expect(managedReadAllowIdx).toBeGreaterThan(internalDenyIdx);
+  });
 });

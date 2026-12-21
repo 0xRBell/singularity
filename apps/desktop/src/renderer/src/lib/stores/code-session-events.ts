@@ -75,9 +75,9 @@ export interface CodeSessionBotCardSummary {
  * Persistent loosening for Code Sessions is strictly the human code_default -> code_loose toggle.
  */
 export function shouldShowApproveAlways(
-  approval: Pick<Approval, 'codeSessionId' | 'category'>,
+  approval: Pick<Approval, 'codeSessionId' | 'category'> & { botId?: string | null },
 ): boolean {
-  if (approval.codeSessionId) return false;
+  if (approval.codeSessionId && !approval.botId) return false;
   if (approval.category === 'project_register') return false;
   return true;
 }

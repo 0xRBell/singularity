@@ -173,12 +173,16 @@ export function extractApprovalFields(
     rawInput?.filePath,
     rawInput?.targetPath,
   );
-  const toolName = firstNonEmptyString(
+  const rawToolName = firstNonEmptyString(
     payload.toolName,
     rawInput?.toolName,
+    rawInput?.tool_name,
+    rawInput?.ToolName,
     rawInput?.tool,
     rawInput?.name,
   );
+  const titleMcpMatch = title.trim().match(/^mcp\s+tool\s+([^\s(]+)/i);
+  const toolName = rawToolName ?? titleMcpMatch?.[1]?.trim();
 
   let targetText = '';
   if (category === 'shell') {
@@ -1540,6 +1544,19 @@ export class ApprovalGate {
       return 'allow';
     }
 
+    // Safe read-only Singularity harness MCP tools (list_*, get_*, search_workspace,
+    // read_code_session, workspace_browse) never mutate state and auto-approve in both
+    // `ask` and `workspace_auto` unless an explicit path check marked them outsideWorkspace.
+    if (
+      category === 'mcp_tool' &&
+      isSafeReadOnlyMcpTool(extracted.toolName) &&
+      payload.outsideWorkspace !== true &&
+      (canonicalMcpToolName(extracted.toolName ?? '') !== 'read_text_file' ||
+        payload.outsideWorkspace === false)
+    ) {
+      return 'allow';
+    }
+
     // shared/ and services/ are native Workspace trees. Writing there is not an
     // approval, in any autonomy mode. Bot-home writes still follow the mode.
     if (
@@ -1890,7 +1907,8 @@ export class ApprovalGate {
 
       if (
         decision === 'approve_always' &&
-        (existing.codeSessionId !== null || existing.category === 'project_register')
+        ((existing.codeSessionId !== null && existing.botId === null) ||
+          existing.category === 'project_register')
       ) {
         return {
           status: 'invalid_decision',
@@ -1923,7 +1941,11 @@ export class ApprovalGate {
 
       const saved = await this.storage.repos.approvals.upsert(updated);
 
-      if (effectiveDecision === 'approve_always' && saved.codeSessionId === null) {
+      if (
+        effectiveDecision === 'approve_always' &&
+        saved.botId !== null &&
+        saved.category !== 'project_register'
+      ) {
         await this.persistAlwaysAllowRule(saved);
       }
 
@@ -2115,7 +2137,7 @@ export class ApprovalGate {
 
   private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
     if (!approval.botId) return;
-    if (approval.codeSessionId !== null) return;
+    if (approval.category === 'project_register') return;
     const bot = await this.storage.repos.bots.getById(approval.botId);
     if (!bot) return;
 
