@@ -778,7 +778,7 @@
         >
           {#snippet toolbarLeft()}
             {#if primaryMount}
-              <span class="font-mono-tabular inline-flex items-center gap-1 truncate text-[11px] text-base-content/45">
+              <span class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-base-content/45">
                 <GitBranch class="h-3 w-3 shrink-0" />
                 <span class="truncate">{primaryMount.worktree.branch ?? 'HEAD'}</span>
               </span>

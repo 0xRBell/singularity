@@ -135,9 +135,11 @@
 
   let toolbarLeftClass = $derived(
     variant === 'floating'
-      ? 'flex shrink-0 items-center gap-1'
+      ? 'flex min-w-0 max-w-full items-center gap-1'
       : 'flex min-w-0 flex-wrap items-center gap-1',
   );
+
+  let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
 
   $effect(() => {
     void mentionCandidates.length;
@@ -314,21 +316,25 @@
   }
 </script>
 
+{#snippet autocompletePopups()}
+  <MentionAutocomplete
+    candidates={mentionCandidates}
+    selectedIndex={mentionIndex}
+    onSelect={selectMention}
+    onHover={(idx) => (mentionIndex = idx)}
+  />
+
+  <SkillAutocomplete
+    candidates={skillCandidates}
+    selectedIndex={skillIndex}
+    onSelect={selectSkill}
+    onHover={(idx) => (skillIndex = idx)}
+  />
+{/snippet}
+
 <div class="relative w-full">
   {#if popupPlacement === 'above'}
-    <MentionAutocomplete
-      candidates={mentionCandidates}
-      selectedIndex={mentionIndex}
-      onSelect={selectMention}
-      onHover={(idx) => (mentionIndex = idx)}
-    />
-
-    <SkillAutocomplete
-      candidates={skillCandidates}
-      selectedIndex={skillIndex}
-      onSelect={selectSkill}
-      onHover={(idx) => (skillIndex = idx)}
-    />
+    {@render autocompletePopups()}
   {/if}
 
   <div class={shellClass}>
@@ -402,21 +408,9 @@
     </div>
   </div>
 
-  {#if popupPlacement === 'below-overlay'}
+  {#if popupPlacement === 'below-overlay' && hasAutocomplete}
     <div class="absolute top-full right-0 left-0 z-30 mt-2">
-      <MentionAutocomplete
-        candidates={mentionCandidates}
-        selectedIndex={mentionIndex}
-        onSelect={selectMention}
-        onHover={(idx) => (mentionIndex = idx)}
-      />
-
-      <SkillAutocomplete
-        candidates={skillCandidates}
-        selectedIndex={skillIndex}
-        onSelect={selectSkill}
-        onHover={(idx) => (skillIndex = idx)}
-      />
+      {@render autocompletePopups()}
     </div>
   {/if}
 </div>
