@@ -811,7 +811,6 @@ export class CodeSessionOrchestrator {
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
-        slug,
         baseBranch: input.baseBranch,
         explicitBranch: input.branch,
       });
@@ -2275,7 +2274,6 @@ export class CodeSessionOrchestrator {
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
-        slug: codeSession.slug,
         baseBranch: input.baseBranch,
         explicitBranch: input.branch,
       });
