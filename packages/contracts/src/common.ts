@@ -91,6 +91,8 @@ export type UpdateWorkspaceSettingsInput = z.infer<typeof UpdateWorkspaceSetting
 export const StopAllResponseSchema = z.object({
   ok: z.boolean(),
   cancelledCount: z.number().int().min(0),
+  stoppedBotTurns: z.number().int().min(0).optional(),
+  stoppedCodeSessionTurns: z.number().int().min(0).optional(),
 });
 export type StopAllResponse = z.infer<typeof StopAllResponseSchema>;
 

@@ -1,0 +1,1574 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import type {
+  ArchiveCodeSessionResponse,
+  CodeMessage,
+  CodeSessionPrStatusResponse,
+  CodeSessionSummary,
+  CreateCodeSessionResponse,
+  DeleteCodeSessionResponse,
+  DirtyWorktreeInfo,
+  GetCodeSessionResponse,
+  GlobalSearchResponse,
+  ProviderProfile,
+  RegisterProjectResponse,
+  ReopenCodeSessionResponse,
+  SendCodeMessageResponse,
+  StopAllResponse,
+  StopCodeSessionResponse,
+  UpdateCodeSessionResponse,
+  WorktreeDiffResponse,
+  WorktreeFileEntry,
+  WsEventEnvelope,
+} from '@singularity/contracts';
+import {
+  NoopIsolator,
+  type AcpSessionHandle,
+  type DetectionResult,
+  type ProviderDriver,
+  type SpawnSessionParams,
+} from '@singularity/acp';
+import { InMemorySecretStore } from '@singularity/plugins';
+import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
+import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from '../auth.js';
+import { runBootCrashRecovery } from '../recovery.js';
+import type { ProviderRuntimeAdapter } from '../routes/providers.js';
+import { startDaemonServer, type RunningDaemon } from '../server.js';
+import { GitWorktreeService, type ExecFileRunner } from './git-worktree.js';
+
+const execFileAsync = promisify(nodeExecFile);
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const res = await execFileAsync('git', args, { cwd, encoding: 'utf8' });
+  return res.stdout.trim();
+}
+
+async function initTempGitRepo(
+  baseDir: string,
+  name: string,
+  files: Record<string, string> = {},
+): Promise<string> {
+  const repoDir = path.join(baseDir, name);
+  await fs.promises.mkdir(repoDir, { recursive: true });
+  await git(repoDir, ['init', '-b', 'main']);
+  await git(repoDir, ['config', 'user.email', 'test@singularity.local']);
+  await git(repoDir, ['config', 'user.name', 'Test User']);
+
+  const allFiles: Record<string, string> = {
+    'README.md': `# ${name}\n`,
+    ...files,
+  };
+  for (const [relPath, content] of Object.entries(allFiles)) {
+    const full = path.join(repoDir, relPath);
+    await fs.promises.mkdir(path.dirname(full), { recursive: true });
+    await fs.promises.writeFile(full, content, 'utf8');
+  }
+  await git(repoDir, ['add', '.']);
+  await git(repoDir, ['commit', '-m', 'initial commit']);
+  return fs.promises.realpath(repoDir);
+}
+
+function createMockDriver(opts: {
+  id: string;
+  displayName?: string;
+  supportsCodeMode?: boolean;
+  onSpawn?: (params: SpawnSessionParams) => void;
+  onPrompt?: (
+    text: string,
+    params: SpawnSessionParams,
+    turnId: string | undefined,
+    cancelSignal: { cancelled: boolean; onCancel: (cb: () => void) => void },
+  ) => Promise<void>;
+}): ProviderDriver {
+  let seq = 0;
+  return {
+    id: opts.id,
+    displayName: opts.displayName ?? `Mock ${opts.id}`,
+    transport: 'acp-stdio',
+    async detectInstallation(): Promise<DetectionResult> {
+      return {
+        driverId: opts.id,
+        installed: true,
+        binaryPath: `/usr/local/bin/${opts.id}`,
+        version: '1.0.0',
+      };
+    },
+    async checkAuth() {
+      return 'authenticated';
+    },
+    buildAuthFlow() {
+      return { kind: 'acp-authenticate' };
+    },
+    async testConnection() {
+      return {
+        ok: true,
+        authStatus: 'authenticated',
+        authMethods: [],
+        models: ['mock-model-1'],
+        latencyMs: 5,
+        capabilities: {
+          supportsLoadSession: false,
+          supportsSystemPrompt: 'append',
+          supportsMcpStdio: true,
+          supportsMcpHttp: true,
+          supportsMultimodal: false,
+          supportsModelSelection: true,
+          supportsCodeMode: Boolean(opts.supportsCodeMode),
+          supportsPermissionRequests: true,
+        },
+      };
+    },
+    async spawnSession(params: SpawnSessionParams): Promise<AcpSessionHandle> {
+      opts.onSpawn?.(params);
+      let cancelCallbacks: Array<() => void> = [];
+      const cancelSignal = {
+        cancelled: false,
+        onCancel: (cb: () => void) => {
+          cancelCallbacks.push(cb);
+        },
+      };
+      seq += 1;
+      const acpSessionId = `acp_${opts.id}_${seq}`;
+
+      return {
+        acpSessionId,
+        capabilities: {
+          supportsLoadSession: false,
+          supportsSystemPrompt: 'append',
+          supportsMcpStdio: true,
+          supportsMcpHttp: true,
+          supportsMultimodal: false,
+          supportsModelSelection: true,
+          supportsCodeMode: Boolean(opts.supportsCodeMode),
+          supportsPermissionRequests: true,
+        },
+        async prompt(text: string, turnId?: string) {
+          cancelSignal.cancelled = false;
+          cancelCallbacks = [];
+          if (opts.onPrompt) {
+            await opts.onPrompt(text, params, turnId, cancelSignal);
+            return;
+          }
+          params.onEvent?.({
+            type: 'message.delta',
+            turnId: turnId ?? 't1',
+            delta: `Done: ${text}`,
+          });
+          params.onEvent?.({
+            type: 'turn.completed',
+            turnId: turnId ?? 't1',
+          });
+        },
+        async cancel() {
+          cancelSignal.cancelled = true;
+          for (const cb of cancelCallbacks) cb();
+        },
+        async close() {},
+      };
+    },
+    async resumeSession(params) {
+      return this.spawnSession(params);
+    },
+  };
+}
+
+async function connectWs(
+  baseUrl: string,
+  token: string,
+): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
+  const wsUrl = baseUrl.replace(/^http/, 'ws') + `/api/v1/ws?token=${encodeURIComponent(token)}`;
+  const events: WsEventEnvelope[] = [];
+  const ws = new WebSocket(wsUrl);
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve());
+    ws.once('error', reject);
+  });
+  ws.on('message', (data) => {
+    const parsed = JSON.parse(String(data)) as WsEventEnvelope | { type: string };
+    if ('seq' in parsed) {
+      events.push(parsed as WsEventEnvelope);
+    }
+  });
+  return { ws, events };
+}
+
+async function waitForEvent(
+  events: WsEventEnvelope[],
+  predicate: (event: WsEventEnvelope) => boolean,
+  timeoutMs = 5_000,
+): Promise<WsEventEnvelope> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find(predicate);
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`Timed out waiting for WS event. Seen: ${events.map((e) => e.type).join(', ')}`);
+}
+
+describe('Code Sessions (Phase 6 Milestone 3)', () => {
+  let tmpDir: string;
+  let workspaceRoot: string;
+  let appInternalRoot: string;
+  let storage: StorageProvider;
+  let runningDaemon: RunningDaemon | null = null;
+  let token: string;
+  let headers: Record<string, string>;
+
+  beforeEach(async () => {
+    tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'singularity-cs-test-'));
+    workspaceRoot = path.join(tmpDir, 'workspace');
+    appInternalRoot = path.join(tmpDir, 'internal');
+    await fs.promises.mkdir(workspaceRoot, { recursive: true });
+    await fs.promises.mkdir(appInternalRoot, { recursive: true });
+
+    const dbPath = path.join(appInternalRoot, 'test.db');
+    storage = createSqliteStorageProvider({ dbPath });
+    await storage.migrate();
+
+    token = ensureLocalDaemonToken(path.join(appInternalRoot, 'daemon.token'));
+    headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+  });
+
+  afterEach(async () => {
+    if (runningDaemon) {
+      await runningDaemon.close();
+      runningDaemon = null;
+    }
+    await storage.close();
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function bootDaemon(opts: {
+    drivers: ProviderDriver[];
+    gitWorktree?: GitWorktreeService;
+  }) {
+    const driverMap = new Map(opts.drivers.map((d) => [d.id, d]));
+    const runtime: ProviderRuntimeAdapter = {
+      listDrivers: () => opts.drivers,
+      getDriver: (id) => driverMap.get(id),
+    };
+    const auth = new LocalTokenAuthStrategy(token, 'ws_default');
+    runningDaemon = await startDaemonServer({
+      port: 0,
+      startWebhookListener: false,
+      storage,
+      auth,
+      runtime,
+      isolator: new NoopIsolator(),
+      secretStore: new InMemorySecretStore(),
+      appInternalRoot,
+      gitWorktree: opts.gitWorktree,
+    });
+
+    const initRes = await fetch(`${runningDaemon.url}/api/v1/system/initialize`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'Test Workspace',
+        rootPath: workspaceRoot,
+        baseSystemPrompt: 'UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK',
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    return runningDaemon;
+  }
+
+  async function createProfile(
+    daemon: RunningDaemon,
+    driverId: string,
+    name: string,
+    supportsCodeMode = false,
+  ): Promise<ProviderProfile> {
+    const res = await fetch(`${daemon.url}/api/v1/providers/profiles`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ driverId, name }),
+    });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as ProviderProfile;
+    if (supportsCodeMode) {
+      return storage.repos.providerProfiles.upsert({
+        ...created,
+        capabilities: { ...created.capabilities, supportsCodeMode: true, supportsMcpHttp: true },
+      });
+    }
+    return storage.repos.providerProfiles.upsert({
+      ...created,
+      capabilities: { ...created.capabilities, supportsMcpHttp: true },
+    });
+  }
+
+  async function registerProject(
+    daemon: RunningDaemon,
+    repoPath: string,
+    name?: string,
+  ): Promise<RegisterProjectResponse> {
+    const res = await fetch(`${daemon.url}/api/v1/projects`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoPath, ...(name ? { name } : {}) }),
+    });
+    expect(res.status).toBe(201);
+    return (await res.json()) as RegisterProjectResponse;
+  }
+
+  it('runs a full root Code Session turn with WS streaming, persisted blocks, and turn-scoped writer lock release', async () => {
+    let sawWriterDuringTurn = false;
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((r) => {
+      releaseTurn = r;
+    });
+
+    const driver = createMockDriver({
+      id: 'mock-a',
+      onPrompt: async (_text, params, turnId) => {
+        // Check lock is 'writer' while turn is running
+        const wtList = await storage.repos.worktrees.listByWorkspace('ws_default');
+        const managedWt = wtList.find((w) => w.origin === 'managed')!;
+        const mounts = await storage.repos.codeSessions.listMountsByWorktree(managedWt.id);
+        sawWriterDuringTurn = mounts.some((m) => m.role === 'writer');
+
+        params.onEvent?.({
+          type: 'tool.started',
+          turnId: turnId ?? 't1',
+          callId: 'call_1',
+          name: 'read_file',
+          input: { path: 'README.md' },
+        });
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId: turnId ?? 't1',
+          delta: 'Hello from Code Session!',
+        });
+        await turnGate;
+        params.onEvent?.({
+          type: 'tool.completed',
+          turnId: turnId ?? 't1',
+          callId: 'call_1',
+          status: 'completed',
+          output: 'ok',
+        });
+        params.onEvent?.({
+          type: 'turn.completed',
+          turnId: turnId ?? 't1',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const profile = await createProfile(daemon, 'mock-a', 'Driver A');
+    const repoPath = await initTempGitRepo(tmpDir, 'alpha-repo');
+    const registered = await registerProject(daemon, repoPath, 'Alpha Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        providerProfileId: profile.id,
+        prompt: 'Inspect the README and summarize it',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    expect(created.codeSession.parentCodeSessionId).toBeNull();
+    expect(created.codeSession.lifecycle).toBe('collaborative');
+    expect(created.codeSession.autonomyPolicy).toBe('code_default');
+    expect(created.codeSession.codeMode).toBe('unsupported');
+    expect(created.mounts).toHaveLength(1);
+    expect(created.mounts[0]!.worktree.origin).toBe('managed');
+
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_delta');
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_block');
+    expect(sawWriterDuringTurn).toBe(true);
+
+    releaseTurn();
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Give finally block a tick to release lock
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    const detailRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
+      { headers },
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as GetCodeSessionResponse;
+    expect(detail.runtimeState).toBe('idle');
+    expect(detail.mounts[0]!.role).toBe('reader');
+
+    const msgsRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      { headers },
+    );
+    expect(msgsRes.status).toBe(200);
+    const msgsBody = (await msgsRes.json()) as { messages: CodeMessage[]; hasMore: boolean };
+    expect(msgsBody.messages).toHaveLength(2);
+    expect(msgsBody.messages[0]!.authorKind).toBe('human');
+    expect(msgsBody.messages[1]!.authorKind).toBe('provider');
+    expect(msgsBody.messages[1]!.status).toBe('completed');
+    expect(msgsBody.messages[1]!.contentMd).toBe('Hello from Code Session!');
+    expect(msgsBody.messages[1]!.blocks.some((b) => b.kind === 'tool_call')).toBe(true);
+
+    // Ensure session pointer was persisted with botId: null & contextType: 'code_session'
+    const pointer = await storage.repos.sessions.getByKey(
+      'ws_default',
+      null,
+      'code_session',
+      created.codeSession.id,
+    );
+    expect(pointer).not.toBeNull();
+    expect(pointer!.botId).toBeNull();
+    expect(pointer!.contextType).toBe('code_session');
+
+    ws.close();
+  });
+
+  it('returns 409 WORKTREE_LOCKED naming the lock holder and supports stop cancelling approval & releasing lock', async () => {
+    let promptStartedResolve!: () => void;
+    const promptStarted = new Promise<void>((r) => {
+      promptStartedResolve = r;
+    });
+
+    const driver = createMockDriver({
+      id: 'mock-lock',
+      onPrompt: async (_text, params, turnId, cancelSignal) => {
+        promptStartedResolve();
+        // Trigger a pending approval so stop must cancel it
+        const permPromise = params.onPermissionRequest?.({
+          requestId: 'req_1',
+          turnId: turnId ?? 't1',
+          acpSessionId: 'acp_1',
+          category: 'shell',
+          title: 'Run dangerous command',
+          payload: { command: 'rm -rf /tmp/nonexistent-singularity' },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        });
+
+        await new Promise<void>((resolve) => {
+          cancelSignal.onCancel(resolve);
+          if (cancelSignal.cancelled) resolve();
+        });
+        await permPromise;
+        params.onEvent?.({
+          type: 'turn.interrupted',
+          turnId: turnId ?? 't1',
+          reason: 'cancelled',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    await createProfile(daemon, 'mock-lock', 'Lock Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'lock-repo');
+    const registered = await registerProject(daemon, repoPath, 'Lock Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Session A mounts primary worktree (createWorktree: false)
+    const resA = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        title: 'Session Alpha',
+        prompt: 'Hold lock',
+        createWorktree: false,
+      }),
+    });
+    expect(resA.status).toBe(201);
+    const createdA = (await resA.json()) as CreateCodeSessionResponse;
+
+    await promptStarted;
+    await waitForEvent(events, (e) => e.type === 'approval.created');
+
+    // Session B tries to start a turn writing to the same primary worktree -> 409 naming Session Alpha
+    const resB = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        title: 'Session Beta',
+        prompt: 'Should conflict',
+        worktreeId: registered.primaryWorktree.id,
+      }),
+    });
+    expect(resB.status).toBe(409);
+    const errB = (await resB.json()) as {
+      code: string;
+      lockedByCodeSessionId: string;
+      lockedByTitle: string;
+    };
+    expect(errB.code).toBe('WORKTREE_LOCKED');
+    expect(errB.lockedByCodeSessionId).toBe(createdA.codeSession.id);
+    expect(errB.lockedByTitle).toBe('Session Alpha');
+
+    // Stop Session A
+    const stopRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/stop`,
+      { method: 'POST', headers },
+    );
+    expect(stopRes.status).toBe(200);
+    const stopBody = (await stopRes.json()) as StopCodeSessionResponse;
+    expect(stopBody.stopped).toBe(true);
+    expect(stopBody.turnId).toBe(createdA.turnId);
+
+    // Pending approval expired, message interrupted, writer lock released
+    const detailA = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}`, { headers })
+    ).json()) as GetCodeSessionResponse;
+    expect(detailA.runtimeState).toBe('idle');
+    expect(detailA.mounts[0]!.role).toBe('reader');
+    expect(detailA.pendingApprovals).toHaveLength(0);
+
+    const msgsA = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/messages`, {
+        headers,
+      })
+    ).json()) as { messages: CodeMessage[] };
+    expect(msgsA.messages[1]!.status).toBe('interrupted');
+
+    ws.close();
+  });
+
+  it('recovers crashed Code Session messages, writer locks, session pointers, and approvals on boot', async () => {
+    const repoPath = await initTempGitRepo(tmpDir, 'recovery-repo');
+    const now = new Date().toISOString();
+    await storage.repos.workspaces.upsert({
+      id: 'ws_rec',
+      name: 'Recovery WS',
+      rootPath: workspaceRoot,
+      baseSystemPrompt: 'prompt',
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: false,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_rec',
+      workspaceId: 'ws_rec',
+      driverId: 'mock',
+      name: 'Mock',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      defaultReasoningLevel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: false,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsPermissionRequests: true,
+      },
+      modelCatalog: {
+        modelConfigId: null,
+        currentModelId: null,
+        models: [],
+        reasoningConfigId: null,
+        reasoningLabel: null,
+        currentReasoningLevel: null,
+        reasoningLevels: [],
+        probedAt: null,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.projects.upsert({
+      id: 'proj_rec',
+      workspaceId: 'ws_rec',
+      name: 'Recovery',
+      rootPath: repoPath,
+      primaryWorktreeId: null,
+      defaultBranch: 'main',
+      createdAt: now,
+    });
+    await storage.repos.worktrees.upsert({
+      id: 'wt_rec',
+      workspaceId: 'ws_rec',
+      projectId: 'proj_rec',
+      origin: 'mounted',
+      path: repoPath,
+      branch: 'main',
+      createdByCodeSessionId: null,
+      createdAt: now,
+    });
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_rec',
+      workspaceId: 'ws_rec',
+      parentCodeSessionId: null,
+      title: 'Crashed Session',
+      slug: 'crashed-session',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_rec',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.codeSessions.upsertMount({
+      workspaceId: 'ws_rec',
+      codeSessionId: 'cs_rec',
+      worktreeId: 'wt_rec',
+      role: 'writer',
+      mountedAt: now,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'cmsg_stream',
+      workspaceId: 'ws_rec',
+      codeSessionId: 'cs_rec',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 'cturn_1',
+      status: 'streaming',
+      contentMd: 'partial output',
+      blocks: [],
+      createdAt: now,
+    });
+    await storage.repos.sessions.upsert({
+      id: 'sess_cs_rec',
+      workspaceId: 'ws_rec',
+      botId: null,
+      contextType: 'code_session',
+      contextId: 'cs_rec',
+      providerProfileId: 'prof_rec',
+      acpSessionId: 'acp_warm_1',
+      state: 'warm',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    await storage.repos.approvals.upsert({
+      id: 'appr_cs_rec',
+      workspaceId: 'ws_rec',
+      botId: null,
+      codeSessionId: 'cs_rec',
+      conversationId: null,
+      messageId: 'cmsg_stream',
+      routineRunId: null,
+      category: 'shell',
+      title: 'Pending CS approval',
+      payload: { command: 'git push' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+    });
+
+    const summary = await runBootCrashRecovery({ storage, workspaceId: 'ws_rec' });
+    expect(summary.interruptedCodeMessages).toBe(1);
+    expect(summary.releasedWriterLocks).toBe(1);
+    expect(summary.parkedCodeSessions).toBe(1);
+    expect(summary.parkedSessions).toBe(1);
+    expect(summary.expiredApprovals).toBe(1);
+
+    const msg = await storage.repos.codeMessages.getById('cmsg_stream');
+    expect(msg?.status).toBe('interrupted');
+    expect(msg?.contentMd).toBe('partial output');
+
+    const mounts = await storage.repos.codeSessions.listMounts('cs_rec');
+    expect(mounts[0]!.role).toBe('reader');
+
+    const sess = await storage.repos.sessions.getByKey('ws_rec', null, 'code_session', 'cs_rec');
+    expect(sess?.state).toBe('parked');
+
+    const appr = await storage.repos.approvals.getById('appr_cs_rec');
+    expect(appr?.status).toBe('expired');
+  });
+
+  it('enforces provider context hygiene: workspace MCP & skills + writable-first repo instructions, no workspace/bot rules, skipFallbackFile=true', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'mock-hygiene',
+      onSpawn: (params) => capturedSpawns.push(params),
+    });
+
+    // Write workspace AGENTS.md (MUST NOT leak into Code Session)
+    await fs.promises.writeFile(
+      path.join(workspaceRoot, 'AGENTS.md'),
+      'WORKSPACE_AGENTS_SENTINEL_MUST_NOT_LEAK',
+      'utf8',
+    );
+    // Write a workspace Skill at <root>/shared/skills/ (MUST be included)
+    const skillDir = path.join(workspaceRoot, 'shared', 'skills', 'code-review');
+    await fs.promises.mkdir(skillDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: code-review\ndescription: Review diffs carefully\n---\nCheck edge cases.\n',
+      'utf8',
+    );
+    // Write a Bot-local Skill (MUST NOT leak into Code Session)
+    const botSkillDir = path.join(workspaceRoot, 'bots', 'helper-bot', 'skills', 'bot-only-skill');
+    await fs.promises.mkdir(botSkillDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(botSkillDir, 'SKILL.md'),
+      '---\nname: bot-only-skill\ndescription: Private bot skill\n---\nSecret.\n',
+      'utf8',
+    );
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'mock-hygiene', 'Hygiene Driver');
+
+    // Add a Bot with unique instructions & MCP override disabling the workspace MCP server
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'helper-bot',
+        name: 'Helper Bot',
+        avatar: { kind: 'emoji', value: '🤖' },
+        defaultProviderProfileId: prof.id,
+        instructions: 'BOT_INSTRUCTION_SENTINEL_MUST_NOT_LEAK',
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = (await botRes.json()) as { id: string };
+
+    // Add an enabled Workspace MCP server
+    const mcpRes = await fetch(`${daemon.url}/api/v1/mcp-servers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'workspace-tools',
+        config: {
+          id: 'workspace-tools',
+          transport: 'stdio',
+          command: 'node',
+          args: ['-e', 'console.log("ok")'],
+          env: {},
+        },
+        enabled: true,
+      }),
+    });
+    expect(mcpRes.status).toBe(201);
+
+    // Disable that MCP server on the Bot (Code Session must STILL receive it!)
+    const createdMcp = (await mcpRes.json()) as { id: string };
+    await fetch(`${daemon.url}/api/v1/bots/${bot.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ mcpOverrides: { [createdMcp.id]: false } }),
+    });
+
+    const repoWritable = await initTempGitRepo(tmpDir, 'writable-repo', {
+      'AGENTS.md': 'WRITABLE_REPO_AGENTS_SENTINEL',
+    });
+    const repoReadOnly = await initTempGitRepo(tmpDir, 'readonly-repo', {
+      'CLAUDE.md': 'READONLY_REPO_CLAUDE_SENTINEL',
+    });
+    const projWritable = await registerProject(daemon, repoWritable, 'Writable Repo');
+    const projReadOnly = await registerProject(daemon, repoReadOnly, 'ReadOnly Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: projWritable.project.id,
+        prompt: 'First turn',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Mount the read-only repo
+    const mountRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/mounts`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: projReadOnly.project.id,
+          worktreeId: projReadOnly.primaryWorktree.id,
+        }),
+      },
+    );
+    expect(mountRes.status).toBe(201);
+
+    // Evict warm session so next turn re-spawns with updated mounts and fresh systemPrompt
+    await daemon.codeSessionOrchestrator.updateCodeSession(
+      'ws_default',
+      created.codeSession.id,
+      {},
+    );
+    await daemon.codeSessionOrchestrator.closeAllSessions();
+
+    // Wait briefly then send turn writing ONLY to the writable repo worktree
+    const writableWtId = created.mounts[0]!.worktree.id;
+    const sendRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: 'Second turn checking hygiene',
+          writeWorktreeIds: [writableWtId],
+        }),
+      },
+    );
+    expect(sendRes.status).toBe(202);
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId !== created.turnId,
+    );
+
+    const spawn = capturedSpawns[capturedSpawns.length - 1]!;
+    expect(spawn.systemPrompt?.skipFallbackFile).toBe(true);
+    const promptText = spawn.systemPrompt?.text ?? '';
+    expect(promptText).toContain('code-review');
+    expect(promptText).toContain('WRITABLE_REPO_AGENTS_SENTINEL');
+    expect(promptText).toContain('READONLY_REPO_CLAUDE_SENTINEL');
+    // Writable mount MUST appear before read-only mount
+    expect(promptText.indexOf('WRITABLE_REPO_AGENTS_SENTINEL')).toBeLessThan(
+      promptText.indexOf('READONLY_REPO_CLAUDE_SENTINEL'),
+    );
+    // Forbidden sentinels MUST NOT appear
+    expect(promptText).not.toContain('UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK');
+    expect(promptText).not.toContain('WORKSPACE_AGENTS_SENTINEL_MUST_NOT_LEAK');
+    expect(promptText).not.toContain('BOT_INSTRUCTION_SENTINEL_MUST_NOT_LEAK');
+    expect(promptText).not.toContain('bot-only-skill');
+
+    // MCP servers include workspace-tools and NEVER include singularity-harness
+    expect(spawn.mcpServers.some((s) => s.id === 'workspace-tools')).toBe(true);
+    expect(spawn.mcpServers.some((s) => s.id === 'singularity-harness')).toBe(false);
+
+    // No .singularity-instructions.md written into worktree
+    expect(
+      fs.existsSync(path.join(created.mounts[0]!.worktree.path, '.singularity-instructions.md')),
+    ).toBe(false);
+
+    ws.close();
+  });
+
+  it('handles provider handoff via PATCH without Approval and rejects unsupported codeMode=on with 400', async () => {
+    const promptsSeen: Array<{ driverId: string; text: string }> = [];
+    const driverA = createMockDriver({
+      id: 'driver-a',
+      displayName: 'Driver Alpha',
+      supportsCodeMode: false,
+      onPrompt: async (text, params, turnId) => {
+        promptsSeen.push({ driverId: 'driver-a', text });
+        params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Reply from A' });
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
+      },
+    });
+    const driverB = createMockDriver({
+      id: 'driver-b',
+      displayName: 'Driver Beta',
+      supportsCodeMode: true,
+      onPrompt: async (text, params, turnId) => {
+        promptsSeen.push({ driverId: 'driver-b', text });
+        params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Reply from B' });
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driverA, driverB] });
+    const profA = await createProfile(daemon, 'driver-a', 'Driver Alpha', false);
+    const profB = await createProfile(daemon, 'driver-b', 'Driver Beta', true);
+    const repoPath = await initTempGitRepo(tmpDir, 'handoff-repo');
+    const proj = await registerProject(daemon, repoPath, 'Handoff Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const created = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: proj.project.id,
+          providerProfileId: profA.id,
+          prompt: 'Original question for Alpha',
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Setting codeMode: 'on' on unsupported driver returns 400
+    const badCodeMode = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ codeMode: 'on' }),
+      },
+    );
+    expect(badCodeMode.status).toBe(400);
+
+    // Switching providerProfileId triggers handoff with NO approval
+    const patchRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ providerProfileId: profB.id }),
+      },
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as UpdateCodeSessionResponse;
+    expect(patched.handoffTriggered).toBe(true);
+    expect(patched.codeSession.providerProfileId).toBe(profB.id);
+    expect(patched.codeSession.codeMode).toBe('off');
+
+    const handoffEvent = await waitForEvent(events, (e) => e.type === 'code_session.handoff');
+    expect((handoffEvent.payload as { toProviderProfileName: string }).toProviderProfileName).toBe(
+      'Driver Beta',
+    );
+
+    const approvalsBefore = await storage.repos.approvals.list('ws_default');
+    expect(approvalsBefore).toHaveLength(0);
+
+    // Next turn injects <session_handoff> containing prior conversation
+    const sendRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contentMd: 'Follow up for Beta' }),
+      },
+    );
+    expect(sendRes.status).toBe(202);
+    const sent = (await sendRes.json()) as SendCodeMessageResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === sent.turnId,
+    );
+
+    const betaPrompt = promptsSeen.find((p) => p.driverId === 'driver-b');
+    expect(betaPrompt?.text).toContain('<session_handoff');
+    expect(betaPrompt?.text).toContain('Original question for Alpha');
+    expect(betaPrompt?.text).toContain('Reply from A');
+    expect(betaPrompt?.text).toContain('Follow up for Beta');
+
+    ws.close();
+  });
+
+  it('POST /api/v1/system/stop-all stops both an active Bot turn and an active Code Session turn', async () => {
+    let botStartedResolve!: () => void;
+    const botStarted = new Promise<void>((r) => {
+      botStartedResolve = r;
+    });
+    let csStartedResolve!: () => void;
+    const csStarted = new Promise<void>((r) => {
+      csStartedResolve = r;
+    });
+
+    const driver = createMockDriver({
+      id: 'mock-stop-all',
+      onPrompt: async (text, params, turnId, cancelSignal) => {
+        if (text.includes('bot-turn')) botStartedResolve();
+        if (text.includes('cs-turn')) csStartedResolve();
+        await new Promise<void>((resolve) => {
+          cancelSignal.onCancel(resolve);
+          if (cancelSignal.cancelled) resolve();
+        });
+        params.onEvent?.({
+          type: 'turn.interrupted',
+          turnId: turnId ?? 't',
+          reason: 'stop-all',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'mock-stop-all', 'StopAll Driver');
+
+    // Create bot & direct chat
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'runner',
+        name: 'Runner',
+        avatar: { kind: 'emoji', value: '🏃' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = (await botRes.json()) as { id: string };
+
+    const convRes = await fetch(`${daemon.url}/api/v1/conversations`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        kind: 'direct_chat',
+        title: 'Runner DM',
+        defaultResponderBotId: bot.id,
+        memberBotIds: [bot.id],
+      }),
+    });
+    expect(convRes.status).toBe(201);
+    const conv = (await convRes.json()) as { id: string };
+
+    const msgRes = await fetch(`${daemon.url}/api/v1/conversations/${conv.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ contentMd: 'long running bot-turn' }),
+    });
+    expect(msgRes.status).toBe(201);
+
+    const repoPath = await initTempGitRepo(tmpDir, 'stopall-repo');
+    const proj = await registerProject(daemon, repoPath, 'StopAll Repo');
+    await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'long running cs-turn',
+      }),
+    });
+
+    await Promise.all([botStarted, csStarted]);
+
+    const stopAllRes = await fetch(`${daemon.url}/api/v1/system/stop-all`, {
+      method: 'POST',
+      headers,
+    });
+    expect(stopAllRes.status).toBe(200);
+    const body = (await stopAllRes.json()) as StopAllResponse;
+    expect(body).toEqual({
+      ok: true,
+      cancelledCount: 2,
+      stoppedBotTurns: 1,
+      stoppedCodeSessionTurns: 1,
+    });
+  });
+
+  it('enforces multi-dirty 409 check, shared managed worktree protection, forceDirty archive/delete, and reopen with branch warning', async () => {
+    const driver = createMockDriver({ id: 'mock-arch' });
+    const daemon = await bootDaemon({ drivers: [driver] });
+    await createProfile(daemon, 'mock-arch', 'Archive Driver');
+
+    const repo1 = await initTempGitRepo(tmpDir, 'repo-one');
+    const repo2 = await initTempGitRepo(tmpDir, 'repo-two');
+    const proj1 = await registerProject(daemon, repo1, 'Repo One');
+    const proj2 = await registerProject(daemon, repo2, 'Repo Two');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createdA = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: proj1.project.id,
+          title: 'Multi Worktree Session',
+          prompt: 'Start',
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Add a second managed worktree from repo-two
+    const mount2Res = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/mounts`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: proj2.project.id,
+          createWorktree: true,
+        }),
+      },
+    );
+    expect(mount2Res.status).toBe(201);
+    const mount2 = (await mount2Res.json()) as {
+      worktree: { id: string; path: string; branch: string | null };
+    };
+
+    const wt1 = createdA.mounts[0]!.worktree;
+    const wt2 = mount2.worktree;
+
+    // Dirty BOTH managed worktrees
+    await fs.promises.writeFile(path.join(wt1.path, 'dirty1.txt'), 'uncommitted 1', 'utf8');
+    await fs.promises.writeFile(path.join(wt2.path, 'dirty2.txt'), 'uncommitted 2', 'utf8');
+
+    // Archive without forceDirty -> 409 DIRTY_WORKTREES listing BOTH dirty managed worktrees
+    const archFail = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/archive`,
+      { method: 'POST', headers },
+    );
+    expect(archFail.status).toBe(409);
+    const dirtyBody = (await archFail.json()) as {
+      code: string;
+      dirtyWorktrees: DirtyWorktreeInfo[];
+    };
+    expect(dirtyBody.code).toBe('DIRTY_WORKTREES');
+    expect(dirtyBody.dirtyWorktrees.map((d) => d.worktreeId).sort()).toEqual(
+      [wt1.id, wt2.id].sort(),
+    );
+
+    // Mount wt1 onto a second active Session B -> wt1 is shared and MUST survive A's archive
+    const createdB = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: proj1.project.id,
+          title: 'Sharing Session',
+          prompt: 'Share wt1',
+          worktreeId: wt1.id,
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === createdB.turnId,
+    );
+
+    // Archive Session A with forceDirty: true -> removes wt2 ONLY, keeps shared wt1 and local branches!
+    const archOk = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/archive`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ forceDirty: true }),
+      },
+    );
+    expect(archOk.status).toBe(200);
+    const archivedA = (await archOk.json()) as ArchiveCodeSessionResponse;
+    expect(archivedA.codeSession.status).toBe('archived');
+    expect(archivedA.removedWorktreeIds).toEqual([wt2.id]);
+    expect(fs.existsSync(wt1.path)).toBe(true);
+    expect(fs.existsSync(wt2.path)).toBe(false);
+
+    // Delete wt2's branch in repo2 to test reopen warning; keep wt1's branch intact
+    // First confirm wt2 branch still exists before deleting it
+    const branchesBefore = await git(repo2, ['branch', '--list', wt2.branch!]);
+    expect(branchesBefore).toContain(wt2.branch!);
+    await git(repo2, ['branch', '-D', wt2.branch!]);
+
+    // Reopen Session A -> emits warning for deleted branch of wt2, restores wt1 & transcript
+    const reopenRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/reopen`,
+      { method: 'POST', headers },
+    );
+    expect(reopenRes.status).toBe(200);
+    const reopenedA = (await reopenRes.json()) as ReopenCodeSessionResponse;
+    expect(reopenedA.codeSession.status).toBe('active');
+    expect(reopenedA.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(reopenedA.warnings[0]).toContain(wt2.branch!);
+    expect(reopenedA.mounts.map((m) => m.worktreeId)).toEqual([wt1.id]);
+
+    // Archive Session A again (wt1 still shared with B -> not removed), then delete Session B (last active -> removes wt1!)
+    await fetch(`${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/archive`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ forceDirty: true }),
+    });
+    expect(fs.existsSync(wt1.path)).toBe(true);
+
+    const delB = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdB.codeSession.id}?forceDirty=true`,
+      { method: 'DELETE', headers },
+    );
+    expect(delB.status).toBe(200);
+    const deletedB = (await delB.json()) as DeleteCodeSessionResponse;
+    expect(deletedB.deleted).toBe(true);
+    expect(deletedB.removedWorktreeIds).toEqual([wt1.id]);
+    expect(fs.existsSync(wt1.path)).toBe(false);
+
+    // Reopen Session A now that wt1's directory is gone but its branch STILL exists -> recreates wt1!
+    const reopenAgain = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions/${createdA.codeSession.id}/reopen`, {
+        method: 'POST',
+        headers,
+      })
+    ).json()) as ReopenCodeSessionResponse;
+    expect(reopenAgain.warnings).toHaveLength(0);
+    expect(fs.existsSync(wt1.path)).toBe(true);
+
+    ws.close();
+  });
+
+  it('serves global search hits for projects & codeSessions plus worktree files, diff, and pr-status endpoints', async () => {
+    const baseRunner: ExecFileRunner = async (file, args, options) => {
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        return {
+          stdout: JSON.stringify({
+            number: 42,
+            title: 'Add Singularity Code Sessions',
+            url: 'https://github.com/org/repo/pull/42',
+            state: 'OPEN',
+            isDraft: false,
+            reviewDecision: 'APPROVED',
+            statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+          }),
+          stderr: '',
+        };
+      }
+      const res = await execFileAsync(file, args, {
+        cwd: options?.cwd,
+        timeout: options?.timeout,
+        encoding: 'utf8',
+      });
+      return { stdout: String(res.stdout), stderr: String(res.stderr) };
+    };
+
+    const driver = createMockDriver({ id: 'mock-inspect' });
+    const daemon = await bootDaemon({
+      drivers: [driver],
+      gitWorktree: new GitWorktreeService({ execFile: baseRunner }),
+    });
+    await createProfile(daemon, 'mock-inspect', 'Inspect Driver');
+
+    const repoPath = await initTempGitRepo(tmpDir, 'nebula-service', {
+      'src/index.ts': 'export const answer = 42;\n',
+    });
+    const proj = await registerProject(daemon, repoPath, 'Nebula Service');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const created = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: proj.project.id,
+          title: 'Nebula Refactor',
+          prompt: 'Refactor nebula handler',
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    // Global search returns both matching project & codeSession
+    const searchRes = await fetch(`${daemon.url}/api/v1/search?q=nebula`, { headers });
+    expect(searchRes.status).toBe(200);
+    const search = (await searchRes.json()) as GlobalSearchResponse;
+    expect(search.projects.map((p) => p.id)).toContain(proj.project.id);
+    expect(search.codeSessions.map((s) => s.id)).toContain(created.codeSession.id);
+    expect(search.codeSessions[0]!.projectIds).toContain(proj.project.id);
+
+    const wt = created.mounts[0]!.worktree;
+    await fs.promises.writeFile(
+      path.join(wt.path, 'src', 'index.ts'),
+      'export const answer = 99;\n',
+      'utf8',
+    );
+    await fs.promises.writeFile(path.join(wt.path, 'new-note.md'), 'hello\n', 'utf8');
+
+    // Files endpoint
+    const filesRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/worktrees/${wt.id}/files?path=src`,
+      { headers },
+    );
+    expect(filesRes.status).toBe(200);
+    const filesBody = (await filesRes.json()) as { entries: WorktreeFileEntry[] };
+    expect(filesBody.entries.map((e) => e.name)).toContain('index.ts');
+
+    // Diff endpoint
+    const diffRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/worktrees/${wt.id}/diff`,
+      { headers },
+    );
+    expect(diffRes.status).toBe(200);
+    const diff = (await diffRes.json()) as WorktreeDiffResponse;
+    expect(diff.unstaged).toContain('export const answer = 99;');
+    expect(diff.untracked).toContain('new-note.md');
+    expect(diff.summary.filesChanged).toBe(2);
+
+    // PR status endpoint
+    const prRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/pr-status?refresh=1`,
+      { headers },
+    );
+    expect(prRes.status).toBe(200);
+    const prBody = (await prRes.json()) as CodeSessionPrStatusResponse;
+    expect(prBody.ghAvailable).toBe(true);
+    expect(prBody.worktrees[wt.id]?.number).toBe(42);
+    expect(prBody.worktrees[wt.id]?.checksStatus).toBe('passing');
+
+    // List endpoint returns summary with mounts, runtimeState, pendingApprovalCount
+    const listRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions?status=active&projectId=${proj.project.id}`,
+      { headers },
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { codeSessions: CodeSessionSummary[] };
+    expect(listBody.codeSessions).toHaveLength(1);
+    expect(listBody.codeSessions[0]!.pendingApprovalCount).toBe(0);
+
+    ws.close();
+  });
+
+  it('skips symlinked repo instruction files that escape the worktree root', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'mock-symlink',
+      onSpawn: (params) => capturedSpawns.push(params),
+    });
+
+    const outsideSecretPath = path.join(tmpDir, 'outside-secret.txt');
+    await fs.promises.writeFile(
+      outsideSecretPath,
+      'TOP_SECRET_SYMLINK_ESCAPE_SENTINEL',
+      'utf8',
+    );
+
+    const repoPath = await initTempGitRepo(tmpDir, 'symlink-repo');
+    await fs.promises.symlink(outsideSecretPath, path.join(repoPath, 'AGENTS.md'));
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    await createProfile(daemon, 'mock-symlink', 'Symlink Driver');
+    const proj = await registerProject(daemon, repoPath, 'Symlink Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        prompt: 'Inspect repo',
+        createWorktree: false,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    expect(capturedSpawns.length).toBeGreaterThan(0);
+    const promptText = capturedSpawns[0]!.systemPrompt?.text ?? '';
+    expect(promptText).not.toContain('TOP_SECRET_SYMLINK_ESCAPE_SENTINEL');
+
+    ws.close();
+  });
+
+  it('respawns ACP session with updated isolationPolicy and instructions when mounts or writeWorktreeIds change', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'mock-respawn',
+      onSpawn: (params) => capturedSpawns.push(params),
+    });
+
+    const repoA = await initTempGitRepo(tmpDir, 'respawn-repo-a', {
+      'AGENTS.md': 'REPO_A_INSTRUCTIONS',
+    });
+    const repoB = await initTempGitRepo(tmpDir, 'respawn-repo-b', {
+      'AGENTS.md': 'REPO_B_INSTRUCTIONS',
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    await createProfile(daemon, 'mock-respawn', 'Respawn Driver');
+    const projA = await registerProject(daemon, repoA, 'Repo A');
+    const projB = await registerProject(daemon, repoB, 'Repo B');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Turn 1: only repoA (writable)
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: projA.project.id,
+        prompt: 'Turn 1',
+        createWorktree: false,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    expect(capturedSpawns).toHaveLength(1);
+    expect(capturedSpawns[0]!.systemPrompt?.text ?? '').toContain('REPO_A_INSTRUCTIONS');
+    expect(capturedSpawns[0]!.systemPrompt?.text ?? '').not.toContain('REPO_B_INSTRUCTIONS');
+
+    // Add mount for repoB (without manually calling closeAllSessions)
+    const mountRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/mounts`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: projB.project.id,
+          worktreeId: projB.primaryWorktree.id,
+        }),
+      },
+    );
+    expect(mountRes.status).toBe(201);
+
+    // Turn 2: repoA writable, repoB read-only -> MUST respawn!
+    const beforeTurn2Idx = events.length;
+    const send2 = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: 'Turn 2',
+          writeWorktreeIds: [projA.primaryWorktree.id],
+        }),
+      },
+    );
+    expect(send2.status).toBe(202);
+    const send2Body = (await send2.json()) as SendCodeMessageResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === send2Body.turnId,
+    );
+    await waitForEvent(events, (e) => {
+      const idx = events.indexOf(e);
+      return (
+        idx >= beforeTurn2Idx &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle'
+      );
+    });
+    expect(capturedSpawns).toHaveLength(2);
+    expect(capturedSpawns[1]!.systemPrompt?.text ?? '').toContain('REPO_B_INSTRUCTIONS');
+    expect(capturedSpawns[1]!.isolationPolicy?.writableWorktreePaths).toContain(
+      projA.primaryWorktree.path,
+    );
+    expect(capturedSpawns[1]!.isolationPolicy?.readOnlyWorktreePaths).toContain(
+      projB.primaryWorktree.path,
+    );
+
+    // Turn 3: swap writeWorktreeIds to repoB -> MUST respawn again with updated policy!
+    const beforeTurn3Idx = events.length;
+    const send3 = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contentMd: 'Turn 3',
+          writeWorktreeIds: [projB.primaryWorktree.id],
+        }),
+      },
+    );
+    expect(send3.status).toBe(202);
+    const send3Body = (await send3.json()) as SendCodeMessageResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === send3Body.turnId,
+    );
+    await waitForEvent(events, (e) => {
+      const idx = events.indexOf(e);
+      return (
+        idx >= beforeTurn3Idx &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle'
+      );
+    });
+    expect(capturedSpawns).toHaveLength(3);
+    expect(capturedSpawns[2]!.isolationPolicy?.writableWorktreePaths).toContain(
+      projB.primaryWorktree.path,
+    );
+    expect(capturedSpawns[2]!.isolationPolicy?.readOnlyWorktreePaths).toContain(
+      projA.primaryWorktree.path,
+    );
+    const prompt3 = capturedSpawns[2]!.systemPrompt?.text ?? '';
+    expect(prompt3.indexOf('REPO_B_INSTRUCTIONS')).toBeLessThan(
+      prompt3.indexOf('REPO_A_INSTRUCTIONS'),
+    );
+
+    ws.close();
+  });
+
+  it('rejects concurrent sendMessage calls with 409 even when writeWorktreeIds is empty', async () => {
+    let releaseSecondTurn!: () => void;
+    let callCount = 0;
+    const secondTurnGate = new Promise<void>((r) => {
+      releaseSecondTurn = r;
+    });
+
+    const driver = createMockDriver({
+      id: 'mock-concurrent',
+      onPrompt: async (_text, params, turnId) => {
+        callCount += 1;
+        if (callCount > 1) {
+          await secondTurnGate;
+        }
+        params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    await createProfile(daemon, 'mock-concurrent', 'Concurrent Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'concurrent-repo');
+    const proj = await registerProject(daemon, repoPath, 'Concurrent Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        prompt: 'Opening turn',
+        createWorktree: false,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    // Fire two concurrent sendMessage calls with writeWorktreeIds: []
+    const [res1, res2] = await Promise.all([
+      fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contentMd: 'First', writeWorktreeIds: [] }),
+      }),
+      fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}/messages`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contentMd: 'Second', writeWorktreeIds: [] }),
+      }),
+    ]);
+
+    const statuses = [res1.status, res2.status].sort();
+    expect(statuses).toEqual([202, 409]);
+    releaseSecondTurn();
+
+    ws.close();
+  });
+});

@@ -7,6 +7,15 @@ import {
   ServiceRecordSchema,
 } from './automation.js';
 import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
+import {
+  CodeMessageSchema,
+  CodeSessionMountDetailSchema,
+  CodeSessionRuntimeStateSchema,
+  CodeSessionSchema,
+  ProjectSchema,
+  PullRequestStatusSchema,
+  WorktreeSchema,
+} from './code-sessions.js';
 import { ActorRefSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
 import { ProviderProfileSchema } from './providers.js';
@@ -36,6 +45,22 @@ export const WsEventTypeSchema = z.enum([
   'service.log_chunk',
   'pty.output',
   'pty.exit',
+  'project.created',
+  'project.deleted',
+  'code_session.created',
+  'code_session.updated',
+  'code_session.archived',
+  'code_session.reopened',
+  'code_session.deleted',
+  'code_session.message_created',
+  'code_session.turn_started',
+  'code_session.turn_delta',
+  'code_session.turn_block',
+  'code_session.turn_completed',
+  'code_session.turn_interrupted',
+  'code_session.turn_failed',
+  'code_session.handoff',
+  'code_session.pr_updated',
 ]);
 export type WsEventType = z.infer<typeof WsEventTypeSchema>;
 
@@ -262,6 +287,127 @@ export const PtyExitPayloadSchema = z.object({
 });
 export type PtyExitPayload = z.infer<typeof PtyExitPayloadSchema>;
 
+export const ProjectCreatedPayloadSchema = z.object({
+  project: ProjectSchema,
+  primaryWorktree: WorktreeSchema.optional(),
+});
+export type ProjectCreatedPayload = z.infer<typeof ProjectCreatedPayloadSchema>;
+
+export const ProjectDeletedPayloadSchema = z.object({
+  projectId: z.string().min(1),
+});
+export type ProjectDeletedPayload = z.infer<typeof ProjectDeletedPayloadSchema>;
+
+export const CodeSessionCreatedPayloadSchema = z.object({
+  codeSession: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema),
+});
+export type CodeSessionCreatedPayload = z.infer<typeof CodeSessionCreatedPayloadSchema>;
+
+export const CodeSessionUpdatedPayloadSchema = z.object({
+  codeSession: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema).optional(),
+  runtimeState: CodeSessionRuntimeStateSchema.optional(),
+  pendingApprovalCount: z.number().int().min(0).optional(),
+});
+export type CodeSessionUpdatedPayload = z.infer<typeof CodeSessionUpdatedPayloadSchema>;
+
+export const CodeSessionArchivedPayloadSchema = z.object({
+  codeSession: CodeSessionSchema,
+  removedWorktreeIds: z.array(z.string().min(1)),
+});
+export type CodeSessionArchivedPayload = z.infer<typeof CodeSessionArchivedPayloadSchema>;
+
+export const CodeSessionReopenedPayloadSchema = z.object({
+  codeSession: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema),
+  warnings: z.array(z.string()),
+});
+export type CodeSessionReopenedPayload = z.infer<typeof CodeSessionReopenedPayloadSchema>;
+
+export const CodeSessionDeletedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  removedWorktreeIds: z.array(z.string().min(1)),
+});
+export type CodeSessionDeletedPayload = z.infer<typeof CodeSessionDeletedPayloadSchema>;
+
+export const CodeSessionMessageCreatedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  message: CodeMessageSchema,
+});
+export type CodeSessionMessageCreatedPayload = z.infer<
+  typeof CodeSessionMessageCreatedPayloadSchema
+>;
+
+export const CodeSessionTurnStartedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  providerProfileId: z.string().min(1),
+  model: z.string().nullable().optional(),
+  effort: z.string().nullable().optional(),
+});
+export type CodeSessionTurnStartedPayload = z.infer<typeof CodeSessionTurnStartedPayloadSchema>;
+
+export const CodeSessionTurnDeltaPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  delta: z.string(),
+  channel: z.enum(['content', 'thought']).optional(),
+});
+export type CodeSessionTurnDeltaPayload = z.infer<typeof CodeSessionTurnDeltaPayloadSchema>;
+
+export const CodeSessionTurnBlockPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  block: MessageBlockSchema,
+});
+export type CodeSessionTurnBlockPayload = z.infer<typeof CodeSessionTurnBlockPayloadSchema>;
+
+export const CodeSessionTurnCompletedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  status: MessageStatusSchema.optional(),
+  message: CodeMessageSchema.optional(),
+});
+export type CodeSessionTurnCompletedPayload = z.infer<typeof CodeSessionTurnCompletedPayloadSchema>;
+
+export const CodeSessionTurnInterruptedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  reason: z.string().optional(),
+});
+export type CodeSessionTurnInterruptedPayload = z.infer<
+  typeof CodeSessionTurnInterruptedPayloadSchema
+>;
+
+export const CodeSessionTurnFailedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  messageId: z.string().min(1),
+  turnId: z.string().min(1),
+  error: z.string(),
+});
+export type CodeSessionTurnFailedPayload = z.infer<typeof CodeSessionTurnFailedPayloadSchema>;
+
+export const CodeSessionHandoffPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  fromProviderProfileId: z.string().nullable(),
+  toProviderProfileId: z.string().min(1),
+  toProviderProfileName: z.string().min(1),
+});
+export type CodeSessionHandoffPayload = z.infer<typeof CodeSessionHandoffPayloadSchema>;
+
+export const CodeSessionPrUpdatedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  worktreeId: z.string().min(1),
+  prStatus: PullRequestStatusSchema.nullable(),
+});
+export type CodeSessionPrUpdatedPayload = z.infer<typeof CodeSessionPrUpdatedPayloadSchema>;
+
 export const WsPongFrameSchema = z.object({
   type: z.literal('pong'),
   ts: z.string().datetime(),
@@ -306,6 +452,22 @@ export interface WsEventPayloadMap {
   'service.log_chunk': ServiceLogChunkPayload;
   'pty.output': PtyOutputPayload;
   'pty.exit': PtyExitPayload;
+  'project.created': ProjectCreatedPayload;
+  'project.deleted': ProjectDeletedPayload;
+  'code_session.created': CodeSessionCreatedPayload;
+  'code_session.updated': CodeSessionUpdatedPayload;
+  'code_session.archived': CodeSessionArchivedPayload;
+  'code_session.reopened': CodeSessionReopenedPayload;
+  'code_session.deleted': CodeSessionDeletedPayload;
+  'code_session.message_created': CodeSessionMessageCreatedPayload;
+  'code_session.turn_started': CodeSessionTurnStartedPayload;
+  'code_session.turn_delta': CodeSessionTurnDeltaPayload;
+  'code_session.turn_block': CodeSessionTurnBlockPayload;
+  'code_session.turn_completed': CodeSessionTurnCompletedPayload;
+  'code_session.turn_interrupted': CodeSessionTurnInterruptedPayload;
+  'code_session.turn_failed': CodeSessionTurnFailedPayload;
+  'code_session.handoff': CodeSessionHandoffPayload;
+  'code_session.pr_updated': CodeSessionPrUpdatedPayload;
 }
 
 export type TypedWsEventEnvelope<K extends keyof WsEventPayloadMap = keyof WsEventPayloadMap> =

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer } from 'ws';
 import { createDefaultDriverRegistry, type ExecutionIsolator } from '@singularity/acp';
+import type { Project, Worktree } from '@singularity/contracts';
 import type { GitCommandRunner, SecretStore } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
@@ -14,11 +16,14 @@ import { RoutineEngine } from './automation/routine-engine.js';
 import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
+import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
+import { GitWorktreeService } from './code/git-worktree.js';
 import { HarnessMcpServer } from './harness-mcp.js';
 import { TurnOrchestrator } from './orchestrator.js';
 import { PluginManager } from './plugin-manager.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createBotRoutes } from './routes/bots.js';
+import { createCodeSessionRoutes } from './routes/code-sessions.js';
 import { createConversationRoutes } from './routes/conversations.js';
 import { createFileRoutes } from './routes/files.js';
 import type { DaemonAppEnv } from './routes/helpers.js';
@@ -29,6 +34,7 @@ import {
   createSecretRoutes,
   createSkillRoutes,
 } from './routes/plugins.js';
+import { createProjectRoutes } from './routes/projects.js';
 import { createProviderRoutes, type ProviderRuntimeAdapter } from './routes/providers.js';
 import { createRoutineRoutes } from './routes/routines.js';
 import { createSearchRoutes } from './routes/search.js';
@@ -51,6 +57,7 @@ export interface DaemonServerOptions {
   secretStore?: SecretStore;
   secretStoreBackend?: 'auto' | 'keychain' | 'encrypted_file' | 'memory';
   gitRunner?: GitCommandRunner;
+  gitWorktree?: GitWorktreeService;
   fetchImpl?: typeof fetch;
   appInternalRoot?: string;
   wsBufferSize?: number;
@@ -66,6 +73,8 @@ export interface RunningDaemon {
   readonly wsHub: WsHub;
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
+  readonly codeSessionOrchestrator: CodeSessionOrchestrator;
+  readonly gitWorktree: GitWorktreeService;
   readonly harnessMcp: HarnessMcpServer;
   readonly pluginManager: PluginManager;
   readonly routineEngine: RoutineEngine;
@@ -80,6 +89,8 @@ export interface DaemonRuntimeContext {
   wsHub: WsHub;
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
+  codeSessionOrchestrator: CodeSessionOrchestrator;
+  gitWorktree: GitWorktreeService;
   harnessMcp: HarnessMcpServer;
   pluginManager: PluginManager;
   routineEngine: RoutineEngine;
@@ -151,6 +162,85 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     sessionReapIntervalMs: options.sessionReapIntervalMs,
   });
   orchestratorRef = orchestrator;
+
+  const gitWorktree = options.gitWorktree ?? new GitWorktreeService();
+  const codeSessionOrchestrator = new CodeSessionOrchestrator({
+    storage: options.storage,
+    wsHub,
+    approvalGate,
+    runtime,
+    pluginManager,
+    gitWorktree,
+    isolator: options.isolator,
+    appInternalRoot,
+    sessionIdleTtlMs: options.sessionIdleTtlMs,
+    sessionReapIntervalMs: options.sessionReapIntervalMs,
+  });
+
+  harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
+
+  approvalGate.setOnApprovalResolved(async (approval, decision) => {
+    if (decision === 'deny' || approval.category !== 'project_register') {
+      return;
+    }
+    const rawPath = typeof approval.payload.path === 'string' ? approval.payload.path.trim() : '';
+    if (!rawPath) {
+      return;
+    }
+    const normalized = await gitWorktree.normalizeRepoRoot(rawPath);
+    const existing = await options.storage.repos.projects.getByRootPath(
+      approval.workspaceId,
+      normalized.rootPath,
+    );
+    if (existing) {
+      return;
+    }
+    const requestedName =
+      typeof approval.payload.name === 'string' && approval.payload.name.trim().length > 0
+        ? approval.payload.name.trim()
+        : normalized.name;
+
+    const now = new Date().toISOString();
+    const projectId = `proj_${crypto.randomUUID()}`;
+    const primaryWorktreeId = `wt_${crypto.randomUUID()}`;
+
+    const result = await options.storage.transaction(async (repos) => {
+      const initialProject: Project = {
+        id: projectId,
+        workspaceId: approval.workspaceId,
+        name: requestedName,
+        rootPath: normalized.rootPath,
+        primaryWorktreeId: null,
+        defaultBranch: normalized.defaultBranch,
+        createdAt: now,
+      };
+      await repos.projects.upsert(initialProject);
+
+      const primaryWorktree: Worktree = {
+        id: primaryWorktreeId,
+        workspaceId: approval.workspaceId,
+        projectId,
+        origin: 'mounted',
+        path: normalized.rootPath,
+        branch: normalized.currentBranch,
+        createdByCodeSessionId: null,
+        createdAt: now,
+      };
+      const savedWorktree = await repos.worktrees.upsert(primaryWorktree);
+
+      const savedProject = await repos.projects.upsert({
+        ...initialProject,
+        primaryWorktreeId: savedWorktree.id,
+      });
+
+      return { project: savedProject, primaryWorktree: savedWorktree };
+    });
+
+    wsHub.broadcast(approval.workspaceId, 'project.created', {
+      project: result.project,
+      primaryWorktree: result.primaryWorktree,
+    });
+  });
 
   let schedulerRef: RoutineScheduler | null = null;
   const serviceManager = new ServiceManager({
@@ -264,7 +354,17 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       version,
       startedAt,
       buildMtimeMs: options.buildMtimeMs,
-      onStopAll: () => orchestrator.stopAll(),
+      onStopAll: async () => {
+        const [stoppedBotTurns, stoppedCodeSessionTurns] = await Promise.all([
+          orchestrator.stopAll(),
+          codeSessionOrchestrator.stopAll(),
+        ]);
+        return {
+          cancelledCount: stoppedBotTurns + stoppedCodeSessionTurns,
+          stoppedBotTurns,
+          stoppedCodeSessionTurns,
+        };
+      },
       onSettingsUpdated: () => orchestrator.invalidateWarmSessions(),
       onWorkspaceInitialized: async (workspaceId) => {
         await pluginManager.initialize(workspaceId);
@@ -395,6 +495,23 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     }),
   );
 
+  app.route(
+    '/api/v1/projects',
+    createProjectRoutes({
+      storage: options.storage,
+      gitWorktree,
+      wsHub,
+    }),
+  );
+
+  app.route(
+    '/api/v1/code-sessions',
+    createCodeSessionRoutes({
+      storage: options.storage,
+      orchestrator: codeSessionOrchestrator,
+    }),
+  );
+
   app.route('/internal/mcp/harness', harnessMcp.createRoutes());
   app.route('/internal/services', serviceManager.createInternalEventRoutes());
 
@@ -403,6 +520,8 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     wsHub,
     approvalGate,
     orchestrator,
+    codeSessionOrchestrator,
+    gitWorktree,
     harnessMcp,
     pluginManager,
     routineEngine,
@@ -425,6 +544,8 @@ export async function startDaemonServer(
     wsHub,
     approvalGate,
     orchestrator,
+    codeSessionOrchestrator,
+    gitWorktree,
     harnessMcp,
     pluginManager,
     routineEngine,
@@ -506,6 +627,8 @@ export async function startDaemonServer(
     wsHub,
     approvalGate,
     orchestrator,
+    codeSessionOrchestrator,
+    gitWorktree,
     harnessMcp,
     pluginManager,
     routineEngine,
@@ -518,6 +641,7 @@ export async function startDaemonServer(
       await routineEngine.close();
       await serviceManager.close();
       pluginManager.close();
+      await codeSessionOrchestrator.closeAllSessions();
       await orchestrator.closeAllSessions();
       wsHub.closeAll();
       wss.close();

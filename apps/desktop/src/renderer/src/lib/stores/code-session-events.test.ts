@@ -1,0 +1,851 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  Approval,
+  CodeMessage,
+  CodeSession,
+  CodeSessionMountDetail,
+  Project,
+  Worktree,
+  WsEventEnvelope,
+} from '@singularity/contracts';
+import { DaemonApiError } from '../api/client';
+import {
+  applyCodeSessionWsEvent,
+  countActiveCodeSessionTurns,
+  extractDirtyWorktrees,
+  extractExistingProjectId,
+  extractLockConflict,
+  mergeCodeMessages,
+  projectCodeSessionBotCard,
+  shouldShowApproveAlways,
+  type CodeSessionEventState,
+} from './code-session-events';
+
+const NOW = '2026-12-21T02:00:00.000Z';
+const LATER = '2026-12-21T02:05:00.000Z';
+
+function makeProject(id = 'proj_1', name = 'singularity'): Project {
+  return {
+    id,
+    workspaceId: 'ws_1',
+    name,
+    rootPath: `/Users/dev/${name}`,
+    primaryWorktreeId: `wt_${id}_primary`,
+    defaultBranch: 'main',
+    createdAt: NOW,
+  };
+}
+
+function makeWorktree(overrides: Partial<Worktree> = {}): Worktree {
+  return {
+    id: 'wt_1',
+    workspaceId: 'ws_1',
+    projectId: 'proj_1',
+    origin: 'managed',
+    path: '/Users/dev/.singularity/worktrees/proj_1/fix-auth',
+    branch: 'singularity/fix-auth',
+    createdByCodeSessionId: 'cs_1',
+    createdAt: NOW,
+    ...overrides,
+  };
+}
+
+function makeMount(overrides: Partial<CodeSessionMountDetail> = {}): CodeSessionMountDetail {
+  const worktree = overrides.worktree ?? makeWorktree();
+  return {
+    workspaceId: 'ws_1',
+    codeSessionId: 'cs_1',
+    worktreeId: worktree.id,
+    role: 'reader',
+    mountedAt: NOW,
+    worktree,
+    projectName: 'singularity',
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<CodeSession> = {}): CodeSession {
+  return {
+    id: 'cs_1',
+    workspaceId: 'ws_1',
+    parentCodeSessionId: null,
+    title: 'Fix auth bug',
+    slug: 'fix-auth-bug',
+    lifecycle: 'collaborative',
+    providerProfileId: 'prof_claude',
+    model: 'claude-sonnet-4',
+    effort: 'medium',
+    autonomyPolicy: 'code_default',
+    codeMode: 'unsupported',
+    status: 'active',
+    briefJson: null,
+    linkedConversationId: null,
+    linkedBotId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+function makeEvent<T>(seq: number, type: WsEventEnvelope['type'], payload: T, ts = NOW): WsEventEnvelope<T> {
+  return {
+    seq,
+    ts,
+    workspaceId: 'ws_1',
+    type,
+    payload,
+  };
+}
+
+function emptyState(): CodeSessionEventState {
+  return {
+    projects: [],
+    sessions: [],
+    messagesBySession: {},
+    streamingBySession: {},
+    prStatusBySession: {},
+  };
+}
+
+describe('applyCodeSessionWsEvent', () => {
+  it('handles project.created and project.deleted', () => {
+    const proj = makeProject();
+    const primary = makeWorktree({ id: 'wt_proj_1_primary', origin: 'mounted', branch: 'main' });
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'project.created', { project: proj, primaryWorktree: primary }),
+    );
+    expect(state.projects).toHaveLength(1);
+    expect(state.projects[0]?.worktrees).toHaveLength(1);
+    expect(state.projects[0]?.worktrees[0]?.branch).toBe('main');
+
+    state = applyCodeSessionWsEvent(state, makeEvent(2, 'project.deleted', { projectId: proj.id }));
+    expect(state.projects).toHaveLength(0);
+  });
+
+  it('prunes sessions exclusively attached to a deleted project and keeps multi-project or mountless sessions', () => {
+    const proj1 = makeProject('proj_1', 'alpha');
+    const proj2 = makeProject('proj_2', 'beta');
+    const wt1 = makeWorktree({ id: 'wt_1', projectId: 'proj_1' });
+    const wt2 = makeWorktree({ id: 'wt_2', projectId: 'proj_2' });
+
+    const exclusiveMsg: CodeMessage = {
+      id: 'msg_e1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_exclusive',
+      counterpartCodeSessionId: null,
+      authorKind: 'human',
+      authorId: 'human_1',
+      turnId: null,
+      status: 'completed',
+      contentMd: 'hello',
+      blocks: [],
+      createdAt: NOW,
+    };
+
+    const initial: CodeSessionEventState = {
+      projects: [
+        { ...proj1, worktrees: [wt1] },
+        { ...proj2, worktrees: [wt2] },
+      ],
+      sessions: [
+        {
+          ...makeSession({ id: 'cs_exclusive' }),
+          mounts: [makeMount({ codeSessionId: 'cs_exclusive', worktreeId: 'wt_1', worktree: wt1 })],
+          runtimeState: 'idle',
+          pendingApprovalCount: 0,
+        },
+        {
+          ...makeSession({ id: 'cs_multi' }),
+          mounts: [
+            makeMount({ codeSessionId: 'cs_multi', worktreeId: 'wt_1', worktree: wt1 }),
+            makeMount({
+              codeSessionId: 'cs_multi',
+              worktreeId: 'wt_2',
+              worktree: wt2,
+              projectName: 'beta',
+            }),
+          ],
+          runtimeState: 'idle',
+          pendingApprovalCount: 0,
+        },
+        {
+          ...makeSession({ id: 'cs_archived_no_mounts', status: 'archived' }),
+          mounts: [],
+          runtimeState: 'idle',
+          pendingApprovalCount: 0,
+        },
+      ],
+      messagesBySession: {
+        cs_exclusive: [exclusiveMsg],
+        cs_multi: [],
+      },
+      streamingBySession: {
+        cs_exclusive: {
+          messageId: 'msg_s1',
+          turnId: 't_1',
+          contentMd: 'partial',
+          blocks: [],
+        },
+      },
+      prStatusBySession: {
+        cs_exclusive: { ghAvailable: true, worktrees: {} },
+        cs_multi: { ghAvailable: true, worktrees: {} },
+      },
+    };
+
+    const next = applyCodeSessionWsEvent(
+      initial,
+      makeEvent(1, 'project.deleted', { projectId: 'proj_1' }),
+    );
+
+    expect(next.projects.map((p) => p.id)).toEqual(['proj_2']);
+    expect(next.sessions.map((s) => s.id)).toEqual(['cs_multi', 'cs_archived_no_mounts']);
+    expect(next.sessions.find((s) => s.id === 'cs_multi')?.mounts.map((m) => m.worktreeId)).toEqual([
+      'wt_2',
+    ]);
+    expect(next.messagesBySession['cs_exclusive']).toBeUndefined();
+    expect(next.streamingBySession['cs_exclusive']).toBeUndefined();
+    expect(next.prStatusBySession['cs_exclusive']).toBeUndefined();
+    expect(next.messagesBySession['cs_multi']).toBeDefined();
+    expect(next.prStatusBySession['cs_multi']).toBeDefined();
+  });
+
+  it('tracks pendingApprovalCount and runtimeState on approval.created and approval.resolved', () => {
+    const session = makeSession();
+    const mount = makeMount();
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+
+    const pendingApproval: Approval = {
+      id: 'appr_cs_1',
+      workspaceId: 'ws_1',
+      botId: null,
+      codeSessionId: 'cs_1',
+      conversationId: null,
+      messageId: null,
+      routineRunId: null,
+      category: 'shell',
+      title: 'Run tests',
+      payload: { command: 'pnpm test' },
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: NOW,
+      resolvedAt: null,
+    };
+
+    // Ignores Bot approvals without codeSessionId
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'approval.created', {
+        approval: { ...pendingApproval, id: 'appr_bot_1', codeSessionId: null, botId: 'bot_1' },
+      }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(0);
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+
+    // Ignores non-pending approval.created
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'approval.created', {
+        approval: { ...pendingApproval, id: 'appr_done_1', status: 'approved' },
+      }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(0);
+
+    // Pending approval created for Code Session increments count and sets waiting_approval
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'approval.created', { approval: pendingApproval }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(1);
+    expect(state.sessions[0]?.runtimeState).toBe('waiting_approval');
+
+    // Second approval
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'approval.created', { approval: { ...pendingApproval, id: 'appr_cs_2' } }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(2);
+
+    // Resolve first approval: still waiting_approval with count 1
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'approval.resolved', {
+        approval: { ...pendingApproval, status: 'approved', resolvedAt: LATER },
+      }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(1);
+    expect(state.sessions[0]?.runtimeState).toBe('waiting_approval');
+
+    // Resolve second approval: drops to 0 and returns to running
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'approval.resolved', {
+        approval: {
+          ...pendingApproval,
+          id: 'appr_cs_2',
+          status: 'approved',
+          resolvedAt: LATER,
+        },
+      }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(0);
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+
+    // Extra resolved event clamps at 0
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'approval.resolved', {
+        approval: { ...pendingApproval, id: 'appr_cs_extra', status: 'denied', resolvedAt: LATER },
+      }),
+    );
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(0);
+  });
+
+  it('streams a full Code Session turn lifecycle (created -> message -> start -> delta -> thought -> block -> completed)', () => {
+    const session = makeSession();
+    const mount = makeMount();
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+    expect(state.sessions).toHaveLength(1);
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+
+    const userMsg: CodeMessage = {
+      id: 'msg_u1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      counterpartCodeSessionId: null,
+      authorKind: 'human',
+      authorId: 'human_1',
+      turnId: null,
+      status: 'completed',
+      contentMd: 'Fix the auth bug',
+      blocks: [],
+      createdAt: NOW,
+    };
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.message_created', { codeSessionId: 'cs_1', message: userMsg }),
+    );
+    expect(state.messagesBySession['cs_1']).toHaveLength(1);
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(
+        3,
+        'code_session.turn_started',
+        {
+          codeSessionId: 'cs_1',
+          messageId: 'msg_p1',
+          turnId: 'turn_1',
+          providerProfileId: 'prof_claude',
+          model: 'claude-sonnet-4',
+          effort: 'medium',
+        },
+        LATER,
+      ),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+    expect(countActiveCodeSessionTurns(state.sessions)).toBe(1);
+    expect(state.streamingBySession['cs_1']?.messageId).toBe('msg_p1');
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_p1',
+        turnId: 'turn_1',
+        delta: 'Thinking...',
+        channel: 'thought',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_p1',
+        turnId: 'turn_1',
+        delta: 'Patching ',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.turn_delta', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_p1',
+        turnId: 'turn_1',
+        delta: 'auth.ts',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'code_session.turn_block', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_p1',
+        turnId: 'turn_1',
+        block: {
+          kind: 'tool_call',
+          callId: 'tc_1',
+          name: 'edit_file',
+          status: 'completed',
+          output: 'Updated auth.ts',
+        },
+      }),
+    );
+
+    const streamingMsg = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_p1');
+    expect(streamingMsg?.contentMd).toBe('Patching auth.ts');
+    expect(streamingMsg?.blocks.some((b) => b.kind === 'thought' && b.text === 'Thinking...')).toBe(
+      true,
+    );
+    expect(streamingMsg?.blocks.some((b) => b.kind === 'tool_call' && b.callId === 'tc_1')).toBe(
+      true,
+    );
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(
+        8,
+        'code_session.turn_completed',
+        {
+          codeSessionId: 'cs_1',
+          messageId: 'msg_p1',
+          turnId: 'turn_1',
+          status: 'completed',
+        },
+        LATER,
+      ),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    expect(state.streamingBySession['cs_1']).toBeNull();
+    expect(countActiveCodeSessionTurns(state.sessions)).toBe(0);
+    expect(state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_p1')?.status).toBe(
+      'completed',
+    );
+  });
+
+  it('handles turn_interrupted, turn_failed, handoff, pr_updated, updated, archived, reopened, and deleted', () => {
+    const session = makeSession();
+    const mount = makeMount();
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+
+    // Interrupted turn
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_i1',
+        turnId: 'turn_i1',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.turn_interrupted', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_i1',
+        turnId: 'turn_i1',
+        reason: 'stopped',
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    expect(state.messagesBySession['cs_1']?.[0]?.status).toBe('interrupted');
+
+    // Failed turn
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_f1',
+        turnId: 'turn_f1',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.turn_failed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_f1',
+        turnId: 'turn_f1',
+        error: 'process exited',
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    const failed = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_f1');
+    expect(failed?.status).toBe('failed');
+    expect(failed?.contentMd).toContain('process exited');
+
+    // Handoff marker
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.handoff', {
+        codeSessionId: 'cs_1',
+        fromProviderProfileId: 'prof_claude',
+        toProviderProfileId: 'prof_codex',
+        toProviderProfileName: 'Codex Work',
+      }),
+    );
+    expect(state.sessions[0]?.providerProfileId).toBe('prof_codex');
+    expect(
+      state.messagesBySession['cs_1']?.some((m) =>
+        m.blocks.some(
+          (b) => b.kind === 'handoff' && b.toProviderProfileName === 'Codex Work',
+        ),
+      ),
+    ).toBe(true);
+
+    // PR updated
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'code_session.pr_updated', {
+        codeSessionId: 'cs_1',
+        worktreeId: 'wt_1',
+        prStatus: {
+          number: 42,
+          title: 'Fix auth bug',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'OPEN',
+          isDraft: false,
+          checksStatus: 'passing',
+        },
+      }),
+    );
+    expect(state.prStatusBySession['cs_1']?.worktrees['wt_1']?.number).toBe(42);
+
+    // Updated (waiting approval)
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'code_session.updated', {
+        codeSession: { ...session, autonomyPolicy: 'code_loose' },
+        runtimeState: 'waiting_approval',
+        pendingApprovalCount: 2,
+      }),
+    );
+    expect(state.sessions[0]?.autonomyPolicy).toBe('code_loose');
+    expect(state.sessions[0]?.runtimeState).toBe('waiting_approval');
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(2);
+    expect(countActiveCodeSessionTurns(state.sessions)).toBe(1);
+
+    // Archived removes removedWorktreeIds
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(9, 'code_session.archived', {
+        codeSession: { ...session, status: 'archived' },
+        removedWorktreeIds: ['wt_1'],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('archived');
+    expect(state.sessions[0]?.mounts).toHaveLength(0);
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+
+    // Reopened restores mounts
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(10, 'code_session.reopened', {
+        codeSession: { ...session, status: 'active' },
+        mounts: [mount],
+        warnings: [],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('active');
+    expect(state.sessions[0]?.mounts).toHaveLength(1);
+
+    // Deleted cleans everything
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(11, 'code_session.deleted', {
+        codeSessionId: 'cs_1',
+        removedWorktreeIds: ['wt_1'],
+      }),
+    );
+    expect(state.sessions).toHaveLength(0);
+    expect(state.messagesBySession['cs_1']).toBeUndefined();
+    expect(state.prStatusBySession['cs_1']).toBeUndefined();
+  });
+});
+
+describe('shouldShowApproveAlways', () => {
+  it('omits Approve Always on Code Session approvals and project_register approvals', () => {
+    expect(shouldShowApproveAlways({ codeSessionId: 'cs_1', category: 'shell' })).toBe(false);
+    expect(shouldShowApproveAlways({ codeSessionId: 'cs_1', category: 'file_write' })).toBe(false);
+    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'project_register' })).toBe(
+      false,
+    );
+  });
+
+  it('keeps Approve Always on normal Bot approvals', () => {
+    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'shell' })).toBe(true);
+    expect(shouldShowApproveAlways({ codeSessionId: null, category: 'mcp_tool' })).toBe(true);
+  });
+});
+
+describe('projectCodeSessionBotCard', () => {
+  it('projects pending approvals and PR status while strictly omitting tool traces', () => {
+    const mount = makeMount();
+    const session = {
+      ...makeSession({ linkedConversationId: 'conv_1', linkedBotId: 'bot_1' }),
+      mounts: [mount],
+      runtimeState: 'waiting_approval' as const,
+      pendingApprovalCount: 0,
+    };
+
+    const approvals: Approval[] = [
+      {
+        id: 'appr_1',
+        workspaceId: 'ws_1',
+        botId: null,
+        codeSessionId: 'cs_1',
+        conversationId: null,
+        messageId: null,
+        routineRunId: null,
+        category: 'shell',
+        title: 'Run tests',
+        payload: { command: 'pnpm test' },
+        status: 'pending',
+        resolvedByActorId: null,
+        resolutionNote: null,
+        createdAt: NOW,
+        resolvedAt: null,
+      },
+      {
+        id: 'appr_2',
+        workspaceId: 'ws_1',
+        botId: null,
+        codeSessionId: 'cs_1',
+        conversationId: null,
+        messageId: null,
+        routineRunId: null,
+        category: 'shell',
+        title: 'Old check',
+        payload: {},
+        status: 'approved',
+        resolvedByActorId: 'human_1',
+        resolutionNote: null,
+        createdAt: NOW,
+        resolvedAt: LATER,
+      },
+    ];
+
+    const card = projectCodeSessionBotCard(session, approvals, {
+      cs_1: {
+        ghAvailable: true,
+        worktrees: {
+          wt_1: {
+            number: 12,
+            title: 'Fix auth',
+            url: 'https://github.com/org/repo/pull/12',
+            state: 'OPEN',
+            isDraft: false,
+            checksStatus: 'passing',
+          },
+        },
+      },
+    });
+
+    expect(card.pendingApprovalCount).toBe(1);
+    expect(card.worktrees[0]?.prStatus?.number).toBe(12);
+    expect(card.worktrees[0]?.branch).toBe('singularity/fix-auth');
+    expect('blocks' in card).toBe(false);
+    expect('messages' in card).toBe(false);
+    expect('toolCalls' in card).toBe(false);
+  });
+
+  it('immediately drops pendingApprovalCount to 0 when approvalsHydrated is true and falls back to session count when approvals is omitted', () => {
+    const mount = makeMount();
+    const session = {
+      ...makeSession({ linkedConversationId: 'conv_1', linkedBotId: 'bot_1' }),
+      mounts: [mount],
+      runtimeState: 'waiting_approval' as const,
+      pendingApprovalCount: 1,
+    };
+
+    const resolvedApprovals: Approval[] = [
+      {
+        id: 'appr_1',
+        workspaceId: 'ws_1',
+        botId: null,
+        codeSessionId: 'cs_1',
+        conversationId: null,
+        messageId: null,
+        routineRunId: null,
+        category: 'shell',
+        title: 'Run tests',
+        payload: { command: 'pnpm test' },
+        status: 'approved',
+        resolvedByActorId: 'human_1',
+        resolutionNote: null,
+        createdAt: NOW,
+        resolvedAt: LATER,
+      },
+    ];
+
+    // Hydrated authoritative store immediately reflects 0 even if session count is still stale
+    const hydratedCard = projectCodeSessionBotCard(session, resolvedApprovals, {}, true);
+    expect(hydratedCard.pendingApprovalCount).toBe(0);
+
+    // Unhydrated store keeps Math.max safeguard
+    const unhydratedCard = projectCodeSessionBotCard(session, resolvedApprovals, {}, false);
+    expect(unhydratedCard.pendingApprovalCount).toBe(1);
+
+    // No approvals array provided falls back to session.pendingApprovalCount
+    const sessionOnlyCard = projectCodeSessionBotCard(session, undefined, {});
+    expect(sessionOnlyCard.pendingApprovalCount).toBe(1);
+  });
+});
+
+describe('mergeCodeMessages', () => {
+  function makeMsg(overrides: Partial<CodeMessage> & Pick<CodeMessage, 'id'>): CodeMessage {
+    return {
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 'turn_1',
+      status: 'completed',
+      contentMd: '',
+      blocks: [],
+      createdAt: NOW,
+      ...overrides,
+    };
+  }
+
+  it('preserves concurrent WS-delivered messages not yet in fetched response and sorts chronologically', () => {
+    const existing: CodeMessage[] = [
+      makeMsg({
+        id: 'msg_2',
+        status: 'streaming',
+        contentMd: 'partial ws delta longer text',
+        blocks: [{ kind: 'thought', text: 'thinking deeply' }],
+        createdAt: '2026-12-21T02:01:00.000Z',
+      }),
+      makeMsg({
+        id: 'msg_ws_3',
+        status: 'streaming',
+        contentMd: 'brand new WS message',
+        createdAt: '2026-12-21T02:02:00.000Z',
+      }),
+    ];
+
+    const fetched: CodeMessage[] = [
+      makeMsg({
+        id: 'msg_1',
+        authorKind: 'human',
+        authorId: 'human_1',
+        turnId: null,
+        status: 'completed',
+        contentMd: 'User prompt',
+        createdAt: '2026-12-21T02:00:00.000Z',
+      }),
+      makeMsg({
+        id: 'msg_2',
+        status: 'streaming',
+        contentMd: 'partial ws',
+        blocks: [],
+        createdAt: '2026-12-21T02:01:00.000Z',
+      }),
+    ];
+
+    const merged = mergeCodeMessages(existing, fetched);
+    expect(merged.map((m) => m.id)).toEqual(['msg_1', 'msg_2', 'msg_ws_3']);
+    expect(merged[1]?.contentMd).toBe('partial ws delta longer text');
+    expect(merged[1]?.blocks).toEqual([{ kind: 'thought', text: 'thinking deeply' }]);
+    expect(merged[2]?.contentMd).toBe('brand new WS message');
+  });
+
+  it('prefers terminal status over streaming while keeping richer content and blocks', () => {
+    const existing = [
+      makeMsg({
+        id: 'msg_a',
+        status: 'completed',
+        contentMd: 'Finished output',
+        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'edit_file', status: 'completed', output: 'ok' }],
+      }),
+    ];
+    const fetched = [
+      makeMsg({
+        id: 'msg_a',
+        status: 'streaming',
+        contentMd: 'Fin',
+        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'edit_file', status: 'running' }],
+      }),
+    ];
+
+    const merged = mergeCodeMessages(existing, fetched);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.status).toBe('completed');
+    expect(merged[0]?.contentMd).toBe('Finished output');
+    expect(merged[0]?.blocks).toEqual(existing[0]?.blocks);
+
+    // Reverse: fetched is terminal with richer content
+    const mergedReverse = mergeCodeMessages(fetched, existing);
+    expect(mergedReverse[0]?.status).toBe('completed');
+    expect(mergedReverse[0]?.contentMd).toBe('Finished output');
+    expect(mergedReverse[0]?.blocks).toEqual(existing[0]?.blocks);
+  });
+
+  it('breaks createdAt ties deterministically by id', () => {
+    const merged = mergeCodeMessages(
+      [makeMsg({ id: 'msg_b', createdAt: NOW })],
+      [makeMsg({ id: 'msg_a', createdAt: NOW })],
+    );
+    expect(merged.map((m) => m.id)).toEqual(['msg_a', 'msg_b']);
+  });
+});
+
+describe('error payload extraction helpers', () => {
+  it('extracts DIRTY_WORKTREES payload', () => {
+    const err = new DaemonApiError('Dirty worktrees', 409, 'DIRTY_WORKTREES', undefined, {
+      error: 'Dirty worktrees',
+      code: 'DIRTY_WORKTREES',
+      dirtyWorktrees: [
+        {
+          worktreeId: 'wt_1',
+          projectId: 'proj_1',
+          projectName: 'singularity',
+          path: '/tmp/wt_1',
+          branch: 'singularity/fix-auth',
+          stagedCount: 1,
+          unstagedCount: 2,
+          untrackedCount: 0,
+          summary: '1 staged, 2 unstaged',
+        },
+      ],
+    });
+    const dirty = extractDirtyWorktrees(err);
+    expect(dirty).toHaveLength(1);
+    expect(dirty?.[0]?.projectName).toBe('singularity');
+  });
+
+  it('extracts lock conflict and existingProjectId', () => {
+    const lockErr = new DaemonApiError('Worktree locked', 409, 'WORKTREE_LOCKED', undefined, {
+      code: 'WORKTREE_LOCKED',
+      lockedByCodeSessionId: 'cs_2',
+      lockedByTitle: 'Refactor router',
+      worktreeId: 'wt_1',
+    });
+    expect(extractLockConflict(lockErr)).toEqual({
+      lockedByCodeSessionId: 'cs_2',
+      lockedByTitle: 'Refactor router',
+      worktreeId: 'wt_1',
+    });
+
+    const dupErr = new DaemonApiError('Duplicate', 409, undefined, undefined, {
+      error: 'Project already registered',
+      existingProjectId: 'proj_99',
+    });
+    expect(extractExistingProjectId(dupErr)).toBe('proj_99');
+  });
+});

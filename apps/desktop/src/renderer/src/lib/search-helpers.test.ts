@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildQuickJumpTargets, parseSearchSnippet } from './search-helpers';
+import {
+  buildCodeSessionSearchHits,
+  buildProjectSearchHits,
+  buildQuickJumpTargets,
+  parseSearchSnippet,
+  resolveProjectJumpTarget,
+} from './search-helpers';
 
 describe('parseSearchSnippet', () => {
   it('returns empty array for empty snippet', () => {
@@ -51,5 +57,47 @@ describe('buildQuickJumpTargets', () => {
     });
     expect(many).toHaveLength(9);
     expect(many[8]?.slot).toBe(9);
+  });
+});
+
+describe('Code Surface Cmd+K helpers', () => {
+  const projects = [
+    { id: 'proj_1', name: 'singularity', rootPath: '/dev/singularity', defaultBranch: 'main' },
+    { id: 'proj_2', name: 'docs-site', rootPath: '/dev/docs-site', defaultBranch: 'main' },
+  ];
+  const sessions = [
+    {
+      id: 'cs_1',
+      title: 'Fix auth bug',
+      slug: 'fix-auth-bug',
+      status: 'active' as const,
+      mounts: [{ worktree: { projectId: 'proj_1' } }],
+    },
+    {
+      id: 'cs_2',
+      title: 'Old refactor',
+      slug: 'old-refactor',
+      status: 'archived' as const,
+      mounts: [{ worktree: { projectId: 'proj_1' } }],
+    },
+  ];
+
+  it('filters Projects and Code Sessions and excludes archived sessions on empty query', () => {
+    expect(buildProjectSearchHits(projects, 'doc').map((p) => p.id)).toEqual(['proj_2']);
+    expect(buildCodeSessionSearchHits(sessions, '').map((s) => s.id)).toEqual(['cs_1']);
+    expect(buildCodeSessionSearchHits(sessions, 'refactor').map((s) => s.id)).toEqual(['cs_2']);
+    expect(buildCodeSessionSearchHits(sessions, 'auth')[0]?.projectIds).toEqual(['proj_1']);
+  });
+
+  it('resolves project jump to active session or new session modal when empty', () => {
+    expect(resolveProjectJumpTarget('proj_1', sessions)).toEqual({
+      kind: 'session',
+      codeSessionId: 'cs_1',
+      projectId: 'proj_1',
+    });
+    expect(resolveProjectJumpTarget('proj_2', sessions)).toEqual({
+      kind: 'new_session',
+      projectId: 'proj_2',
+    });
   });
 });

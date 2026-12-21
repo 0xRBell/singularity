@@ -529,6 +529,7 @@ describe('applyApprovalWsEvent', () => {
       id: 'appr_1',
       workspaceId: 'ws_1',
       botId: 'bot_1',
+      codeSessionId: null,
       conversationId: 'conv_1',
       messageId: 'msg_1',
       routineRunId: null,

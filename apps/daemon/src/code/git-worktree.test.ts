@@ -1,0 +1,522 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { Hono } from 'hono';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Project, Workspace, Worktree } from '@singularity/contracts';
+import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
+import type { DaemonAppEnv } from '../routes/helpers.js';
+import { createProjectRoutes } from '../routes/projects.js';
+import { WsHub } from '../ws-hub.js';
+import {
+  deriveCodeSessionSlug,
+  GitWorktreeError,
+  GitWorktreeService,
+  type ExecFileRunner,
+} from './git-worktree.js';
+
+const execFileAsync = promisify(nodeExecFile);
+
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const res = await execFileAsync('git', args, { cwd, encoding: 'utf8' });
+  return res.stdout.trim();
+}
+
+async function initTempRepo(baseDir: string, name = 'sample-repo'): Promise<string> {
+  const repoPath = path.join(baseDir, name);
+  fs.mkdirSync(repoPath, { recursive: true });
+  await runGit(repoPath, ['init', '-b', 'main']);
+  await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+  await runGit(repoPath, ['config', 'user.name', 'Test User']);
+  fs.writeFileSync(path.join(repoPath, 'README.md'), '# Sample\n', 'utf8');
+  fs.mkdirSync(path.join(repoPath, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repoPath, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+  await runGit(repoPath, ['add', '.']);
+  await runGit(repoPath, ['commit', '-m', 'initial commit']);
+  return fs.realpathSync(repoPath);
+}
+
+describe('GitWorktreeService & /projects routes', () => {
+  let tempRoot: string;
+  let appInternalRoot: string;
+  let repoRoot: string;
+  let storage: StorageProvider;
+  let wsHub: WsHub;
+  let service: GitWorktreeService;
+
+  beforeEach(async () => {
+    tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-gw-test-')));
+    appInternalRoot = path.join(tempRoot, '.singularity');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    repoRoot = await initTempRepo(tempRoot);
+
+    storage = createSqliteStorageProvider({ dbPath: ':memory:' });
+    await storage.migrate();
+    const now = new Date().toISOString();
+    const workspace: Workspace = {
+      id: 'ws_1',
+      name: 'Test WS',
+      rootPath: path.join(tempRoot, 'workspace'),
+      baseSystemPrompt: '',
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await storage.repos.workspaces.upsert(workspace);
+    wsHub = new WsHub();
+    service = new GitWorktreeService();
+  });
+
+  afterEach(async () => {
+    await storage.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  function makeProject(rootPath = repoRoot): Project {
+    return {
+      id: 'proj_1',
+      workspaceId: 'ws_1',
+      name: path.basename(rootPath),
+      rootPath,
+      primaryWorktreeId: 'wt_primary',
+      defaultBranch: 'main',
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  function makeApp() {
+    const app = new Hono<DaemonAppEnv>();
+    app.use('*', async (c, next) => {
+      c.set('requestContext', {
+        actor: { kind: 'human', id: 'local-owner' },
+        workspaceId: 'ws_1',
+        scopes: ['*'],
+      });
+      await next();
+    });
+    app.route('/projects', createProjectRoutes({ storage, gitWorktree: service, wsHub }));
+    return app;
+  }
+
+  it('derives clean safe slugs', () => {
+    expect(deriveCodeSessionSlug('Fix OAuth / Login Bug!!')).toBe('fix-oauth-login-bug');
+    expect(deriveCodeSessionSlug('---')).toBe('session');
+    expect(deriveCodeSessionSlug('a'.repeat(80)).length).toBeLessThanOrEqual(48);
+  });
+
+  it('normalizes subdirectory to git root and rejects non-git dirs, bare repos, and missing paths', async () => {
+    const normalized = await service.normalizeRepoRoot(path.join(repoRoot, 'src'));
+    expect(normalized.rootPath).toBe(repoRoot);
+    expect(normalized.name).toBe('sample-repo');
+    expect(normalized.defaultBranch).toBe('main');
+    expect(normalized.currentBranch).toBe('main');
+
+    const nonGit = path.join(tempRoot, 'plain-dir');
+    fs.mkdirSync(nonGit, { recursive: true });
+    await expect(service.normalizeRepoRoot(nonGit)).rejects.toMatchObject({
+      code: 'NOT_A_GIT_REPO',
+      status: 400,
+    });
+
+    const bareRepo = path.join(tempRoot, 'bare.git');
+    fs.mkdirSync(bareRepo, { recursive: true });
+    await runGit(bareRepo, ['init', '--bare']);
+    await expect(service.normalizeRepoRoot(bareRepo)).rejects.toMatchObject({
+      code: 'BARE_REPO',
+      status: 400,
+    });
+
+    await expect(service.normalizeRepoRoot(path.join(tempRoot, 'does-not-exist'))).rejects.toMatchObject({
+      code: 'PATH_NOT_FOUND',
+      status: 400,
+    });
+  });
+
+  it('/projects routes register, deduplicate with 409, block delete with active session, sync worktrees, and delete cleanly', async () => {
+    const app = makeApp();
+    const events: string[] = [];
+    const origBroadcast = wsHub.broadcast.bind(wsHub);
+    wsHub.broadcast = (wsId, type, payload) => {
+      events.push(type);
+      return origBroadcast(wsId, type, payload);
+    };
+
+    // Non-git -> 400
+    const nonGit = path.join(tempRoot, 'not-git');
+    fs.mkdirSync(nonGit, { recursive: true });
+    const badRes = await app.request('/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: nonGit }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // Register via subdirectory -> normalizes to repoRoot
+    const createRes = await app.request('/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: path.join(repoRoot, 'src') }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { project: Project; primaryWorktree: Worktree };
+    expect(created.project.rootPath).toBe(repoRoot);
+    expect(created.project.primaryWorktreeId).toBe(created.primaryWorktree.id);
+    expect(created.primaryWorktree.origin).toBe('mounted');
+    expect(events).toContain('project.created');
+
+    // Duplicate registration -> 409 with existingProjectId
+    const dupRes = await app.request('/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: repoRoot }),
+    });
+    expect(dupRes.status).toBe(409);
+    const dupJson = (await dupRes.json()) as { existingProjectId: string };
+    expect(dupJson.existingProjectId).toBe(created.project.id);
+
+    // External git worktree discovered and synced by GET /projects/:id/worktrees
+    const extWtPath = path.join(tempRoot, 'ext-wt');
+    await runGit(repoRoot, ['worktree', 'add', '-b', 'ext-feature', extWtPath, 'main']);
+    const wtRes = await app.request(`/projects/${created.project.id}/worktrees`);
+    expect(wtRes.status).toBe(200);
+    const wtJson = (await wtRes.json()) as { worktrees: Worktree[] };
+    expect(wtJson.worktrees).toHaveLength(2);
+    expect(wtJson.worktrees.some((w) => w.branch === 'ext-feature' && w.origin === 'mounted')).toBe(
+      true,
+    );
+
+    // Seed an active Code Session mounting primary worktree -> DELETE returns 409
+    const now = new Date().toISOString();
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_1',
+      workspaceId: 'ws_1',
+      driverId: 'mock',
+      name: 'Mock',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: false,
+        supportsSystemPrompt: 'none',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Active Session',
+      slug: 'active-session',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.codeSessions.upsertMount({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      worktreeId: created.primaryWorktree.id,
+      role: 'writer',
+      mountedAt: now,
+    });
+
+    const delBlockedRes = await app.request(`/projects/${created.project.id}`, {
+      method: 'DELETE',
+    });
+    expect(delBlockedRes.status).toBe(409);
+
+    // Archive session -> DELETE succeeds
+    const cs = await storage.repos.codeSessions.getById('cs_1');
+    await storage.repos.codeSessions.upsert({ ...cs!, status: 'archived' });
+    const delOkRes = await app.request(`/projects/${created.project.id}`, {
+      method: 'DELETE',
+    });
+    expect(delOkRes.status).toBe(200);
+    expect(events).toContain('project.deleted');
+  });
+
+  it('copies safe .worktreeinclude entries, warns/skips traversal/absolute/escaping symlinks/missing files', async () => {
+    const outsideFile = path.join(tempRoot, 'outside-secret.txt');
+    fs.writeFileSync(outsideFile, 'TOP_SECRET', 'utf8');
+    fs.writeFileSync(path.join(repoRoot, '.env.local'), 'API_KEY=local\n', 'utf8');
+    fs.mkdirSync(path.join(repoRoot, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'config', 'ok.json'), '{"ok":true}\n', 'utf8');
+    fs.symlinkSync(outsideFile, path.join(repoRoot, 'config', 'bad-link'));
+    fs.symlinkSync(outsideFile, path.join(repoRoot, 'escape-top'));
+    fs.writeFileSync(
+      path.join(repoRoot, '.worktreeinclude'),
+      [
+        '# comment line',
+        '',
+        '.env.local',
+        'config',
+        '../outside-secret.txt',
+        outsideFile,
+        'escape-top',
+        'missing-file.txt',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const project = makeProject();
+    const created = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'Fix Auth!',
+    });
+
+    expect(created.reusedExisting).toBe(false);
+    expect(created.branch).toBe('singularity/fix-auth');
+    expect(created.path.startsWith(path.join(appInternalRoot, 'worktrees', project.id))).toBe(true);
+    expect(fs.readFileSync(path.join(created.path, '.env.local'), 'utf8')).toBe('API_KEY=local\n');
+    expect(fs.readFileSync(path.join(created.path, 'config', 'ok.json'), 'utf8')).toBe(
+      '{"ok":true}\n',
+    );
+    expect(fs.existsSync(path.join(created.path, 'config', 'bad-link'))).toBe(false);
+    expect(fs.existsSync(path.join(created.path, 'escape-top'))).toBe(false);
+    expect(fs.existsSync(path.join(created.path, 'missing-file.txt'))).toBe(false);
+    expect(created.warnings.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('auto-suffixes colliding generated singularity/<slug> branches & dirs and handles explicitBranch rules', async () => {
+    const project = makeProject();
+    const first = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'feat-x',
+    });
+    const second = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'feat-x',
+    });
+    const third = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'feat-x',
+    });
+
+    expect(first.branch).toBe('singularity/feat-x');
+    expect(second.branch).toBe('singularity/feat-x-2');
+    expect(third.branch).toBe('singularity/feat-x-3');
+    expect(path.basename(first.path)).toBe('feat-x');
+    expect(path.basename(second.path)).toBe('feat-x-2');
+    expect(path.basename(third.path)).toBe('feat-x-3');
+
+    // Explicit branch already checked out -> reusedExisting: true
+    const reused = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'another',
+      explicitBranch: 'singularity/feat-x',
+    });
+    expect(reused.reusedExisting).toBe(true);
+    expect(reused.path).toBe(first.path);
+
+    // Explicit existing unchecked-out local branch -> checked out without -b
+    await runGit(repoRoot, ['branch', 'existing-local']);
+    const checkedOut = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'existing',
+      explicitBranch: 'existing-local',
+    });
+    expect(checkedOut.reusedExisting).toBe(false);
+    expect(checkedOut.branch).toBe('existing-local');
+    expect(await runGit(checkedOut.path, ['symbolic-ref', '--short', 'HEAD'])).toBe(
+      'existing-local',
+    );
+  });
+
+  it('inspects dirty worktree, refuses removing non-managed worktrees, removes managed keeping branch, and recreates', async () => {
+    const project = makeProject();
+    const created = await service.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'dirty-test',
+    });
+    const wt: Worktree = {
+      id: 'wt_m',
+      workspaceId: 'ws_1',
+      projectId: project.id,
+      origin: 'managed',
+      path: created.path,
+      branch: created.branch,
+      createdByCodeSessionId: 'cs_1',
+      createdAt: new Date().toISOString(),
+    };
+
+    expect(await service.inspectDirtyWorktree(wt, project.name)).toBeNull();
+
+    // Stage one file, modify another, create untracked file
+    fs.writeFileSync(path.join(created.path, 'staged.txt'), 'staged\n', 'utf8');
+    await runGit(created.path, ['add', 'staged.txt']);
+    fs.writeFileSync(path.join(created.path, 'README.md'), '# Modified\n', 'utf8');
+    fs.writeFileSync(path.join(created.path, 'untracked.txt'), 'new\n', 'utf8');
+
+    const dirty = await service.inspectDirtyWorktree(wt, project.name);
+    expect(dirty).not.toBeNull();
+    expect(dirty!.stagedCount).toBe(1);
+    expect(dirty!.unstagedCount).toBe(1);
+    expect(dirty!.untrackedCount).toBe(1);
+    expect(dirty!.summary).toBe('1 staged, 1 unstaged, 1 untracked');
+
+    // Refuse removing non-managed worktree path
+    await expect(
+      service.removeManagedWorktree({
+        repoRoot,
+        appInternalRoot,
+        worktreePath: repoRoot,
+        force: true,
+      }),
+    ).rejects.toBeInstanceOf(GitWorktreeError);
+
+    // Force-remove managed worktree; branch must remain intact
+    await service.removeManagedWorktree({
+      repoRoot,
+      appInternalRoot,
+      worktreePath: created.path,
+      force: true,
+    });
+    expect(fs.existsSync(created.path)).toBe(false);
+    const branches = await runGit(repoRoot, ['branch', '--list', created.branch]);
+    expect(branches).toContain(created.branch);
+
+    // Recreate from preserved branch
+    const recreated = await service.recreateManagedWorktree({
+      project,
+      worktreePath: created.path,
+      branch: created.branch,
+    });
+    expect(recreated.kind).toBe('recreated');
+    expect(fs.existsSync(created.path)).toBe(true);
+
+    // Missing branch returns warning cleanly
+    const missing = await service.recreateManagedWorktree({
+      project,
+      worktreePath: path.join(appInternalRoot, 'worktrees', project.id, 'gone'),
+      branch: 'singularity/does-not-exist',
+    });
+    expect(missing.kind).toBe('missing_branch');
+  });
+
+  it('lists worktree files excluding .git and blocking traversal, and returns diff summary', async () => {
+    const entries = await service.listWorktreeFiles(repoRoot);
+    expect(entries.some((e) => e.name === '.git')).toBe(false);
+    expect(entries[0]).toMatchObject({ name: 'src', kind: 'directory' });
+    expect(entries.some((e) => e.name === 'README.md' && e.kind === 'file')).toBe(true);
+
+    await expect(service.listWorktreeFiles(repoRoot, '../')).rejects.toMatchObject({
+      code: 'INVALID_PATH',
+      status: 400,
+    });
+
+    // Make staged, unstaged, untracked edits for diff
+    fs.writeFileSync(path.join(repoRoot, 'src', 'index.ts'), 'export const x = 2;\n', 'utf8');
+    await runGit(repoRoot, ['add', 'src/index.ts']);
+    fs.writeFileSync(path.join(repoRoot, 'README.md'), '# Sample\nLine 2\n', 'utf8');
+    fs.writeFileSync(path.join(repoRoot, 'extra.txt'), 'hello\n', 'utf8');
+
+    const diff = await service.getWorktreeDiff(repoRoot);
+    expect(diff.branch).toBe('main');
+    expect(diff.headSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(diff.staged).toContain('export const x = 2;');
+    expect(diff.unstaged).toContain('Line 2');
+    expect(diff.untracked).toContain('extra.txt');
+    expect(diff.summary.filesChanged).toBe(3);
+    expect(diff.summary.insertions).toBeGreaterThanOrEqual(2);
+    expect(diff.summary.deletions).toBeGreaterThanOrEqual(1);
+  });
+
+  it('caches getPullRequestStatus for 30s, bypasses on refresh, enforces 5s timeout, and degrades when gh is absent', async () => {
+    let clock = 1_000_000;
+    const mockRunner = vi.fn<ExecFileRunner>(async (_file, _args, options) => {
+      expect(options?.timeout).toBe(5000);
+      return {
+        stdout: JSON.stringify({
+          number: 42,
+          title: 'Add code sessions',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'OPEN',
+          isDraft: false,
+          reviewDecision: 'APPROVED',
+          statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+          headRefName: 'singularity/code-sessions',
+          baseRefName: 'main',
+          updatedAt: '2026-12-21T00:00:00Z',
+        }),
+        stderr: '',
+      };
+    });
+
+    const cachedService = new GitWorktreeService({ execFile: mockRunner, now: () => clock });
+    const first = await cachedService.getPullRequestStatus(repoRoot);
+    expect(first.ghAvailable).toBe(true);
+    expect(first.prStatus?.number).toBe(42);
+    expect(first.prStatus?.checksStatus).toBe('passing');
+    expect(mockRunner).toHaveBeenCalledTimes(1);
+
+    // Within 30s TTL -> cached
+    clock += 10_000;
+    await cachedService.getPullRequestStatus(repoRoot);
+    expect(mockRunner).toHaveBeenCalledTimes(1);
+
+    // Bypass cache with refresh: true
+    await cachedService.getPullRequestStatus(repoRoot, { refresh: true });
+    expect(mockRunner).toHaveBeenCalledTimes(2);
+
+    // After 30s TTL -> refetches
+    clock += 31_000;
+    await cachedService.getPullRequestStatus(repoRoot);
+    expect(mockRunner).toHaveBeenCalledTimes(3);
+
+    // Absent gh (ENOENT) degrades cleanly
+    const absentService = new GitWorktreeService({
+      execFile: async () => {
+        const err = new Error('spawn gh ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    const absent = await absentService.getPullRequestStatus(repoRoot);
+    expect(absent).toEqual({ ghAvailable: false, prStatus: null });
+
+    // Timeout degrades cleanly
+    const timeoutService = new GitWorktreeService({
+      execFile: async () => {
+        const err = new Error('Command timed out') as Error & { killed?: boolean };
+        err.killed = true;
+        throw err;
+      },
+    });
+    const timedOut = await timeoutService.getPullRequestStatus(repoRoot);
+    expect(timedOut).toEqual({ ghAvailable: false, prStatus: null });
+  });
+});

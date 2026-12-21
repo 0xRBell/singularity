@@ -10,6 +10,7 @@
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -20,6 +21,8 @@
   import RoutinesView from '$lib/components/automation/RoutinesView.svelte';
   import ServicesView from '$lib/components/automation/ServicesView.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
+  import CodeSessionCanvas from '$lib/components/code/CodeSessionCanvas.svelte';
+  import NewCodeSessionModal from '$lib/components/code/NewCodeSessionModal.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -52,6 +55,10 @@
             : null)),
   );
 
+  let selectedCodeSession = $derived(
+    codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
+  );
+
   let totalActiveTurns = $derived.by(() => {
     let count = 0;
     const seen = new Set<string>();
@@ -66,6 +73,7 @@
         count += 1;
       }
     }
+    count += codeSessionsStore.activeTurnCount;
     return count;
   });
 
@@ -76,7 +84,10 @@
   );
 
   let isChatView = $derived(
-    uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot),
+    uiStore.activeView === 'chat' &&
+      (uiStore.activeSurface === 'code'
+        ? Boolean(selectedCodeSession)
+        : Boolean(selectedConversation || selectedBot)),
   );
   // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
   // the old header padding, and grow when status pills sit beside the toggle.
@@ -126,7 +137,11 @@
       pluginsStore.hydrate(),
       routinesStore.hydrate(),
       servicesStore.hydrate(),
+      codeSessionsStore.hydrate(),
     ]);
+    if (uiStore.selectedCodeSessionId) {
+      await codeSessionsStore.openSession(uiStore.selectedCodeSessionId).catch(() => {});
+    }
     const activeConvId = uiStore.selectedConversationId ?? selectedConversation?.id;
     if (activeConvId) {
       await conversationsStore.openConversation(activeConvId).catch(() => {});
@@ -155,6 +170,7 @@
         pluginsStore.hydrate(),
         routinesStore.hydrate(),
         servicesStore.hydrate(),
+        codeSessionsStore.hydrate(),
       ]);
 
       const firstChannel = conversationsStore.channels[0];
@@ -178,11 +194,44 @@
 
   $effect(() => {
     const offEvents = daemonClient.onEvent((event) => {
+      const hadSelectedCodeSession = Boolean(
+        uiStore.selectedCodeSessionId &&
+          codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
+      );
       workspaceStore.applyWsEvent(event);
       conversationsStore.applyWsEvent(event);
       approvalsStore.applyWsEvent(event);
       routinesStore.applyWsEvent(event);
       servicesStore.applyWsEvent(event);
+      codeSessionsStore.applyWsEvent(event);
+
+      if (
+        (event.type === 'approval.created' || event.type === 'approval.resolved') &&
+        approvalsStore.hydrated
+      ) {
+        const approval = (event.payload as { approval?: { codeSessionId?: string | null } } | null)
+          ?.approval;
+        if (approval?.codeSessionId) {
+          codeSessionsStore.syncPendingApprovalCount(
+            approval.codeSessionId,
+            approvalsStore.pendingForCodeSession(approval.codeSessionId).length,
+          );
+        }
+      }
+
+      if (event.type === 'project.deleted') {
+        const deletedProjectId = (event.payload as { projectId?: string } | null)?.projectId;
+        if (deletedProjectId && uiStore.selectedProjectId === deletedProjectId) {
+          uiStore.selectedProjectId = null;
+        }
+        if (
+          hadSelectedCodeSession &&
+          uiStore.selectedCodeSessionId &&
+          !codeSessionsStore.getSession(uiStore.selectedCodeSessionId)
+        ) {
+          uiStore.selectedCodeSessionId = null;
+        }
+      }
     });
     const offState = daemonClient.onStateChange((state) => {
       uiStore.wsState = state;
@@ -242,7 +291,12 @@
     const canUseWorkbench = uiStore.connectionState === 'online' && !needsOnboarding;
 
     if (lowerKey === 'k' && !e.shiftKey && !e.altKey) {
-      if (canUseWorkbench && !uiStore.newBotModalOpen && !uiStore.newChannelModalOpen) {
+      if (
+        canUseWorkbench &&
+        !uiStore.newBotModalOpen &&
+        !uiStore.newChannelModalOpen &&
+        !uiStore.newCodeSessionModalOpen
+      ) {
         e.preventDefault();
         uiStore.toggleCommandPalette();
       }
@@ -280,6 +334,7 @@
       !uiStore.commandPaletteOpen &&
       !uiStore.newBotModalOpen &&
       !uiStore.newChannelModalOpen &&
+      !uiStore.newCodeSessionModalOpen &&
       e.key >= '1' &&
       e.key <= '9'
     ) {
@@ -368,7 +423,7 @@
     >
       <!-- Drag rect stops before the floating controls. The conversation header
            excludes the same gutters; a drag box that includes them swallows clicks. -->
-      <div class="absolute inset-x-0 top-0 z-10 flex h-11">
+      <div class="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11">
         {#if !uiStore.leftRailOpen}
           <div class="pointer-events-none w-48 shrink-0"></div>
         {/if}
@@ -455,6 +510,36 @@
         <ProvidersView />
       {:else if uiStore.activeView === 'settings'}
         <SettingsView />
+      {:else if uiStore.activeSurface === 'code'}
+        {#if selectedCodeSession}
+          <CodeSessionCanvas session={selectedCodeSession} />
+        {:else}
+          <div
+            class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
+          >
+            <h2 class="text-[24px] font-normal tracking-tight text-base-content">
+              {codeSessionsStore.projects.length === 0 ? 'No Projects registered' : 'Code Sessions'}
+            </h2>
+            <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
+              {#if codeSessionsStore.projects.length === 0}
+                Register a git repository from the sidebar to start durable coding sessions on isolated Worktrees.
+              {:else}
+                Select a Code Session from the sidebar, or start a new one.
+              {/if}
+            </p>
+            {#if codeSessionsStore.projects.length > 0}
+              <div class="mt-5">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onclick={() => uiStore.openNewCodeSessionModal()}
+                >
+                  New Code Session
+                </Button>
+              </div>
+            {/if}
+          </div>
+        {/if}
       {:else if selectedConversation || selectedBot}
         <ConversationView conversation={selectedConversation} bot={selectedBot} />
       {:else}
@@ -493,5 +578,9 @@
 
   {#if uiStore.newChannelModalOpen}
     <NewChannelModal />
+  {/if}
+
+  {#if uiStore.newCodeSessionModalOpen}
+    <NewCodeSessionModal />
   {/if}
 </div>

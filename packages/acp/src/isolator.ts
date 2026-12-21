@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export interface IsolationPolicy {
+  mode?: 'bot' | 'code_session';
   workspaceRoot: string;
   appInternalRoot: string;
   botHomeDir: string;
@@ -12,7 +13,34 @@ export interface IsolationPolicy {
   otherBotPrivateDirs: string[];
   sharedDir: string;
   extraReadWritePaths: string[];
+  writableWorktreePaths?: string[];
+  readOnlyWorktreePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
+}
+
+export function buildCodeSessionIsolationPolicy(params: {
+  workspaceRoot: string;
+  appInternalRoot: string;
+  writableWorktreePaths: string[];
+  readOnlyWorktreePaths: string[];
+  sandboxRuntimeWritePaths?: string[];
+}): IsolationPolicy {
+  return {
+    mode: 'code_session',
+    workspaceRoot: params.workspaceRoot,
+    appInternalRoot: params.appInternalRoot,
+    botHomeDir: '',
+    botPrivateDir: '',
+    otherBotHomes: [],
+    otherBotPrivateDirs: [],
+    sharedDir: '',
+    extraReadWritePaths: [],
+    writableWorktreePaths: params.writableWorktreePaths,
+    readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+    ...(params.sandboxRuntimeWritePaths
+      ? { sandboxRuntimeWritePaths: params.sandboxRuntimeWritePaths }
+      : {}),
+  };
 }
 
 export interface WrappedSpawnCommand {
@@ -96,7 +124,84 @@ function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] 
   };
 }
 
+function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
+  const lines: string[] = [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+  ];
+
+  // Allow writes to safe system/temp locations and driver runtime paths
+  const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/dtracehelper'];
+  for (const lit of allowWriteLiterals) {
+    lines.push(`(allow file-write* (literal "${escapeSeatbeltString(lit)}"))`);
+  }
+
+  const allowWriteSubpaths = expandCanonicalPaths([
+    '/tmp',
+    '/private/tmp',
+    '/var/folders',
+    '/private/var/folders',
+    os.tmpdir(),
+    ...(policy.sandboxRuntimeWritePaths ?? []),
+  ]);
+  for (const resolved of allowWriteSubpaths) {
+    lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Deny read+write on ~/Singularity/bots, shared, and services (do NOT allow workspaceRoot)
+  if (policy.workspaceRoot) {
+    const denyWorkspaceTrees = expandCanonicalPaths([
+      path.join(policy.workspaceRoot, 'bots'),
+      path.join(policy.workspaceRoot, 'shared'),
+      path.join(policy.workspaceRoot, 'services'),
+    ]);
+    for (const resolved of denyWorkspaceTrees) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  // Deny credential/personal host trees and sensitive /etc files
+  const sensitive = sensitiveHostReadDenyPaths();
+  for (const resolved of expandCanonicalPaths(sensitive.subpaths)) {
+    lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const lit of ['/etc/passwd', '/etc/master.passwd', '/etc/shadow', '/etc/sudoers']) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(lit)}"))`);
+  }
+
+  // Deny read+write on appInternalRoot (SQLite DB, secrets, daemon token, etc.)
+  if (policy.appInternalRoot) {
+    for (const resolved of expandCanonicalPaths([policy.appInternalRoot])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  // CRITICAL LAST-MATCH-WINS ORDERING: re-allow mounted worktrees AFTER appInternalRoot
+  // and sensitive-path deny rules because managed worktrees live under
+  // <appInternalRoot>/worktrees/<projectId>/<slug>/.
+  const readOnlyRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
+  for (const resolved of readOnlyRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  const writableRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  for (const resolved of writableRoots) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
 export function buildSeatbeltProfile(policy: IsolationPolicy): string {
+  if (policy.mode === 'code_session') {
+    return buildCodeSessionSeatbeltProfile(policy);
+  }
+
   const lines: string[] = [
     '(version 1)',
     '(allow default)',
@@ -355,12 +460,55 @@ export function checkPathAccess(
 
   let resolved: string;
   try {
-    resolved = resolveRealPathSafe(targetPath, baseDir ?? policy.botHomeDir);
+    const defaultBase =
+      policy.mode === 'code_session'
+        ? (baseDir ??
+            policy.writableWorktreePaths?.[0] ??
+            policy.readOnlyWorktreePaths?.[0] ??
+            policy.botHomeDir)
+        : (baseDir ?? policy.botHomeDir);
+    resolved = resolveRealPathSafe(targetPath, defaultBase);
   } catch (err) {
     return {
       allowed: false,
       resolvedPath: targetPath,
       reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (policy.mode === 'code_session') {
+    const writableRoots = (policy.writableWorktreePaths ?? []).filter(Boolean);
+    const readOnlyRoots = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
+    const inWritable = writableRoots.some((root) => isSubpath(resolved, root));
+    const inReadOnly = readOnlyRoots.some((root) => isSubpath(resolved, root));
+
+    // Check mounted worktree roots BEFORE rejecting appInternalRoot, since managed
+    // worktrees live under <appInternalRoot>/worktrees/<projectId>/<slug>/.
+    if (mode === 'write') {
+      if (inWritable) {
+        return { allowed: true, resolvedPath: resolved };
+      }
+      if (inReadOnly) {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Write access denied to read-only mounted worktree: ${resolved}`,
+        };
+      }
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: `Write access denied outside writable mounted worktrees: ${resolved}`,
+      };
+    }
+
+    if (inWritable || inReadOnly) {
+      return { allowed: true, resolvedPath: resolved };
+    }
+    return {
+      allowed: false,
+      resolvedPath: resolved,
+      reason: `Read access denied outside mounted worktrees: ${resolved}`,
     };
   }
 

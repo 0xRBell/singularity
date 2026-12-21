@@ -116,6 +116,7 @@ describe('DaemonClient REST', () => {
       id: 'appr_1',
       workspaceId: 'ws_1',
       botId: 'bot_1',
+      codeSessionId: null,
       conversationId: 'conv_1',
       messageId: 'msg_1',
       routineRunId: null,
@@ -578,5 +579,83 @@ describe('resolveBrowserDaemonConfig', () => {
     const fallback = resolveBrowserDaemonConfig({ pathname: '/', search: '', hash: '' }, null, null);
     expect(fallback.token).toBeNull();
     expect(fallback.url).toBe('http://127.0.0.1:43010');
+  });
+});
+
+describe('DaemonClient Projects & Code Sessions', () => {
+  const configProvider = async () => ({
+    url: 'http://127.0.0.1:43010',
+    token: 'tok',
+    defaultWorkspacePath: '/tmp/ws',
+  });
+
+  it('preserves full JSON error body on DaemonApiError.data for 409 conflicts', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: 'Dirty managed worktrees',
+          code: 'DIRTY_WORKTREES',
+          dirtyWorktrees: [{ worktreeId: 'wt_1', projectName: 'singularity' }],
+        },
+        409,
+      ),
+    );
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    let caught: unknown;
+    try {
+      await client.archiveCodeSession('cs_1');
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(DaemonApiError);
+    const apiErr = caught as DaemonApiError;
+    expect(apiErr.status).toBe(409);
+    expect(apiErr.code).toBe('DIRTY_WORKTREES');
+    expect(apiErr.data?.dirtyWorktrees).toEqual([
+      { worktreeId: 'wt_1', projectName: 'singularity' },
+    ]);
+  });
+
+  it('calls Project and Code Session routes under /api/v1', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ projects: [] }))
+      .mockResolvedValueOnce(jsonResponse({ codeSessions: [] }))
+      .mockResolvedValueOnce(jsonResponse({ entries: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          branch: 'main',
+          headSha: 'abc1234',
+          staged: '',
+          unstaged: '',
+          untracked: [],
+          summary: { filesChanged: 0, insertions: 0, deletions: 0 },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ worktrees: {}, ghAvailable: false }));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+    await client.listProjects();
+    await client.listCodeSessions({ status: 'all', projectId: 'proj_1' });
+    await client.listWorktreeFiles('cs_1', 'wt_1', 'src/lib');
+    await client.getWorktreeDiff('cs_1', 'wt_1');
+    const pr = await client.getCodeSessionPrStatus('cs_1', { refresh: true });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43010/api/v1/projects');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions?status=all&projectId=proj_1',
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/worktrees/wt_1/files?path=src%2Flib',
+    );
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/worktrees/wt_1/diff',
+    );
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pr-status?refresh=1',
+    );
+    expect(pr.ghAvailable).toBe(false);
   });
 });

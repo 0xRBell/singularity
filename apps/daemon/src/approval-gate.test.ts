@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Bot, ProviderProfile, Workspace } from '@singularity/contracts';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
-import { ApprovalGate } from './approval-gate.js';
+import {
+  ApprovalGate,
+  evaluateCodeSessionPolicy,
+  inspectCodeLooseShellCommand,
+} from './approval-gate.js';
 import { WsHub } from './ws-hub.js';
 
 describe('ApprovalGate', () => {
@@ -245,6 +249,7 @@ describe('ApprovalGate', () => {
       id: 'appr_orphan',
       workspaceId: 'ws_1',
       botId: 'bot_1',
+      codeSessionId: null,
       conversationId: 'conv_1',
       messageId: 'msg_1',
       routineRunId: null,
@@ -527,5 +532,269 @@ describe('ApprovalGate', () => {
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'npm install left-pad' }, '', ctx),
     ).toBe('ask');
+  });
+
+  it('enforces code_default and code_loose policies and static git push / boundary guardrails', () => {
+    const writableWt = '/tmp/singularity-code/worktrees/proj_1/feat-a';
+    const readOnlyWt = '/tmp/singularity-code/readonly-repo';
+    const defaultBranchesByWorktree = new Map([[writableWt, 'main']]);
+    const currentBranchesByWorktree = new Map<string, string | null>([
+      [writableWt, 'singularity/feat-a'],
+    ]);
+
+    const baseCtx = {
+      cwd: writableWt,
+      defaultBranchesByWorktree,
+      currentBranchesByWorktree,
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [readOnlyWt],
+    };
+
+    // code_default: reads allowed in writer & reader; writes allowed only in writer; shell & network ask
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { readOnly: true, path: `${writableWt}/src/a.ts` },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { readOnly: true, path: `${readOnlyWt}/README.md` },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'file_write',
+        payload: { path: `${writableWt}/src/a.ts` },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'file_write',
+        payload: { path: `${readOnlyWt}/README.md` },
+      }),
+    ).toMatchObject({ outcome: 'ask', forceAsk: true });
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'shell',
+        payload: { command: 'git status' },
+      }).outcome,
+    ).toBe('ask');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { toolName: 'fetch_url' },
+      }).outcome,
+    ).toBe('ask');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCtx,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { readOnly: true, path: '/etc/passwd' },
+      }),
+    ).toMatchObject({ outcome: 'ask', forceAsk: true });
+
+    // code_loose: safe shell, commit, non-force push to feature branch, gh pr create/edit allowed
+    for (const cmd of [
+      'npm test',
+      'git commit -m "feat: add x"',
+      'git push -u origin singularity/feat-a',
+      'git push origin singularity/feat-a',
+      'gh pr create --title "feat" --body "desc"',
+      'gh pr edit 12 --title "updated"',
+    ]) {
+      expect(inspectCodeLooseShellCommand(cmd, baseCtx).allowed, cmd).toBe(true);
+      expect(
+        evaluateCodeSessionPolicy({
+          ...baseCtx,
+          autonomyPolicy: 'code_loose',
+          category: 'shell',
+          payload: { command: cmd },
+        }).outcome,
+        cmd,
+      ).toBe('allow');
+    }
+
+    // code_loose: force pushes, default branch pushes, chained danger, subshells, wrappers, and outside/read-only paths MUST forceAsk
+    for (const cmd of [
+      'git push -f origin singularity/feat-a',
+      'git push --force origin singularity/feat-a',
+      'git push --force-with-lease origin singularity/feat-a',
+      'git push --force-with-lease=refs/heads/singularity/feat-a:abc123 origin singularity/feat-a',
+      'git push origin +singularity/feat-a',
+      'git push origin main',
+      'git push origin HEAD:main',
+      'git push origin feature:refs/heads/main',
+      'npm test && git push --force',
+      'echo $(git push --force origin main)',
+      '`git push --force`',
+      'env git push --force',
+      'command git push origin main',
+      'git push --repo=origin main',
+      'git push --all',
+      'git push --mirror',
+      `rm ${readOnlyWt}/file.txt`,
+      `git -C ${readOnlyWt} commit -m x`,
+      'cat ~/.ssh/id_rsa',
+      'ls /etc/passwd',
+      'ls ../outside-repo',
+    ]) {
+      const res = inspectCodeLooseShellCommand(cmd, baseCtx);
+      expect(res.allowed, cmd).toBe(false);
+      expect(res.forceAsk, cmd).toBe(true);
+    }
+
+    // Bare `git push` while checked out on default branch MUST forceAsk
+    const onMainCtx = {
+      ...baseCtx,
+      currentBranchesByWorktree: new Map<string, string | null>([[writableWt, 'main']]),
+    };
+    expect(inspectCodeLooseShellCommand('git push', onMainCtx)).toMatchObject({
+      allowed: false,
+      forceAsk: true,
+    });
+    expect(inspectCodeLooseShellCommand('git push origin', onMainCtx)).toMatchObject({
+      allowed: false,
+      forceAsk: true,
+    });
+  });
+
+  it('creates Code Session approvals with botId: null, never persists Approve Always rules, cancels by session, and fires onApprovalResolved for standalone approvals', async () => {
+    const now = new Date().toISOString();
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Feature B',
+      slug: 'feature-b',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const writableWt = '/tmp/singularity-code/worktrees/proj_1/feat-b';
+    const permPromise = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run pnpm test',
+      payload: { command: 'pnpm test' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    const pending = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_1',
+    });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.botId).toBeNull();
+    expect(pending[0]!.codeSessionId).toBe('cs_1');
+
+    // Sending approve_always on a Code Session approval must return invalid_decision and leave it pending
+    const invalidAlways = await gate.resolveApproval(
+      pending[0]!.id,
+      'approve_always',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(invalidAlways.status).toBe('invalid_decision');
+    const stillPending = await storage.repos.approvals.getById(pending[0]!.id);
+    expect(stillPending?.status).toBe('pending');
+
+    // Resolving with approve_once succeeds
+    const resolved = await gate.resolveApproval(
+      pending[0]!.id,
+      'approve_once',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(resolved.status).toBe('ok');
+    expect(await permPromise).toBe('approve_once');
+
+    // cancelForCodeSession expires pending Code Session approvals and denies waiter
+    const cancelPromise = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run pnpm build',
+      payload: { command: 'pnpm build' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await gate.cancelForCodeSession('cs_1')).toBe(1);
+    expect(await cancelPromise).toBe('deny');
+
+    // Standalone approval + onApprovalResolved callback (e.g. project_register)
+    let callbackHit: { category: string; decision: string } | null = null;
+    gate.setOnApprovalResolved((approval, decision) => {
+      callbackHit = { category: approval.category, decision };
+    });
+
+    const standalone = await gate.createStandaloneApproval({
+      workspaceId: 'ws_1',
+      botId: null,
+      category: 'project_register',
+      title: 'Register /tmp/my-repo',
+      payload: { path: '/tmp/my-repo' },
+    });
+    expect(standalone.status).toBe('pending');
+    expect(standalone.botId).toBeNull();
+
+    // approve_always is also rejected for project_register approvals
+    const invalidStandaloneAlways = await gate.resolveApproval(
+      standalone.id,
+      'approve_always',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(invalidStandaloneAlways.status).toBe('invalid_decision');
+    expect((await storage.repos.approvals.getById(standalone.id))?.status).toBe('pending');
+
+    const standaloneRes = await gate.resolveApproval(
+      standalone.id,
+      'approve_once',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(standaloneRes.status).toBe('ok');
+    expect(callbackHit).toEqual({ category: 'project_register', decision: 'approve_once' });
   });
 });

@@ -5,10 +5,16 @@ import type {
   ApprovalCategory,
   ApprovalDecision,
   Bot,
+  CodeAutonomyPolicy,
   PolicyRule,
   UnattendedApprovalMode,
 } from '@singularity/contracts';
-import { checkPathAccess, resolveRealPathSafe, type IsolationPolicy } from '@singularity/acp';
+import {
+  buildCodeSessionIsolationPolicy,
+  checkPathAccess,
+  resolveRealPathSafe,
+  type IsolationPolicy,
+} from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
 import { CONTROL_PLANE_READ_ONLY_TOOL_NAMES } from './harness-control-plane.js';
 import type { WsHub } from './ws-hub.js';
@@ -45,12 +51,64 @@ export interface ApprovalRequestInput {
 interface PendingApprovalEntry {
   approvalId: string;
   workspaceId: string;
-  conversationId: string;
+  conversationId: string | null;
+  codeSessionId?: string | null;
   turnId?: string;
-  botId: string;
+  botId: string | null;
   timer?: ReturnType<typeof setTimeout>;
   onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
   resolve: (decision: ApprovalDecision) => void;
+}
+
+export interface CodeSessionShellInspectContext {
+  cwd: string;
+  defaultBranchesByWorktree: Map<string, string>;
+  currentBranchesByWorktree: Map<string, string | null>;
+  writableWorktreePaths: string[];
+  readOnlyWorktreePaths: string[];
+}
+
+export interface CodeSessionShellInspectResult {
+  allowed: boolean;
+  forceAsk: boolean;
+  reason?: string;
+}
+
+export interface CodeSessionPolicyInput {
+  autonomyPolicy: CodeAutonomyPolicy;
+  category: ApprovalCategory;
+  payload: Record<string, unknown>;
+  title?: string;
+  cwd: string;
+  defaultBranchesByWorktree: Map<string, string>;
+  currentBranchesByWorktree: Map<string, string | null>;
+  writableWorktreePaths: string[];
+  readOnlyWorktreePaths: string[];
+}
+
+export interface CodeSessionPolicyResult {
+  outcome: 'allow' | 'ask';
+  forceAsk: boolean;
+  reason?: string;
+}
+
+export interface CodeSessionApprovalRequestInput extends CodeSessionPolicyInput {
+  workspaceId: string;
+  codeSessionId: string;
+  messageId?: string | null;
+  turnId?: string;
+  title: string;
+  onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+}
+
+export interface StandaloneApprovalInput {
+  workspaceId: string;
+  botId: string | null;
+  conversationId?: string | null;
+  codeSessionId?: string | null;
+  category: ApprovalCategory;
+  title: string;
+  payload: Record<string, unknown>;
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -509,6 +567,913 @@ function isAllowedReadPathArg(
   return true;
 }
 
+const GIT_PUSH_OPTIONS_WITH_VALUE = new Set([
+  '--repo',
+  '-o',
+  '--push-option',
+  '--receive-pack',
+  '--exec',
+  '--upload-pack',
+]);
+
+const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+]);
+
+const MUTATING_SHELL_BINS = new Set([
+  'rm',
+  'mv',
+  'cp',
+  'touch',
+  'mkdir',
+  'rmdir',
+  'tee',
+  'chmod',
+  'chown',
+  'truncate',
+  'dd',
+  'ln',
+  'install',
+  'patch',
+]);
+
+const MUTATING_GIT_SUBCOMMANDS = new Set([
+  'commit',
+  'add',
+  'checkout',
+  'switch',
+  'reset',
+  'clean',
+  'apply',
+  'am',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'stash',
+  'rm',
+  'mv',
+]);
+
+function hasUnquotedSubshellOrSubstitution(command: string): boolean {
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const next = command[i + 1];
+
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if ((ch === '$' && next === '(') || ch === '`') {
+        return true;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (
+      (ch === '$' && next === '(') ||
+      (ch === '<' && next === '(') ||
+      (ch === '>' && next === '(') ||
+      ch === '`' ||
+      ch === '(' ||
+      ch === ')'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInPlaceScriptMutation(bin: string, args: string[]): boolean {
+  if (bin !== 'sed' && bin !== 'perl') return false;
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg === '--in-place' || arg.startsWith('--in-place=')) return true;
+    if (/^-[a-zA-Z]*i/.test(arg)) return true;
+  }
+  return false;
+}
+
+function isReadOnlyWorktreeTarget(
+  targetPath: string,
+  codePolicy: IsolationPolicy,
+  cwd: string,
+): boolean {
+  if (targetPath === '/dev/null') {
+    return false;
+  }
+  const readCheck = checkPathAccess(targetPath, 'read', codePolicy, cwd);
+  if (!readCheck.allowed) return false;
+  const writeCheck = checkPathAccess(targetPath, 'write', codePolicy, cwd);
+  return !writeCheck.allowed;
+}
+
+function collectRedirectionTargets(tokens: string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const standalone = /^(?:\d*|&)(?:>>|>\||>)$/.test(token);
+    if (standalone) {
+      const next = tokens[i + 1];
+      if (next && !next.startsWith('&')) {
+        targets.push(next);
+      }
+      continue;
+    }
+    const attached = token.match(/^(?:\d*|&)(?:>>|>\||>)(.+)$/);
+    if (attached && attached[1] && !attached[1].startsWith('&')) {
+      targets.push(attached[1]);
+    }
+  }
+  return targets;
+}
+
+function unwrapCommandWrappers(
+  tokens: string[],
+): { cmdIdx: number; chdirArgs: string[] } {
+  let cmdIdx = 0;
+  const chdirArgs: string[] = [];
+
+  while (cmdIdx < tokens.length) {
+    while (cmdIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[cmdIdx]!)) {
+      cmdIdx += 1;
+    }
+    if (cmdIdx >= tokens.length) {
+      break;
+    }
+    const wrapper = path.basename(tokens[cmdIdx]!);
+
+    if (wrapper === 'env') {
+      cmdIdx += 1;
+      while (cmdIdx < tokens.length) {
+        const t = tokens[cmdIdx]!;
+        if (t === '--') {
+          cmdIdx += 1;
+          break;
+        }
+        if (t === '-u' || t === '--unset' || t === '-S' || t === '--split-string') {
+          cmdIdx += 2;
+          continue;
+        }
+        if ((t === '-C' || t === '--chdir') && cmdIdx + 1 < tokens.length) {
+          chdirArgs.push(tokens[cmdIdx + 1]!);
+          cmdIdx += 2;
+          continue;
+        }
+        if (t.startsWith('--chdir=')) {
+          chdirArgs.push(t.slice('--chdir='.length));
+          cmdIdx += 1;
+          continue;
+        }
+        if (
+          t === '-i' ||
+          t === '--ignore-environment' ||
+          t === '-0' ||
+          t === '--null' ||
+          t === '-v' ||
+          t === '--debug' ||
+          t.startsWith('--unset=') ||
+          t.startsWith('--split-string=') ||
+          (t.startsWith('-u') && t.length > 2) ||
+          /^[A-Za-z_][A-Za-z0-9_]*=/.test(t)
+        ) {
+          cmdIdx += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    if (wrapper === 'command') {
+      cmdIdx += 1;
+      while (cmdIdx < tokens.length) {
+        const t = tokens[cmdIdx]!;
+        if (t === '--') {
+          cmdIdx += 1;
+          break;
+        }
+        if (/^-[pvV]+$/.test(t)) {
+          cmdIdx += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    if (wrapper === 'exec') {
+      cmdIdx += 1;
+      while (cmdIdx < tokens.length) {
+        const t = tokens[cmdIdx]!;
+        if (t === '--') {
+          cmdIdx += 1;
+          break;
+        }
+        if (t === '-a' && cmdIdx + 1 < tokens.length) {
+          cmdIdx += 2;
+          continue;
+        }
+        if (/^-[lc]+$/.test(t)) {
+          cmdIdx += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    if (wrapper === 'nohup') {
+      cmdIdx += 1;
+      if (tokens[cmdIdx] === '--') {
+        cmdIdx += 1;
+      }
+      continue;
+    }
+
+    if (wrapper === 'nice') {
+      cmdIdx += 1;
+      while (cmdIdx < tokens.length) {
+        const t = tokens[cmdIdx]!;
+        if (t === '--') {
+          cmdIdx += 1;
+          break;
+        }
+        if ((t === '-n' || t === '--adjustment') && cmdIdx + 1 < tokens.length) {
+          cmdIdx += 2;
+          continue;
+        }
+        if (t.startsWith('--adjustment=') || /^-\d+$/.test(t)) {
+          cmdIdx += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    if (wrapper === 'time') {
+      cmdIdx += 1;
+      while (cmdIdx < tokens.length) {
+        const t = tokens[cmdIdx]!;
+        if (t === '--') {
+          cmdIdx += 1;
+          break;
+        }
+        if (
+          (t === '-f' || t === '--format' || t === '-o' || t === '--output') &&
+          cmdIdx + 1 < tokens.length
+        ) {
+          cmdIdx += 2;
+          continue;
+        }
+        if (
+          t === '-p' ||
+          t === '-l' ||
+          t.startsWith('--format=') ||
+          t.startsWith('--output=')
+        ) {
+          cmdIdx += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    break;
+  }
+
+  return { cmdIdx, chdirArgs };
+}
+
+function splitShellChain(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const next = command[i + 1];
+
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      current += ch;
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+
+  const trimmed = current.trim();
+  if (trimmed) segments.push(trimmed);
+  return segments;
+}
+
+function isAllowedTempOrNullPath(rawPath: string): boolean {
+  if (rawPath === '/dev/null') return true;
+  if (rawPath === '/tmp' || rawPath.startsWith('/tmp/')) return true;
+  if (rawPath === '/private/tmp' || rawPath.startsWith('/private/tmp/')) return true;
+  return false;
+}
+
+function lookupBranchForWorktree<T>(
+  map: Map<string, T>,
+  targetPath: string,
+): T | undefined {
+  let resolvedTarget: string;
+  try {
+    resolvedTarget = resolveRealPathSafe(targetPath);
+  } catch {
+    resolvedTarget = path.resolve(targetPath);
+  }
+  const norm = (value: string) =>
+    process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
+  const normTarget = norm(resolvedTarget);
+
+  let bestKeyLen = -1;
+  let bestVal: T | undefined;
+  for (const [key, value] of map.entries()) {
+    let resolvedKey: string;
+    try {
+      resolvedKey = resolveRealPathSafe(key);
+    } catch {
+      resolvedKey = path.resolve(key);
+    }
+    const normKey = norm(resolvedKey);
+    const matches =
+      normTarget === normKey ||
+      normTarget.startsWith(normKey.endsWith(path.sep) ? normKey : `${normKey}${path.sep}`);
+    if (matches && normKey.length > bestKeyLen) {
+      bestKeyLen = normKey.length;
+      bestVal = value;
+    }
+  }
+  return bestVal;
+}
+
+function extractPathFromToken(token: string): string | null {
+  // Handle shell redirection prefixes like >/path, >>/path, 2>/path, </path
+  const redirMatch = token.match(/^(?:\d*)(?:>>|>|<)(.+)$/);
+  if (redirMatch && redirMatch[1]) {
+    return redirMatch[1];
+  }
+  // Handle --flag=value where value looks like a path
+  if (token.startsWith('--')) {
+    const eqIdx = token.indexOf('=');
+    if (eqIdx === -1) return null;
+    const val = token.slice(eqIdx + 1);
+    if (val.startsWith('~') || val.startsWith('/') || val === '..' || val.startsWith('../') || val.includes('/../')) {
+      return val;
+    }
+    return null;
+  }
+  if (token.startsWith('-')) return null;
+  if (
+    token.startsWith('~') ||
+    token.startsWith('/') ||
+    token === '..' ||
+    token.startsWith('../') ||
+    token.includes('/../')
+  ) {
+    return token;
+  }
+  return null;
+}
+
+export function inspectCodeLooseShellCommand(
+  rawCommand: string,
+  ctx: CodeSessionShellInspectContext,
+): CodeSessionShellInspectResult {
+  const unwrapped = unwrapSingleShellWrapper(rawCommand);
+  if (!unwrapped) {
+    return { allowed: false, forceAsk: true, reason: 'Empty shell command' };
+  }
+
+  if (hasUnquotedSubshellOrSubstitution(unwrapped)) {
+    return {
+      allowed: false,
+      forceAsk: true,
+      reason: 'Subshell or command substitution requires approval',
+    };
+  }
+
+  const codePolicy = buildCodeSessionIsolationPolicy({
+    workspaceRoot: '',
+    appInternalRoot: '',
+    writableWorktreePaths: ctx.writableWorktreePaths,
+    readOnlyWorktreePaths: ctx.readOnlyWorktreePaths,
+  });
+
+  const segments = splitShellChain(unwrapped);
+  let effectiveCwd = ctx.cwd;
+  const hasReadOnlyWorktrees = ctx.readOnlyWorktreePaths.length > 0;
+
+  for (const segment of segments) {
+    const segUnwrapped = unwrapSingleShellWrapper(segment);
+    if (hasUnquotedSubshellOrSubstitution(segUnwrapped)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: 'Subshell or command substitution requires approval',
+      };
+    }
+
+    const tokens = tokenizeShellCommand(segUnwrapped);
+    if (!tokens || tokens.length === 0) {
+      return { allowed: false, forceAsk: true, reason: 'Unparseable shell command' };
+    }
+
+    const { cmdIdx, chdirArgs } = unwrapCommandWrappers(tokens);
+    let commandCwd = effectiveCwd;
+    for (const dirArg of chdirArgs) {
+      if (dirArg.startsWith('~')) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${dirArg}`,
+        };
+      }
+      const check = checkPathAccess(dirArg, 'read', codePolicy, commandCwd);
+      if (!check.allowed) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${dirArg}`,
+        };
+      }
+      commandCwd = check.resolvedPath;
+    }
+
+    if (cmdIdx >= tokens.length) {
+      continue;
+    }
+    const bin = path.basename(tokens[cmdIdx]!);
+    const args = tokens.slice(cmdIdx + 1);
+
+    // Track `cd <dir>` while enforcing mounted worktree boundary
+    if (bin === 'cd') {
+      const target = args[0] ?? '~';
+      if (target.startsWith('~')) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${target}`,
+        };
+      }
+      const check = checkPathAccess(target, 'read', codePolicy, commandCwd);
+      if (!check.allowed) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${target}`,
+        };
+      }
+      effectiveCwd = check.resolvedPath;
+      continue;
+    }
+
+    // Check every argument token for paths escaping mounted worktrees
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      const extractedPath = extractPathFromToken(arg);
+      if (!extractedPath) continue;
+      if (extractedPath.startsWith('~')) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${extractedPath}`,
+        };
+      }
+      if (extractedPath.startsWith('/') && isAllowedTempOrNullPath(extractedPath)) {
+        continue;
+      }
+      const check = checkPathAccess(extractedPath, 'read', codePolicy, commandCwd);
+      if (!check.allowed) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Shell path outside mounted worktrees: ${extractedPath}`,
+        };
+      }
+    }
+
+    // Enforce read-only reader worktrees for redirections
+    if (hasReadOnlyWorktrees) {
+      const redirTargets = collectRedirectionTargets(args);
+      for (const target of redirTargets) {
+        if (isReadOnlyWorktreeTarget(target, codePolicy, commandCwd)) {
+          return {
+            allowed: false,
+            forceAsk: true,
+            reason: 'Write to read-only Worktree requires approval',
+          };
+        }
+      }
+
+      if (MUTATING_SHELL_BINS.has(bin) || isInPlaceScriptMutation(bin, args)) {
+        if (isReadOnlyWorktreeTarget(commandCwd, codePolicy, commandCwd)) {
+          return {
+            allowed: false,
+            forceAsk: true,
+            reason: 'Write to read-only Worktree requires approval',
+          };
+        }
+        for (const arg of args) {
+          if (arg === '--' || arg.startsWith('-')) continue;
+          const candidate =
+            bin === 'dd' && arg.startsWith('of=') ? arg.slice('of='.length) : arg;
+          if (!candidate) continue;
+          if (isReadOnlyWorktreeTarget(candidate, codePolicy, commandCwd)) {
+            return {
+              allowed: false,
+              forceAsk: true,
+              reason: 'Write to read-only Worktree requires approval',
+            };
+          }
+        }
+      }
+    }
+
+    if (bin === 'git') {
+      let gitWorktreeDir = commandCwd;
+      let subIdx = 0;
+      while (subIdx < args.length) {
+        const a = args[subIdx]!;
+        if (a === '-C' && subIdx + 1 < args.length) {
+          const dirArg = args[subIdx + 1]!;
+          if (dirArg.startsWith('~')) {
+            return {
+              allowed: false,
+              forceAsk: true,
+              reason: `git -C path outside mounted worktrees: ${dirArg}`,
+            };
+          }
+          const check = checkPathAccess(dirArg, 'read', codePolicy, gitWorktreeDir);
+          if (!check.allowed) {
+            return {
+              allowed: false,
+              forceAsk: true,
+              reason: `git -C path outside mounted worktrees: ${dirArg}`,
+            };
+          }
+          gitWorktreeDir = check.resolvedPath;
+          subIdx += 2;
+          continue;
+        }
+        if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(a) && subIdx + 1 < args.length) {
+          subIdx += 2;
+          continue;
+        }
+        if (a.startsWith('-')) {
+          subIdx += 1;
+          continue;
+        }
+        break;
+      }
+
+      const subcommand = args[subIdx];
+      if (hasReadOnlyWorktrees && subcommand && MUTATING_GIT_SUBCOMMANDS.has(subcommand)) {
+        if (isReadOnlyWorktreeTarget(gitWorktreeDir, codePolicy, commandCwd)) {
+          return {
+            allowed: false,
+            forceAsk: true,
+            reason: 'Write to read-only Worktree requires approval',
+          };
+        }
+        for (const arg of args.slice(subIdx + 1)) {
+          if (arg === '--' || arg.startsWith('-')) continue;
+          if (
+            (arg.startsWith('/') || arg.startsWith('.') || arg.includes('/')) &&
+            isReadOnlyWorktreeTarget(arg, codePolicy, gitWorktreeDir)
+          ) {
+            return {
+              allowed: false,
+              forceAsk: true,
+              reason: 'Write to read-only Worktree requires approval',
+            };
+          }
+        }
+      }
+
+      if (subcommand === 'push') {
+        const pushArgs = args.slice(subIdx + 1);
+        const positionals: string[] = [];
+        let afterDoubleDash = false;
+        let hasExplicitRepo = false;
+
+        for (let i = 0; i < pushArgs.length; i++) {
+          const a = pushArgs[i]!;
+          if (!afterDoubleDash && a === '--') {
+            afterDoubleDash = true;
+            continue;
+          }
+          if (!afterDoubleDash) {
+            if (a === '--all' || a === '--mirror') {
+              return {
+                allowed: false,
+                forceAsk: true,
+                reason: `Push flag (${a}) requires human approval`,
+              };
+            }
+            if (
+              a === '-f' ||
+              a === '--force' ||
+              a === '--force-with-lease' ||
+              a.startsWith('--force-with-lease=') ||
+              a === '--force-if-includes' ||
+              /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)
+            ) {
+              return {
+                allowed: false,
+                forceAsk: true,
+                reason: `Force push (${a}) requires human approval`,
+              };
+            }
+            if (a === '--repo') {
+              hasExplicitRepo = true;
+              i += 1;
+              continue;
+            }
+            if (a.startsWith('--repo=')) {
+              hasExplicitRepo = true;
+              continue;
+            }
+            if (GIT_PUSH_OPTIONS_WITH_VALUE.has(a)) {
+              i += 1;
+              continue;
+            }
+            if (a.startsWith('-')) {
+              continue;
+            }
+          }
+          positionals.push(a);
+        }
+
+        const refspecs = hasExplicitRepo ? positionals : positionals.slice(1);
+        const defaultBranch = lookupBranchForWorktree(
+          ctx.defaultBranchesByWorktree,
+          gitWorktreeDir,
+        );
+        const currentBranch = lookupBranchForWorktree(
+          ctx.currentBranchesByWorktree,
+          gitWorktreeDir,
+        );
+
+        for (const refspec of refspecs) {
+          if (refspec.startsWith('+')) {
+            return {
+              allowed: false,
+              forceAsk: true,
+              reason: `Forced refspec push (${refspec}) requires human approval`,
+            };
+          }
+          if (defaultBranch) {
+            const fullDefaultRef = `refs/heads/${defaultBranch}`;
+            const colonIdx = refspec.indexOf(':');
+            if (colonIdx >= 0) {
+              const dst = refspec.slice(colonIdx + 1).trim();
+              if (dst === defaultBranch || dst === fullDefaultRef) {
+                return {
+                  allowed: false,
+                  forceAsk: true,
+                  reason: `Push to default branch "${defaultBranch}" requires human approval`,
+                };
+              }
+            } else {
+              if (refspec === defaultBranch || refspec === fullDefaultRef) {
+                return {
+                  allowed: false,
+                  forceAsk: true,
+                  reason: `Push to default branch "${defaultBranch}" requires human approval`,
+                };
+              }
+              if (refspec === 'HEAD' && (!currentBranch || currentBranch === defaultBranch)) {
+                return {
+                  allowed: false,
+                  forceAsk: true,
+                  reason: `Push to default branch "${defaultBranch}" requires human approval`,
+                };
+              }
+            }
+          }
+        }
+
+        if (refspecs.length === 0 && defaultBranch && (!currentBranch || currentBranch === defaultBranch)) {
+          return {
+            allowed: false,
+            forceAsk: true,
+            reason: currentBranch
+              ? `Push while on default branch "${defaultBranch}" requires human approval`
+              : 'Push with unknown/detached branch requires human approval',
+          };
+        }
+      }
+    }
+  }
+
+  return { allowed: true, forceAsk: false };
+}
+
+function extractAllPayloadPaths(payload: Record<string, unknown>): string[] {
+  const paths: string[] = [];
+  const rawInput = asRecord(payload.rawInput);
+  for (const val of [
+    payload.path,
+    rawInput?.path,
+    rawInput?.file_path,
+    rawInput?.filePath,
+    rawInput?.targetPath,
+  ]) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      paths.push(val.trim());
+    }
+  }
+  if (Array.isArray(payload.locations)) {
+    for (const loc of payload.locations) {
+      const rec = asRecord(loc);
+      const p = firstNonEmptyString(rec?.path, rec?.uri);
+      if (p) paths.push(p);
+    }
+  }
+  return Array.from(new Set(paths));
+}
+
+export function evaluateCodeSessionPolicy(
+  input: CodeSessionPolicyInput,
+): CodeSessionPolicyResult {
+  const codePolicy = buildCodeSessionIsolationPolicy({
+    workspaceRoot: '',
+    appInternalRoot: '',
+    writableWorktreePaths: input.writableWorktreePaths,
+    readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+  });
+
+  const extracted = extractApprovalFields(input.category, input.payload, input.title ?? '');
+  const payloadPaths = extractAllPayloadPaths(input.payload);
+
+  // Writes strictly require writable mounted worktrees in both code_default and code_loose
+  if (input.category === 'file_write') {
+    if (payloadPaths.length === 0) {
+      return {
+        outcome: 'ask',
+        forceAsk: true,
+        reason: 'Missing target path for file write',
+      };
+    }
+    for (const targetPath of payloadPaths) {
+      const check = checkPathAccess(targetPath, 'write', codePolicy, input.cwd);
+      if (!check.allowed) {
+        return {
+          outcome: 'ask',
+          forceAsk: true,
+          reason: check.reason ?? `Write denied outside writable mounted worktrees: ${targetPath}`,
+        };
+      }
+    }
+    return { outcome: 'allow', forceAsk: false };
+  }
+
+  // Verified reads inside mounted worktrees (writer or reader) auto-allow in both policies
+  if (input.payload.readOnly === true) {
+    if (input.payload.outsideWorkspace === true) {
+      return {
+        outcome: 'ask',
+        forceAsk: true,
+        reason: 'Read outside mounted worktrees requires approval',
+      };
+    }
+    if (payloadPaths.length > 0) {
+      for (const targetPath of payloadPaths) {
+        const check = checkPathAccess(targetPath, 'read', codePolicy, input.cwd);
+        if (!check.allowed) {
+          return {
+            outcome: 'ask',
+            forceAsk: true,
+            reason: check.reason ?? `Read denied outside mounted worktrees: ${targetPath}`,
+          };
+        }
+      }
+      return { outcome: 'allow', forceAsk: false };
+    }
+    if (input.payload.outsideWorkspace === false) {
+      return { outcome: 'allow', forceAsk: false };
+    }
+    return {
+      outcome: 'ask',
+      forceAsk: true,
+      reason: 'Unverified read path requires approval',
+    };
+  }
+
+  // Any explicit path outside mounted worktrees always forces human approval
+  for (const targetPath of payloadPaths) {
+    const check = checkPathAccess(targetPath, 'read', codePolicy, input.cwd);
+    if (!check.allowed) {
+      return {
+        outcome: 'ask',
+        forceAsk: true,
+        reason: check.reason ?? `Path outside mounted worktrees requires approval: ${targetPath}`,
+      };
+    }
+  }
+
+  if (input.autonomyPolicy === 'code_default') {
+    return {
+      outcome: 'ask',
+      forceAsk: input.payload.outsideWorkspace === true,
+      ...(input.payload.outsideWorkspace === true
+        ? { reason: 'Action outside mounted worktrees requires approval' }
+        : {}),
+    };
+  }
+
+  // code_loose
+  if (input.category === 'shell') {
+    if (!extracted.command) {
+      return {
+        outcome: 'ask',
+        forceAsk: true,
+        reason: 'Missing shell command',
+      };
+    }
+    const inspect = inspectCodeLooseShellCommand(extracted.command, {
+      cwd: input.cwd,
+      defaultBranchesByWorktree: input.defaultBranchesByWorktree,
+      currentBranchesByWorktree: input.currentBranchesByWorktree,
+      writableWorktreePaths: input.writableWorktreePaths,
+      readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+    });
+    if (inspect.allowed) {
+      return { outcome: 'allow', forceAsk: false };
+    }
+    return {
+      outcome: 'ask',
+      forceAsk: inspect.forceAsk,
+      reason: inspect.reason,
+    };
+  }
+
+  if (input.payload.outsideWorkspace === true) {
+    return {
+      outcome: 'ask',
+      forceAsk: true,
+      reason: 'Action outside mounted worktrees requires approval',
+    };
+  }
+
+  return { outcome: 'allow', forceAsk: false };
+}
+
 /**
  * Evaluates Bot AutonomyPolicy and manages pending human Approvals,
  * pausing ACP runtime permission requests until resolved via REST/WS.
@@ -517,6 +1482,10 @@ export class ApprovalGate {
   private readonly pending = new Map<string, PendingApprovalEntry>();
   private readonly resolving = new Set<string>();
   private onApprovalCreated?: (approval: Approval) => void | Promise<void>;
+  private onApprovalResolved?: (
+    approval: Approval,
+    decision: ApprovalDecision,
+  ) => void | Promise<void>;
 
   constructor(
     private readonly storage: StorageProvider,
@@ -525,6 +1494,12 @@ export class ApprovalGate {
 
   setOnApprovalCreated(handler: (approval: Approval) => void | Promise<void>): void {
     this.onApprovalCreated = handler;
+  }
+
+  setOnApprovalResolved(
+    handler: (approval: Approval, decision: ApprovalDecision) => void | Promise<void>,
+  ): void {
+    this.onApprovalResolved = handler;
   }
 
   get pendingCount(): number {
@@ -692,6 +1667,7 @@ export class ApprovalGate {
       id: `appr_${crypto.randomUUID()}`,
       workspaceId: input.workspaceId,
       botId: latestBot.id,
+      codeSessionId: null,
       conversationId: input.conversationId,
       messageId: input.messageId ?? null,
       routineRunId: input.routineRunId ?? null,
@@ -750,6 +1726,130 @@ export class ApprovalGate {
     });
   }
 
+  async createStandaloneApproval(input: StandaloneApprovalInput): Promise<Approval> {
+    const normalizedPayload = normalizeApprovalPayload(
+      input.category,
+      input.payload,
+      input.title,
+    );
+    const approval: Approval = {
+      id: `appr_${crypto.randomUUID()}`,
+      workspaceId: input.workspaceId,
+      botId: input.botId,
+      codeSessionId: input.codeSessionId ?? null,
+      conversationId: input.conversationId ?? null,
+      messageId: null,
+      routineRunId: null,
+      category: input.category,
+      title: input.title,
+      payload: normalizedPayload,
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+    };
+    const saved = await this.storage.repos.approvals.upsert(approval);
+    this.wsHub.broadcast(input.workspaceId, 'approval.created', {
+      approval: saved,
+    });
+    if (this.onApprovalCreated) {
+      void Promise.resolve(this.onApprovalCreated(saved)).catch(() => {
+        // Notification hooks never block approval creation
+      });
+    }
+    return saved;
+  }
+
+  async requestCodeSessionPermission(
+    input: CodeSessionApprovalRequestInput,
+  ): Promise<ApprovalDecision> {
+    const normalizedPayload = normalizeApprovalPayload(
+      input.category,
+      input.payload,
+      input.title,
+    );
+    const evaluation = evaluateCodeSessionPolicy({
+      autonomyPolicy: input.autonomyPolicy,
+      category: input.category,
+      payload: normalizedPayload,
+      title: input.title,
+      cwd: input.cwd,
+      defaultBranchesByWorktree: input.defaultBranchesByWorktree,
+      currentBranchesByWorktree: input.currentBranchesByWorktree,
+      writableWorktreePaths: input.writableWorktreePaths,
+      readOnlyWorktreePaths: input.readOnlyWorktreePaths,
+    });
+
+    if (evaluation.outcome === 'allow') {
+      await this.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: input.workspaceId,
+        actor: { kind: 'service', id: input.codeSessionId, displayName: 'Code Session' },
+        action: 'approval.auto_approved',
+        targetType: 'approval',
+        targetId: input.messageId ?? input.codeSessionId,
+        detail: {
+          codeSessionId: input.codeSessionId,
+          category: input.category,
+          title: input.title,
+        },
+        createdAt: new Date().toISOString(),
+      });
+      return 'approve_once';
+    }
+
+    const approval: Approval = {
+      id: `appr_${crypto.randomUUID()}`,
+      workspaceId: input.workspaceId,
+      botId: null,
+      codeSessionId: input.codeSessionId,
+      conversationId: null,
+      messageId: input.messageId ?? null,
+      routineRunId: null,
+      category: input.category,
+      title: input.title,
+      payload: evaluation.reason
+        ? { ...normalizedPayload, reason: evaluation.reason }
+        : normalizedPayload,
+      status: 'pending',
+      resolvedByActorId: null,
+      resolutionNote: null,
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+    };
+
+    const saved = await this.storage.repos.approvals.upsert(approval);
+
+    if (input.onWaitStateChange) {
+      await Promise.resolve(input.onWaitStateChange('waiting_approval')).catch(() => undefined);
+    }
+
+    this.wsHub.broadcast(input.workspaceId, 'approval.created', {
+      approval: saved,
+    });
+
+    if (this.onApprovalCreated) {
+      void Promise.resolve(this.onApprovalCreated(saved)).catch(() => {
+        // Notification hooks never block human approval flow
+      });
+    }
+
+    return new Promise<ApprovalDecision>((resolve) => {
+      const entry: PendingApprovalEntry = {
+        approvalId: saved.id,
+        workspaceId: input.workspaceId,
+        conversationId: null,
+        codeSessionId: input.codeSessionId,
+        turnId: input.turnId,
+        botId: null,
+        onWaitStateChange: input.onWaitStateChange,
+        resolve,
+      };
+      this.pending.set(saved.id, entry);
+    });
+  }
+
   async resolveApproval(
     approvalId: string,
     decision: ApprovalDecision,
@@ -760,6 +1860,7 @@ export class ApprovalGate {
     | { status: 'ok'; approval: Approval }
     | { status: 'not_found' }
     | { status: 'already_resolved'; approval: Approval }
+    | { status: 'invalid_decision'; error: string }
   > {
     if (this.resolving.has(approvalId)) {
       const existing = await this.storage.repos.approvals.getById(approvalId);
@@ -782,17 +1883,42 @@ export class ApprovalGate {
         return { status: 'already_resolved', approval: existing };
       }
 
+      if (
+        decision === 'approve_always' &&
+        (existing.codeSessionId !== null || existing.category === 'project_register')
+      ) {
+        return {
+          status: 'invalid_decision',
+          error: 'Approve Always is not supported for Code Session or Project registration approvals',
+        };
+      }
+
+      const effectiveDecision: ApprovalDecision = decision;
+
       const updated: Approval = {
         ...existing,
-        status: decision === 'deny' ? 'denied' : 'approved',
+        status: effectiveDecision === 'deny' ? 'denied' : 'approved',
         resolvedByActorId: actorId,
         resolutionNote: note ?? null,
         resolvedAt: new Date().toISOString(),
       };
 
+      const isProjectRegisterApprove =
+        existing.category === 'project_register' && effectiveDecision !== 'deny';
+      if (isProjectRegisterApprove && this.onApprovalResolved) {
+        try {
+          await Promise.resolve(this.onApprovalResolved(updated, effectiveDecision));
+        } catch (err) {
+          return {
+            status: 'invalid_decision',
+            error: err instanceof Error ? err.message : 'Failed to register Project',
+          };
+        }
+      }
+
       const saved = await this.storage.repos.approvals.upsert(updated);
 
-      if (decision === 'approve_always') {
+      if (effectiveDecision === 'approve_always' && saved.codeSessionId === null) {
         await this.persistAlwaysAllowRule(saved);
       }
 
@@ -800,11 +1926,12 @@ export class ApprovalGate {
         id: `audit_${crypto.randomUUID()}`,
         workspaceId: saved.workspaceId,
         actor: { kind: 'human', id: actorId },
-        action: `approval.${decision}`,
+        action: `approval.${effectiveDecision}`,
         targetType: 'approval',
         targetId: saved.id,
         detail: {
           botId: saved.botId,
+          codeSessionId: saved.codeSessionId,
           category: saved.category,
           title: saved.title,
           note: note ?? null,
@@ -824,14 +1951,20 @@ export class ApprovalGate {
           await Promise.resolve(waiter.onWaitStateChange('running')).catch(() => undefined);
         }
         // Control returns to the ACP agent to continue/finish its turn
-        if (saved.conversationId) {
+        if (saved.botId && saved.conversationId) {
           this.wsHub.broadcast(saved.workspaceId, 'bot.status_changed', {
             botId: saved.botId,
             conversationId: saved.conversationId,
             status: 'thinking',
           });
         }
-        waiter.resolve(decision);
+        waiter.resolve(effectiveDecision);
+      }
+
+      if (!isProjectRegisterApprove && this.onApprovalResolved) {
+        await Promise.resolve(this.onApprovalResolved(saved, effectiveDecision)).catch(
+          () => undefined,
+        );
       }
 
       return { status: 'ok', approval: saved };
@@ -857,6 +1990,19 @@ export class ApprovalGate {
     const matches: PendingApprovalEntry[] = [];
     for (const entry of this.pending.values()) {
       if (entry.conversationId === conversationId) {
+        matches.push(entry);
+      }
+    }
+    return this.expireEntries(matches, reason);
+  }
+
+  async cancelForCodeSession(
+    codeSessionId: string,
+    reason = 'Code Session stopped',
+  ): Promise<number> {
+    const matches: PendingApprovalEntry[] = [];
+    for (const entry of this.pending.values()) {
+      if (entry.codeSessionId === codeSessionId) {
         matches.push(entry);
       }
     }
@@ -963,6 +2109,8 @@ export class ApprovalGate {
   }
 
   private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
+    if (!approval.botId) return;
+    if (approval.codeSessionId !== null) return;
     const bot = await this.storage.repos.bots.getById(approval.botId);
     if (!bot) return;
 

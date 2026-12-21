@@ -26,6 +26,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import titlebarIcon from '../../../assets/titlebar-icon.png';
+  import CodeRail from '$lib/components/code/CodeRail.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
 
   let connectionDotClass = $derived(
@@ -92,6 +93,43 @@
     </div>
   </div>
 
+  <!-- Compact segmented Bots | Code surface switch -->
+  <div class="px-2.5 pb-2.5">
+    <div
+      class="flex items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5 text-[12px]"
+      role="tablist"
+      aria-label="Workbench surface"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={uiStore.activeSurface === 'bots'}
+        onclick={() => uiStore.setSurface('bots')}
+        class="flex flex-1 items-center justify-center rounded-lg px-2 py-1 font-medium transition-colors {uiStore.activeSurface ===
+        'bots'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        Bots
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={uiStore.activeSurface === 'code'}
+        onclick={() => uiStore.setSurface('code')}
+        class="flex flex-1 items-center justify-center rounded-lg px-2 py-1 font-medium transition-colors {uiStore.activeSurface ===
+        'code'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        Code
+      </button>
+    </div>
+  </div>
+
+  {#if uiStore.activeSurface === 'code'}
+    <CodeRail />
+  {:else}
   <!-- Primary compact workbench navigation -->
   <div class="space-y-0.5 px-2.5 pb-3">
     <button
@@ -340,6 +378,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 
   <!-- Compact Workspace + Settings/Theme Footer -->
   <div class="flex items-center justify-between gap-2 border-t border-base-content/6 px-3 py-2.5">

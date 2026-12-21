@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildCodeSessionIsolationPolicy,
   buildSeatbeltProfile,
   checkPathAccess,
   createExecutionIsolator,
@@ -330,5 +331,148 @@ describe('ExecutionIsolator & Path ACL', () => {
         policy,
       }),
     ).rejects.toBeInstanceOf(PathAccessDeniedError);
+  });
+
+  it('buildCodeSessionIsolationPolicy emits last-match-wins Seatbelt rules allowing managed worktrees after appInternalRoot deny', () => {
+    const { root, policy: botPolicy } = makeTempWorkspace();
+    const managedWritable = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'fix-bug',
+    );
+    const mountedReadOnly = path.join(root, 'readonly-repo');
+    fs.mkdirSync(managedWritable, { recursive: true });
+    fs.mkdirSync(mountedReadOnly, { recursive: true });
+
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWritable],
+      readOnlyWorktreePaths: [mountedReadOnly],
+    });
+
+    const profileText = buildSeatbeltProfile(codePolicy);
+    const realInternal = fs.realpathSync(botPolicy.appInternalRoot);
+    const realBots = fs.realpathSync(path.join(botPolicy.workspaceRoot, 'bots'));
+    const realShared = fs.realpathSync(path.join(botPolicy.workspaceRoot, 'shared'));
+    const realServices = fs.realpathSync(path.join(botPolicy.workspaceRoot, 'services'));
+    const realWritable = fs.realpathSync(managedWritable);
+    const realReadOnly = fs.realpathSync(mountedReadOnly);
+
+    expect(profileText).toContain('(version 1)');
+    expect(profileText).toContain('(allow default)');
+    expect(profileText).toContain('(deny file-write*)');
+
+    // Must deny workspace bots, shared, services and NOT allow workspaceRoot
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realBots}"))`);
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realShared}"))`);
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realServices}"))`);
+    expect(profileText).not.toContain(
+      `(allow file-read* (subpath "${fs.realpathSync(botPolicy.workspaceRoot)}"))`,
+    );
+
+    // Must deny sensitive host paths and appInternalRoot
+    expect(profileText).toContain(
+      `(deny file-read* (subpath "${path.resolve(os.homedir(), '.ssh')}"))`,
+    );
+    expect(profileText).toContain(
+      `(deny file-read* (subpath "${path.resolve(os.homedir(), '.aws')}"))`,
+    );
+    expect(profileText).toContain('(deny file-read* (literal "/etc/passwd"))');
+
+    const internalDenyRule = `(deny file-read* file-write* (subpath "${realInternal}"))`;
+    const roWriteDenyRule = `(deny file-write* (subpath "${realReadOnly}"))`;
+    const roReadAllowRule = `(allow file-read* (subpath "${realReadOnly}"))`;
+    const rwAllowRule = `(allow file-read* file-write* (subpath "${realWritable}"))`;
+
+    const internalDenyIdx = profileText.indexOf(internalDenyRule);
+    const roDenyIdx = profileText.indexOf(roWriteDenyRule);
+    const roAllowIdx = profileText.indexOf(roReadAllowRule);
+    const rwAllowIdx = profileText.indexOf(rwAllowRule);
+
+    expect(internalDenyIdx).toBeGreaterThan(-1);
+    expect(roDenyIdx).toBeGreaterThan(internalDenyIdx);
+    expect(roAllowIdx).toBeGreaterThan(internalDenyIdx);
+    expect(rwAllowIdx).toBeGreaterThan(internalDenyIdx);
+  });
+
+  it('checkPathAccess enforces Code Session worktree boundaries including managed worktrees under appInternalRoot', () => {
+    const { root, policy: botPolicy } = makeTempWorkspace();
+    const managedWritable = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-x',
+    );
+    const mountedReadOnly = path.join(root, 'docs-repo');
+    fs.mkdirSync(managedWritable, { recursive: true });
+    fs.mkdirSync(mountedReadOnly, { recursive: true });
+
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWritable],
+      readOnlyWorktreePaths: [mountedReadOnly],
+    });
+
+    // Managed writable worktree under appInternalRoot/worktrees/...: RW allowed
+    expect(
+      checkPathAccess(path.join(managedWritable, 'src', 'index.ts'), 'read', codePolicy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(managedWritable, 'src', 'index.ts'), 'write', codePolicy).allowed,
+    ).toBe(true);
+    // Relative paths resolve against first writable worktree
+    expect(checkPathAccess('package.json', 'write', codePolicy).allowed).toBe(true);
+
+    // Read-only mounted worktree: read allowed, write denied
+    expect(
+      checkPathAccess(path.join(mountedReadOnly, 'README.md'), 'read', codePolicy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(mountedReadOnly, 'README.md'), 'write', codePolicy).allowed,
+    ).toBe(false);
+
+    // Rest of appInternalRoot (DB, tokens, parent worktrees dir): denied
+    expect(
+      checkPathAccess(path.join(botPolicy.appInternalRoot, 'singularity.db'), 'read', codePolicy)
+        .allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(botPolicy.appInternalRoot, 'singularity.db'), 'write', codePolicy)
+        .allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(botPolicy.appInternalRoot, 'worktrees'), 'read', codePolicy)
+        .allowed,
+    ).toBe(false);
+
+    // Workspace bots, shared, services: denied for both read and write
+    expect(
+      checkPathAccess(path.join(botPolicy.botHomeDir, 'notes.md'), 'read', codePolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(botPolicy.sharedDir, 'plan.md'), 'read', codePolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(
+        path.join(botPolicy.workspaceRoot, 'services', 'svc', 'service.json'),
+        'read',
+        codePolicy,
+      ).allowed,
+    ).toBe(false);
+
+    // Symlink escape from writable worktree into appInternalRoot DB: denied
+    const escapeLink = path.join(managedWritable, 'db-link');
+    fs.symlinkSync(path.join(botPolicy.appInternalRoot, 'singularity.db'), escapeLink);
+    expect(checkPathAccess(escapeLink, 'read', codePolicy).allowed).toBe(false);
+    expect(checkPathAccess(escapeLink, 'write', codePolicy).allowed).toBe(false);
+
+    // Outside paths: denied
+    expect(checkPathAccess('/etc/passwd', 'read', codePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(root, 'unrelated.txt'), 'read', codePolicy).allowed).toBe(
+      false,
+    );
   });
 });

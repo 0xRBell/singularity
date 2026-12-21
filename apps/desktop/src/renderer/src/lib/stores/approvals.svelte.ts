@@ -5,11 +5,13 @@ import {
   filterPendingApprovalsForConversation,
   upsertApprovalInList,
 } from './conversation-events';
+import { filterPendingApprovalsForCodeSession } from './code-session-events';
 
 class ApprovalsStore {
   approvals = $state<Approval[]>([]);
   resolvingIds = $state<Record<string, boolean>>({});
   loading = $state(false);
+  hydrated = $state(false);
 
   pendingApprovals = $derived(this.approvals.filter((a) => a.status === 'pending'));
   pendingCount = $derived(this.pendingApprovals.length);
@@ -19,6 +21,7 @@ class ApprovalsStore {
     try {
       const fetched = await daemonClient.listApprovals();
       this.approvals = [...fetched].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      this.hydrated = true;
     } finally {
       this.loading = false;
     }
@@ -30,6 +33,14 @@ class ApprovalsStore {
 
   pendingForConversation(conversationId: string): Approval[] {
     return filterPendingApprovalsForConversation(this.approvals, conversationId);
+  }
+
+  forCodeSession(codeSessionId: string): Approval[] {
+    return this.approvals.filter((a) => a.codeSessionId === codeSessionId);
+  }
+
+  pendingForCodeSession(codeSessionId: string): Approval[] {
+    return filterPendingApprovalsForCodeSession(this.approvals, codeSessionId);
   }
 
   async resolve(id: string, decision: ApprovalDecision, note?: string): Promise<Approval> {

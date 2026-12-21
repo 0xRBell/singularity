@@ -14,10 +14,12 @@
   } from '@lucide/svelte';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import WorktreeInspector from '$lib/components/code/WorktreeInspector.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -27,6 +29,14 @@
 
   let selectedBot = $derived(
     workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId) ?? null,
+  );
+  let selectedCodeSession = $derived(
+    codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
+  );
+  let isCodeInspector = $derived(
+    uiStore.activeSurface === 'code' &&
+      uiStore.activeView === 'chat' &&
+      Boolean(selectedCodeSession),
   );
   let selectedConversation = $derived(
     conversationsStore.findById(uiStore.selectedConversationId) ?? null,
@@ -158,6 +168,21 @@
 <aside
   class="floating-panel flex h-full w-[296px] xl:w-[336px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
 >
+  {#if isCodeInspector && selectedCodeSession}
+    <div class="mb-2.5 flex items-center justify-between gap-2">
+      <div class="truncate text-[12px] font-semibold text-base-content">Worktree Inspector</div>
+      <button
+        type="button"
+        onclick={() => uiStore.toggleInspector()}
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+        title="Close Inspector (Cmd+\)"
+        aria-label="Close Inspector"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </div>
+    <WorktreeInspector session={selectedCodeSession} />
+  {:else}
   <div class="mb-3 flex items-center gap-1.5">
     <div
       class="flex flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
@@ -545,5 +570,6 @@
     <p class="px-1 text-[12px] leading-relaxed text-base-content/50">
       Select a Channel or Bot to inspect its members, Threads, and Workspace files.
     </p>
+  {/if}
   {/if}
 </aside>

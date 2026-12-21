@@ -3,6 +3,7 @@ export * from './providers.js';
 export * from './bots.js';
 export * from './conversations.js';
 export * from './approvals.js';
+export * from './code-sessions.js';
 export * from './automation.js';
 export * from './plugins.js';
 export * from './files.js';

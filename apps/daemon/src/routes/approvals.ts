@@ -62,6 +62,9 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
         409,
       );
     }
+    if (result.status === 'invalid_decision') {
+      return c.json({ error: result.error }, 400);
+    }
 
     return c.json({ approval: result.approval });
   });

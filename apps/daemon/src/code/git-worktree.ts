@@ -1,0 +1,1081 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { resolveRealPathSafe } from '@singularity/acp';
+import type {
+  DirtyWorktreeInfo,
+  Project,
+  PullRequestStatus,
+  Worktree,
+  WorktreeDiffResponse,
+  WorktreeFileEntry,
+} from '@singularity/contracts';
+
+const execFileAsync = promisify(nodeExecFile);
+
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+const PR_CACHE_TTL_MS = 30_000;
+const GH_TIMEOUT_MS = 5_000;
+
+export interface ExecFileResult {
+  stdout: string;
+  stderr: string;
+}
+
+export type ExecFileRunner = (
+  file: string,
+  args: string[],
+  options?: { cwd?: string; timeout?: number },
+) => Promise<ExecFileResult>;
+
+const defaultExecFileRunner: ExecFileRunner = async (file, args, options) => {
+  const res = await execFileAsync(file, args, {
+    cwd: options?.cwd,
+    timeout: options?.timeout,
+    maxBuffer: 20 * 1024 * 1024,
+    encoding: 'utf8',
+  });
+  return {
+    stdout: typeof res.stdout === 'string' ? res.stdout : String(res.stdout),
+    stderr: typeof res.stderr === 'string' ? res.stderr : String(res.stderr),
+  };
+};
+
+export type GitWorktreeErrorCode =
+  | 'NOT_A_GIT_REPO'
+  | 'BARE_REPO'
+  | 'PATH_NOT_FOUND'
+  | 'WORKTREE_ERROR'
+  | 'INVALID_PATH';
+
+export class GitWorktreeError extends Error {
+  public readonly code: GitWorktreeErrorCode;
+  public readonly status: 400 | 409 | 500;
+
+  constructor(
+    code: GitWorktreeErrorCode,
+    message: string,
+    status: 400 | 409 | 500 = 400,
+  ) {
+    super(message);
+    this.name = 'GitWorktreeError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface NormalizedRepoRoot {
+  rootPath: string;
+  name: string;
+  defaultBranch: string;
+  currentBranch: string | null;
+}
+
+export interface ParsedGitWorktree {
+  path: string;
+  head: string;
+  branch: string | null;
+  bare: boolean;
+}
+
+export interface CreateManagedWorktreeResult {
+  reusedExisting: boolean;
+  path: string;
+  branch: string;
+  warnings: string[];
+}
+
+export type RecreateManagedWorktreeResult =
+  | { kind: 'recreated'; path: string; branch: string; warnings: string[] }
+  | { kind: 'mounted_existing'; path: string; branch: string }
+  | { kind: 'missing_branch'; warning: string };
+
+export interface WorktreeIncludeCopyResult {
+  copied: string[];
+  warnings: string[];
+}
+
+export interface PrStatusCacheResult {
+  ghAvailable: boolean;
+  prStatus: PullRequestStatus | null;
+}
+
+interface PrCacheEntry {
+  expiresAt: number;
+  value: PrStatusCacheResult;
+}
+
+export function expandTilde(inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (trimmed === '~') {
+    return os.homedir();
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function normalizeForComparison(p: string): string {
+  return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
+}
+
+function isInsideRoot(candidate: string, root: string, allowEqual = true): boolean {
+  const normCandidate = normalizeForComparison(candidate);
+  const normRoot = normalizeForComparison(root);
+  if (normCandidate === normRoot) {
+    return allowEqual;
+  }
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function hasParentTraversal(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/');
+  return normalized.split('/').some((seg) => seg === '..');
+}
+
+function isAbsoluteOrDrivePath(p: string): boolean {
+  return path.isAbsolute(p) || /^[a-zA-Z]:[\\/]/.test(p);
+}
+
+export function deriveCodeSessionSlug(title: string): string {
+  const cleaned = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/g, '');
+  return cleaned.length > 0 ? cleaned : 'session';
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const rec = err as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    const stderr = typeof rec.stderr === 'string' ? rec.stderr.trim() : '';
+    if (stderr) return stderr;
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+  }
+  return String(err);
+}
+
+function unquoteGitPath(raw: string): string {
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw;
+}
+
+function mapChecksStatus(rollup: unknown): PullRequestStatus['checksStatus'] {
+  if (!Array.isArray(rollup) || rollup.length === 0) {
+    return 'unknown';
+  }
+  let hasPending = false;
+  let hasPassing = false;
+
+  for (const item of rollup) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { conclusion?: unknown; state?: unknown; status?: unknown };
+    const conclusion = typeof rec.conclusion === 'string' ? rec.conclusion.toUpperCase() : '';
+    const state = typeof rec.state === 'string' ? rec.state.toUpperCase() : '';
+    const status = typeof rec.status === 'string' ? rec.status.toUpperCase() : '';
+
+    const combined = conclusion || state;
+    if (
+      combined === 'FAILURE' ||
+      combined === 'ERROR' ||
+      combined === 'CANCELLED' ||
+      combined === 'TIMED_OUT' ||
+      combined === 'ACTION_REQUIRED' ||
+      combined === 'STARTUP_FAILURE'
+    ) {
+      return 'failing';
+    }
+    if (
+      status === 'IN_PROGRESS' ||
+      status === 'QUEUED' ||
+      status === 'PENDING' ||
+      status === 'WAITING' ||
+      status === 'REQUESTED' ||
+      state === 'PENDING' ||
+      state === 'EXPECTED' ||
+      (status !== '' && status !== 'COMPLETED' && conclusion === '')
+    ) {
+      hasPending = true;
+      continue;
+    }
+    if (combined === 'SUCCESS' || combined === 'NEUTRAL' || combined === 'SKIPPED') {
+      hasPassing = true;
+      continue;
+    }
+  }
+
+  if (hasPending) return 'pending';
+  if (hasPassing) return 'passing';
+  return 'unknown';
+}
+
+function parsePorcelainStatus(stdout: string): {
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  untracked: string[];
+} {
+  let stagedCount = 0;
+  let unstagedCount = 0;
+  let untrackedCount = 0;
+  const untracked: string[] = [];
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (rawLine.length < 2) continue;
+    if (rawLine.startsWith('?? ')) {
+      untrackedCount += 1;
+      untracked.push(unquoteGitPath(rawLine.slice(3)));
+      continue;
+    }
+    if (rawLine.startsWith('!! ')) continue;
+    const x = rawLine[0];
+    const y = rawLine[1];
+    if (x && x !== ' ') stagedCount += 1;
+    if (y && y !== ' ') unstagedCount += 1;
+  }
+
+  return { stagedCount, unstagedCount, untrackedCount, untracked };
+}
+
+function parseNumstat(stdout: string, changedFiles: Set<string>): {
+  insertions: number;
+  deletions: number;
+} {
+  let insertions = 0;
+  let deletions = 0;
+
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const ins = parts[0] === '-' ? 0 : Number.parseInt(parts[0] ?? '0', 10);
+    const del = parts[1] === '-' ? 0 : Number.parseInt(parts[1] ?? '0', 10);
+    const filePath = parts.slice(2).join('\t');
+    if (Number.isFinite(ins)) insertions += ins;
+    if (Number.isFinite(del)) deletions += del;
+    if (filePath) changedFiles.add(filePath);
+  }
+
+  return { insertions, deletions };
+}
+
+export class GitWorktreeService {
+  private readonly runExec: ExecFileRunner;
+  private readonly prCache = new Map<string, PrCacheEntry>();
+  private readonly now: () => number;
+
+  constructor(options?: { execFile?: ExecFileRunner; now?: () => number }) {
+    this.runExec = options?.execFile ?? defaultExecFileRunner;
+    this.now = options?.now ?? (() => Date.now());
+  }
+
+  async normalizeRepoRoot(inputPath: string): Promise<NormalizedRepoRoot> {
+    if (!inputPath || inputPath.includes('\0')) {
+      throw new GitWorktreeError('INVALID_PATH', 'Repository path is empty or contains NUL byte', 400);
+    }
+    const expanded = path.resolve(expandTilde(inputPath));
+
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(expanded);
+    } catch {
+      throw new GitWorktreeError('PATH_NOT_FOUND', `Path does not exist: ${expanded}`, 400);
+    }
+    if (!stat.isDirectory()) {
+      throw new GitWorktreeError('INVALID_PATH', `Path is not a directory: ${expanded}`, 400);
+    }
+
+    let isBareOut: string;
+    try {
+      const res = await this.runExec('git', ['-C', expanded, 'rev-parse', '--is-bare-repository']);
+      isBareOut = res.stdout.trim();
+    } catch {
+      throw new GitWorktreeError(
+        'NOT_A_GIT_REPO',
+        `Directory is not a git repository: ${expanded}`,
+        400,
+      );
+    }
+
+    if (isBareOut === 'true') {
+      throw new GitWorktreeError(
+        'BARE_REPO',
+        `Bare git repositories cannot be registered as Projects: ${expanded}`,
+        400,
+      );
+    }
+
+    let insideWorkTreeOut: string;
+    try {
+      const res = await this.runExec('git', ['-C', expanded, 'rev-parse', '--is-inside-work-tree']);
+      insideWorkTreeOut = res.stdout.trim();
+    } catch {
+      throw new GitWorktreeError(
+        'NOT_A_GIT_REPO',
+        `Directory is not inside a git work tree: ${expanded}`,
+        400,
+      );
+    }
+
+    if (insideWorkTreeOut !== 'true') {
+      throw new GitWorktreeError(
+        'NOT_A_GIT_REPO',
+        `Directory is not inside a git work tree: ${expanded}`,
+        400,
+      );
+    }
+
+    const toplevelRes = await this.runExec('git', ['-C', expanded, 'rev-parse', '--show-toplevel']);
+    const rootPath = await fs.promises.realpath(toplevelRes.stdout.trim());
+    const currentBranch = await this.getCurrentBranch(rootPath);
+    const defaultBranch = await this.detectDefaultBranch(rootPath, currentBranch);
+
+    return {
+      rootPath,
+      name: path.basename(rootPath),
+      defaultBranch,
+      currentBranch,
+    };
+  }
+
+  async listGitWorktrees(repoRoot: string): Promise<ParsedGitWorktree[]> {
+    const res = await this.runExec('git', ['-C', repoRoot, 'worktree', 'list', '--porcelain']);
+    const entries: ParsedGitWorktree[] = [];
+    const blocks = res.stdout.split(/\r?\n\r?\n/);
+
+    for (const block of blocks) {
+      const lines = block
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (lines.length === 0) continue;
+
+      let wtPath = '';
+      let head = '';
+      let branch: string | null = null;
+      let bare = false;
+
+      for (const line of lines) {
+        if (line.startsWith('worktree ')) {
+          wtPath = line.slice('worktree '.length);
+        } else if (line.startsWith('HEAD ')) {
+          head = line.slice('HEAD '.length);
+        } else if (line.startsWith('branch ')) {
+          const ref = line.slice('branch '.length);
+          branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+        } else if (line === 'bare') {
+          bare = true;
+        } else if (line === 'detached') {
+          branch = null;
+        }
+      }
+
+      if (!wtPath) continue;
+      let canonicalPath = wtPath;
+      try {
+        canonicalPath = await fs.promises.realpath(wtPath);
+      } catch {
+        canonicalPath = path.resolve(wtPath);
+      }
+      entries.push({ path: canonicalPath, head, branch, bare });
+    }
+
+    return entries;
+  }
+
+  async createManagedWorktree(opts: {
+    project: Project;
+    appInternalRoot: string;
+    slug: string;
+    baseBranch?: string;
+    explicitBranch?: string;
+  }): Promise<CreateManagedWorktreeResult> {
+    const managedParent = path.join(opts.appInternalRoot, 'worktrees', opts.project.id);
+    await fs.promises.mkdir(managedParent, { recursive: true });
+
+    const baseSlug = deriveCodeSessionSlug(opts.slug);
+
+    if (opts.explicitBranch) {
+      const explicitBranch = opts.explicitBranch.trim();
+      const existingWorktrees = await this.listGitWorktrees(opts.project.rootPath);
+      const checkedOut = existingWorktrees.find((wt) => wt.branch === explicitBranch);
+      if (checkedOut) {
+        return {
+          reusedExisting: true,
+          path: checkedOut.path,
+          branch: explicitBranch,
+          warnings: [],
+        };
+      }
+
+      const targetPath = this.pickFreeDirectory(managedParent, baseSlug);
+      const existsLocally = await this.localBranchExists(opts.project.rootPath, explicitBranch);
+      if (existsLocally) {
+        await this.runExec('git', [
+          '-C',
+          opts.project.rootPath,
+          'worktree',
+          'add',
+          targetPath,
+          explicitBranch,
+        ]);
+      } else {
+        const baseRef = await this.resolveBaseRef(
+          opts.project.rootPath,
+          opts.baseBranch ?? opts.project.defaultBranch,
+        );
+        await this.runExec('git', [
+          '-C',
+          opts.project.rootPath,
+          'worktree',
+          'add',
+          '-b',
+          explicitBranch,
+          targetPath,
+          baseRef,
+        ]);
+      }
+
+      const includeResult = await this.copyWorktreeIncludes(opts.project.rootPath, targetPath);
+      const realTargetPath = await fs.promises.realpath(targetPath);
+      return {
+        reusedExisting: false,
+        path: realTargetPath,
+        branch: explicitBranch,
+        warnings: includeResult.warnings,
+      };
+    }
+
+    let suffix = 1;
+    let candidate = baseSlug;
+    let branchName = `singularity/${candidate}`;
+    let targetPath = path.join(managedParent, candidate);
+
+    while (
+      fs.existsSync(targetPath) ||
+      (await this.localBranchExists(opts.project.rootPath, branchName))
+    ) {
+      suffix += 1;
+      candidate = `${baseSlug}-${suffix}`;
+      branchName = `singularity/${candidate}`;
+      targetPath = path.join(managedParent, candidate);
+    }
+
+    const baseRef = await this.resolveBaseRef(
+      opts.project.rootPath,
+      opts.baseBranch ?? opts.project.defaultBranch,
+    );
+
+    try {
+      await this.runExec('git', [
+        '-C',
+        opts.project.rootPath,
+        'worktree',
+        'add',
+        '-b',
+        branchName,
+        targetPath,
+        baseRef,
+      ]);
+    } catch (err) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Failed to create managed worktree: ${formatErrorMessage(err)}`,
+        500,
+      );
+    }
+
+    const includeResult = await this.copyWorktreeIncludes(opts.project.rootPath, targetPath);
+    const realTargetPath = await fs.promises.realpath(targetPath);
+    return {
+      reusedExisting: false,
+      path: realTargetPath,
+      branch: branchName,
+      warnings: includeResult.warnings,
+    };
+  }
+
+  async copyWorktreeIncludes(
+    primaryRoot: string,
+    targetWorktreePath: string,
+  ): Promise<WorktreeIncludeCopyResult> {
+    const copied: string[] = [];
+    const warnings: string[] = [];
+
+    const realPrimaryRoot = await fs.promises.realpath(primaryRoot);
+    const realTargetRoot = await fs.promises.realpath(targetWorktreePath);
+    const includeFile = path.join(realPrimaryRoot, '.worktreeinclude');
+
+    let raw: string;
+    try {
+      raw = await fs.promises.readFile(includeFile, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { copied, warnings };
+      }
+      warnings.push(`Failed to read .worktreeinclude: ${formatErrorMessage(err)}`);
+      return { copied, warnings };
+    }
+
+    const lines = raw.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const entry = rawLine.trim();
+      if (!entry || entry.startsWith('#')) continue;
+
+      if (entry.includes('\0')) {
+        warnings.push(`Skipped invalid .worktreeinclude entry containing NUL byte`);
+        continue;
+      }
+      if (isAbsoluteOrDrivePath(entry)) {
+        warnings.push(`Skipped unsafe .worktreeinclude entry (absolute path): ${entry}`);
+        continue;
+      }
+      if (hasParentTraversal(entry)) {
+        warnings.push(`Skipped unsafe .worktreeinclude entry (path traversal): ${entry}`);
+        continue;
+      }
+
+      const candidateSrc = path.resolve(realPrimaryRoot, entry);
+      if (!isInsideRoot(candidateSrc, realPrimaryRoot, false)) {
+        warnings.push(`Skipped unsafe .worktreeinclude entry (escapes repository): ${entry}`);
+        continue;
+      }
+
+      let srcLstat: fs.Stats;
+      try {
+        srcLstat = await fs.promises.lstat(candidateSrc);
+      } catch {
+        warnings.push(`Skipped missing .worktreeinclude entry: ${entry}`);
+        continue;
+      }
+
+      let realSrc: string;
+      try {
+        realSrc = await fs.promises.realpath(candidateSrc);
+      } catch {
+        warnings.push(`Skipped broken symlink in .worktreeinclude: ${entry}`);
+        continue;
+      }
+
+      if (!isInsideRoot(realSrc, realPrimaryRoot, true)) {
+        warnings.push(
+          `Skipped unsafe .worktreeinclude entry (symlink escapes repository): ${entry}`,
+        );
+        continue;
+      }
+
+      const candidateDest = path.resolve(realTargetRoot, entry);
+      if (!isInsideRoot(candidateDest, realTargetRoot, false)) {
+        warnings.push(`Skipped unsafe .worktreeinclude destination: ${entry}`);
+        continue;
+      }
+
+      if (srcLstat.isDirectory() || (srcLstat.isSymbolicLink() && (await fs.promises.stat(realSrc)).isDirectory())) {
+        await this.copyDirectorySafe(realSrc, candidateDest, realPrimaryRoot, realTargetRoot, warnings, new Set());
+        copied.push(entry);
+      } else {
+        await fs.promises.mkdir(path.dirname(candidateDest), { recursive: true });
+        await fs.promises.copyFile(realSrc, candidateDest);
+        copied.push(entry);
+      }
+    }
+
+    return { copied, warnings };
+  }
+
+  async recreateManagedWorktree(opts: {
+    project: Project;
+    worktreePath: string;
+    branch: string | null;
+  }): Promise<RecreateManagedWorktreeResult> {
+    if (!opts.branch) {
+      return {
+        kind: 'missing_branch',
+        warning: 'Cannot recreate detached HEAD managed worktree',
+      };
+    }
+
+    const existingWorktrees = await this.listGitWorktrees(opts.project.rootPath);
+    const checkedOut = existingWorktrees.find((wt) => wt.branch === opts.branch);
+    if (checkedOut) {
+      return {
+        kind: 'mounted_existing',
+        path: checkedOut.path,
+        branch: opts.branch,
+      };
+    }
+
+    const existsLocally = await this.localBranchExists(opts.project.rootPath, opts.branch);
+    if (!existsLocally) {
+      return {
+        kind: 'missing_branch',
+        warning: `Branch "${opts.branch}" no longer exists`,
+      };
+    }
+
+    await fs.promises.mkdir(path.dirname(opts.worktreePath), { recursive: true });
+    await this.runExec('git', [
+      '-C',
+      opts.project.rootPath,
+      'worktree',
+      'add',
+      opts.worktreePath,
+      opts.branch,
+    ]);
+
+    const includeResult = await this.copyWorktreeIncludes(opts.project.rootPath, opts.worktreePath);
+    const realPath = await fs.promises.realpath(opts.worktreePath);
+    return {
+      kind: 'recreated',
+      path: realPath,
+      branch: opts.branch,
+      warnings: includeResult.warnings,
+    };
+  }
+
+  async inspectDirtyWorktree(
+    worktree: Worktree,
+    projectName: string,
+  ): Promise<DirtyWorktreeInfo | null> {
+    if (!fs.existsSync(worktree.path)) {
+      return null;
+    }
+    const res = await this.runExec('git', ['-C', worktree.path, 'status', '--porcelain=v1']);
+    const parsed = parsePorcelainStatus(res.stdout);
+    if (parsed.stagedCount === 0 && parsed.unstagedCount === 0 && parsed.untrackedCount === 0) {
+      return null;
+    }
+
+    const parts: string[] = [];
+    if (parsed.stagedCount > 0) parts.push(`${parsed.stagedCount} staged`);
+    if (parsed.unstagedCount > 0) parts.push(`${parsed.unstagedCount} unstaged`);
+    if (parsed.untrackedCount > 0) parts.push(`${parsed.untrackedCount} untracked`);
+
+    return {
+      worktreeId: worktree.id,
+      projectId: worktree.projectId,
+      projectName,
+      path: worktree.path,
+      branch: worktree.branch,
+      stagedCount: parsed.stagedCount,
+      unstagedCount: parsed.unstagedCount,
+      untrackedCount: parsed.untrackedCount,
+      summary: parts.join(', '),
+    };
+  }
+
+  async removeManagedWorktree(opts: {
+    repoRoot: string;
+    appInternalRoot: string;
+    worktreePath: string;
+    force: boolean;
+  }): Promise<void> {
+    const managedBase = resolveRealPathSafe(path.join(opts.appInternalRoot, 'worktrees'));
+    const resolvedTarget = resolveRealPathSafe(opts.worktreePath);
+
+    if (!isInsideRoot(resolvedTarget, managedBase, false)) {
+      throw new GitWorktreeError(
+        'INVALID_PATH',
+        `Refusing to remove non-managed worktree outside ${managedBase}: ${resolvedTarget}`,
+        400,
+      );
+    }
+
+    if (fs.existsSync(resolvedTarget)) {
+      const args = ['-C', opts.repoRoot, 'worktree', 'remove'];
+      if (opts.force) args.push('--force');
+      args.push(resolvedTarget);
+      try {
+        await this.runExec('git', args);
+      } catch (err) {
+        throw new GitWorktreeError(
+          'WORKTREE_ERROR',
+          `Failed to remove managed worktree: ${formatErrorMessage(err)}`,
+          409,
+        );
+      }
+    } else {
+      try {
+        await this.runExec('git', ['-C', opts.repoRoot, 'worktree', 'prune']);
+      } catch {
+        // Best-effort prune when worktree dir was already deleted
+      }
+    }
+  }
+
+  async listWorktreeFiles(worktreePath: string, relPath = ''): Promise<WorktreeFileEntry[]> {
+    if (relPath.includes('\0')) {
+      throw new GitWorktreeError('INVALID_PATH', 'Path contains NUL byte', 400);
+    }
+    if (relPath && (isAbsoluteOrDrivePath(relPath) || hasParentTraversal(relPath))) {
+      throw new GitWorktreeError('INVALID_PATH', `Invalid relative path: ${relPath}`, 400);
+    }
+
+    const realRoot = await fs.promises.realpath(worktreePath);
+    const candidateDir = relPath ? path.resolve(realRoot, relPath) : realRoot;
+    if (!isInsideRoot(candidateDir, realRoot, true)) {
+      throw new GitWorktreeError('INVALID_PATH', `Path escapes worktree root: ${relPath}`, 400);
+    }
+
+    let realDir: string;
+    try {
+      realDir = await fs.promises.realpath(candidateDir);
+    } catch {
+      throw new GitWorktreeError('PATH_NOT_FOUND', `Directory not found: ${relPath}`, 400);
+    }
+    if (!isInsideRoot(realDir, realRoot, true)) {
+      throw new GitWorktreeError('INVALID_PATH', `Symlink escapes worktree root: ${relPath}`, 400);
+    }
+
+    const dirents = await fs.promises.readdir(realDir, { withFileTypes: true });
+    const entries: WorktreeFileEntry[] = [];
+
+    for (const dirent of dirents) {
+      if (dirent.name === '.git') continue;
+      const fullPath = path.join(realDir, dirent.name);
+      const entryRel = path.posix.join(relPath ? relPath.replace(/\\/g, '/') : '', dirent.name);
+
+      let kind: 'file' | 'directory' = dirent.isDirectory() ? 'directory' : 'file';
+      let size: number | undefined;
+
+      try {
+        const lstat = await fs.promises.lstat(fullPath);
+        if (lstat.isDirectory()) {
+          kind = 'directory';
+        } else if (lstat.isFile()) {
+          kind = 'file';
+          size = lstat.size;
+        } else if (lstat.isSymbolicLink()) {
+          try {
+            const targetReal = await fs.promises.realpath(fullPath);
+            if (!isInsideRoot(targetReal, realRoot, true)) {
+              continue;
+            }
+            const targetStat = await fs.promises.stat(targetReal);
+            if (targetStat.isDirectory()) {
+              kind = 'directory';
+            } else {
+              kind = 'file';
+              size = targetStat.size;
+            }
+          } catch {
+            // Skip broken symlinks
+            continue;
+          }
+        }
+      } catch {
+        continue;
+      }
+
+      entries.push({
+        name: dirent.name,
+        path: entryRel,
+        kind,
+        ...(kind === 'file' && size !== undefined ? { size } : {}),
+      });
+    }
+
+    entries.sort((a, b) => {
+      if (a.kind !== b.kind) {
+        return a.kind === 'directory' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+
+    return entries;
+  }
+
+  async getWorktreeDiff(worktreePath: string): Promise<WorktreeDiffResponse> {
+    const [branch, headSha, stagedRes, unstagedRes, stagedStatRes, unstagedStatRes, statusRes] =
+      await Promise.all([
+        this.getCurrentBranch(worktreePath),
+        this.getHeadSha(worktreePath),
+        this.runExec('git', ['-C', worktreePath, 'diff', '--cached']).catch(() => ({
+          stdout: '',
+          stderr: '',
+        })),
+        this.runExec('git', ['-C', worktreePath, 'diff']).catch(() => ({
+          stdout: '',
+          stderr: '',
+        })),
+        this.runExec('git', ['-C', worktreePath, 'diff', '--cached', '--numstat']).catch(() => ({
+          stdout: '',
+          stderr: '',
+        })),
+        this.runExec('git', ['-C', worktreePath, 'diff', '--numstat']).catch(() => ({
+          stdout: '',
+          stderr: '',
+        })),
+        this.runExec('git', ['-C', worktreePath, 'status', '--porcelain=v1']).catch(() => ({
+          stdout: '',
+          stderr: '',
+        })),
+      ]);
+
+    const parsedStatus = parsePorcelainStatus(statusRes.stdout);
+    const changedFiles = new Set<string>(parsedStatus.untracked);
+    const stagedNum = parseNumstat(stagedStatRes.stdout, changedFiles);
+    const unstagedNum = parseNumstat(unstagedStatRes.stdout, changedFiles);
+
+    return {
+      branch,
+      headSha,
+      staged: stagedRes.stdout,
+      unstaged: unstagedRes.stdout,
+      untracked: parsedStatus.untracked,
+      summary: {
+        filesChanged: changedFiles.size,
+        insertions: stagedNum.insertions + unstagedNum.insertions,
+        deletions: stagedNum.deletions + unstagedNum.deletions,
+      },
+    };
+  }
+
+  async getPullRequestStatus(
+    worktreePath: string,
+    opts?: { refresh?: boolean },
+  ): Promise<PrStatusCacheResult> {
+    const cacheKey = normalizeForComparison(resolveRealPathSafe(worktreePath));
+    const currentTime = this.now();
+
+    if (!opts?.refresh) {
+      const cached = this.prCache.get(cacheKey);
+      if (cached && cached.expiresAt > currentTime) {
+        return cached.value;
+      }
+    }
+
+    let result: PrStatusCacheResult;
+    try {
+      const res = await this.runExec(
+        'gh',
+        [
+          'pr',
+          'view',
+          '--json',
+          'number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefName,baseRefName,updatedAt',
+        ],
+        { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
+      );
+
+      const parsed = JSON.parse(res.stdout) as {
+        number: number;
+        title: string;
+        url: string;
+        state: 'OPEN' | 'CLOSED' | 'MERGED';
+        isDraft?: boolean;
+        reviewDecision?: string | null;
+        statusCheckRollup?: unknown;
+        headRefName?: string;
+        baseRefName?: string;
+        updatedAt?: string;
+      };
+
+      const prStatus: PullRequestStatus = {
+        number: parsed.number,
+        title: parsed.title,
+        url: parsed.url,
+        state: parsed.state,
+        isDraft: Boolean(parsed.isDraft),
+        ...(parsed.reviewDecision !== undefined ? { reviewDecision: parsed.reviewDecision } : {}),
+        checksStatus: mapChecksStatus(parsed.statusCheckRollup),
+        ...(parsed.headRefName ? { headRefName: parsed.headRefName } : {}),
+        ...(parsed.baseRefName ? { baseRefName: parsed.baseRefName } : {}),
+        ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
+      };
+
+      result = { ghAvailable: true, prStatus };
+    } catch (err) {
+      const msg = formatErrorMessage(err);
+      if (/no pull requests? found/i.test(msg)) {
+        result = { ghAvailable: true, prStatus: null };
+      } else {
+        result = { ghAvailable: false, prStatus: null };
+      }
+    }
+
+    this.prCache.set(cacheKey, {
+      expiresAt: currentTime + PR_CACHE_TTL_MS,
+      value: result,
+    });
+    return result;
+  }
+
+  invalidatePrCache(worktreePath?: string): void {
+    if (!worktreePath) {
+      this.prCache.clear();
+      return;
+    }
+    const cacheKey = normalizeForComparison(resolveRealPathSafe(worktreePath));
+    this.prCache.delete(cacheKey);
+  }
+
+  private pickFreeDirectory(parentDir: string, baseSlug: string): string {
+    let candidate = baseSlug;
+    let suffix = 1;
+    while (fs.existsSync(path.join(parentDir, candidate))) {
+      suffix += 1;
+      candidate = `${baseSlug}-${suffix}`;
+    }
+    return path.join(parentDir, candidate);
+  }
+
+  private async copyDirectorySafe(
+    realSrcDir: string,
+    destDir: string,
+    realPrimaryRoot: string,
+    realTargetRoot: string,
+    warnings: string[],
+    visitedDirs: Set<string>,
+  ): Promise<void> {
+    const normSrc = normalizeForComparison(realSrcDir);
+    if (visitedDirs.has(normSrc)) {
+      return;
+    }
+    visitedDirs.add(normSrc);
+
+    if (!isInsideRoot(destDir, realTargetRoot, false)) {
+      warnings.push(`Skipped unsafe .worktreeinclude destination: ${destDir}`);
+      return;
+    }
+
+    await fs.promises.mkdir(destDir, { recursive: true });
+    const dirents = await fs.promises.readdir(realSrcDir, { withFileTypes: true });
+
+    for (const dirent of dirents) {
+      const childSrc = path.join(realSrcDir, dirent.name);
+      const childDest = path.join(destDir, dirent.name);
+
+      let lstat: fs.Stats;
+      try {
+        lstat = await fs.promises.lstat(childSrc);
+      } catch {
+        continue;
+      }
+
+      let realChild: string;
+      try {
+        realChild = await fs.promises.realpath(childSrc);
+      } catch {
+        warnings.push(`Skipped broken symlink inside .worktreeinclude directory: ${dirent.name}`);
+        continue;
+      }
+
+      if (!isInsideRoot(realChild, realPrimaryRoot, true)) {
+        warnings.push(
+          `Skipped escaping symlink inside .worktreeinclude directory: ${childSrc}`,
+        );
+        continue;
+      }
+
+      if (lstat.isDirectory()) {
+        await this.copyDirectorySafe(realChild, childDest, realPrimaryRoot, realTargetRoot, warnings, visitedDirs);
+      } else if (lstat.isSymbolicLink()) {
+        const targetStat = await fs.promises.stat(realChild);
+        if (targetStat.isDirectory()) {
+          await this.copyDirectorySafe(realChild, childDest, realPrimaryRoot, realTargetRoot, warnings, visitedDirs);
+        } else {
+          await fs.promises.copyFile(realChild, childDest);
+        }
+      } else if (lstat.isFile()) {
+        await fs.promises.copyFile(realChild, childDest);
+      }
+    }
+  }
+
+  private async getCurrentBranch(repoPath: string): Promise<string | null> {
+    try {
+      const res = await this.runExec('git', ['-C', repoPath, 'symbolic-ref', '--short', 'HEAD']);
+      const branch = res.stdout.trim();
+      return branch.length > 0 ? branch : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async getHeadSha(repoPath: string): Promise<string | null> {
+    try {
+      const res = await this.runExec('git', ['-C', repoPath, 'rev-parse', 'HEAD']);
+      const sha = res.stdout.trim();
+      return sha.length > 0 ? sha : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async detectDefaultBranch(
+    repoRoot: string,
+    currentBranch: string | null,
+  ): Promise<string> {
+    try {
+      const res = await this.runExec('git', [
+        '-C',
+        repoRoot,
+        'symbolic-ref',
+        'refs/remotes/origin/HEAD',
+      ]);
+      const ref = res.stdout.trim();
+      const prefix = 'refs/remotes/origin/';
+      if (ref.startsWith(prefix) && ref.length > prefix.length) {
+        return ref.slice(prefix.length);
+      }
+    } catch {
+      // No origin/HEAD configured
+    }
+
+    if (await this.localBranchExists(repoRoot, 'main')) {
+      return 'main';
+    }
+    if (await this.localBranchExists(repoRoot, 'master')) {
+      return 'master';
+    }
+    if (currentBranch) {
+      return currentBranch;
+    }
+    return 'main';
+  }
+
+  private async localBranchExists(repoRoot: string, branchName: string): Promise<boolean> {
+    try {
+      await this.runExec('git', [
+        '-C',
+        repoRoot,
+        'show-ref',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branchName}`,
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async resolveBaseRef(repoRoot: string, preferredRef: string): Promise<string> {
+    try {
+      await this.runExec('git', [
+        '-C',
+        repoRoot,
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${preferredRef}^{commit}`,
+      ]);
+      return preferredRef;
+    } catch {
+      return 'HEAD';
+    }
+  }
+}

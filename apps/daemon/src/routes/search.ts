@@ -1,14 +1,20 @@
 import { Hono } from 'hono';
 import type {
   Bot,
+  CodeSession,
+  CodeSessionMount,
   Conversation,
   GlobalSearchResponse,
+  Project,
   Routine,
   SearchBotHit,
+  SearchCodeSessionHit,
   SearchConversationHit,
+  SearchProjectHit,
   SearchRoutineHit,
   SearchServiceHit,
   ServiceRecord,
+  Worktree,
 } from '@singularity/contracts';
 import { searchWorkspaceFiles, type StorageProvider } from '@singularity/storage';
 import type { DaemonAppEnv } from './helpers.js';
@@ -141,6 +147,74 @@ function rankServices(services: ServiceRecord[], query: string, limit: number): 
   return scored.slice(0, limit).map((item) => item.hit);
 }
 
+function rankProjects(projects: Project[], query: string, limit: number): SearchProjectHit[] {
+  const scored: Array<{ score: number; hit: SearchProjectHit }> = [];
+  for (const project of projects) {
+    const score = scoreTextMatch(
+      query,
+      project.name,
+      `${project.rootPath} ${project.defaultBranch}`,
+    );
+    if (score <= 0) continue;
+    scored.push({
+      score,
+      hit: {
+        id: project.id,
+        name: project.name,
+        rootPath: project.rootPath,
+        defaultBranch: project.defaultBranch,
+      },
+    });
+  }
+  scored.sort((a, b) => b.score - a.score || a.hit.name.localeCompare(b.hit.name));
+  return scored.slice(0, limit).map((item) => item.hit);
+}
+
+function rankCodeSessions(
+  sessions: CodeSession[],
+  mounts: CodeSessionMount[],
+  worktrees: Worktree[],
+  query: string,
+  limit: number,
+): SearchCodeSessionHit[] {
+  const projectIdByWorktree = new Map<string, string>();
+  for (const wt of worktrees) {
+    projectIdByWorktree.set(wt.id, wt.projectId);
+  }
+  const projectIdsBySession = new Map<string, Set<string>>();
+  for (const mount of mounts) {
+    const projectId = projectIdByWorktree.get(mount.worktreeId);
+    if (!projectId) continue;
+    let set = projectIdsBySession.get(mount.codeSessionId);
+    if (!set) {
+      set = new Set<string>();
+      projectIdsBySession.set(mount.codeSessionId, set);
+    }
+    set.add(projectId);
+  }
+
+  const scored: Array<{ score: number; hit: SearchCodeSessionHit }> = [];
+  for (const session of sessions) {
+    const score = Math.max(
+      scoreTextMatch(query, session.title, `${session.slug} ${session.status}`),
+      scoreTextMatch(query, session.slug, `${session.title} ${session.status}`),
+    );
+    if (score <= 0) continue;
+    scored.push({
+      score,
+      hit: {
+        id: session.id,
+        title: session.title,
+        slug: session.slug,
+        status: session.status,
+        projectIds: Array.from(projectIdsBySession.get(session.id) ?? []),
+      },
+    });
+  }
+  scored.sort((a, b) => b.score - a.score || a.hit.title.localeCompare(b.hit.title));
+  return scored.slice(0, limit).map((item) => item.hit);
+}
+
 export function createSearchRoutes(options: SearchRoutesOptions): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
 
@@ -156,18 +230,23 @@ export function createSearchRoutes(options: SearchRoutesOptions): Hono<DaemonApp
     const limitRaw = c.req.query('limit');
     const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 12, 1), 50) : 12;
 
-    const [messages, bots, conversations, routines, services, files] = await Promise.all([
-      query.length > 0
-        ? options.storage.repos.messages.search(workspaceId, query, limit)
-        : Promise.resolve([]),
-      options.storage.repos.bots.list(workspaceId),
-      options.storage.repos.conversations.list(workspaceId),
-      options.storage.repos.routines.list(workspaceId),
-      options.storage.repos.services.list(workspaceId),
-      ws?.rootPath
-        ? searchWorkspaceFiles(ws.rootPath, query, { limit })
-        : Promise.resolve([]),
-    ]);
+    const [messages, bots, conversations, routines, services, files, projects, codeSessions, codeMounts, worktrees] =
+      await Promise.all([
+        query.length > 0
+          ? options.storage.repos.messages.search(workspaceId, query, limit)
+          : Promise.resolve([]),
+        options.storage.repos.bots.list(workspaceId),
+        options.storage.repos.conversations.list(workspaceId),
+        options.storage.repos.routines.list(workspaceId),
+        options.storage.repos.services.list(workspaceId),
+        ws?.rootPath
+          ? searchWorkspaceFiles(ws.rootPath, query, { limit })
+          : Promise.resolve([]),
+        options.storage.repos.projects.list(workspaceId),
+        options.storage.repos.codeSessions.list(workspaceId, { status: 'all' }),
+        options.storage.repos.codeSessions.listMountsByWorkspace(workspaceId),
+        options.storage.repos.worktrees.listByWorkspace(workspaceId),
+      ]);
 
     const payload: GlobalSearchResponse = {
       query,
@@ -177,6 +256,8 @@ export function createSearchRoutes(options: SearchRoutesOptions): Hono<DaemonApp
       routines: rankRoutines(routines, query, limit),
       services: rankServices(services, query, limit),
       files,
+      projects: rankProjects(projects, query, limit),
+      codeSessions: rankCodeSessions(codeSessions, codeMounts, worktrees, query, limit),
     };
 
     return c.json(payload);

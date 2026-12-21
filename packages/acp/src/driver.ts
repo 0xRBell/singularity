@@ -56,11 +56,12 @@ export interface AuthFlowSpec {
 
 export interface SpawnSessionParams {
   profile: ProviderProfile;
-  botId: string;
+  botId?: string | null;
   cwd: string;
   mcpServers: McpServerConfig[];
   model?: string;
   reasoningLevel?: string;
+  codeMode?: 'off' | 'on';
   systemPrompt?: {
     mode: 'append' | 'override';
     text: string;
@@ -70,6 +71,12 @@ export interface SpawnSessionParams {
      * out of the shared file in the Bot's home directory. Defaults to `text` when omitted.
      */
     stableText?: string;
+    /**
+     * When true and native `supportsSystemPrompt === 'none'`, skip writing
+     * `.singularity-instructions.md` into `cwd` (so git worktrees are never dirtied)
+     * while still passing `fallbackSystemPrompt` to the session runtime.
+     */
+    skipFallbackFile?: boolean;
   };
   isolator: ExecutionIsolator;
   isolationPolicy?: IsolationPolicy;
@@ -311,8 +318,55 @@ async function applyInitialSessionOptions(params: {
   return { catalog, activeModel, activeReasoningLevel };
 }
 
+function findCodeModeConfigOption(
+  configOptions: AcpSessionConfigOption[] | undefined,
+): AcpSessionConfigOption | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  return configOptions.find((opt) => {
+    const id = (opt?.id ?? opt?.configId ?? '').trim().toLowerCase();
+    const category = (opt?.category ?? '').trim().toLowerCase();
+    return (
+      id === 'codemode' ||
+      id === 'code_mode' ||
+      id === 'code-mode' ||
+      category === 'code_mode' ||
+      category === 'codemode'
+    );
+  });
+}
+
+async function applyCodeModeOptionIfSupported(params: {
+  transport: JsonRpcStdioTransport;
+  sessionId: string;
+  configOptions: AcpSessionConfigOption[] | undefined;
+  codeMode?: 'off' | 'on';
+  supportsCodeMode?: boolean;
+  timeoutMs: number;
+}): Promise<void> {
+  if (params.codeMode !== 'on' || !params.supportsCodeMode) return;
+  const opt = findCodeModeConfigOption(params.configOptions);
+  if (!opt) return;
+  const configId = (opt.id ?? opt.configId)?.trim();
+  if (!configId) return;
+  const value: string | boolean = opt.type === 'select' ? 'on' : true;
+  try {
+    await params.transport.request<AcpSetConfigOptionResult>(
+      'session/set_config_option',
+      {
+        sessionId: params.sessionId,
+        configId,
+        value,
+      },
+      { timeoutMs: params.timeoutMs },
+    );
+  } catch {
+    // Tolerate agents that advertise codeMode without exposing a mutable config option
+  }
+}
+
 export function normalizeAgentCapabilities(
   result: AcpInitializeResult | undefined,
+  staticSupportsCodeMode?: boolean,
 ): DriverCapabilities {
   const ac = result?.agentCapabilities;
   const sp = ac?.sessionCapabilities?.systemPrompt;
@@ -323,6 +377,10 @@ export function normalizeAgentCapabilities(
     supportsSystemPrompt = 'append';
   }
 
+  const supportsCodeMode =
+    Boolean((ac?.sessionCapabilities as Record<string, unknown> | undefined)?.codeMode) ||
+    Boolean(staticSupportsCodeMode);
+
   return {
     supportsLoadSession: Boolean(ac?.loadSession),
     supportsSystemPrompt,
@@ -330,6 +388,7 @@ export function normalizeAgentCapabilities(
     supportsMcpHttp: Boolean(ac?.mcpCapabilities?.http),
     supportsMultimodal: Boolean(ac?.promptCapabilities?.image),
     supportsModelSelection: Boolean(ac?.sessionCapabilities?.models),
+    supportsCodeMode,
     supportsPermissionRequests: true,
   };
 }
@@ -364,6 +423,7 @@ export interface BaseAcpDriverConfig {
   binaryCandidates?: string[];
   versionArgs?: string[];
   authFlow: AuthFlowSpec;
+  supportsCodeMode?: boolean;
 }
 
 export class BaseAcpDriver implements ProviderDriver {
@@ -376,6 +436,7 @@ export class BaseAcpDriver implements ProviderDriver {
   protected readonly binaryCandidates: string[];
   protected readonly versionArgs: string[];
   protected readonly authFlow: AuthFlowSpec;
+  protected readonly supportsCodeMode?: boolean;
 
   constructor(config: BaseAcpDriverConfig) {
     this.id = config.id;
@@ -386,6 +447,7 @@ export class BaseAcpDriver implements ProviderDriver {
     this.binaryCandidates = config.binaryCandidates ?? [config.defaultCommand];
     this.versionArgs = config.versionArgs ?? ['--version'];
     this.authFlow = config.authFlow;
+    this.supportsCodeMode = config.supportsCodeMode;
   }
 
   async detectInstallation(): Promise<DetectionResult> {
@@ -467,7 +529,7 @@ export class BaseAcpDriver implements ProviderDriver {
         { timeoutMs },
       );
 
-      const capabilities = normalizeAgentCapabilities(initResult);
+      const capabilities = normalizeAgentCapabilities(initResult, this.supportsCodeMode);
       const authMethods = initResult?.authMethods ?? [];
       let models: string[] = [];
       let modelCatalog: ProviderModelCatalog | undefined;
@@ -534,7 +596,7 @@ export class BaseAcpDriver implements ProviderDriver {
 
       return {
         ok: false,
-        capabilities: normalizeAgentCapabilities(undefined),
+        capabilities: normalizeAgentCapabilities(undefined, this.supportsCodeMode),
         authStatus: needsLogin ? 'needs_login' : 'error',
         authMethods: [],
         models: [],
@@ -622,7 +684,7 @@ export class BaseAcpDriver implements ProviderDriver {
       );
 
       authMethods = initResult?.authMethods ?? [];
-      const capabilities = normalizeAgentCapabilities(initResult);
+      const capabilities = normalizeAgentCapabilities(initResult, this.supportsCodeMode);
       const supportedMcpServers = params.mcpServers.filter(
         (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
       );
@@ -649,10 +711,12 @@ export class BaseAcpDriver implements ProviderDriver {
             content: [{ type: 'text', text: params.systemPrompt.text }],
           };
         } else {
-          await this.materializeFallbackInstructions(
-            params.cwd,
-            params.systemPrompt.stableText ?? params.systemPrompt.text,
-          );
+          if (!params.systemPrompt.skipFallbackFile) {
+            await this.materializeFallbackInstructions(
+              params.cwd,
+              params.systemPrompt.stableText ?? params.systemPrompt.text,
+            );
+          }
           fallbackSystemPrompt = params.systemPrompt.text;
         }
       }
@@ -695,6 +759,15 @@ export class BaseAcpDriver implements ProviderDriver {
         capabilities,
         requestedModel,
         requestedReasoningLevel,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
+
+      await applyCodeModeOptionIfSupported({
+        transport: spawned.transport,
+        sessionId: sessionResult.sessionId,
+        configOptions: sessionResult.configOptions ?? asyncConfigOptions,
+        codeMode: params.codeMode,
+        supportsCodeMode: capabilities.supportsCodeMode,
         timeoutMs: params.initializeTimeoutMs ?? 15_000,
       });
 
@@ -756,7 +829,7 @@ export class BaseAcpDriver implements ProviderDriver {
       );
 
       authMethods = initResult?.authMethods ?? [];
-      const capabilities = normalizeAgentCapabilities(initResult);
+      const capabilities = normalizeAgentCapabilities(initResult, this.supportsCodeMode);
       if (!capabilities.supportsLoadSession) {
         throw new SessionLoadUnsupportedError(this.id);
       }
@@ -764,11 +837,15 @@ export class BaseAcpDriver implements ProviderDriver {
       const supportedMcpServers = params.mcpServers.filter(
         (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
       );
+      let fallbackSystemPrompt: string | undefined;
       if (params.systemPrompt && capabilities.supportsSystemPrompt === 'none') {
-        await this.materializeFallbackInstructions(
-          params.cwd,
-          params.systemPrompt.stableText ?? params.systemPrompt.text,
-        );
+        if (!params.systemPrompt.skipFallbackFile) {
+          await this.materializeFallbackInstructions(
+            params.cwd,
+            params.systemPrompt.stableText ?? params.systemPrompt.text,
+          );
+        }
+        fallbackSystemPrompt = params.systemPrompt.text;
       }
       const loadResult = await spawned.transport.request<AcpLoadSessionResult>(
         'session/load',
@@ -796,6 +873,15 @@ export class BaseAcpDriver implements ProviderDriver {
         timeoutMs: params.initializeTimeoutMs ?? 15_000,
       });
 
+      await applyCodeModeOptionIfSupported({
+        transport: spawned.transport,
+        sessionId: params.acpSessionId,
+        configOptions: loadResult?.configOptions,
+        codeMode: params.codeMode,
+        supportsCodeMode: capabilities.supportsCodeMode,
+        timeoutMs: params.initializeTimeoutMs ?? 15_000,
+      });
+
       spawned.detachStartupListeners();
       return new AcpSessionRuntime({
         acpSessionId: params.acpSessionId,
@@ -808,6 +894,7 @@ export class BaseAcpDriver implements ProviderDriver {
         cwd: params.cwd,
         stderrLog: spawned.stderrLog,
         isolationPolicy: params.isolationPolicy,
+        fallbackSystemPrompt,
         onPermissionRequest: params.onPermissionRequest,
         onEvent: params.onEvent,
         cleanup: spawned.cleanup,

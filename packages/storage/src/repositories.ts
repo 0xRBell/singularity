@@ -4,6 +4,10 @@ import type {
   ApprovalStatus,
   AuditLog,
   Bot,
+  CodeMessage,
+  CodeSession,
+  CodeSessionMount,
+  CodeSessionStatus,
   Conversation,
   ConversationKind,
   ConversationMember,
@@ -11,6 +15,7 @@ import type {
   Message,
   MessageStatus,
   PluginRecord,
+  Project,
   ProviderProfile,
   Routine,
   RoutineRun,
@@ -18,6 +23,7 @@ import type {
   SessionContextType,
   SessionPointer,
   Workspace,
+  Worktree,
 } from '@singularity/contracts';
 
 export interface WorkspaceRepository {
@@ -92,13 +98,14 @@ export interface MessageRepository {
 export interface SessionRepository {
   getByKey(
     workspaceId: string,
-    botId: string,
+    botId: string | null,
     contextType: SessionContextType,
     contextId: string,
   ): Promise<SessionPointer | null>;
   listByBot(botId: string): Promise<SessionPointer[]>;
   upsert(session: SessionPointer): Promise<SessionPointer>;
   markAllParked(workspaceId: string): Promise<number>;
+  markCodeSessionsParked(workspaceId: string): Promise<number>;
   clearAcpSessionIds(workspaceId: string, botId?: string): Promise<number>;
   delete(id: string): Promise<void>;
 }
@@ -139,10 +146,80 @@ export interface ServiceRepository {
 export interface ApprovalRepository {
   list(
     workspaceId: string,
-    opts?: { status?: ApprovalStatus; conversationId?: string; botId?: string },
+    opts?: {
+      status?: ApprovalStatus;
+      conversationId?: string;
+      botId?: string;
+      codeSessionId?: string;
+    },
   ): Promise<Approval[]>;
   getById(id: string): Promise<Approval | null>;
   upsert(approval: Approval): Promise<Approval>;
+  expirePendingByCodeSessions(workspaceId: string): Promise<number>;
+}
+
+export interface ProjectRepository {
+  list(workspaceId: string): Promise<Project[]>;
+  getById(id: string): Promise<Project | null>;
+  getByRootPath(workspaceId: string, rootPath: string): Promise<Project | null>;
+  upsert(project: Project): Promise<Project>;
+  delete(id: string): Promise<void>;
+}
+
+export interface WorktreeRepository {
+  listByProject(projectId: string): Promise<Worktree[]>;
+  listByWorkspace(workspaceId: string): Promise<Worktree[]>;
+  getById(id: string): Promise<Worktree | null>;
+  getByPath(workspaceId: string, wtPath: string): Promise<Worktree | null>;
+  upsert(worktree: Worktree): Promise<Worktree>;
+  delete(id: string): Promise<void>;
+}
+
+export type ClaimWriterLocksResult =
+  | { ok: true }
+  | {
+      ok: false;
+      conflict: {
+        worktreeId: string;
+        lockedByCodeSessionId: string;
+        lockedByTitle: string;
+      };
+    };
+
+export interface CodeSessionRepository {
+  list(
+    workspaceId: string,
+    opts?: {
+      status?: CodeSessionStatus | 'all';
+      projectId?: string;
+      linkedBotId?: string;
+      linkedConversationId?: string;
+    },
+  ): Promise<CodeSession[]>;
+  getById(id: string): Promise<CodeSession | null>;
+  upsert(session: CodeSession): Promise<CodeSession>;
+  delete(id: string): Promise<void>;
+  listMounts(codeSessionId: string): Promise<CodeSessionMount[]>;
+  listMountsByWorktree(worktreeId: string): Promise<CodeSessionMount[]>;
+  listMountsByWorkspace(workspaceId: string): Promise<CodeSessionMount[]>;
+  upsertMount(mount: CodeSessionMount): Promise<CodeSessionMount>;
+  removeMount(codeSessionId: string, worktreeId: string): Promise<void>;
+  removeAllMounts(codeSessionId: string): Promise<void>;
+  claimWriterLocks(codeSessionId: string, worktreeIds: string[]): Promise<ClaimWriterLocksResult>;
+  releaseWriterLocks(codeSessionId: string): Promise<number>;
+  releaseAllWriterLocks(workspaceId: string): Promise<number>;
+}
+
+export interface CodeMessageRepository {
+  listByCodeSession(
+    codeSessionId: string,
+    opts?: { limit?: number; beforeCreatedAt?: string; beforeId?: string },
+  ): Promise<{ messages: CodeMessage[]; hasMore: boolean }>;
+  getById(id: string): Promise<CodeMessage | null>;
+  getByTurnId(codeSessionId: string, turnId: string): Promise<CodeMessage | null>;
+  upsert(message: CodeMessage): Promise<CodeMessage>;
+  markInFlightInterrupted(workspaceId: string): Promise<number>;
+  updateStatus(id: string, status: MessageStatus): Promise<void>;
 }
 
 export interface AuditLogRepository {
@@ -162,6 +239,10 @@ export interface StorageRepositories {
   services: ServiceRepository;
   approvals: ApprovalRepository;
   auditLogs: AuditLogRepository;
+  projects: ProjectRepository;
+  worktrees: WorktreeRepository;
+  codeSessions: CodeSessionRepository;
+  codeMessages: CodeMessageRepository;
 }
 
 export interface StorageProvider {

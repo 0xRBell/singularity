@@ -5,7 +5,10 @@ import type { ApprovalGate } from './approval-gate.js';
 export interface BootCrashRecoverySummary {
   workspaceId: string;
   interruptedMessages: number;
+  interruptedCodeMessages: number;
+  releasedWriterLocks: number;
   parkedSessions: number;
+  parkedCodeSessions: number;
   interruptedRoutineRuns: number;
   expiredApprovals: number;
   resetServices: number;
@@ -20,9 +23,11 @@ export interface RunBootCrashRecoveryOptions {
 /**
  * Reconciles durable state left open by an unclean daemon crash or restart:
  * - In-flight `streaming` Bot messages -> `interrupted` (preserving partial output & blocks)
- * - Prior `warm` ACP Sessions -> `parked` (preserving `acpSessionId` for lazy `session/load`)
+ * - In-flight `streaming` Code Session messages -> `interrupted`
+ * - Held `writer` Code Session worktree locks -> `reader`
+ * - Prior `warm` ACP Sessions (Bots & Code Sessions) -> `parked` (preserving `acpSessionId` for lazy `session/load`)
  * - In-flight `running` / `waiting_approval` Routine runs -> `interrupted`
- * - Orphaned `pending` Approvals -> `expired`
+ * - Orphaned `pending` Approvals (including Code Session approvals) -> `expired`
  * - Stale `running` / `starting` Service records -> `stopped` (before autostart brings them up)
  */
 export async function runBootCrashRecovery(
@@ -32,7 +37,14 @@ export async function runBootCrashRecovery(
 
   const interruptedMessages =
     await storage.repos.messages.markInFlightInterrupted(workspaceId);
-  const parkedSessions = await storage.repos.sessions.markAllParked(workspaceId);
+  const interruptedCodeMessages =
+    await storage.repos.codeMessages.markInFlightInterrupted(workspaceId);
+  const releasedWriterLocks =
+    await storage.repos.codeSessions.releaseAllWriterLocks(workspaceId);
+  const parkedCodeSessions =
+    await storage.repos.sessions.markCodeSessionsParked(workspaceId);
+  const parkedRemainingSessions = await storage.repos.sessions.markAllParked(workspaceId);
+  const parkedSessions = parkedCodeSessions + parkedRemainingSessions;
   const interruptedRoutineRuns =
     await storage.repos.routines.markRunningRunsInterrupted(workspaceId);
 
@@ -61,7 +73,10 @@ export async function runBootCrashRecovery(
   const summary: BootCrashRecoverySummary = {
     workspaceId,
     interruptedMessages,
+    interruptedCodeMessages,
+    releasedWriterLocks,
     parkedSessions,
+    parkedCodeSessions,
     interruptedRoutineRuns,
     expiredApprovals,
     resetServices,
@@ -69,6 +84,8 @@ export async function runBootCrashRecovery(
 
   const totalRecovered =
     interruptedMessages +
+    interruptedCodeMessages +
+    releasedWriterLocks +
     parkedSessions +
     interruptedRoutineRuns +
     expiredApprovals +
@@ -84,7 +101,10 @@ export async function runBootCrashRecovery(
       targetId: workspaceId,
       detail: {
         interruptedMessages,
+        interruptedCodeMessages,
+        releasedWriterLocks,
         parkedSessions,
+        parkedCodeSessions,
         interruptedRoutineRuns,
         expiredApprovals,
         resetServices,

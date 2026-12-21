@@ -1,7 +1,7 @@
 # Code Sessions (Phase 6)
 
 **One-liner:** Durable coding work on one or more git **Worktrees** executed by an ACP **Provider Profile**—Singularity owns **Projects**, **Worktrees**, transcripts, mounts, and governance; the provider owns the live tool loop.
-**Status:** In Progress
+**Status:** Implemented
 **Depends on:** Phases 1–3 (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`), plus Phase 5 `Cmd+K` global search (`apps/daemon/src/routes/search.ts`).
 **References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [01-acp-and-providers.md](./01-acp-and-providers.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [08-orchestration.md](./08-orchestration.md).
 
