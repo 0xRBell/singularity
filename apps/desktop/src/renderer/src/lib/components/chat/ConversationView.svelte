@@ -787,8 +787,12 @@
       <SkillComposerMirror
         text={composerText}
         skills={availableSkills}
+        bots={workspaceStore.bots}
+        allowAllMention={isChannel}
         excludeStart={skillTrigger?.startIndex}
         excludeEnd={skillTrigger?.endIndex}
+        mentionExcludeStart={mentionTrigger?.startIndex}
+        mentionExcludeEnd={mentionTrigger?.endIndex}
         scrollTop={composerScrollTop}
         pointer={skillPointer}
       >

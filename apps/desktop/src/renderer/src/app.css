@@ -212,6 +212,15 @@ textarea.composer-input::selection {
     2px 0 0 color-mix(in oklch, var(--color-primary) 14%, transparent);
 }
 
+.composer-mention-token {
+  color: var(--color-primary);
+  background-color: color-mix(in oklch, var(--color-primary) 16%, transparent);
+  border-radius: 4px;
+  box-shadow:
+    -2px 0 0 color-mix(in oklch, var(--color-primary) 16%, transparent),
+    2px 0 0 color-mix(in oklch, var(--color-primary) 16%, transparent);
+}
+
 /* Discreet native-feeling scrollbars */
 * {
   scrollbar-width: thin;
