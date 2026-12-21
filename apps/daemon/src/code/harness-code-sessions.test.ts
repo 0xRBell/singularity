@@ -955,4 +955,30 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(approval?.status).toBe('pending');
     expect(await storage.repos.projects.list(workspaceId)).toHaveLength(0);
   });
+
+  it('allows read_text_file on granted readOnlyWorktreePaths while denying write_text_file', async () => {
+    const consultToken = daemon.harnessMcp.issueToken({
+      workspaceId,
+      botId: bot1Id,
+      botSlug: 'planner',
+      conversationId: conv1Id,
+      messageId: 'msg_consult',
+      traceId: null,
+      hopCount: 0,
+      readOnlyWorktreePaths: [repoPath],
+    });
+
+    const readOk = await callHarnessMcp(daemon.url, consultToken, 'read_text_file', {
+      path: path.join(repoPath, 'README.md'),
+    });
+    expect(readOk.isError).toBe(false);
+    expect(readOk.json?.content).toContain('# demo-repo');
+
+    const writeDenied = await callHarnessMcp(daemon.url, consultToken, 'write_text_file', {
+      path: path.join(repoPath, 'README.md'),
+      content: 'mutated',
+    });
+    expect(writeDenied.isError).toBe(true);
+    expect(writeDenied.text.toLowerCase()).toContain('denied');
+  });
 });

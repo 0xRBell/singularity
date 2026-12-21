@@ -766,6 +766,76 @@ describe('ACP Session Runtime & Driver Integration', () => {
       },
     });
     expect(mcpPayload.toolName).toBe('github.create_issue');
+
+    // agy-style MCP tool sent with kind: 'execute' and PascalCase ServerName/ToolName/Arguments
+    const agySearchCall = {
+      toolCallId: 'call_search_1',
+      title: 'MCP Tool search_workspace',
+      kind: 'execute',
+      rawInput: {
+        ServerName: 'singularity-harness',
+        ToolName: 'search_workspace',
+        Arguments: { query: 'UX' },
+      },
+    };
+    expect(inferApprovalCategory(agySearchCall.kind, agySearchCall.title, agySearchCall)).toBe(
+      'mcp_tool',
+    );
+    const agySearchPayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+      toolCall: agySearchCall,
+    });
+    expect(agySearchPayload.toolName).toBe('singularity-harness__search_workspace');
+    expect(agySearchPayload.readOnly).toBe(true);
+    expect(agySearchPayload.outsideWorkspace).toBe(false);
+
+    // agy-style read_text_file checks nested Arguments.path against isolationPolicy
+    const agyReadEscape = {
+      toolCallId: 'call_read_escape',
+      title: 'MCP Tool read_text_file',
+      kind: 'execute',
+      rawInput: {
+        ServerName: 'singularity-harness',
+        ToolName: 'read_text_file',
+        Arguments: { path: '/etc/passwd' },
+      },
+    };
+    expect(inferApprovalCategory(agyReadEscape.kind, agyReadEscape.title, agyReadEscape)).toBe(
+      'mcp_tool',
+    );
+    const agyReadEscapePayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+      toolCall: agyReadEscape,
+    });
+    expect(agyReadEscapePayload.readOnly).toBe(true);
+    expect(agyReadEscapePayload.outsideWorkspace).toBe(true);
+
+    // agy-style mutating MCP tool is mcp_tool (not shell) and NOT readOnly
+    const agyMutateCall = {
+      toolCallId: 'call_write_1',
+      title: 'MCP Tool write_text_file',
+      kind: 'execute',
+      rawInput: {
+        ServerName: 'singularity-harness',
+        ToolName: 'write_text_file',
+        Arguments: { path: 'notes.md', content: 'hi' },
+      },
+    };
+    expect(inferApprovalCategory(agyMutateCall.kind, agyMutateCall.title, agyMutateCall)).toBe(
+      'mcp_tool',
+    );
+    const agyMutatePayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+      toolCall: agyMutateCall,
+    });
+    expect(agyMutatePayload.toolName).toBe('singularity-harness__write_text_file');
+    expect(agyMutatePayload.readOnly).toBeUndefined();
   });
 
   it('resolves bare binary commands to absolute paths before passing them to ExecutionIsolator', async () => {

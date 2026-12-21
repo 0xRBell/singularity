@@ -39,7 +39,11 @@ import {
   type SpawnSessionParams,
 } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
-import { extractApprovalFields, type ApprovalGate } from './approval-gate.js';
+import {
+  extractApprovalFields,
+  inspectCodeLooseShellCommand,
+  type ApprovalGate,
+} from './approval-gate.js';
 import type {
   BotConsultRunParams,
   BotConsultRunResult,
@@ -116,6 +120,7 @@ interface QueuedTurnJob {
   handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
   forceFreshSession?: boolean;
   suppressAutoMentions?: boolean;
+  readOnlyWorktreePaths?: string[];
   routineContext?: RoutineTurnContext;
   onTurnEvent?: (event: AcpTurnEvent) => void;
 }
@@ -236,6 +241,7 @@ export class TurnOrchestrator {
   private readonly traceBudgets = new Map<string, TraceBudgetState>();
   private readonly harnessTokensBySession = new Map<string, string>();
   private readonly sessionSpawnEpoch = new Map<string, number>();
+  private readonly sessionReadOnlyFingerprint = new Map<string, string>();
   private readonly botConfigEpoch = new Map<string, number>();
   private readonly inFlightDirectChats = new Map<string, Promise<Conversation>>();
   private globalConfigEpoch = 0;
@@ -467,6 +473,7 @@ export class TurnOrchestrator {
 
     const refBlocks: MessageBlock[] = [];
     const refContextSections: string[] = [];
+    const referencedReadOnlyPaths = new Set<string>();
     if (
       this.codeSessionOrchestrator &&
       Array.isArray(params.referencedCodeSessionIds) &&
@@ -490,6 +497,9 @@ export class TurnOrchestrator {
           branch: primaryMount?.worktree.branch ?? null,
         });
         refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+        for (const roPath of snapshot.readOnlyPaths) {
+          referencedReadOnlyPaths.add(roPath);
+        }
       }
     }
 
@@ -577,6 +587,8 @@ export class TurnOrchestrator {
           traceId,
           hopCount: 0,
           mode,
+          readOnlyWorktreePaths:
+            referencedReadOnlyPaths.size > 0 ? Array.from(referencedReadOnlyPaths) : undefined,
           triggeringUserMessageId: userMessage.id,
           createdAtMs: nowMs + 1 + index,
         }),
@@ -629,6 +641,7 @@ export class TurnOrchestrator {
 
     const refBlocks: MessageBlock[] = [];
     const refContextSections: string[] = [];
+    const referencedReadOnlyPaths = new Set<string>();
     if (
       this.codeSessionOrchestrator &&
       Array.isArray(params.referencedCodeSessionIds) &&
@@ -652,6 +665,9 @@ export class TurnOrchestrator {
           branch: primaryMount?.worktree.branch ?? null,
         });
         refContextSections.push(this.codeSessionOrchestrator.formatSnapshotForBot(snapshot));
+        for (const roPath of snapshot.readOnlyPaths) {
+          referencedReadOnlyPaths.add(roPath);
+        }
       }
     }
 
@@ -1330,8 +1346,12 @@ export class TurnOrchestrator {
     const ws = await this.resolveWorkspace(workspaceId);
     const directChat = await this.ensureDirectChat(workspaceId, bot);
     const allBots = await this.options.storage.repos.bots.list(workspaceId);
-    const cwd = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
-    const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+    const botHomeDir = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
+    const cwd = params.primaryWorktreePath ?? botHomeDir;
+    const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
+      writableWorktreePaths: params.writableWorktreePaths,
+      readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+    });
     const isolator =
       this.explicitIsolator ??
       createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
@@ -1356,6 +1376,12 @@ export class TurnOrchestrator {
       messageId,
       traceId: null,
       hopCount: 0,
+      ...(params.writableWorktreePaths.length > 0
+        ? { writableWorktreePaths: params.writableWorktreePaths }
+        : {}),
+      ...(params.readOnlyWorktreePaths.length > 0
+        ? { readOnlyWorktreePaths: params.readOnlyWorktreePaths }
+        : {}),
     });
 
     const [mcpServers, providerEnv] = await Promise.all([
@@ -1385,6 +1411,9 @@ export class TurnOrchestrator {
         status: 'thinking',
       });
 
+      const isAutoMode =
+        params.codeAutonomyPolicy === 'code_loose' || bot.autonomyPolicy.mode === 'full_auto';
+
       handle = await driver.spawnSession({
         profile,
         botId: bot.id,
@@ -1392,6 +1421,7 @@ export class TurnOrchestrator {
         mcpServers,
         model: bot.defaultModel ?? profile.defaultModel ?? undefined,
         reasoningLevel: bot.defaultReasoningLevel ?? profile.defaultReasoningLevel ?? undefined,
+        permissionMode: isAutoMode ? 'auto' : 'supervised',
         systemPrompt: systemPromptParts.fullText
           ? {
               mode: bot.overrideBasePrompt ? 'override' : 'append',
@@ -1455,6 +1485,33 @@ export class TurnOrchestrator {
           });
           if (hookGate.action === 'deny') {
             return { decision: 'deny' };
+          }
+          // When the Code Session is in Auto mode (`code_loose`), honor Auto mode for
+          // the consulted Bot as well: auto-allow verified in-Worktree/Workspace file
+          // writes, safe shell commands, and MCP tools while still blocking destructive
+          // escapes (force-push to default branch, writes outside Worktree/Workspace).
+          if (
+            params.codeAutonomyPolicy === 'code_loose' &&
+            hookGate.action !== 'escalate' &&
+            payload.outsideWorkspace !== true
+          ) {
+            if (request.category === 'shell') {
+              const { command } = extractApprovalFields('shell', payload, request.title);
+              if (command) {
+                const shellCheck = inspectCodeLooseShellCommand(command, {
+                  cwd,
+                  defaultBranchesByWorktree: params.defaultBranchesByWorktree,
+                  currentBranchesByWorktree: params.currentBranchesByWorktree,
+                  writableWorktreePaths: params.writableWorktreePaths,
+                  readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+                });
+                if (shellCheck.allowed) {
+                  return { decision: 'approve_once' };
+                }
+              }
+            } else if (String(payload.kind ?? '').toLowerCase() !== 'fetch') {
+              return { decision: 'approve_once' };
+            }
           }
           const decision = await this.options.approvalGate.requestPermission({
             workspaceId,
@@ -1712,6 +1769,7 @@ export class TurnOrchestrator {
     triggeringUserMessageId?: string;
     createdAtMs?: number;
     suppressAutoMentions?: boolean;
+    readOnlyWorktreePaths?: string[];
     routineContext?: RoutineTurnContext;
     onTurnEvent?: (event: AcpTurnEvent) => void;
   }): Promise<{
@@ -1787,6 +1845,7 @@ export class TurnOrchestrator {
       assistantMessage,
       triggeringUserMessageId: params.triggeringUserMessageId,
       suppressAutoMentions: params.suppressAutoMentions,
+      readOnlyWorktreePaths: params.readOnlyWorktreePaths,
       routineContext: params.routineContext,
       onTurnEvent: params.onTurnEvent,
     };
@@ -3130,6 +3189,7 @@ export class TurnOrchestrator {
           ],
           handoffReason,
           forceFreshSession: job.forceFreshSession,
+          readOnlyWorktreePaths: job.readOnlyWorktreePaths,
           routineTriggerPayload: job.routineContext?.routineTriggerPayload,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
@@ -3137,7 +3197,9 @@ export class TurnOrchestrator {
             const cwd = ws?.rootPath
               ? path.join(ws.rootPath, 'bots', bot.slug)
               : process.cwd();
-            const policy = await this.buildIsolationPolicy(ws, workspaceId, bot);
+            const policy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
+              readOnlyWorktreePaths: job.readOnlyWorktreePaths,
+            });
             const checkMode = payload.readOnly === true ? 'read' : 'write';
             if (
               (request.category === 'file_write' || payload.readOnly === true) &&
@@ -3524,6 +3586,7 @@ export class TurnOrchestrator {
     excludeMessageIds: string[];
     handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
     forceFreshSession?: boolean;
+    readOnlyWorktreePaths?: string[];
     routineTriggerPayload?: unknown;
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
@@ -3539,9 +3602,19 @@ export class TurnOrchestrator {
     const warmEpochStale =
       Boolean(warmEntry) &&
       this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch;
-    if (warmEntry && (params.forceFreshSession || warmEpochStale)) {
+    const requestedRoPaths = Array.from(
+      new Set((params.readOnlyWorktreePaths ?? []).filter(Boolean)),
+    ).sort();
+    const requestedRoFingerprint = requestedRoPaths.join('\0');
+    const prevRoFingerprint = this.sessionReadOnlyFingerprint.get(params.sessionKey) ?? '';
+    const readOnlyPathsChanged =
+      Boolean(warmEntry) &&
+      requestedRoPaths.length > 0 &&
+      requestedRoFingerprint !== prevRoFingerprint;
+    if (warmEntry && (params.forceFreshSession || warmEpochStale || readOnlyPathsChanged)) {
       this.revokeHarnessToken(params.sessionKey);
       this.sessionSpawnEpoch.delete(params.sessionKey);
+      this.sessionReadOnlyFingerprint.delete(params.sessionKey);
       await this.sessionPool.evict(params.sessionKey);
     }
 
@@ -3551,7 +3624,9 @@ export class TurnOrchestrator {
       params.contextType,
       params.contextId,
     );
-    const shouldForceFresh = Boolean(params.forceFreshSession || warmEpochStale);
+    const shouldForceFresh = Boolean(
+      params.forceFreshSession || warmEpochStale || readOnlyPathsChanged,
+    );
     const acquirePointer =
       shouldForceFresh && existingPointer
         ? { ...existingPointer, acpSessionId: null }
@@ -3565,6 +3640,7 @@ export class TurnOrchestrator {
       params.workspace,
       params.workspaceId,
       params.bot,
+      { readOnlyWorktreePaths: requestedRoPaths },
     );
     const isolator =
       this.explicitIsolator ??
@@ -3608,10 +3684,12 @@ export class TurnOrchestrator {
         messageId: params.messageId,
         traceId: params.traceId,
         hopCount: params.hopCount,
+        ...(requestedRoPaths.length > 0 ? { readOnlyWorktreePaths: requestedRoPaths } : {}),
       });
       if (token) {
         this.harnessTokensBySession.set(params.sessionKey, token);
       }
+      this.sessionReadOnlyFingerprint.set(params.sessionKey, requestedRoFingerprint);
 
       return {
         profile: params.profile,
@@ -3623,6 +3701,7 @@ export class TurnOrchestrator {
         ],
         ...(params.model ? { model: params.model } : {}),
         ...(params.reasoningLevel ? { reasoningLevel: params.reasoningLevel } : {}),
+        ...(params.bot.autonomyPolicy.mode === 'full_auto' ? { permissionMode: 'auto' as const } : {}),
         systemPrompt: systemPromptParts.fullText
           ? {
               mode: params.bot.overrideBasePrompt ? 'override' : 'append',
@@ -3857,6 +3936,10 @@ export class TurnOrchestrator {
     workspace: Workspace | null,
     workspaceId: string,
     bot: Bot,
+    worktreeAccess?: {
+      writableWorktreePaths?: string[];
+      readOnlyWorktreePaths?: string[];
+    },
   ): Promise<IsolationPolicy | undefined> {
     if (!workspace?.rootPath) return undefined;
     const allBots = await this.options.storage.repos.bots.list(workspaceId, {
@@ -3864,6 +3947,8 @@ export class TurnOrchestrator {
     });
     const otherBots = allBots.filter((b) => b.id !== bot.id);
     const botHomeDir = path.join(workspace.rootPath, 'bots', bot.slug);
+    const writableWorktreePaths = worktreeAccess?.writableWorktreePaths ?? [];
+    const readOnlyWorktreePaths = worktreeAccess?.readOnlyWorktreePaths ?? [];
     return {
       workspaceRoot: workspace.rootPath,
       appInternalRoot: this.appInternalRoot,
@@ -3877,6 +3962,8 @@ export class TurnOrchestrator {
       ),
       sharedDir: path.join(workspace.rootPath, 'shared'),
       extraReadWritePaths: [],
+      ...(writableWorktreePaths.length > 0 ? { writableWorktreePaths } : {}),
+      ...(readOnlyWorktreePaths.length > 0 ? { readOnlyWorktreePaths } : {}),
     };
   }
 

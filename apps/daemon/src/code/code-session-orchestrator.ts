@@ -7,6 +7,7 @@ import type {
   AddCodeSessionMountResponse,
   ArchiveCodeSessionResponse,
   Bot,
+  CodeAutonomyPolicy,
   CodeMessage,
   CodeSession,
   CodeSessionMount,
@@ -147,12 +148,14 @@ export interface CodeSessionContextSnapshot {
   worktrees: Array<{
     id: string;
     projectName?: string;
+    path: string;
     branch: string | null;
     origin: 'mounted' | 'managed';
     role: 'writer' | 'reader';
     prStatus: PullRequestStatus | null;
     diffSummary: CodeSessionDiffSummary | null;
   }>;
+  readOnlyPaths: string[];
   lastMessageSummary: string | null;
   recentMessages: Array<{
     authorKind: CodeMessage['authorKind'];
@@ -167,6 +170,12 @@ export interface BotConsultRunParams {
   codeSessionId: string;
   bot: Bot;
   consultPrompt: string;
+  writableWorktreePaths: string[];
+  readOnlyWorktreePaths: string[];
+  primaryWorktreePath: string | null;
+  codeAutonomyPolicy: CodeAutonomyPolicy;
+  defaultBranchesByWorktree: Map<string, string>;
+  currentBranchesByWorktree: Map<string, string | null>;
   messageId: string;
   turnId: string;
   onCancelHandle: (cancelFn: () => Promise<void>) => void;
@@ -489,6 +498,7 @@ export class CodeSessionOrchestrator {
         return {
           id: mount.worktree.id,
           ...(mount.projectName ? { projectName: mount.projectName } : {}),
+          path: mount.worktree.path,
           branch: mount.worktree.branch,
           origin: mount.worktree.origin,
           role: mount.role,
@@ -497,6 +507,13 @@ export class CodeSessionOrchestrator {
         };
       }),
     );
+
+    const readOnlyPathSet = new Set<string>();
+    for (const mount of detail.mounts) {
+      if (mount.worktree.path) readOnlyPathSet.add(mount.worktree.path);
+      const proj = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+      if (proj?.rootPath) readOnlyPathSet.add(proj.rootPath);
+    }
 
     const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
       codeSessionId,
@@ -525,6 +542,7 @@ export class CodeSessionOrchestrator {
       runtimeState: detail.runtimeState,
       pendingApprovalCount: detail.pendingApprovals.length,
       worktrees,
+      readOnlyPaths: Array.from(readOnlyPathSet),
       lastMessageSummary,
       recentMessages,
     };
@@ -540,7 +558,7 @@ export class CodeSessionOrchestrator {
       lines.push('Mounted Worktrees:');
       for (const wt of snapshot.worktrees) {
         const parts = [
-          `- ${wt.projectName ? `${wt.projectName} ` : ''}(branch: ${wt.branch ?? 'HEAD'}, origin: ${wt.origin}, role: ${wt.role})`,
+          `- ${wt.projectName ? `${wt.projectName} ` : ''}(branch: ${wt.branch ?? 'HEAD'}, origin: ${wt.origin}, role: ${wt.role}, path: ${wt.path})`,
         ];
         if (wt.prStatus) {
           parts.push(
@@ -1961,6 +1979,38 @@ export class CodeSessionOrchestrator {
 
     const snapshot = await this.buildCodeSessionContextSnapshot(workspaceId, codeSessionId);
     const contextBlock = snapshot ? this.formatSnapshotForBot(snapshot) : '';
+    const mounts = snapshot?.mounts ?? [];
+
+    const defaultBranchesByWorktree = new Map<string, string>();
+    const currentBranchesByWorktree = new Map<string, string | null>();
+    for (const mount of mounts) {
+      const proj = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+      defaultBranchesByWorktree.set(mount.worktree.path, proj?.defaultBranch ?? 'main');
+      currentBranchesByWorktree.set(mount.worktree.path, mount.worktree.branch ?? null);
+    }
+
+    // Single @bot mention gets full read-write access to the Code Session's mounted Worktree(s)
+    // (acquiring the writer lock cleanly and releasing it on completion) so it can both advise
+    // and directly implement changes. Parallel multi-Bot mentions stay read-only to avoid races.
+    let acquiredWriterLock = false;
+    let writableWorktreePaths: string[] = [];
+    let readOnlyWorktreePaths: string[] = snapshot?.readOnlyPaths ?? [];
+    let primaryWorktreePath: string | null = null;
+
+    if (bots.length === 1 && mounts.length > 0) {
+      const targetWriteIds = mounts.map((m) => m.worktreeId);
+      const lockRes = await this.options.storage.repos.codeSessions.claimWriterLocks(
+        codeSessionId,
+        targetWriteIds,
+      );
+      if (lockRes.ok) {
+        acquiredWriterLock = true;
+        writableWorktreePaths = mounts.map((m) => m.worktree.path);
+        const writableSet = new Set(writableWorktreePaths);
+        readOnlyWorktreePaths = (snapshot?.readOnlyPaths ?? []).filter((p) => !writableSet.has(p));
+        primaryWorktreePath = writableWorktreePaths[0] ?? null;
+      }
+    }
 
     const botEntries = bots.map((bot, idx) => {
       const turnId = `cbot_${crypto.randomUUID()}`;
@@ -2041,8 +2091,12 @@ export class CodeSessionOrchestrator {
             };
 
             const otherPeers = peerHandles.filter((h) => h !== `@${entry.bot.slug}`);
+            const accessDesc =
+              writableWorktreePaths.length > 0
+                ? 'You have full read-write access to the mounted Worktree path(s) listed below as well as your Bot Workspace — you can both advise and directly inspect, edit files, or run checks in the Worktree.'
+                : 'You are running in your own Bot sandbox with read-only filesystem access to the mounted Worktree path(s) listed below (you cannot write to git Worktrees). You may inspect and search files directly under those path(s) using read/search tools or read_text_file.';
             const promptSections = [
-              `[Singularity Code Session Consult: You were @mentioned by the human inside Code Session "${codeSession.title}" (ID: ${codeSession.id}). You are running in your own Bot sandbox with read-only context about the Code Session — you do not have write access to its git Worktrees. Answer concisely and directly using your instructions, memory, Workspace files, and tools (you may call read_code_session if you need fresher metadata).${otherPeers.length > 0 ? ` Other Bots also mentioned in parallel: ${otherPeers.join(', ')}. Answer only the part addressed to @${entry.bot.slug}.` : ''}]`,
+              `[Singularity Code Session Consult: You were @mentioned by the human inside Code Session "${codeSession.title}" (ID: ${codeSession.id}). ${accessDesc} Answer concisely using your instructions, memory, Workspace files, and tools.${otherPeers.length > 0 ? ` Other Bots also mentioned in parallel: ${otherPeers.join(', ')}. Answer only the part addressed to @${entry.bot.slug}.` : ''}]`,
               ...(contextBlock ? [contextBlock] : []),
               `Human message:\n${contentMd}`,
             ];
@@ -2062,6 +2116,12 @@ export class CodeSessionOrchestrator {
                 codeSessionId,
                 bot: entry.bot,
                 consultPrompt: promptSections.join('\n\n'),
+                writableWorktreePaths,
+                readOnlyWorktreePaths,
+                primaryWorktreePath,
+                codeAutonomyPolicy: codeSession.autonomyPolicy,
+                defaultBranchesByWorktree,
+                currentBranchesByWorktree,
                 messageId: mutableMessage.id,
                 turnId: entry.turnId,
                 onCancelHandle: (fn) => {
@@ -2192,6 +2252,11 @@ export class CodeSessionOrchestrator {
       } finally {
         this.activeTurns.delete(codeSessionId);
         this.runtimeStates.set(codeSessionId, 'idle');
+        if (acquiredWriterLock) {
+          await this.options.storage.repos.codeSessions
+            .releaseWriterLocks(codeSessionId)
+            .catch(() => undefined);
+        }
         const latest = await this.options.storage.repos.codeSessions.getById(codeSessionId);
         if (latest) {
           await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });

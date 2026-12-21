@@ -88,6 +88,25 @@ const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think', 'fetch']);
 const WRITE_TOOL_KINDS = new Set(['edit', 'delete', 'move']);
 const SHELL_TOOL_KINDS = new Set(['execute']);
 
+const READ_ONLY_HARNESS_TOOL_NAMES = new Set([
+  'list_bots',
+  'workspace_browse',
+  'list_services',
+  'read_text_file',
+  'list_projects',
+  'list_code_sessions',
+  'read_code_session',
+  'get_bot',
+  'list_conversations',
+  'get_messages',
+  'search_workspace',
+  'list_routines',
+  'get_service_logs',
+  'list_plugins_and_mcp',
+  'list_providers',
+  'get_workspace_settings',
+]);
+
 const READ_ONLY_TOOL_NAMES = new Set([
   'read',
   'read_file',
@@ -103,20 +122,95 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'grep_search',
   'find_by_name',
   'search_files',
-  'list_bots',
-  'workspace_browse',
-  'list_services',
-  'singularity-harness__list_bots',
-  'singularity-harness__workspace_browse',
-  'singularity-harness__list_services',
-  'singularity-harness__read_text_file',
+  ...READ_ONLY_HARNESS_TOOL_NAMES,
+  ...Array.from(READ_ONLY_HARNESS_TOOL_NAMES, (name) => `singularity-harness__${name}`),
 ]);
 
 const MUTATION_KEYWORDS_RE =
   /\b(write|edit|delete|remove|patch|create|modify|move|rename|exec|execute|shell|bash|command|terminal|run)\b/i;
 
+const MCP_TITLE_PREFIX_RE = /^mcp\s+tool\s+([^\s(]+)/i;
+
+function extractMcpToolInfo(toolCall?: AcpRequestPermissionParams['toolCall']): {
+  isMcp: boolean;
+  serverName?: string;
+  toolName?: string;
+  argsRecord?: Record<string, unknown>;
+} {
+  const rawInput = toolCall?.rawInput;
+  const inputRecord =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : undefined;
+
+  const serverName = inputRecord
+    ? extractFirstString(inputRecord, [
+        'serverName',
+        'server_name',
+        'ServerName',
+        'mcpServer',
+        'server',
+      ])
+    : undefined;
+
+  const rawToolName = inputRecord
+    ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'ToolName', 'tool', 'name'])
+    : undefined;
+
+  const titleMatch =
+    typeof toolCall?.title === 'string' ? toolCall.title.trim().match(MCP_TITLE_PREFIX_RE) : null;
+  const titleToolName = titleMatch?.[1]?.trim() || undefined;
+
+  const rawArgs = inputRecord?.Arguments ?? inputRecord?.arguments;
+  const argsRecord =
+    rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : undefined;
+
+  const toolName = rawToolName ?? titleToolName;
+  const lowerTool = toolName?.toLowerCase() ?? '';
+  const isMcp = Boolean(
+    serverName ||
+      titleToolName ||
+      lowerTool.startsWith('mcp__') ||
+      lowerTool.startsWith('singularity-harness__') ||
+      (inputRecord && typeof inputRecord.ToolName === 'string' && inputRecord.ToolName.trim().length > 0),
+  );
+
+  return { isMcp, serverName, toolName, argsRecord };
+}
+
+function isReadOnlyHarnessToolName(rawName: string): boolean {
+  const normalized = rawName.trim().toLowerCase();
+  if (!normalized) return false;
+  if (READ_ONLY_HARNESS_TOOL_NAMES.has(normalized)) return true;
+  for (const suffix of READ_ONLY_HARNESS_TOOL_NAMES) {
+    if (
+      normalized.endsWith(`__${suffix}`) ||
+      normalized.endsWith(`.${suffix}`) ||
+      normalized.endsWith(`/${suffix}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isReadOnlyToolCall(toolCall?: AcpRequestPermissionParams['toolCall']): boolean {
   const kind = toolCall?.kind?.trim().toLowerCase();
+  const mcpInfo = extractMcpToolInfo(toolCall);
+
+  if (mcpInfo.isMcp) {
+    const candidateName = mcpInfo.toolName ?? '';
+    if (isReadOnlyHarnessToolName(candidateName)) {
+      return true;
+    }
+    if (kind && READ_ONLY_TOOL_KINDS.has(kind)) {
+      return true;
+    }
+    return false;
+  }
+
   if (kind && READ_ONLY_TOOL_KINDS.has(kind)) {
     return true;
   }
@@ -130,7 +224,9 @@ export function isReadOnlyToolCall(toolCall?: AcpRequestPermissionParams['toolCa
       ? (rawInput as Record<string, unknown>)
       : undefined;
   const rawName = (
-    (inputRecord ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'name']) : undefined) ??
+    (inputRecord
+      ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'ToolName', 'name'])
+      : undefined) ??
     toolCall?.title ??
     ''
   )
@@ -139,13 +235,7 @@ export function isReadOnlyToolCall(toolCall?: AcpRequestPermissionParams['toolCa
 
   if (!rawName) return false;
   if (READ_ONLY_TOOL_NAMES.has(rawName)) return true;
-
-  // Match mcp-prefixed harness read-only tools like "mcp__singularity-harness__list_bots"
-  for (const suffix of ['list_bots', 'workspace_browse', 'list_services', 'read_text_file']) {
-    if (rawName.endsWith(`__${suffix}`) || rawName.endsWith(`.${suffix}`) || rawName.endsWith(`/${suffix}`)) {
-      return true;
-    }
-  }
+  if (isReadOnlyHarnessToolName(rawName)) return true;
 
   if (
     !MUTATION_KEYWORDS_RE.test(rawName) &&
@@ -170,6 +260,8 @@ export function normalizePermissionPayload(params: {
     rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
       ? (rawInput as Record<string, unknown>)
       : undefined;
+  const mcpInfo = extractMcpToolInfo(toolCall);
+  const pathLookupRecord = mcpInfo.argsRecord ?? inputRecord;
 
   const command =
     (inputRecord
@@ -185,24 +277,26 @@ export function normalizePermissionPayload(params: {
       ? rawInput.trim()
       : undefined);
 
+  const pathFieldKeys = [
+    'path',
+    'filePath',
+    'file_path',
+    'targetPath',
+    'target_path',
+    'TargetFile',
+    'AbsolutePath',
+    'filename',
+    'file',
+    'uri',
+    'directory',
+    'dir',
+    'DirectoryPath',
+    'SearchPath',
+  ];
   const rawPath =
-    (inputRecord
-      ? extractFirstString(inputRecord, [
-          'path',
-          'filePath',
-          'file_path',
-          'targetPath',
-          'target_path',
-          'TargetFile',
-          'AbsolutePath',
-          'filename',
-          'file',
-          'uri',
-          'directory',
-          'dir',
-          'DirectoryPath',
-          'SearchPath',
-        ])
+    (pathLookupRecord ? extractFirstString(pathLookupRecord, pathFieldKeys) : undefined) ??
+    (inputRecord && pathLookupRecord !== inputRecord
+      ? extractFirstString(inputRecord, pathFieldKeys)
       : undefined) ??
     toolCall?.locations?.find(
       (loc) => typeof loc?.path === 'string' && loc.path.trim().length > 0,
@@ -218,9 +312,10 @@ export function normalizePermissionPayload(params: {
     }
   };
   if (rawPath) pushPath(rawPath);
-  if (inputRecord) {
+  for (const rec of [pathLookupRecord, inputRecord]) {
+    if (!rec) continue;
     for (const key of ['files', 'paths']) {
-      const arr = inputRecord[key];
+      const arr = rec[key];
       if (Array.isArray(arr)) {
         for (const item of arr) {
           pushPath(item);
@@ -270,8 +365,11 @@ export function normalizePermissionPayload(params: {
   }
 
   const toolName =
+    (mcpInfo.serverName && mcpInfo.toolName && !mcpInfo.toolName.includes('__')
+      ? `${mcpInfo.serverName}__${mcpInfo.toolName}`
+      : mcpInfo.toolName) ??
     (inputRecord
-      ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'name'])
+      ? extractFirstString(inputRecord, ['toolName', 'tool_name', 'ToolName', 'name'])
       : undefined) ??
     (category === 'mcp_tool' &&
     typeof toolCall?.title === 'string' &&
@@ -279,10 +377,17 @@ export function normalizePermissionPayload(params: {
       ? toolCall.title.trim()
       : undefined);
 
+  const isHarnessMcp = Boolean(
+    mcpInfo.serverName?.toLowerCase() === 'singularity-harness' ||
+      toolName?.toLowerCase().startsWith('singularity-harness__') ||
+      toolName?.toLowerCase().startsWith('mcp__singularity-harness__'),
+  );
+
   return {
     ...(command !== undefined ? { command } : {}),
     ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(isHarnessMcp ? { isHarnessMcp: true } : {}),
     ...(readOnly ? { readOnly: true } : {}),
     ...(outsideWorkspace !== undefined ? { outsideWorkspace } : {}),
     ...(toolCall?.toolCallId ? { toolCallId: toolCall.toolCallId } : {}),
@@ -312,6 +417,11 @@ export function inferApprovalCategory(
   title?: string,
   toolCall?: AcpRequestPermissionParams['toolCall'],
 ): ApprovalCategory {
+  const effectiveToolCall = toolCall ?? { toolCallId: '', kind, title };
+  if (extractMcpToolInfo(effectiveToolCall).isMcp) {
+    return 'mcp_tool';
+  }
+
   const normKind = kind?.trim().toLowerCase() ?? '';
   if (SHELL_TOOL_KINDS.has(normKind)) {
     return 'shell';
@@ -323,7 +433,7 @@ export function inferApprovalCategory(
     return 'mcp_tool';
   }
 
-  if (isReadOnlyToolCall(toolCall ?? { toolCallId: '', kind, title })) {
+  if (isReadOnlyToolCall(effectiveToolCall)) {
     return 'mcp_tool';
   }
 

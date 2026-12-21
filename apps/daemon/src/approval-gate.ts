@@ -173,12 +173,16 @@ export function extractApprovalFields(
     rawInput?.filePath,
     rawInput?.targetPath,
   );
-  const toolName = firstNonEmptyString(
+  const rawToolName = firstNonEmptyString(
     payload.toolName,
     rawInput?.toolName,
+    rawInput?.tool_name,
+    rawInput?.ToolName,
     rawInput?.tool,
     rawInput?.name,
   );
+  const titleMcpMatch = title.trim().match(/^mcp\s+tool\s+([^\s(]+)/i);
+  const toolName = rawToolName ?? titleMcpMatch?.[1]?.trim();
 
   let targetText = '';
   if (category === 'shell') {
@@ -623,6 +627,168 @@ const MUTATING_GIT_SUBCOMMANDS = new Set([
   'mv',
 ]);
 
+const ALWAYS_APPROVAL_NETWORK_BINS = new Set([
+  'nc',
+  'ncat',
+  'netcat',
+  'socat',
+  'telnet',
+  'ssh',
+  'scp',
+  'sftp',
+  'rsync',
+  'ftp',
+  'lftp',
+  'aria2c',
+  'axel',
+]);
+
+const HTTP_CLIENT_BINS = new Set(['curl', 'wget', 'http', 'https', 'fetch']);
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const HTTP_FLAGS_WITH_VALUE = new Set([
+  '-X',
+  '--request',
+  '-H',
+  '--header',
+  '-d',
+  '--data',
+  '--data-raw',
+  '--data-binary',
+  '--data-urlencode',
+  '-F',
+  '--form',
+  '-o',
+  '--output',
+  '-O',
+  '-A',
+  '--user-agent',
+  '-e',
+  '--referer',
+  '-u',
+  '--user',
+  '-b',
+  '--cookie',
+  '-c',
+  '--cookie-jar',
+  '-m',
+  '--max-time',
+  '--connect-timeout',
+  '-w',
+  '--write-out',
+  '-T',
+  '--upload-file',
+  '--resolve',
+  '--proxy',
+  '-x',
+  '--timeout',
+  '--tries',
+  '-t',
+  '--auth',
+  '-a',
+]);
+
+function isLoopbackHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const candidate =
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/.test(trimmed)
+        ? `http://${trimmed}`
+        : null;
+  if (!candidate) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function inspectHttpClientArgs(bin: string, args: string[]): CodeSessionShellInspectResult | null {
+  const urls: string[] = [];
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!afterDoubleDash && a === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash) {
+      // Config/input-file flags can hide arbitrary remote URLs outside argv
+      if (
+        a === '-K' ||
+        a === '--config' ||
+        a.startsWith('--config=') ||
+        (bin === 'wget' && (a === '-i' || a === '--input-file' || a.startsWith('--input-file=')))
+      ) {
+        return {
+          allowed: false,
+          forceAsk: true,
+          reason: `Outbound network command (${bin} ${a}) requires human approval`,
+        };
+      }
+      if (a === '--url' && i + 1 < args.length) {
+        urls.push(args[i + 1]!);
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('--url=')) {
+        urls.push(a.slice('--url='.length));
+        continue;
+      }
+      if (HTTP_FLAGS_WITH_VALUE.has(a)) {
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-')) {
+        continue;
+      }
+    }
+
+    // For HTTPie (`http GET http://localhost:3000 foo=bar`), skip HTTP method & key=value items
+    if (bin === 'http' || bin === 'https') {
+      if (
+        urls.length === 0 &&
+        /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a)
+      ) {
+        continue;
+      }
+      if (urls.length > 0 && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(a)) {
+        continue;
+      }
+    }
+
+    urls.push(a);
+  }
+
+  if (urls.length === 0) {
+    return {
+      allowed: false,
+      forceAsk: true,
+      reason: `Outbound network command (${bin}) requires human approval`,
+    };
+  }
+
+  for (const target of urls) {
+    if (!isLoopbackHttpUrl(target)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Outbound network request to "${target}" requires human approval`,
+      };
+    }
+  }
+
+  return null;
+}
+
 function hasUnquotedSubshellOrSubstitution(command: string): boolean {
   let quote: "'" | '"' | null = null;
   let escaping = false;
@@ -1063,6 +1229,21 @@ export function inspectCodeLooseShellCommand(
     }
     const bin = path.basename(tokens[cmdIdx]!);
     const args = tokens.slice(cmdIdx + 1);
+
+    // Block arbitrary outbound network/transfer CLI commands unless explicitly approved
+    if (ALWAYS_APPROVAL_NETWORK_BINS.has(bin)) {
+      return {
+        allowed: false,
+        forceAsk: true,
+        reason: `Outbound network command (${bin}) requires human approval`,
+      };
+    }
+    if (HTTP_CLIENT_BINS.has(bin)) {
+      const httpBlock = inspectHttpClientArgs(bin, args);
+      if (httpBlock) {
+        return httpBlock;
+      }
+    }
 
     // Track `cd <dir>` while enforcing mounted worktree boundary
     if (bin === 'cd') {
@@ -1540,6 +1721,57 @@ export class ApprovalGate {
       return 'allow';
     }
 
+    // Singularity's in-process harness MCP server (`singularity-harness`) enforces its own
+    // fine-grained internal ApprovalGate checks for high-risk mutations (delete_bot,
+    // manage_plugin, manage_mcp_server, register_project, etc.) and IsolationPolicy checks
+    // for file I/O. Auto-allowing at the ACP transport layer prevents approval spam and
+    // double-prompting while still failing closed on verified outsideWorkspace escapes.
+    if (
+      category === 'mcp_tool' &&
+      payload.isHarnessMcp === true &&
+      payload.outsideWorkspace !== true
+    ) {
+      return 'allow';
+    }
+
+    // Safe read-only Singularity harness MCP tools (list_*, get_*, search_workspace,
+    // read_code_session, workspace_browse) never mutate state and auto-approve in both
+    // `ask` and `workspace_auto` unless an explicit path check marked them outsideWorkspace.
+    if (
+      category === 'mcp_tool' &&
+      isSafeReadOnlyMcpTool(extracted.toolName) &&
+      payload.outsideWorkspace !== true &&
+      (canonicalMcpToolName(extracted.toolName ?? '') !== 'read_text_file' ||
+        payload.outsideWorkspace === false)
+    ) {
+      return 'allow';
+    }
+
+    // When a Bot is actively working inside a Code Session's writable Worktree, allow
+    // verified file writes inside that writable Worktree (matching Code Session Supervised
+    // semantics so edits don't prompt on every file).
+    if (
+      category === 'file_write' &&
+      extracted.path &&
+      context?.isolationPolicy?.writableWorktreePaths &&
+      context.isolationPolicy.writableWorktreePaths.length > 0
+    ) {
+      const check = checkPathAccess(
+        extracted.path,
+        'write',
+        context.isolationPolicy,
+        context.cwd,
+      );
+      if (
+        check.allowed &&
+        context.isolationPolicy.writableWorktreePaths.some((root) =>
+          isPathInside(check.resolvedPath, root),
+        )
+      ) {
+        return 'allow';
+      }
+    }
+
     // shared/ and services/ are native Workspace trees. Writing there is not an
     // approval, in any autonomy mode. Bot-home writes still follow the mode.
     if (
@@ -1890,7 +2122,8 @@ export class ApprovalGate {
 
       if (
         decision === 'approve_always' &&
-        (existing.codeSessionId !== null || existing.category === 'project_register')
+        ((existing.codeSessionId !== null && existing.botId === null) ||
+          existing.category === 'project_register')
       ) {
         return {
           status: 'invalid_decision',
@@ -1923,7 +2156,11 @@ export class ApprovalGate {
 
       const saved = await this.storage.repos.approvals.upsert(updated);
 
-      if (effectiveDecision === 'approve_always' && saved.codeSessionId === null) {
+      if (
+        effectiveDecision === 'approve_always' &&
+        saved.botId !== null &&
+        saved.category !== 'project_register'
+      ) {
         await this.persistAlwaysAllowRule(saved);
       }
 
@@ -2115,7 +2352,7 @@ export class ApprovalGate {
 
   private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
     if (!approval.botId) return;
-    if (approval.codeSessionId !== null) return;
+    if (approval.category === 'project_register') return;
     const bot = await this.storage.repos.bots.getById(approval.botId);
     if (!bot) return;
 
