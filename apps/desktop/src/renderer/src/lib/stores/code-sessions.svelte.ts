@@ -166,11 +166,17 @@ class CodeSessionsStore {
       pendingApprovalCount: 0,
     };
     this.sessions = upsertCodeSessionInList(this.sessions, summary);
-    this.messagesBySession = upsertCodeMessageInMap(
+    let nextMessages = upsertCodeMessageInMap(
       this.messagesBySession,
       res.codeSession.id,
       res.userMessage,
     );
+    if (res.botReplyMessages && res.botReplyMessages.length > 0) {
+      for (const replyMsg of res.botReplyMessages) {
+        nextMessages = upsertCodeMessageInMap(nextMessages, res.codeSession.id, replyMsg);
+      }
+    }
+    this.messagesBySession = nextMessages;
     this.hasMoreBySession = {
       ...this.hasMoreBySession,
       [res.codeSession.id]: false,
