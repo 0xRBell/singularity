@@ -1710,9 +1710,96 @@ export function inspectCodeLooseShellCommand(
       continue;
     }
 
-    // Check every argument token for paths escaping mounted worktrees
+    // Check argument tokens for paths escaping mounted worktrees, skipping literal
+    // message/pattern arguments (echo/printf text, grep/rg search pattern, git --grep=...).
+    // Redirection targets (`> /path`, `>> /path`, `< /path`) are always checked.
+    const isEchoOrPrintf = bin === 'echo' || bin === 'printf';
+    const isSearchBin = bin === 'grep' || bin === 'egrep' || bin === 'fgrep' || bin === 'rg';
+    const hasExplicitSearchPattern =
+      isSearchBin &&
+      args.some(
+        (a) =>
+          a === '-e' ||
+          /^-e.+/.test(a) ||
+          a === '--regexp' ||
+          a.startsWith('--regexp=') ||
+          a === '-f' ||
+          /^-f.+/.test(a) ||
+          a === '--file' ||
+          a.startsWith('--file='),
+      );
+    const searchFlagsWithValue = new Set([
+      '-A',
+      '-B',
+      '-C',
+      '-m',
+      '--after-context',
+      '--before-context',
+      '--context',
+      '--max-count',
+      '-t',
+      '--type',
+      '-T',
+      '--type-not',
+      '-g',
+      '--glob',
+      '--include',
+      '--exclude',
+      '--exclude-dir',
+    ]);
+    let skippedSearchPattern = false;
+    let expectRedirTarget = false;
+    let afterDoubleDash = false;
+
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!;
+      const isStandaloneRedir = /^(?:\d*|&)(?:>>|>\||>|<)$/.test(arg);
+      if (isStandaloneRedir) {
+        expectRedirTarget = true;
+        continue;
+      }
+
+      const attachedRedir = /^(?:\d*)(?:>>|>\||>|<).+$/.test(arg);
+      const mustCheckAsPath = expectRedirTarget || attachedRedir;
+      expectRedirTarget = false;
+
+      if (!mustCheckAsPath) {
+        if (!afterDoubleDash && arg === '--') {
+          afterDoubleDash = true;
+          continue;
+        }
+        if (isEchoOrPrintf) {
+          continue;
+        }
+        if (isSearchBin) {
+          if (!afterDoubleDash && (arg === '-e' || arg === '--regexp')) {
+            i += 1;
+            continue;
+          }
+          if (!afterDoubleDash && searchFlagsWithValue.has(arg)) {
+            i += 1;
+            continue;
+          }
+          if (!afterDoubleDash && (/^-e.+/.test(arg) || arg.startsWith('--regexp='))) {
+            continue;
+          }
+          if (!afterDoubleDash && arg.startsWith('-')) {
+            continue;
+          }
+          if (!hasExplicitSearchPattern && !skippedSearchPattern) {
+            skippedSearchPattern = true;
+            continue;
+          }
+        }
+        if (
+          bin === 'git' &&
+          !afterDoubleDash &&
+          (arg.startsWith('--grep=') || arg.startsWith('--grep-reflog='))
+        ) {
+          continue;
+        }
+      }
+
       const extractedPath = extractPathFromToken(arg);
       if (!extractedPath) continue;
       if (extractedPath.startsWith('~')) {

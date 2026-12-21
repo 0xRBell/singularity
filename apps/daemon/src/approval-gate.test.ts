@@ -977,6 +977,22 @@ describe('ApprovalGate', () => {
       `D="/etc"\ngrep -n '$D' src/index.ts`,
       `cat <<< "hello world"`,
       `echo "a << b" && echo "c <<< d"`,
+      // Literal message/pattern arguments starting with `/` must not be treated as filesystem paths
+      `echo "/api/v1/system/health"`,
+      `printf "%s\n" "/settings/profile"`,
+      `grep -rn "/api/v1/code-sessions" src/`,
+      `grep -rn -C 3 "/api/v1/code-sessions" src/`,
+      `rg -n -e "/api/v1/code-sessions" src/`,
+      `git log --grep="/api/v1" -n 5`,
+      // Screenshot mise command when project root is included as read-only
+      [
+        'echo "===== worktree mise.toml ====="',
+        `cat "${writableWt}/mise.toml"`,
+        'echo "===== main repo ====="',
+        `cd ${readOnlyWt} && mise exec -- node -v && mise exec -- pnpm -v`,
+        'echo "===== worktree mise ls ====="',
+        `cd "${writableWt}" && mise ls && mise config ls`,
+      ].join('\n'),
     ];
 
     for (const cmd of allowedCommands) {
@@ -1003,6 +1019,13 @@ describe('ApprovalGate', () => {
       `export D="/etc"\ncat "$D/passwd"`,
       `RO="${readOnlyWt}"\nrm "$RO/file.txt"`,
       `cat "$HOME/.ssh/id_rsa"`,
+      // Redirection targets on echo/grep and real out-of-worktree search targets remain blocked
+      `echo "/api/v1" > /etc/passwd`,
+      `grep -rn "/api/v1" /etc/passwd`,
+      `grep -rn -e "/api/v1" /etc/passwd`,
+      `grep -f /etc/passwd foo src/`,
+      `cd ${readOnlyWt} && rm file.txt`,
+      `cd ${readOnlyWt} && git commit -m x`,
     ];
 
     for (const cmd of blockedCommands) {
