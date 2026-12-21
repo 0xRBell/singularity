@@ -157,6 +157,7 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 | [`07-code-sessions.md`](./07-code-sessions.md) | Phase 6: **Projects**, **Worktrees**, root **Code Sessions**, **Autonomy Policy**, pull-request status, and the **Bot** card |
 | [`08-orchestration.md`](./08-orchestration.md) | Phase 7: parent/child **Code Sessions**, **Briefs**, **Consults**, spawn **Approvals**, tree UX, and pull requests |
 | [`09-attachments.md`](./09-attachments.md) | Human **Attachments** on **Direct Chat**, **Channel**, and **Thread** messages: storage, ACL, composer/timeline, and ACP delivery |
+| [`11-code-session-pr-bindings.md`](./11-code-session-pr-bindings.md) | SIN-3: **Pull Request Binding**, Code rail glance, and multi-**Pull Request** disclosure |
 
 ---
 

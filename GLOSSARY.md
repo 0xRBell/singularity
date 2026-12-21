@@ -56,6 +56,22 @@ _Avoid_: Sub-agent, subagent
 The instructions a parent **Code Session** writes for one child **Code Session** when it spawns that child.
 _Avoid_: Handoff, handoff doc, task, plan doc
 
+**Default Worktree**:
+The mounted **Worktree** a **Code Session** uses when matching a **Primary Pull Request**: the first managed mount, or the earliest mount if none is managed.
+_Avoid_: Primary Worktree, primary mount
+
+**Pull Request**:
+A GitHub proposal to merge a branch. Singularity treats GitHub as the live source of its status.
+_Avoid_: PR, merge request, change request
+
+**Pull Request Binding**:
+The persisted association of a **Pull Request** with a **Code Session**. The association survives refresh, archive, and removal of the session's managed **Worktrees**.
+_Avoid_: bind_pr, session-PR link, PR attachment
+
+**Primary Pull Request**:
+The bound **Pull Request** whose glance status is shown on a **Code Session** row. A human pin wins; otherwise Singularity matches the **Default Worktree**, then falls back through the session's other bindings.
+_Avoid_: main PR, current PR, notable PR
+
 ### Providers
 
 **Driver**:

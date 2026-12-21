@@ -3,7 +3,7 @@
 ## Canonical Sources of Truth
 - **Domain Vocabulary**: [`GLOSSARY.md`](./GLOSSARY.md) — use these exact terms in code, APIs, UI copy, and docs.
 - **Architecture Decisions**: [`docs/adr/`](./docs/adr/) — do not violate recorded ADRs without an explicit superseding ADR.
-- **Design Specs**: [`designs/00-overview.md`](./designs/00-overview.md) through [`designs/09-attachments.md`](./designs/09-attachments.md).
+- **Design Specs**: [`designs/00-overview.md`](./designs/00-overview.md) through [`designs/11-code-session-pr-bindings.md`](./designs/11-code-session-pr-bindings.md).
 - Always inspect existing code across `packages/*` and `apps/*` and extend established abstractions rather than duplicating them.
 
 ## Toolchain & Commands
