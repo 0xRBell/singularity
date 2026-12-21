@@ -183,6 +183,72 @@ async function collectPluginSkillFiles(
   return results;
 }
 
+export interface ParsedRulesFrontmatter {
+  hasFrontmatter: boolean;
+  alwaysApply?: boolean;
+  body: string;
+}
+
+/**
+ * Parses optional YAML frontmatter from rule markdown files (`rules/*.md`, `AGENTS.md`).
+ * Extracts `alwaysApply` (boolean or string `'true'`/`'false'`) and strips the frontmatter
+ * block only when frontmatter is present.
+ */
+export function parseRulesFrontmatter(markdown: string): ParsedRulesFrontmatter {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n')) {
+    return { hasFrontmatter: false, body: normalized };
+  }
+
+  let closeIdx = -1;
+  let searchFrom = 3;
+  while (searchFrom < normalized.length) {
+    const idx = normalized.indexOf('\n---', searchFrom);
+    if (idx === -1) break;
+    const after = idx + 4;
+    if (after === normalized.length || normalized[after] === '\n') {
+      closeIdx = idx;
+      break;
+    }
+    searchFrom = after;
+  }
+
+  if (closeIdx === -1) {
+    return { hasFrontmatter: false, body: normalized };
+  }
+
+  const fmBlock = normalized.slice(4, closeIdx);
+  const afterClose = normalized.slice(closeIdx + 4);
+  const body = afterClose.replace(/^\n+/, '');
+  let alwaysApply: boolean | undefined;
+
+  for (const line of fmBlock.split('\n')) {
+    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const key = match[1]?.toLowerCase();
+    if (key !== 'alwaysapply') continue;
+    const rawVal = stripWrappingQuotes(match[2] ?? '').toLowerCase();
+    if (rawVal === 'false') {
+      alwaysApply = false;
+    } else if (rawVal === 'true') {
+      alwaysApply = true;
+    }
+  }
+
+  return {
+    hasFrontmatter: true,
+    ...(alwaysApply !== undefined ? { alwaysApply } : {}),
+    body,
+  };
+}
+
+export interface UserSkillCandidate {
+  name: string;
+  description: string;
+  path: string;
+  pluginId?: string;
+}
+
 export interface DiscoverSkillsInput {
   workspaceRoot: string;
   bot?: {
@@ -191,14 +257,21 @@ export interface DiscoverSkillsInput {
     skillOverrides?: Record<string, boolean>;
   };
   plugins: PluginRecord[];
+  /** Direct skills discovered from `~/.agents/skills/*\/SKILL.md`. */
+  userSkills?: UserSkillCandidate[];
+  /** Passive skills contributed by plugins inside `~/.agents/plugins/*\/`. */
+  userPluginSkills?: UserSkillCandidate[];
   includeShadowed?: boolean;
 }
 
+type SkillPrecedenceTier = 'bot' | 'workspace' | 'user_direct' | 'user_plugin' | 'plugin';
+
 /**
- * Discovers Skills across all 3 layers in strict precedence order:
+ * Discovers Skills across all 4 layers in strict precedence order:
  *   1. Bot-local (`<root>/bots/<slug>/skills/*\/SKILL.md`)
  *   2. Workspace (`<root>/shared/skills/*\/SKILL.md`)
- *   3. Enabled Plugin skills
+ *   3. User Layer direct (`~/.agents/skills/*\/SKILL.md`), then User Layer plugin bundles (`~/.agents/plugins/*\/`)
+ *   4. Enabled installed Plugin skills
  * Applies `bot.skillOverrides` and annotates lower-layer duplicates with `shadowedBy`.
  */
 export async function discoverSkills(input: DiscoverSkillsInput): Promise<DiscoveredSkill[]> {
@@ -207,6 +280,7 @@ export async function discoverSkills(input: DiscoverSkillsInput): Promise<Discov
     description: string;
     path: string;
     sourceLayer: SkillSourceLayer;
+    tier: SkillPrecedenceTier;
     pluginId?: string;
     botId?: string;
   }> = [];
@@ -221,6 +295,7 @@ export async function discoverSkills(input: DiscoverSkillsInput): Promise<Discov
         description: item.parsed.description,
         path: item.filePath,
         sourceLayer: 'bot',
+        tier: 'bot',
         botId: input.bot.id,
       });
     }
@@ -235,10 +310,35 @@ export async function discoverSkills(input: DiscoverSkillsInput): Promise<Discov
       description: item.parsed.description,
       path: item.filePath,
       sourceLayer: 'workspace',
+      tier: 'workspace',
     });
   }
 
-  // Layer 3: Enabled Plugin skills
+  // Layer 3a: Direct User Layer skills (`~/.agents/skills/*`)
+  for (const userSkill of input.userSkills ?? []) {
+    candidates.push({
+      name: userSkill.name,
+      description: userSkill.description,
+      path: userSkill.path,
+      sourceLayer: 'user',
+      tier: 'user_direct',
+      ...(userSkill.pluginId ? { pluginId: userSkill.pluginId } : {}),
+    });
+  }
+
+  // Layer 3b: User Layer plugin-bundle skills (`~/.agents/plugins/*/`)
+  for (const userPluginSkill of input.userPluginSkills ?? []) {
+    candidates.push({
+      name: userPluginSkill.name,
+      description: userPluginSkill.description,
+      path: userPluginSkill.path,
+      sourceLayer: 'user',
+      tier: 'user_plugin',
+      ...(userPluginSkill.pluginId ? { pluginId: userPluginSkill.pluginId } : {}),
+    });
+  }
+
+  // Layer 4: Enabled installed Plugin skills
   for (const plugin of input.plugins) {
     if (!plugin.enabled) continue;
     const pluginFound = await collectPluginSkillFiles(plugin);
@@ -248,33 +348,45 @@ export async function discoverSkills(input: DiscoverSkillsInput): Promise<Discov
         description: item.parsed.description,
         path: item.filePath,
         sourceLayer: 'plugin',
+        tier: 'plugin',
         pluginId: plugin.pluginId,
       });
     }
   }
 
-  const winningLayerByName = new Map<string, 'bot' | 'workspace' | 'plugin'>();
+  const winningTierByName = new Map<string, SkillPrecedenceTier>();
   const discovered: DiscoveredSkill[] = [];
   const overrides = input.bot?.skillOverrides ?? {};
 
   for (const candidate of candidates) {
     const key = candidate.name.trim().toLowerCase();
-    const existingWinner = winningLayerByName.get(key);
-    let shadowedBy: 'bot' | 'workspace' | undefined;
+    const existingWinner = winningTierByName.get(key);
+    let shadowedBy: 'bot' | 'workspace' | 'user' | undefined;
 
     if (existingWinner) {
       if (existingWinner === 'bot' || existingWinner === 'workspace') {
         shadowedBy = existingWinner;
+      } else if (existingWinner === 'user_direct') {
+        if (candidate.tier === 'user_direct') {
+          // Same sub-tier duplicate: keep first active
+          continue;
+        }
+        shadowedBy = 'user';
+      } else if (existingWinner === 'user_plugin') {
+        if (candidate.tier === 'user_plugin') {
+          // Same sub-tier duplicate: keep first active
+          continue;
+        }
+        shadowedBy = 'user';
       } else {
         // Same plugin-layer duplicate: keep first plugin's skill as active
         continue;
       }
     } else {
-      winningLayerByName.set(key, candidate.sourceLayer);
+      winningTierByName.set(key, candidate.tier);
     }
 
-    const overrideVal =
-      overrides[candidate.name] ?? overrides[key];
+    const overrideVal = overrides[candidate.name] ?? overrides[key];
     const enabled = shadowedBy ? false : overrideVal !== false;
 
     if (shadowedBy && !input.includeShadowed) {

@@ -32,6 +32,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -142,6 +143,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -314,6 +316,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -404,6 +407,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -608,6 +612,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -694,6 +699,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -841,6 +847,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -962,6 +969,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -1059,7 +1067,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1130,6 +1138,7 @@ describe('SqliteStorageProvider', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -1457,5 +1466,79 @@ describe('SqliteStorageProvider', () => {
     expect(await storage.repos.approvals.getById('appr_cs_pending')).toBeNull();
     expect(await storage.repos.codeSessions.listMounts(cs1.id)).toEqual([]);
     expect((await storage.repos.codeMessages.listByCodeSession(cs1.id)).messages).toEqual([]);
+  });
+
+  it('persists user_layer_items with unique (workspace_id, item_key) and zero secret columns', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_ul',
+      name: 'User Layer WS',
+      rootPath: '/tmp/ws_ul',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const digest1 = '1'.repeat(64);
+    const digest2 = '2'.repeat(64);
+
+    await storage.repos.plugins.upsertUserLayerItem({
+      id: 'uli_1',
+      workspaceId: 'ws_ul',
+      itemKey: 'mcp:github',
+      kind: 'mcp',
+      enabled: true,
+      approvedDigest: digest1,
+      approvedAt: now,
+      updatedAt: now,
+    });
+
+    // Upsert with same (workspaceId, itemKey) updates in place rather than duplicating
+    await storage.repos.plugins.upsertUserLayerItem({
+      id: 'uli_2',
+      workspaceId: 'ws_ul',
+      itemKey: 'mcp:github',
+      kind: 'mcp',
+      enabled: false,
+      approvedDigest: digest2,
+      approvedAt: now,
+      updatedAt: now,
+    });
+
+    const list = await storage.repos.plugins.listUserLayerItems('ws_ul');
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      workspaceId: 'ws_ul',
+      itemKey: 'mcp:github',
+      kind: 'mcp',
+      enabled: false,
+      approvedDigest: digest2,
+    });
+    expect(Object.keys(list[0]!).sort()).toEqual([
+      'approvedAt',
+      'approvedDigest',
+      'enabled',
+      'id',
+      'itemKey',
+      'kind',
+      'updatedAt',
+      'workspaceId',
+    ]);
+
+    const fetched = await storage.repos.plugins.getUserLayerItem('ws_ul', 'mcp:github');
+    expect(fetched?.approvedDigest).toBe(digest2);
+
+    await storage.repos.plugins.deleteUserLayerItem('ws_ul', 'mcp:github');
+    expect(await storage.repos.plugins.getUserLayerItem('ws_ul', 'mcp:github')).toBeNull();
   });
 });

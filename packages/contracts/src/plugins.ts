@@ -251,7 +251,7 @@ export const ImportMcpJsonInputSchema = z.object({
 });
 export type ImportMcpJsonInput = z.infer<typeof ImportMcpJsonInputSchema>;
 
-export const SkillSourceLayerSchema = z.enum(['bot', 'workspace', 'plugin']);
+export const SkillSourceLayerSchema = z.enum(['bot', 'workspace', 'user', 'plugin']);
 export type SkillSourceLayer = z.infer<typeof SkillSourceLayerSchema>;
 
 export const SkillMetadataSchema = z.object({
@@ -266,12 +266,19 @@ export type SkillMetadata = z.infer<typeof SkillMetadataSchema>;
 export const DiscoveredSkillSchema = SkillMetadataSchema.extend({
   botId: z.string().min(1).optional(),
   enabled: z.boolean(),
-  shadowedBy: z.enum(['bot', 'workspace']).optional(),
+  shadowedBy: z.enum(['bot', 'workspace', 'user']).optional(),
 });
 export type DiscoveredSkill = z.infer<typeof DiscoveredSkillSchema>;
 
-export const RulesScopeSchema = z.enum(['workspace', 'bot']);
+export const RulesScopeSchema = z.enum(['workspace', 'bot', 'user']);
 export type RulesScope = z.infer<typeof RulesScopeSchema>;
+
+export const RulesSourceSchema = z.object({
+  path: z.string().min(1),
+  label: z.string().min(1),
+  byteSize: z.number().int().nonnegative(),
+});
+export type RulesSource = z.infer<typeof RulesSourceSchema>;
 
 export const RulesDocumentSchema = z.object({
   scope: RulesScopeSchema,
@@ -281,6 +288,9 @@ export const RulesDocumentSchema = z.object({
   exists: z.boolean(),
   content: z.string(),
   updatedAt: z.string().datetime().nullable(),
+  readOnly: z.boolean().default(false),
+  truncated: z.boolean().default(false),
+  sources: z.array(RulesSourceSchema).optional(),
 });
 export type RulesDocument = z.infer<typeof RulesDocumentSchema>;
 
@@ -310,3 +320,92 @@ export const PutSecretInputSchema = z.object({
   value: z.string().min(1),
 });
 export type PutSecretInput = z.infer<typeof PutSecretInputSchema>;
+
+export const UserLayerItemKindSchema = z.enum(['mcp', 'hooks', 'plugin']);
+export type UserLayerItemKind = z.infer<typeof UserLayerItemKindSchema>;
+
+export const UserLayerReviewStatusSchema = z.enum(['approved', 'pending_review', 'disabled']);
+export type UserLayerReviewStatus = z.infer<typeof UserLayerReviewStatusSchema>;
+
+export const UserLayerItemRecordSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  itemKey: z.string().min(1),
+  kind: UserLayerItemKindSchema,
+  enabled: z.boolean().default(true),
+  approvedDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable()
+    .default(null),
+  approvedAt: z.string().datetime().nullable().default(null),
+  updatedAt: z.string().datetime(),
+});
+export type UserLayerItemRecord = z.infer<typeof UserLayerItemRecordSchema>;
+
+export const UserLayerWarningCodeSchema = z.enum([
+  'symlink_denied',
+  'symlink_loop',
+  'parse_error',
+  'rules_truncated',
+  'plugin_shadowed',
+  'mcp_shadowed',
+]);
+export type UserLayerWarningCode = z.infer<typeof UserLayerWarningCodeSchema>;
+
+export const UserLayerWarningSchema = z.object({
+  code: UserLayerWarningCodeSchema,
+  path: z.string(),
+  message: z.string(),
+});
+export type UserLayerWarning = z.infer<typeof UserLayerWarningSchema>;
+
+export const UserLayerExecutableItemSchema = z.object({
+  itemKey: z.string().min(1),
+  kind: UserLayerItemKindSchema,
+  name: z.string().min(1),
+  sourcePath: z.string().min(1),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  status: UserLayerReviewStatusSchema,
+  enabled: z.boolean(),
+  approvedDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  approvedAt: z.string().datetime().nullable(),
+  shadowedBy: z.enum(['workspace', 'user_mcp']).optional(),
+  review: CapabilityReviewSchema,
+});
+export type UserLayerExecutableItem = z.infer<typeof UserLayerExecutableItemSchema>;
+
+export const UserLayerRulesSummarySchema = z.object({
+  exists: z.boolean(),
+  fileCount: z.number().int().nonnegative(),
+  byteSize: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  sources: z.array(RulesSourceSchema).default([]),
+});
+export type UserLayerRulesSummary = z.infer<typeof UserLayerRulesSummarySchema>;
+
+export const UserLayerSummarySchema = z.object({
+  enabled: z.boolean(),
+  rootPath: z.string().min(1),
+  exists: z.boolean(),
+  scannedAt: z.string().datetime(),
+  skillCount: z.number().int().nonnegative(),
+  rules: UserLayerRulesSummarySchema,
+  executables: z.array(UserLayerExecutableItemSchema).default([]),
+  warnings: z.array(UserLayerWarningSchema).default([]),
+});
+export type UserLayerSummary = z.infer<typeof UserLayerSummarySchema>;
+
+export const ApproveUserLayerItemInputSchema = z.object({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  enabled: z.boolean().optional(),
+});
+export type ApproveUserLayerItemInput = z.infer<typeof ApproveUserLayerItemInputSchema>;
+
+export const UpdateUserLayerItemInputSchema = z.object({
+  enabled: z.boolean(),
+});
+export type UpdateUserLayerItemInput = z.infer<typeof UpdateUserLayerItemInputSchema>;

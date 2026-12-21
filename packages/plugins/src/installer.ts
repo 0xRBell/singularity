@@ -371,6 +371,7 @@ const RELEVANT_WATCH_FILES = new Set([
   'singularity-plugin.json',
   'plugin.json',
   '.mcp.json',
+  'mcp.json',
   'hooks.json',
   'skill.md',
   'agents.md',
@@ -378,8 +379,32 @@ const RELEVANT_WATCH_FILES = new Set([
 
 function isRelevantPluginWatchChange(filename: string | null): boolean {
   if (!filename) return true;
-  const base = path.basename(filename).toLowerCase();
-  return RELEVANT_WATCH_FILES.has(base);
+  const normalized = filename.replace(/\\/g, '/').toLowerCase();
+  const base = path.basename(normalized);
+  if (RELEVANT_WATCH_FILES.has(base)) {
+    return true;
+  }
+  const segments = normalized.split('/');
+  if (base.endsWith('.md') && segments.includes('rules')) {
+    return true;
+  }
+  // Catch additions, removals, or renames of symlinked skill/plugin/rule directories
+  if (
+    segments.length === 2 &&
+    (segments[0] === 'skills' || segments[0] === 'plugins' || segments[0] === 'rules')
+  ) {
+    return true;
+  }
+  if (
+    segments.length === 1 &&
+    (segments[0] === 'skills' ||
+      segments[0] === 'plugins' ||
+      segments[0] === 'rules' ||
+      segments[0] === 'references')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

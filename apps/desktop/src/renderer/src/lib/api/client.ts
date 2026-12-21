@@ -21,6 +21,7 @@ import type {
   AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   AddConversationMemberInput,
+  ApproveUserLayerItemInput,
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
   CapabilityReview,
@@ -74,6 +75,7 @@ import type {
   Routine,
   RoutineRun,
   RulesDocument,
+  RulesScope,
   SecretMetadata,
   SendCodeMessageInput,
   SendCodeMessageResponse,
@@ -95,7 +97,10 @@ import type {
   UpdateRoutineInput,
   UpdateRulesDocumentInput,
   UpdateServiceInput,
+  UpdateUserLayerItemInput,
   UpdateWorkspaceSettingsInput,
+  UserLayerMutationResult,
+  UserLayerSummary,
   WebhookIngressStatus,
   Worktree,
   WorktreeDiffResponse,
@@ -828,13 +833,26 @@ export class DaemonClient {
     return normalizeList<DiscoveredSkill>(raw, 'skills');
   }
 
-  async getRules(botId?: string): Promise<GetRulesResult> {
-    const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
+  async getRules(opts?: string | { botId?: string; scope?: RulesScope }): Promise<GetRulesResult> {
+    const scope = typeof opts === 'object' && opts ? opts.scope : undefined;
+    const botId = typeof opts === 'string' ? opts : opts?.botId;
+    const params = new URLSearchParams();
+    if (scope === 'user') {
+      params.set('scope', 'user');
+    } else if (scope === 'workspace') {
+      params.set('scope', 'workspace');
+    } else if (scope === 'bot') {
+      params.set('scope', 'bot');
+      if (botId) params.set('botId', botId);
+    } else if (botId) {
+      params.set('botId', botId);
+    }
+    const qs = params.toString();
     const raw = await this.request<
       | RulesDocument
       | { rules: RulesDocument }
       | { workspace: RulesDocument; bot?: RulesDocument }
-    >(`/rules${qs}`);
+    >(`/rules${qs ? `?${qs}` : ''}`);
     if ('rules' in raw) {
       return {
         rules: raw.rules,
@@ -862,6 +880,48 @@ export class DaemonClient {
       body: JSON.stringify(input),
     });
     return 'rules' in raw ? raw.rules : raw;
+  }
+
+  // ---- User Layer (~/.agents/) ----
+  async getUserLayer(): Promise<UserLayerSummary> {
+    const raw = await this.request<UserLayerSummary | { userLayer: UserLayerSummary }>(
+      '/user-layer',
+    );
+    return 'userLayer' in raw ? raw.userLayer : raw;
+  }
+
+  async rescanUserLayer(): Promise<UserLayerSummary> {
+    const raw = await this.request<UserLayerSummary | { userLayer: UserLayerSummary }>(
+      '/user-layer/rescan',
+      { method: 'POST' },
+    );
+    return 'userLayer' in raw ? raw.userLayer : raw;
+  }
+
+  approveUserLayerItem(
+    itemKey: string,
+    input: ApproveUserLayerItemInput,
+  ): Promise<UserLayerMutationResult> {
+    return this.request<UserLayerMutationResult>(
+      `/user-layer/items/${encodeURIComponent(itemKey)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  updateUserLayerItem(
+    itemKey: string,
+    input: UpdateUserLayerItemInput,
+  ): Promise<UserLayerMutationResult> {
+    return this.request<UserLayerMutationResult>(
+      `/user-layer/items/${encodeURIComponent(itemKey)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
   }
 
   // ---- Secrets (SecretStore metadata only, never raw values) ----

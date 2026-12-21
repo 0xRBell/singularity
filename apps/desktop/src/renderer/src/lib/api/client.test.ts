@@ -78,6 +78,7 @@ describe('DaemonClient REST', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -665,5 +666,174 @@ describe('DaemonClient Projects & Code Sessions', () => {
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pr-status?refresh=1',
     );
     expect(pr.ghAvailable).toBe(false);
+  });
+});
+
+describe('DaemonClient User Layer', () => {
+  const configProvider = async () => ({
+    url: 'http://127.0.0.1:43010',
+    token: 'tok',
+    defaultWorkspacePath: '/tmp/ws',
+  });
+
+  const digestA = 'a'.repeat(64);
+  const digestB = 'b'.repeat(64);
+
+  const sampleItem = {
+    itemKey: 'mcp:github',
+    kind: 'mcp' as const,
+    name: 'github',
+    sourcePath: '/Users/dev/.agents/.mcp.json',
+    digest: digestA,
+    status: 'pending_review' as const,
+    enabled: true,
+    approvedDigest: null,
+    approvedAt: null,
+    review: {
+      pluginId: 'user-layer-mcp-github',
+      name: 'github',
+      version: '0.0.0',
+      description: 'User Layer MCP server',
+      sourceKind: 'local' as const,
+      sourceUri: '/Users/dev/.agents/.mcp.json',
+      format: 'agents-compat' as const,
+      requiresReview: true,
+      executables: {
+        mcpCommands: [
+          {
+            id: 'github',
+            transport: 'stdio' as const,
+            command: 'npx',
+            args: ['-y', '@modelcontextprotocol/server-github'],
+          },
+        ],
+        hooks: [],
+        connectors: [],
+        drivers: [],
+      },
+      requestedSecrets: [],
+      skills: [],
+      hasAgentsRules: false,
+      manifest: {
+        id: 'user-layer-mcp-github',
+        name: 'github',
+        version: '0.0.0',
+        description: '',
+        secrets: [],
+        contributes: { mcpServers: [], skills: [], hooks: [], drivers: [], connectors: [] },
+      },
+    },
+  };
+
+  const sampleSummary = {
+    enabled: true,
+    rootPath: '/Users/dev/.agents',
+    exists: true,
+    scannedAt: '2026-12-21T00:00:00.000Z',
+    skillCount: 2,
+    rules: {
+      exists: true,
+      fileCount: 1,
+      byteSize: 120,
+      truncated: false,
+      sources: [{ path: '/Users/dev/.agents/AGENTS.md', label: 'AGENTS.md', byteSize: 120 }],
+    },
+    executables: [sampleItem],
+    warnings: [],
+  };
+
+  it('calls getUserLayer, rescanUserLayer, approveUserLayerItem, updateUserLayerItem, and getRules({ scope: user })', async () => {
+    const approvedItem = { ...sampleItem, status: 'approved' as const, approvedDigest: digestA };
+    const approvedSummary = { ...sampleSummary, executables: [approvedItem] };
+    const disabledItem = { ...approvedItem, status: 'disabled' as const, enabled: false };
+    const disabledSummary = { ...sampleSummary, executables: [disabledItem] };
+    const userRulesDoc = {
+      scope: 'user' as const,
+      path: '/Users/dev/.agents',
+      exists: true,
+      content: '# User Rules',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+      readOnly: true,
+      truncated: true,
+      sources: [{ path: '/Users/dev/.agents/AGENTS.md', label: 'AGENTS.md', byteSize: 120 }],
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ userLayer: sampleSummary }))
+      .mockResolvedValueOnce(jsonResponse({ userLayer: sampleSummary }))
+      .mockResolvedValueOnce(jsonResponse({ item: approvedItem, userLayer: approvedSummary }))
+      .mockResolvedValueOnce(jsonResponse({ item: disabledItem, userLayer: disabledSummary }))
+      .mockResolvedValueOnce(jsonResponse({ rules: userRulesDoc }));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    const summary = await client.getUserLayer();
+    expect(summary.skillCount).toBe(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43010/api/v1/user-layer');
+
+    const rescanned = await client.rescanUserLayer();
+    expect(rescanned.exists).toBe(true);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:43010/api/v1/user-layer/rescan');
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const approved = await client.approveUserLayerItem('mcp:github', {
+      digest: digestA,
+      enabled: true,
+    });
+    expect(approved.item.status).toBe('approved');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/user-layer/items/mcp%3Agithub/approve',
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      digest: digestA,
+      enabled: true,
+    });
+
+    const updated = await client.updateUserLayerItem('hooks:root', { enabled: false });
+    expect(updated.item.enabled).toBe(false);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/user-layer/items/hooks%3Aroot',
+    );
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('PATCH');
+
+    const rulesRes = await client.getRules({ scope: 'user' });
+    expect(fetchMock.mock.calls[4]?.[0]).toBe('http://127.0.0.1:43010/api/v1/rules?scope=user');
+    expect(rulesRes.rules.scope).toBe('user');
+    expect(rulesRes.rules.readOnly).toBe(true);
+    expect(rulesRes.rules.truncated).toBe(true);
+    expect(rulesRes.rules.sources).toHaveLength(1);
+  });
+
+  it('preserves DIGEST_MISMATCH item and userLayer on 409 conflict', async () => {
+    const latestItem = { ...sampleItem, digest: digestB };
+    const latestSummary = { ...sampleSummary, executables: [latestItem] };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: 'User Layer item digest does not match current file contents on disk',
+          code: 'DIGEST_MISMATCH',
+          item: latestItem,
+          userLayer: latestSummary,
+        },
+        409,
+      ),
+    );
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    let caught: unknown;
+    try {
+      await client.approveUserLayerItem('mcp:github', { digest: digestA });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(DaemonApiError);
+    const apiErr = caught as DaemonApiError;
+    expect(apiErr.status).toBe(409);
+    expect(apiErr.code).toBe('DIGEST_MISMATCH');
+    expect((apiErr.data?.item as { digest: string }).digest).toBe(digestB);
+    expect((apiErr.data?.userLayer as { executables: unknown[] }).executables).toHaveLength(1);
   });
 });

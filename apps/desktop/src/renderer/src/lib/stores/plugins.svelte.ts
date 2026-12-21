@@ -1,4 +1,5 @@
-import { daemonClient } from '../api/client';
+import type { WsEventEnvelope } from '@singularity/contracts';
+import { DaemonApiError, daemonClient } from '../api/client';
 import type {
   CapabilityReview,
   CreateMcpServerInput,
@@ -12,14 +13,19 @@ import type {
   PluginPreviewInput,
   PluginRecord,
   RulesDocument,
+  RulesScope,
   SecretMetadata,
   TestMcpServerResult,
   UpdateMcpServerInput,
   UpdatePluginInput,
   UpdateRulesDocumentInput,
+  UserLayerExecutableItem,
+  UserLayerSummary,
+  UserLayerWarning,
 } from '../api/types';
 
-function rulesCacheKey(scope: 'workspace' | 'bot', botId?: string): string {
+function rulesCacheKey(scope: RulesScope, botId?: string): string {
+  if (scope === 'user') return 'user';
   return scope === 'bot' && botId ? `bot:${botId}` : 'workspace';
 }
 
@@ -30,29 +36,41 @@ class PluginsStore {
   skillsByBot = $state<Record<string, DiscoveredSkill[]>>({});
   secrets = $state<SecretMetadata[]>([]);
   rulesByKey = $state<Record<string, RulesDocument>>({});
+  userLayer = $state<UserLayerSummary | null>(null);
   loading = $state(false);
   hydratedOnce = $state(false);
   error = $state<string | null>(null);
+  private userLayerRefreshSeq = 0;
 
   enabledPluginsCount = $derived(this.plugins.filter((p) => p.enabled).length);
   enabledMcpCount = $derived(this.mcpServers.filter((s) => s.enabled).length);
   activeSkills = $derived(this.skills.filter((s) => !s.shadowedBy && s.enabled));
   missingRequiredSecretsCount = $derived(this.secrets.filter((s) => !s.hasValue).length);
+  pendingUserLayerReviewCount = $derived(
+    this.userLayer?.enabled
+      ? this.userLayer.executables.filter(
+          (item) => !item.shadowedBy && item.status === 'pending_review',
+        ).length
+      : 0,
+  );
+  userLayerWarnings = $derived<UserLayerWarning[]>(this.userLayer?.warnings ?? []);
 
   async hydrate(): Promise<void> {
     this.loading = true;
     this.error = null;
     try {
-      const [plugins, mcpServers, skills, secrets] = await Promise.all([
+      const [plugins, mcpServers, skills, secrets, userLayer] = await Promise.all([
         daemonClient.listPlugins().catch(() => [] as PluginRecord[]),
         daemonClient.listMcpServers().catch(() => [] as McpServerRecord[]),
         daemonClient.listSkills({ includeShadowed: true }).catch(() => [] as DiscoveredSkill[]),
         daemonClient.listSecrets().catch(() => [] as SecretMetadata[]),
+        daemonClient.getUserLayer().catch(() => null),
       ]);
       this.plugins = plugins;
       this.mcpServers = mcpServers;
       this.skills = skills;
       this.secrets = secrets;
+      this.userLayer = userLayer;
       this.hydratedOnce = true;
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to load Plugins & MCP state';
@@ -173,9 +191,91 @@ class PluginsStore {
     return res;
   }
 
+  // ---- User Layer (~/.agents/) ----
+  async refreshUserLayer(): Promise<UserLayerSummary | null> {
+    const seq = ++this.userLayerRefreshSeq;
+    const summary = await daemonClient.getUserLayer();
+    if (seq === this.userLayerRefreshSeq) {
+      this.userLayer = summary;
+    }
+    return summary;
+  }
+
+  async rescanUserLayer(): Promise<UserLayerSummary> {
+    const seq = ++this.userLayerRefreshSeq;
+    const summary = await daemonClient.rescanUserLayer();
+    if (seq === this.userLayerRefreshSeq) {
+      this.userLayer = summary;
+    }
+    await this.refreshUserLayerDerivedState();
+    return summary;
+  }
+
+  async approveUserLayerItem(
+    itemKey: string,
+    digest: string,
+    enabled = true,
+  ): Promise<UserLayerExecutableItem> {
+    try {
+      const res = await daemonClient.approveUserLayerItem(itemKey, { digest, enabled });
+      this.userLayer = res.userLayer;
+      await this.refreshDerivedResources();
+      return res.item;
+    } catch (err) {
+      if (
+        err instanceof DaemonApiError &&
+        err.status === 409 &&
+        err.code === 'DIGEST_MISMATCH' &&
+        err.data?.userLayer
+      ) {
+        this.userLayer = err.data.userLayer as UserLayerSummary;
+        throw new Error(
+          'This item changed on disk before approval. Review the updated definition and approve again.',
+        );
+      }
+      throw err;
+    }
+  }
+
+  async toggleUserLayerItem(itemKey: string, enabled: boolean): Promise<UserLayerExecutableItem> {
+    const res = await daemonClient.updateUserLayerItem(itemKey, { enabled });
+    this.userLayer = res.userLayer;
+    await this.refreshDerivedResources();
+    return res.item;
+  }
+
+  private async refreshUserLayerDerivedState(): Promise<void> {
+    const [plugins, mcpServers, skills, userRulesRes] = await Promise.all([
+      daemonClient.listPlugins().catch(() => this.plugins),
+      daemonClient.listMcpServers().catch(() => this.mcpServers),
+      daemonClient.listSkills({ includeShadowed: true }).catch(() => this.skills),
+      daemonClient.getRules({ scope: 'user' }).catch(() => null),
+    ]);
+    this.plugins = plugins;
+    this.mcpServers = mcpServers;
+    this.skills = skills;
+    this.skillsByBot = {};
+    if (userRulesRes?.rules) {
+      this.rulesByKey = { ...this.rulesByKey, user: userRulesRes.rules };
+    }
+  }
+
+  applyWsEvent(event: WsEventEnvelope): void {
+    if (event.type !== 'user_layer.updated') return;
+    void this.refreshUserLayer()
+      .then(() => this.refreshUserLayerDerivedState())
+      .catch(() => {});
+  }
+
   // ---- AGENTS.md Rules ----
-  async loadRules(scope: 'workspace' | 'bot', botId?: string): Promise<RulesDocument> {
-    const res = await daemonClient.getRules(scope === 'bot' ? botId : undefined);
+  async loadRules(scope: RulesScope, botId?: string): Promise<RulesDocument> {
+    const res = await daemonClient.getRules(
+      scope === 'user'
+        ? { scope: 'user' }
+        : scope === 'bot'
+          ? { scope: 'bot', botId }
+          : { scope: 'workspace' },
+    );
     const doc = res.rules;
     const key = rulesCacheKey(scope, botId);
     this.rulesByKey = { ...this.rulesByKey, [key]: doc };
@@ -183,6 +283,9 @@ class PluginsStore {
   }
 
   async saveRules(input: UpdateRulesDocumentInput): Promise<RulesDocument> {
+    if (input.scope === 'user') {
+      throw new Error('User Layer rules (~/.agents/) are read-only');
+    }
     const saved = await daemonClient.updateRules(input);
     const key = rulesCacheKey(input.scope, input.botId);
     this.rulesByKey = { ...this.rulesByKey, [key]: saved };

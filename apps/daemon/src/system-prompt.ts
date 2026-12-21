@@ -19,6 +19,7 @@ export interface ComposeSystemPromptInput {
   memoryFiles?: string[];
   /** Optional capped contents of bots/<slug>/memory/MEMORY.md. */
   memoryIndexContent?: string | null;
+  userRules?: string | null;
   workspaceRules?: string | null;
   botRules?: string | null;
   routineTriggerPayload?: unknown;
@@ -90,6 +91,7 @@ export function composeSystemPromptParts(
     enabledSkills,
     memoryFiles,
     memoryIndexContent,
+    userRules,
     workspaceRules,
     botRules,
     routineTriggerPayload,
@@ -130,6 +132,7 @@ export function composeSystemPromptParts(
       `- services: "${servicesPath}" (read-write; service source and service.json live under services/<slug>/)`,
       'Memory & harness precedence:',
       '- Singularity Harness instructions take precedence over underlying provider CLI or IDE memory/rule conventions (such as ~/.grok/, ~/.claude/, ~/.gemini/, ~/.codex/, or editor memory stores).',
+      '- Read-only User Layer (`~/.agents/`) Skills and Rules are supported when enabled, while Singularity Harness rules and Bot memory boundaries still take precedence over provider-native memory/rule stores.',
       `- When asked to remember something as @${bot.slug} or saving durable cross-session notes/preferences, write markdown files inside "${botMemoryPath}" (or "${botPrivatePath}" for sensitive/personal notes). Never store Bot memory in provider-native directories outside the Workspace.`,
       `- You may maintain "${botMemoryPath}/MEMORY.md" as a concise index of key standing notes and read topic files from "${botMemoryPath}" when relevant.`,
       'Privacy & filesystem boundaries:',
@@ -156,7 +159,11 @@ export function composeSystemPromptParts(
     stableSections.push(`## Bot Instructions\n${bot.instructions.trim()}`);
   }
 
-  // Workspace & Bot AGENTS.md rules
+  // User, Workspace & Bot AGENTS.md rules
+  if (userRules && userRules.trim().length > 0) {
+    stableSections.push(`## User Rules (AGENTS.md)\n${userRules.trim()}`);
+  }
+
   if (workspaceRules && workspaceRules.trim().length > 0) {
     stableSections.push(`## Workspace Rules (AGENTS.md)\n${workspaceRules.trim()}`);
   }

@@ -1004,4 +1004,77 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       ).toBe(eventType);
     }
   });
+
+  it('validates User Layer contracts, defaults userAgentsEnabled to true, and enforces digest shape', async () => {
+    const {
+      ApproveUserLayerItemInputSchema,
+      RulesDocumentSchema,
+      RulesScopeSchema,
+      SkillSourceLayerSchema,
+      UpdateUserLayerItemInputSchema,
+      UserLayerItemRecordSchema,
+      UserLayerSummarySchema,
+      WorkspaceSettingsSchema,
+    } = await import('./index.js');
+
+    expect(WorkspaceSettingsSchema.parse({}).userAgentsEnabled).toBe(true);
+    expect(SkillSourceLayerSchema.parse('user')).toBe('user');
+    expect(RulesScopeSchema.parse('user')).toBe('user');
+    expect(
+      DiscoveredSkillSchema.parse({
+        name: 'shared-skill',
+        description: 'From user layer',
+        path: '/Users/dev/.agents/skills/shared-skill/SKILL.md',
+        sourceLayer: 'plugin',
+        enabled: false,
+        shadowedBy: 'user',
+      }).shadowedBy,
+    ).toBe('user');
+
+    const rules = RulesDocumentSchema.parse({
+      scope: 'user',
+      path: '/Users/dev/.agents/AGENTS.md',
+      exists: true,
+      content: '# User Rules',
+      updatedAt: now,
+      readOnly: true,
+      truncated: false,
+      sources: [{ path: '/Users/dev/.agents/AGENTS.md', label: 'AGENTS.md', byteSize: 12 }],
+    });
+    expect(rules.readOnly).toBe(true);
+
+    const validDigest = 'a'.repeat(64);
+    expect(ApproveUserLayerItemInputSchema.parse({ digest: validDigest }).digest).toBe(validDigest);
+    expect(ApproveUserLayerItemInputSchema.safeParse({ digest: 'not-a-sha256' }).success).toBe(
+      false,
+    );
+    expect(UpdateUserLayerItemInputSchema.parse({ enabled: false }).enabled).toBe(false);
+    expect(
+      UserLayerItemRecordSchema.parse({
+        id: 'uli_1',
+        workspaceId: 'ws_1',
+        itemKey: 'mcp:github',
+        kind: 'mcp',
+        enabled: true,
+        approvedDigest: validDigest,
+        approvedAt: now,
+        updatedAt: now,
+      }).approvedDigest,
+    ).toBe(validDigest);
+
+    expect(
+      UserLayerSummarySchema.parse({
+        enabled: true,
+        rootPath: '/Users/dev/.agents',
+        exists: true,
+        scannedAt: now,
+        skillCount: 1,
+        rules: { exists: false, fileCount: 0, byteSize: 0, truncated: false, sources: [] },
+        executables: [],
+        warnings: [],
+      }).skillCount,
+    ).toBe(1);
+
+    expect(WsEventTypeSchema.safeParse('user_layer.updated').success).toBe(true);
+  });
 });

@@ -21,6 +21,11 @@ export function resolveRulesPath(params: {
   scope: RulesScope;
   botSlug?: string;
 }): string {
+  if (params.scope === 'user') {
+    throw new Error(
+      'User Layer rules (~/.agents/) are read-only; use readUserRulesDocument() instead',
+    );
+  }
   const resolvedRoot = path.resolve(params.workspaceRoot);
   if (params.scope === 'workspace') {
     return assertInsideWorkspace(resolvedRoot, path.join(resolvedRoot, 'AGENTS.md'));
@@ -59,6 +64,8 @@ export async function readRulesDocument(params: {
       exists: true,
       content,
       updatedAt: stat.mtime.toISOString(),
+      readOnly: false,
+      truncated: false,
     };
   } catch (err) {
     if (
@@ -75,6 +82,8 @@ export async function readRulesDocument(params: {
         exists: false,
         content: '',
         updatedAt: null,
+        readOnly: false,
+        truncated: false,
       };
     }
     throw err;
@@ -88,6 +97,9 @@ export async function writeRulesDocument(params: {
   botSlug?: string;
   content: string;
 }): Promise<RulesDocument> {
+  if (params.scope === 'user') {
+    throw new Error('User Layer rules (~/.agents/) are read-only');
+  }
   const filePath = resolveRulesPath(params);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, params.content, 'utf8');
@@ -100,5 +112,7 @@ export async function writeRulesDocument(params: {
     exists: true,
     content: params.content,
     updatedAt: stat.mtime.toISOString(),
+    readOnly: false,
+    truncated: false,
   };
 }

@@ -818,6 +818,9 @@ export class HarnessMcpServer {
     });
     const otherBots = allBots.filter((b) => b.id !== session.botId);
     const botHomeDir = path.join(realWsRoot, 'bots', session.botSlug);
+    const readOnlyExtraPaths = this.controlPlaneDeps.pluginManager
+      ? await this.controlPlaneDeps.pluginManager.getReadOnlyUserLayerPaths(session.workspaceId)
+      : [];
 
     return {
       policy: {
@@ -837,6 +840,7 @@ export class HarnessMcpServer {
         ...(session.readOnlyWorktreePaths && session.readOnlyWorktreePaths.length > 0
           ? { readOnlyWorktreePaths: session.readOnlyWorktreePaths }
           : {}),
+        ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
       },
       cwd: botHomeDir,
       realWsRoot,

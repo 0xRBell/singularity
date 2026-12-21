@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import path from 'node:path';
+import { isHardDeniedPath } from '@singularity/acp';
 import {
   type ActorRef,
+  type ApproveUserLayerItemInput,
   type Bot,
   type CapabilityReview,
   type CreateMcpServerInput,
@@ -17,10 +20,15 @@ import {
   type PluginRecord,
   type ProviderProfile,
   type RulesDocument,
+  type RulesScope,
   type SecretMetadata,
   type SecretUsage,
   type UpdateMcpServerInput,
   type UpdateRulesDocumentInput,
+  type UserLayerExecutableItem,
+  type UserLayerItemRecord,
+  type UserLayerSummary,
+  type UserLayerUpdatedPayload,
 } from '@singularity/contracts';
 import {
   HookRunner,
@@ -41,11 +49,14 @@ import {
   probeMcpServer,
   readRulesDocument,
   resolveBotMcpServers,
+  resolveDefaultUserAgentsDir,
   resolveSecretPlaceholders,
+  scanUserLayer,
   updateGitPlugin,
   writeRulesDocument,
   type GitCommandRunner,
   type HookRunOutcome,
+  type ScannedUserLayer,
   type SecretStore,
 } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
@@ -65,27 +76,38 @@ export class CapabilityReviewRequiredError extends Error {
 export interface PluginManagerOptions {
   storage: StorageProvider;
   appInternalRoot: string;
+  userAgentsDir?: string;
   secretStore?: SecretStore;
   secretStoreBackend?: 'auto' | 'keychain' | 'encrypted_file' | 'memory';
   onInvalidateSessions?: (botId?: string) => Promise<void>;
+  onUserLayerUpdated?: (payload: UserLayerUpdatedPayload) => void;
   gitRunner?: GitCommandRunner;
   fetchImpl?: typeof fetch;
 }
 
 export class PluginManager {
   private readonly pluginsDir: string;
+  private readonly userAgentsDir: string;
   private readonly explicitSecretStore?: SecretStore;
   private readonly secretStoresByWorkspace = new Map<string, SecretStore>();
   private readonly redactor = new SecretRedactor();
   private readonly hookRunner = new HookRunner();
   private readonly hooksLoadedWorkspaces = new Set<string>();
   private readonly watcher: LocalPluginWatcher;
+  private readonly userLayerWatcher: LocalPluginWatcher;
+  private userLayerParentWatcher: fsSync.FSWatcher | null = null;
   private readonly localPluginMeta = new Map<string, { workspaceId: string; recordId: string }>();
+  private readonly userLayerCache = new Map<string, ScannedUserLayer>();
+  private readonly userLayerFingerprints = new Map<string, string>();
+  private userLayerWatchedWorkspaceId: string | null = null;
+  private userLayerWatchedIno: number | null = null;
 
   constructor(private readonly options: PluginManagerOptions) {
     this.pluginsDir = path.join(options.appInternalRoot, 'plugins');
+    this.userAgentsDir = path.resolve(options.userAgentsDir ?? resolveDefaultUserAgentsDir());
     this.explicitSecretStore = options.secretStore;
     this.watcher = new LocalPluginWatcher((pluginKey) => this.handleLocalPluginChanged(pluginKey));
+    this.userLayerWatcher = new LocalPluginWatcher(() => this.handleUserLayerChanged());
   }
 
   public getRedactor(): SecretRedactor {
@@ -117,6 +139,8 @@ export class PluginManager {
   }
 
   public async initialize(workspaceId: string): Promise<void> {
+    await this.scanWorkspaceUserLayer(workspaceId, { force: true, silent: true });
+    await this.syncUserLayerWatcher(workspaceId);
     await this.refreshHooks(workspaceId);
     const plugins = await this.options.storage.repos.plugins.listPlugins(workspaceId);
     for (const plugin of plugins) {
@@ -128,7 +152,342 @@ export class PluginManager {
 
   public close(): void {
     this.watcher.close();
+    this.userLayerWatcher.close();
+    this.closeUserLayerParentWatcher();
+    this.userLayerWatchedWorkspaceId = null;
+    this.userLayerWatchedIno = null;
     this.localPluginMeta.clear();
+  }
+
+  private closeUserLayerParentWatcher(): void {
+    if (this.userLayerParentWatcher) {
+      try {
+        this.userLayerParentWatcher.close();
+      } catch {
+        // ignore
+      }
+      this.userLayerParentWatcher = null;
+    }
+  }
+
+  private async isUserLayerEnabled(workspaceId: string): Promise<boolean> {
+    const ws =
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault());
+    return ws?.settings.userAgentsEnabled ?? true;
+  }
+
+  private buildUserLayerUpdatedPayload(
+    workspaceId: string,
+    scanned: ScannedUserLayer,
+  ): UserLayerUpdatedPayload {
+    return {
+      workspaceId,
+      enabled: scanned.summary.enabled,
+      pendingReviewCount: scanned.summary.executables.filter(
+        (item) => item.status === 'pending_review',
+      ).length,
+      skillCount: scanned.summary.skillCount,
+      warningCount: scanned.summary.warnings.length,
+      scannedAt: scanned.summary.scannedAt,
+    };
+  }
+
+  private emitUserLayerUpdated(workspaceId: string, scanned: ScannedUserLayer): void {
+    this.options.onUserLayerUpdated?.(
+      this.buildUserLayerUpdatedPayload(workspaceId, scanned),
+    );
+  }
+
+  private async performUserLayerScan(
+    workspaceId: string,
+  ): Promise<{ scanned: ScannedUserLayer; changed: boolean }> {
+    const [ws, storedItems, servers] = await Promise.all([
+      this.options.storage.repos.workspaces
+        .getById(workspaceId)
+        .then((found) => found ?? this.options.storage.repos.workspaces.getDefault()),
+      this.options.storage.repos.plugins.listUserLayerItems(workspaceId),
+      this.options.storage.repos.plugins.listMcpServers(workspaceId),
+    ]);
+    const enabled = ws?.settings.userAgentsEnabled ?? true;
+    const existingWorkspaceMcpIds = servers
+      .filter((s) => s.enabled && s.pluginId === null)
+      .map((s) => s.config.id);
+
+    const scanned = await scanUserLayer({
+      userAgentsDir: this.userAgentsDir,
+      enabled,
+      storedItems,
+      existingWorkspaceMcpIds,
+      secretStore: this.getSecretStore(workspaceId),
+      isPathHardDenied: (candidatePath) =>
+        isHardDeniedPath(candidatePath, {
+          workspaceRoot: ws?.rootPath,
+          appInternalRoot: this.options.appInternalRoot,
+          denyAllBotPrivateDirs: true,
+        }),
+    });
+
+    const prevFingerprint = this.userLayerFingerprints.get(workspaceId);
+    const changed =
+      prevFingerprint !== undefined && prevFingerprint !== scanned.fingerprint;
+
+    this.userLayerCache.set(workspaceId, scanned);
+    this.userLayerFingerprints.set(workspaceId, scanned.fingerprint);
+
+    return { scanned, changed };
+  }
+
+  public async scanWorkspaceUserLayer(
+    workspaceId: string,
+    opts?: { force?: boolean; silent?: boolean },
+  ): Promise<ScannedUserLayer> {
+    if (!opts?.force) {
+      const cached = this.userLayerCache.get(workspaceId);
+      if (cached) {
+        return cached;
+      }
+    }
+    const { scanned, changed } = await this.performUserLayerScan(workspaceId);
+    if (changed && !opts?.silent) {
+      await this.applyHooks(workspaceId, scanned);
+      await this.invalidateSessions();
+      this.emitUserLayerUpdated(workspaceId, scanned);
+    }
+    return scanned;
+  }
+
+  public async syncUserLayerWatcher(workspaceId: string): Promise<void> {
+    const enabled = await this.isUserLayerEnabled(workspaceId);
+    if (!enabled) {
+      this.userLayerWatchedWorkspaceId = null;
+      this.userLayerWatchedIno = null;
+      this.userLayerWatcher.unwatch('user-layer');
+      this.closeUserLayerParentWatcher();
+      return;
+    }
+
+    let dirStat: fsSync.Stats | null = null;
+    try {
+      const s = fsSync.statSync(this.userAgentsDir);
+      if (s.isDirectory()) {
+        dirStat = s;
+      }
+    } catch {
+      dirStat = null;
+    }
+
+    if (dirStat) {
+      this.closeUserLayerParentWatcher();
+      const needsReattach =
+        this.userLayerWatchedWorkspaceId !== workspaceId ||
+        this.userLayerWatchedIno !== dirStat.ino;
+      if (needsReattach) {
+        this.userLayerWatchedWorkspaceId = workspaceId;
+        this.userLayerWatchedIno = dirStat.ino;
+        this.userLayerWatcher.watch('user-layer', this.userAgentsDir);
+      }
+      return;
+    }
+
+    // Directory does not exist yet (or was deleted): stop inner watcher and watch parent
+    this.userLayerWatcher.unwatch('user-layer');
+    this.userLayerWatchedIno = null;
+    this.userLayerWatchedWorkspaceId = workspaceId;
+
+    if (!this.userLayerParentWatcher) {
+      const parentDir = path.dirname(path.resolve(this.userAgentsDir));
+      const targetName = path.basename(path.resolve(this.userAgentsDir));
+      if (fsSync.existsSync(parentDir)) {
+        try {
+          this.userLayerParentWatcher = fsSync.watch(parentDir, (_event, filename) => {
+            if (filename && filename !== targetName) return;
+            if (fsSync.existsSync(this.userAgentsDir)) {
+              void this.handleUserLayerAppeared(workspaceId);
+            }
+          });
+          this.userLayerParentWatcher.on('error', () => undefined);
+        } catch {
+          // Ignore environments where parent directory cannot be watched
+        }
+      }
+    }
+  }
+
+  private async handleUserLayerAppeared(workspaceId: string): Promise<void> {
+    if (this.userLayerWatchedWorkspaceId !== workspaceId) return;
+    await this.syncUserLayerWatcher(workspaceId);
+    await this.handleUserLayerChanged();
+  }
+
+  private async handleUserLayerChanged(): Promise<void> {
+    const workspaceId = this.userLayerWatchedWorkspaceId;
+    if (!workspaceId) return;
+    try {
+      await this.syncUserLayerWatcher(workspaceId);
+      const { scanned, changed } = await this.performUserLayerScan(workspaceId);
+      if (changed) {
+        await this.applyHooks(workspaceId, scanned);
+        await this.invalidateSessions();
+        this.emitUserLayerUpdated(workspaceId, scanned);
+      }
+    } catch {
+      // Ignore transient parse errors during active edits
+    }
+  }
+
+  public async handleWorkspaceSettingsUpdated(workspaceId: string): Promise<UserLayerSummary> {
+    const { scanned } = await this.performUserLayerScan(workspaceId);
+    await this.syncUserLayerWatcher(workspaceId);
+    await this.applyHooks(workspaceId, scanned);
+    this.emitUserLayerUpdated(workspaceId, scanned);
+    return scanned.summary;
+  }
+
+  public async getUserLayerSummary(workspaceId: string): Promise<UserLayerSummary> {
+    const scanned = await this.scanWorkspaceUserLayer(workspaceId);
+    return scanned.summary;
+  }
+
+  public async rescanUserLayer(
+    workspaceId: string,
+    actor: ActorRef,
+  ): Promise<UserLayerSummary> {
+    const { scanned, changed } = await this.performUserLayerScan(workspaceId);
+    await this.syncUserLayerWatcher(workspaceId);
+    await this.applyHooks(workspaceId, scanned);
+    if (changed) {
+      await this.invalidateSessions();
+    }
+    await this.appendAudit(workspaceId, actor, 'user_layer.rescanned', 'user_layer', workspaceId, {
+      enabled: scanned.summary.enabled,
+      skillCount: scanned.summary.skillCount,
+      executableCount: scanned.summary.executables.length,
+      warningCount: scanned.summary.warnings.length,
+    });
+    this.emitUserLayerUpdated(workspaceId, scanned);
+    return scanned.summary;
+  }
+
+  public async approveUserLayerItem(
+    workspaceId: string,
+    itemKey: string,
+    input: ApproveUserLayerItemInput,
+    actor: ActorRef,
+  ): Promise<
+    | { status: 'not_found' }
+    | { status: 'conflict'; item: UserLayerExecutableItem; userLayer: UserLayerSummary }
+    | { status: 'ok'; item: UserLayerExecutableItem; userLayer: UserLayerSummary }
+  > {
+    const { scanned } = await this.performUserLayerScan(workspaceId);
+    const target = scanned.summary.executables.find((entry) => entry.itemKey === itemKey);
+    if (!target) {
+      return { status: 'not_found' };
+    }
+    if (target.digest !== input.digest) {
+      return { status: 'conflict', item: target, userLayer: scanned.summary };
+    }
+
+    const existing = await this.options.storage.repos.plugins.getUserLayerItem(
+      workspaceId,
+      itemKey,
+    );
+    const now = new Date().toISOString();
+    const savedRecord = await this.options.storage.repos.plugins.upsertUserLayerItem({
+      id: existing?.id ?? `uli_${crypto.randomUUID()}`,
+      workspaceId,
+      itemKey: target.itemKey,
+      kind: target.kind,
+      enabled: input.enabled ?? true,
+      approvedDigest: target.digest,
+      approvedAt: now,
+      updatedAt: now,
+    });
+
+    await this.appendAudit(
+      workspaceId,
+      actor,
+      'user_layer.approved',
+      'user_layer_item',
+      target.itemKey,
+      {
+        itemKey: target.itemKey,
+        kind: target.kind,
+        digest: target.digest,
+        enabled: savedRecord.enabled,
+      },
+    );
+
+    const { scanned: updatedScan } = await this.performUserLayerScan(workspaceId);
+    await this.applyHooks(workspaceId, updatedScan);
+    await this.invalidateSessions();
+    this.emitUserLayerUpdated(workspaceId, updatedScan);
+
+    const updatedItem =
+      updatedScan.summary.executables.find((entry) => entry.itemKey === itemKey) ?? target;
+    return { status: 'ok', item: updatedItem, userLayer: updatedScan.summary };
+  }
+
+  public async updateUserLayerItemEnabled(
+    workspaceId: string,
+    itemKey: string,
+    enabled: boolean,
+    actor: ActorRef,
+  ): Promise<{ item: UserLayerExecutableItem; userLayer: UserLayerSummary } | null> {
+    const { scanned } = await this.performUserLayerScan(workspaceId);
+    const target = scanned.summary.executables.find((entry) => entry.itemKey === itemKey);
+    if (!target) {
+      return null;
+    }
+
+    const existing = await this.options.storage.repos.plugins.getUserLayerItem(
+      workspaceId,
+      itemKey,
+    );
+    const now = new Date().toISOString();
+    await this.options.storage.repos.plugins.upsertUserLayerItem({
+      id: existing?.id ?? `uli_${crypto.randomUUID()}`,
+      workspaceId,
+      itemKey: target.itemKey,
+      kind: target.kind,
+      enabled,
+      approvedDigest: existing?.approvedDigest ?? null,
+      approvedAt: existing?.approvedAt ?? null,
+      updatedAt: now,
+    });
+
+    await this.appendAudit(
+      workspaceId,
+      actor,
+      'user_layer.updated',
+      'user_layer_item',
+      target.itemKey,
+      {
+        itemKey: target.itemKey,
+        kind: target.kind,
+        enabled,
+        digest: target.digest,
+      },
+    );
+
+    const { scanned: updatedScan } = await this.performUserLayerScan(workspaceId);
+    await this.applyHooks(workspaceId, updatedScan);
+    await this.invalidateSessions();
+    this.emitUserLayerUpdated(workspaceId, updatedScan);
+
+    const updatedItem =
+      updatedScan.summary.executables.find((entry) => entry.itemKey === itemKey) ?? target;
+    return { item: updatedItem, userLayer: updatedScan.summary };
+  }
+
+  public async getReadOnlyUserLayerPaths(workspaceId: string): Promise<string[]> {
+    const scanned = await this.scanWorkspaceUserLayer(workspaceId);
+    return scanned.summary.enabled ? scanned.readOnlyPaths : [];
+  }
+
+  public async getUserRulesDocument(workspaceId: string): Promise<RulesDocument> {
+    const scanned = await this.scanWorkspaceUserLayer(workspaceId);
+    return scanned.rulesDocument;
   }
 
   private watchLocalPlugin(plugin: PluginRecord): void {
@@ -463,6 +822,7 @@ export class PluginManager {
       updatedAt: now,
     };
     const saved = await this.options.storage.repos.plugins.upsertMcpServer(record);
+    this.userLayerCache.delete(workspaceId);
     await this.appendAudit(workspaceId, actor, 'mcp_server.created', 'mcp_server', saved.id, {
       name: saved.name,
       transport: saved.config.transport,
@@ -500,6 +860,7 @@ export class PluginManager {
       imported.push(saved);
     }
 
+    this.userLayerCache.delete(workspaceId);
     await this.appendAudit(workspaceId, actor, 'mcp_server.imported', 'mcp_server', workspaceId, {
       count: imported.length,
       ids: imported.map((s) => s.config.id),
@@ -526,6 +887,7 @@ export class PluginManager {
       enabled: input.enabled ?? existing.enabled,
       updatedAt: new Date().toISOString(),
     });
+    this.userLayerCache.delete(workspaceId);
 
     await this.appendAudit(workspaceId, actor, 'mcp_server.updated', 'mcp_server', saved.id, {
       name: saved.name,
@@ -549,6 +911,7 @@ export class PluginManager {
     }
 
     await this.options.storage.repos.plugins.deleteMcpServer(existing.id);
+    this.userLayerCache.delete(workspaceId);
     await this.appendAudit(workspaceId, actor, 'mcp_server.deleted', 'mcp_server', existing.id, {
       name: existing.name,
     });
@@ -592,15 +955,39 @@ export class PluginManager {
     bot: Bot,
     supportsMcpHttp: boolean,
   ): Promise<McpServerConfig[]> {
-    const [servers, plugins] = await Promise.all([
+    const [servers, plugins, scanned] = await Promise.all([
       this.options.storage.repos.plugins.listMcpServers(workspaceId),
       this.options.storage.repos.plugins.listPlugins(workspaceId),
+      this.scanWorkspaceUserLayer(workspaceId),
     ]);
     const secretStore = this.getSecretStore(workspaceId);
     const resolved = await resolveBotMcpServers({
       servers,
       plugins,
+      userMcpServers: scanned.summary.enabled ? scanned.approvedMcpServers : [],
       bot,
+      secretStore,
+      redactor: this.redactor,
+      supportsMcpHttp,
+    });
+    return resolved.mcpServers;
+  }
+
+  public async resolveMcpServersForCodeSession(
+    workspaceId: string,
+    supportsMcpHttp: boolean,
+  ): Promise<McpServerConfig[]> {
+    const [servers, plugins, scanned] = await Promise.all([
+      this.options.storage.repos.plugins.listMcpServers(workspaceId),
+      this.options.storage.repos.plugins.listPlugins(workspaceId),
+      this.scanWorkspaceUserLayer(workspaceId),
+    ]);
+    const secretStore = this.getSecretStore(workspaceId);
+    const resolved = await resolveBotMcpServers({
+      servers,
+      plugins,
+      userMcpServers: scanned.summary.enabled ? scanned.approvedMcpServers : [],
+      bot: { mcpOverrides: {} },
       secretStore,
       redactor: this.redactor,
       supportsMcpHttp,
@@ -631,21 +1018,30 @@ export class PluginManager {
       }
     }
 
-    const plugins = await this.options.storage.repos.plugins.listPlugins(workspaceId);
+    const [plugins, scanned] = await Promise.all([
+      this.options.storage.repos.plugins.listPlugins(workspaceId),
+      this.scanWorkspaceUserLayer(workspaceId),
+    ]);
     return discoverSkills({
       workspaceRoot: ws.rootPath,
       bot: bot
         ? { id: bot.id, slug: bot.slug, skillOverrides: bot.skillOverrides }
         : undefined,
       plugins,
+      userSkills: scanned.summary.enabled ? scanned.directSkills : [],
+      userPluginSkills: scanned.summary.enabled ? scanned.pluginSkills : [],
       includeShadowed: opts?.includeShadowed,
     });
   }
 
   public async getRules(
     workspaceId: string,
-    opts?: { botId?: string },
+    opts?: { botId?: string; scope?: RulesScope },
   ): Promise<RulesDocument | null> {
+    if (opts?.scope === 'user') {
+      return this.getUserRulesDocument(workspaceId);
+    }
+
     const ws =
       (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
       (await this.options.storage.repos.workspaces.getDefault());
@@ -677,6 +1073,9 @@ export class PluginManager {
     input: UpdateRulesDocumentInput,
     actor: ActorRef,
   ): Promise<RulesDocument | null> {
+    if (input.scope === 'user') {
+      throw new Error('User Layer rules (~/.agents/) are read-only');
+    }
     const ws =
       (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
       (await this.options.storage.repos.workspaces.getDefault());
@@ -878,10 +1277,16 @@ export class PluginManager {
   // Lifecycle Hooks
   // ---------------------------------------------------------------------------
 
-  public async refreshHooks(workspaceId: string): Promise<void> {
+  private async applyHooks(workspaceId: string, scanned: ScannedUserLayer): Promise<void> {
     const plugins = await this.options.storage.repos.plugins.listPlugins(workspaceId);
-    this.hookRunner.setHooks(collectRegisteredHooks(plugins));
+    const userHooks = scanned.summary.enabled ? scanned.approvedHooks : [];
+    this.hookRunner.setHooks([...collectRegisteredHooks(plugins), ...userHooks]);
     this.hooksLoadedWorkspaces.add(workspaceId);
+  }
+
+  public async refreshHooks(workspaceId: string): Promise<void> {
+    const scanned = await this.scanWorkspaceUserLayer(workspaceId, { silent: true });
+    await this.applyHooks(workspaceId, scanned);
   }
 
   public async runHooks(

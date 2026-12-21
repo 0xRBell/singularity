@@ -2,6 +2,7 @@ import type {
   AddConversationMemberInput,
   ApprovalCreatedPayload,
   ApprovalResolvedPayload,
+  ApproveUserLayerItemInput,
   BotRuntimeStatus,
   BotStatusChangedPayload,
   CapabilityReview,
@@ -60,6 +61,7 @@ import type {
   RoutineTrigger,
   RulesDocument,
   RulesScope,
+  RulesSource,
   SearchBotHit,
   SearchConversationHit,
   SearchFileHit,
@@ -101,7 +103,16 @@ import type {
   UpdateRoutineInput,
   UpdateRulesDocumentInput,
   UpdateServiceInput,
+  UpdateUserLayerItemInput,
   UpdateWorkspaceSettingsInput,
+  UserLayerExecutableItem,
+  UserLayerItemKind,
+  UserLayerReviewStatus,
+  UserLayerRulesSummary,
+  UserLayerSummary,
+  UserLayerUpdatedPayload,
+  UserLayerWarning,
+  UserLayerWarningCode,
   WebhookIngressStatus,
   WebhookProviderPreset,
   WorkspaceSettings,
@@ -113,6 +124,7 @@ export type {
   AddConversationMemberInput,
   ApprovalCreatedPayload,
   ApprovalResolvedPayload,
+  ApproveUserLayerItemInput,
   BotRuntimeStatus,
   BotStatusChangedPayload,
   CapabilityReview,
@@ -169,6 +181,7 @@ export type {
   RoutineTrigger,
   RulesDocument,
   RulesScope,
+  RulesSource,
   SearchBotHit,
   SearchConversationHit,
   SearchFileHit,
@@ -210,7 +223,16 @@ export type {
   UpdateRoutineInput,
   UpdateRulesDocumentInput,
   UpdateServiceInput,
+  UpdateUserLayerItemInput,
   UpdateWorkspaceSettingsInput,
+  UserLayerExecutableItem,
+  UserLayerItemKind,
+  UserLayerReviewStatus,
+  UserLayerRulesSummary,
+  UserLayerSummary,
+  UserLayerUpdatedPayload,
+  UserLayerWarning,
+  UserLayerWarningCode,
   WebhookIngressStatus,
   WebhookProviderPreset,
   WriteFileInput,
@@ -289,6 +311,11 @@ export interface GetRulesResult {
   rules: RulesDocument;
   workspace?: RulesDocument;
   bot?: RulesDocument;
+}
+
+export interface UserLayerMutationResult {
+  item: UserLayerExecutableItem;
+  userLayer: UserLayerSummary;
 }
 
 export type {

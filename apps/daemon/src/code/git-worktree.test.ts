@@ -69,6 +69,7 @@ describe('GitWorktreeService & /projects routes', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,

@@ -255,6 +255,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
   async function bootDaemon(opts: {
     drivers: ProviderDriver[];
     gitWorktree?: GitWorktreeService;
+    userAgentsDir?: string;
   }) {
     const driverMap = new Map(opts.drivers.map((d) => [d.id, d]));
     const runtime: ProviderRuntimeAdapter = {
@@ -272,6 +273,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       secretStore: new InMemorySecretStore(),
       appInternalRoot,
       gitWorktree: opts.gitWorktree,
+      userAgentsDir: opts.userAgentsDir,
     });
 
     const initRes = await fetch(`${runningDaemon.url}/api/v1/system/initialize`, {
@@ -575,6 +577,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
         webhookPort: 43020,
         tunnelProvider: 'none',
         tunnelConfig: {},
+        userAgentsEnabled: true,
       },
       initialized: true,
       createdAt: now,
@@ -2148,6 +2151,119 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       },
     );
     expect(nextCodeTurn.status).toBe(202);
+
+    ws.close();
+  });
+
+  it('injects approved User Layer MCP servers, Skills, User Rules, and readOnlyExtraPaths into Code Sessions without leaking Workspace rules', async () => {
+    const userAgentsDir = path.join(tmpDir, 'user-agents');
+    await fs.promises.mkdir(path.join(userAgentsDir, 'skills', 'code-review'), { recursive: true });
+    await fs.promises.writeFile(
+      path.join(userAgentsDir, 'AGENTS.md'),
+      'USER_LAYER_CODE_RULE: Prefer explicit error types.',
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      path.join(userAgentsDir, 'skills', 'code-review', 'SKILL.md'),
+      '---\nname: code-review\ndescription: Review diffs carefully\n---\n# Code Review',
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      path.join(userAgentsDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          user_code_mcp: {
+            command: 'node',
+            args: ['server.js'],
+            env: { CODE_MCP_TOKEN: 'secret_code_mcp_literal_123' },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const spawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'driver-user-layer-cs',
+      onSpawn: (params) => {
+        spawns.push(params);
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver], userAgentsDir });
+    await fs.promises.writeFile(
+      path.join(workspaceRoot, 'AGENTS.md'),
+      'WORKSPACE_ONLY_RULE_NEVER_IN_CODE_SESSION',
+      'utf8',
+    );
+
+    const prof = await createProfile(daemon, 'driver-user-layer-cs', 'User Layer CS Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'user-layer-cs-repo', {
+      'AGENTS.md': 'REPO_RULE_AFTER_USER_RULES',
+    });
+    const proj = await registerProject(daemon, repoPath, 'User Layer CS Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Before approval: user_code_mcp is pending_review and excluded
+    const ulRes = await fetch(`${daemon.url}/api/v1/user-layer`, { headers });
+    expect(ulRes.status).toBe(200);
+    const ulBody = (await ulRes.json()) as {
+      userLayer: { executables: Array<{ itemKey: string; digest: string; status: string }> };
+    };
+    const mcpItem = ulBody.userLayer.executables.find((i) => i.itemKey === 'mcp:user_code_mcp');
+    expect(mcpItem?.status).toBe('pending_review');
+
+    // Approve it with matching digest
+    const approveRes = await fetch(
+      `${daemon.url}/api/v1/user-layer/items/${encodeURIComponent(mcpItem!.itemKey)}/approve`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ digest: mcpItem!.digest }),
+      },
+    );
+    expect(approveRes.status).toBe(200);
+
+    const csRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'User Layer Code Session',
+        prompt: 'Inspect repo',
+      }),
+    });
+    expect(csRes.status).toBe(201);
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    expect(spawns).toHaveLength(1);
+    const spawn = spawns[0]!;
+    const sysText = spawn.systemPrompt?.text ?? '';
+    expect(sysText).toContain('code-review');
+    expect(sysText).toContain('## User Rules (AGENTS.md)');
+    expect(sysText).toContain('USER_LAYER_CODE_RULE: Prefer explicit error types.');
+    expect(sysText).toContain('REPO_RULE_AFTER_USER_RULES');
+    expect(sysText.indexOf('## User Rules (AGENTS.md)')).toBeLessThan(
+      sysText.indexOf('## Repository Instructions'),
+    );
+    expect(sysText).not.toContain('WORKSPACE_ONLY_RULE_NEVER_IN_CODE_SESSION');
+    expect(sysText).not.toContain('UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK');
+
+    const userMcp = spawn.mcpServers.find((m) => m.id === 'user_code_mcp');
+    expect(userMcp).toBeDefined();
+    expect(userMcp?.transport).toBe('stdio');
+    if (userMcp?.transport === 'stdio') {
+      expect(userMcp.env.CODE_MCP_TOKEN).toBe('secret_code_mcp_literal_123');
+    }
+
+    const realUserAgentsDir = await fs.promises.realpath(userAgentsDir);
+    expect(spawn.isolationPolicy?.readOnlyExtraPaths).toContain(realUserAgentsDir);
 
     ws.close();
   });

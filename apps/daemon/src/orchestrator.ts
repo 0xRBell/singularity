@@ -1364,6 +1364,7 @@ export class TurnOrchestrator {
       enabledSkills: promptCtx.enabledSkills,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
+      userRules: promptCtx.userRules,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
     });
@@ -2645,6 +2646,7 @@ export class TurnOrchestrator {
       enabledSkills: promptCtx.enabledSkills,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
+      userRules: promptCtx.userRules,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
     });
@@ -3605,11 +3607,16 @@ export class TurnOrchestrator {
     const requestedRoPaths = Array.from(
       new Set((params.readOnlyWorktreePaths ?? []).filter(Boolean)),
     ).sort();
-    const requestedRoFingerprint = requestedRoPaths.join('\0');
+    const userLayerRoPaths = this.options.pluginManager
+      ? await this.options.pluginManager.getReadOnlyUserLayerPaths(params.workspaceId)
+      : [];
+    const requestedRoFingerprint = JSON.stringify({
+      worktrees: requestedRoPaths,
+      userLayer: Array.from(new Set(userLayerRoPaths.filter(Boolean))).sort(),
+    });
     const prevRoFingerprint = this.sessionReadOnlyFingerprint.get(params.sessionKey) ?? '';
     const readOnlyPathsChanged =
       Boolean(warmEntry) &&
-      requestedRoPaths.length > 0 &&
       requestedRoFingerprint !== prevRoFingerprint;
     if (warmEntry && (params.forceFreshSession || warmEpochStale || readOnlyPathsChanged)) {
       this.revokeHarnessToken(params.sessionKey);
@@ -3666,6 +3673,7 @@ export class TurnOrchestrator {
       enabledSkills: promptCtx.enabledSkills,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
+      userRules: promptCtx.userRules,
       workspaceRules: promptCtx.workspaceRules,
       botRules: promptCtx.botRules,
       routineTriggerPayload: params.routineTriggerPayload,
@@ -3949,6 +3957,9 @@ export class TurnOrchestrator {
     const botHomeDir = path.join(workspace.rootPath, 'bots', bot.slug);
     const writableWorktreePaths = worktreeAccess?.writableWorktreePaths ?? [];
     const readOnlyWorktreePaths = worktreeAccess?.readOnlyWorktreePaths ?? [];
+    const readOnlyExtraPaths = this.options.pluginManager
+      ? await this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
+      : [];
     return {
       workspaceRoot: workspace.rootPath,
       appInternalRoot: this.appInternalRoot,
@@ -3964,6 +3975,7 @@ export class TurnOrchestrator {
       extraReadWritePaths: [],
       ...(writableWorktreePaths.length > 0 ? { writableWorktreePaths } : {}),
       ...(readOnlyWorktreePaths.length > 0 ? { readOnlyWorktreePaths } : {}),
+      ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
     };
   }
 
@@ -4089,6 +4101,7 @@ export class TurnOrchestrator {
     bot: Bot,
   ): Promise<{
     enabledSkills: SkillContextSummary[];
+    userRules: string | null;
     workspaceRules: string | null;
     botRules: string | null;
     memoryFiles: string[];
@@ -4099,14 +4112,16 @@ export class TurnOrchestrator {
       const memory = await memoryPromise;
       return {
         enabledSkills: [],
+        userRules: null,
         workspaceRules: null,
         botRules: null,
         memoryFiles: memory.memoryFiles,
         memoryIndexContent: memory.memoryIndexContent,
       };
     }
-    const [skills, wsRules, botRules, memory] = await Promise.all([
+    const [skills, userRules, wsRules, botRules, memory] = await Promise.all([
       this.options.pluginManager.listSkills(workspaceId, { botId: bot.id }),
+      this.options.pluginManager.getRules(workspaceId, { scope: 'user' }),
       this.options.pluginManager.getRules(workspaceId),
       this.options.pluginManager.getRules(workspaceId, { botId: bot.id }),
       memoryPromise,
@@ -4115,6 +4130,7 @@ export class TurnOrchestrator {
       enabledSkills: skills
         .filter((s) => s.enabled)
         .map((s) => ({ name: s.name, description: s.description, path: s.path })),
+      userRules: userRules?.exists ? userRules.content : null,
       workspaceRules: wsRules?.exists ? wsRules.content : null,
       botRules: botRules?.exists ? botRules.content : null,
       memoryFiles: memory.memoryFiles,

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    AlertTriangle,
     FolderOpen,
     GitBranch,
     Globe,
@@ -15,6 +16,7 @@
     PluginCatalogEntry,
     PluginRecord,
     PluginSourceKind,
+    UserLayerExecutableItem,
   } from '$lib/api/types';
   import { formatSourceKindLabel } from '$lib/plugins-helpers';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
@@ -40,8 +42,28 @@
   } | null>(null);
 
   let busyPluginIds = $state<Record<string, boolean>>({});
+  let busyUserItemKeys = $state<Record<string, boolean>>({});
   let actionError = $state<string | null>(null);
   let actionNotice = $state<string | null>(null);
+
+  let pendingUserPlugins = $derived(
+    (pluginsStore.userLayer?.executables ?? []).filter(
+      (item) => item.kind === 'plugin' && item.status === 'pending_review' && !item.shadowedBy,
+    ),
+  );
+  let otherUserPlugins = $derived(
+    (pluginsStore.userLayer?.executables ?? []).filter(
+      (item) => item.kind === 'plugin' && (item.status !== 'pending_review' || Boolean(item.shadowedBy)),
+    ),
+  );
+  let pluginWarnings = $derived(
+    pluginsStore.userLayerWarnings.filter(
+      (w) =>
+        w.code === 'plugin_shadowed' ||
+        ((w.code === 'symlink_denied' || w.code === 'symlink_loop' || w.code === 'parse_error') &&
+          w.path.includes('plugins')),
+    ),
+  );
 
   let hasDirectoryPicker = $derived(
     typeof window !== 'undefined' && typeof window.singularity?.selectDirectory === 'function',
@@ -220,6 +242,40 @@
       busyPluginIds = next;
     }
   }
+
+  async function handleApproveUserPlugin(item: UserLayerExecutableItem): Promise<void> {
+    busyUserItemKeys = { ...busyUserItemKeys, [item.itemKey]: true };
+    actionError = null;
+    actionNotice = null;
+    try {
+      await pluginsStore.approveUserLayerItem(item.itemKey, item.digest, true);
+      actionNotice = `Approved User Layer plugin "${item.name}".`;
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : `Failed to approve "${item.name}"`;
+    } finally {
+      const next = { ...busyUserItemKeys };
+      delete next[item.itemKey];
+      busyUserItemKeys = next;
+    }
+  }
+
+  async function handleToggleUserPlugin(
+    item: UserLayerExecutableItem,
+    enabled: boolean,
+  ): Promise<void> {
+    busyUserItemKeys = { ...busyUserItemKeys, [item.itemKey]: true };
+    actionError = null;
+    actionNotice = null;
+    try {
+      await pluginsStore.toggleUserLayerItem(item.itemKey, enabled);
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : `Failed to update "${item.name}"`;
+    } finally {
+      const next = { ...busyUserItemKeys };
+      delete next[item.itemKey];
+      busyUserItemKeys = next;
+    }
+  }
 </script>
 
 <div class="space-y-5">
@@ -253,6 +309,49 @@
     <div class="alert alert-success alert-soft rounded-2xl py-2.5 text-[12px]">
       <span>{actionNotice}</span>
     </div>
+  {/if}
+
+  {#if pluginsStore.userLayer?.enabled === false}
+    <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+      User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled. Toggle it on in the
+      header to discover read-only Plugins, MCP Servers, Hooks, Skills, and Rules.
+    </div>
+  {/if}
+
+  {#if pluginWarnings.length > 0}
+    <div class="space-y-2">
+      {#each pluginWarnings as warning (`${warning.code}:${warning.path}`)}
+        <div
+          class="flex items-start gap-2.5 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-[12px] text-base-content/80 ring-1 ring-warning/25"
+        >
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+          <div class="min-w-0">
+            <span class="font-medium">{warning.message}</span>
+            <div class="font-mono-tabular mt-0.5 break-all text-[11px] text-base-content/50">
+              {warning.code} · {warning.path}
+            </div>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if pendingUserPlugins.length > 0}
+    <section class="space-y-3">
+      <div class="text-[12px] font-semibold text-base-content/80">
+        Pending User Layer Plugin Review
+      </div>
+      {#each pendingUserPlugins as item (item.itemKey)}
+        <CapabilityReviewCard
+          review={item.review}
+          mode="user_layer"
+          subtitle="Pending User Layer Review · {item.sourcePath}"
+          installing={Boolean(busyUserItemKeys[item.itemKey])}
+          onApprove={() => handleApproveUserPlugin(item)}
+          onCancel={() => handleToggleUserPlugin(item, false)}
+        />
+      {/each}
+    </section>
   {/if}
 
   {#if showInstallDrawer}
@@ -540,5 +639,84 @@
         </div>
       {/each}
     </div>
+  {/if}
+
+  {#if otherUserPlugins.length > 0}
+    <section class="space-y-3 border-t border-base-content/6 pt-5">
+      <div>
+        <h3 class="text-[13px] font-semibold text-base-content">
+          User Layer Plugins (<span class="font-mono-tabular">~/.agents/plugins/</span>)
+        </h3>
+        <p class="mt-0.5 text-[12px] text-base-content/55">
+          Loaded in place and strictly read-only. Enable or disable them here without modifying disk
+          files.
+        </p>
+      </div>
+      <div class="space-y-3">
+        {#each otherUserPlugins as item (item.itemKey)}
+          {@const busy = Boolean(busyUserItemKeys[item.itemKey])}
+          {@const mcpCount = item.review.executables.mcpCommands.length}
+          {@const skillCount = item.review.skills.length}
+          {@const hookCount = item.review.executables.hooks.length}
+          {@const connCount = item.review.executables.connectors.length}
+          <div
+            class="rounded-2xl bg-base-200/75 p-4 ring-1 ring-base-content/6 {item.shadowedBy
+              ? 'opacity-70'
+              : ''}"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[14px] font-semibold text-base-content">{item.name}</span>
+                  <span class="font-mono-tabular text-[11px] text-base-content/45">
+                    v{item.review.version}
+                  </span>
+                  <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">
+                    User (~/.agents)
+                  </Badge>
+                  {#if item.shadowedBy}
+                    <Badge tone="warn">
+                      Shadowed by {item.shadowedBy === 'workspace' ? 'Workspace' : '.mcp.json'}
+                    </Badge>
+                  {:else if item.status === 'approved'}
+                    <Badge tone="ok">Approved</Badge>
+                  {:else if item.status === 'pending_review'}
+                    <Badge tone="warn">Pending Review</Badge>
+                  {:else}
+                    <Badge tone="neutral">Disabled</Badge>
+                  {/if}
+                </div>
+                {#if item.review.description}
+                  <p class="mt-1 text-[12px] leading-relaxed text-base-content/65">
+                    {item.review.description}
+                  </p>
+                {/if}
+                <div class="font-mono-tabular mt-1.5 break-all text-[11px] text-base-content/45">
+                  {item.itemKey} · {item.sourcePath}
+                </div>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-2">
+                <input
+                  type="checkbox"
+                  class="toggle toggle-primary toggle-sm"
+                  checked={item.enabled}
+                  disabled={busy}
+                  aria-label="Enable or disable User Layer plugin {item.name}"
+                  onchange={() => handleToggleUserPlugin(item, !item.enabled)}
+                />
+              </div>
+            </div>
+
+            <div class="mt-3 flex flex-wrap gap-1.5">
+              <Badge tone={mcpCount > 0 ? 'accent' : 'neutral'}>{mcpCount} MCP</Badge>
+              <Badge tone={skillCount > 0 ? 'accent' : 'neutral'}>{skillCount} Skills</Badge>
+              <Badge tone={hookCount > 0 ? 'warn' : 'neutral'}>{hookCount} Hooks</Badge>
+              <Badge tone={connCount > 0 ? 'accent' : 'neutral'}>{connCount} Connectors</Badge>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
   {/if}
 </div>

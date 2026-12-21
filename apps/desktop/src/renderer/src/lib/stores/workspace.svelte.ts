@@ -19,7 +19,9 @@ import type {
   StartProviderAuthResult,
   TestProviderProfileResult,
   UpdateWorkspaceSettingsInput,
+  UserLayerUpdatedPayload,
 } from '../api/types';
+import { pluginsStore } from './plugins.svelte';
 
 class WorkspaceStore {
   health = $state<SystemHealth | null>(null);
@@ -243,6 +245,25 @@ class WorkspaceStore {
       if (payload?.botId) {
         this.bots = this.bots.filter((b) => b.id !== payload.botId);
       }
+      return;
+    }
+    if (event.type === 'user_layer.updated') {
+      const payload = event.payload as UserLayerUpdatedPayload | undefined;
+      if (payload && typeof payload.enabled === 'boolean') {
+        if (this.settings && this.settings.userAgentsEnabled !== payload.enabled) {
+          this.settings = { ...this.settings, userAgentsEnabled: payload.enabled };
+        }
+        if (
+          this.workspace &&
+          this.workspace.settings.userAgentsEnabled !== payload.enabled
+        ) {
+          this.workspace = {
+            ...this.workspace,
+            settings: { ...this.workspace.settings, userAgentsEnabled: payload.enabled },
+          };
+        }
+      }
+      pluginsStore.applyWsEvent(event);
     }
   }
 

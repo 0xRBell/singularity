@@ -13,6 +13,7 @@ export interface IsolationPolicy {
   otherBotPrivateDirs: string[];
   sharedDir: string;
   extraReadWritePaths: string[];
+  readOnlyExtraPaths?: string[];
   writableWorktreePaths?: string[];
   readOnlyWorktreePaths?: string[];
   gitMetadataWritePaths?: string[];
@@ -24,6 +25,7 @@ export function buildCodeSessionIsolationPolicy(params: {
   appInternalRoot: string;
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
+  readOnlyExtraPaths?: string[];
   gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
 }): IsolationPolicy {
@@ -39,6 +41,9 @@ export function buildCodeSessionIsolationPolicy(params: {
     extraReadWritePaths: [],
     writableWorktreePaths: params.writableWorktreePaths,
     readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+    ...(params.readOnlyExtraPaths && params.readOnlyExtraPaths.length > 0
+      ? { readOnlyExtraPaths: params.readOnlyExtraPaths }
+      : {}),
     ...(params.gitMetadataWritePaths && params.gitMetadataWritePaths.length > 0
       ? { gitMetadataWritePaths: params.gitMetadataWritePaths }
       : {}),
@@ -104,6 +109,13 @@ function expandCanonicalPaths(dirs: string[]): string[] {
   return Array.from(unique);
 }
 
+export const HARD_DENIED_SYSTEM_LITERALS = [
+  '/etc/passwd',
+  '/etc/master.passwd',
+  '/etc/shadow',
+  '/etc/sudoers',
+] as const;
+
 /**
  * Personal / credential trees a Node ACP agent does not need in order to boot.
  * Do not deny $HOME itself: Node realpath/module resolution lstats every
@@ -155,6 +167,15 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  // Emit readOnlyExtraPaths (e.g., ~/.agents/) BEFORE all hard-deny rules so
+  // last-match-wins keeps credential/internal/workspace trees strictly denied
+  // while denying writes even if nested under an allowed write root (e.g. /tmp).
+  const readOnlyExtraRoots = expandCanonicalPaths(policy.readOnlyExtraPaths ?? []);
+  for (const resolved of readOnlyExtraRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
   // Deny read+write on ~/Singularity/bots, shared, and services (do NOT allow workspaceRoot)
   if (policy.workspaceRoot) {
     const denyWorkspaceTrees = expandCanonicalPaths([
@@ -175,8 +196,8 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
-  for (const lit of ['/etc/passwd', '/etc/master.passwd', '/etc/shadow', '/etc/sudoers']) {
-    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(lit)}"))`);
+  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
 
   // Deny read+write on appInternalRoot (SQLite DB, secrets, daemon token, etc.)
@@ -308,6 +329,15 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  // Emit readOnlyExtraPaths (e.g., ~/.agents/) BEFORE all hard-deny rules and do NOT
+  // include them in reallowReadSubpaths so last-match-wins keeps hard-denied trees
+  // strictly denied while denying writes even if nested under an allowed write root.
+  const readOnlyExtraRoots = expandCanonicalPaths(policy.readOnlyExtraPaths ?? []);
+  for (const resolved of readOnlyExtraRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
   // Deny reading or writing any Bot's private/ directory (including future Bots),
   // then re-allow this Bot's own private/ directory.
   const botsDir = path.join(policy.workspaceRoot, 'bots');
@@ -348,8 +378,8 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
-  for (const lit of ['/etc/passwd', '/etc/master.passwd', '/etc/shadow', '/etc/sudoers']) {
-    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(lit)}"))`);
+  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
+    lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
 
   const reallowReadSubpaths = expandCanonicalPaths([
@@ -528,6 +558,87 @@ function isSubpath(candidate: string, parentDir: string): boolean {
   return normCandidate.startsWith(prefix);
 }
 
+function matchesLiteralPath(resolvedCandidate: string, literalPath: string): boolean {
+  const normCandidate = normalizeForComparison(resolvedCandidate);
+  if (normCandidate === normalizeForComparison(path.resolve(literalPath))) {
+    return true;
+  }
+  try {
+    return normCandidate === normalizeForComparison(resolveRealPathSafe(literalPath));
+  } catch {
+    return false;
+  }
+}
+
+export function isHardDeniedPath(
+  candidatePath: string,
+  policy?: Partial<
+    Pick<IsolationPolicy, 'mode' | 'workspaceRoot' | 'appInternalRoot' | 'otherBotPrivateDirs'>
+  > & {
+    denyAllBotPrivateDirs?: boolean;
+  },
+): boolean {
+  if (!candidatePath || candidatePath.includes('\0')) {
+    return true;
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(candidatePath);
+  } catch {
+    return true;
+  }
+
+  const sensitive = sensitiveHostReadDenyPaths();
+  try {
+    if (sensitive.subpaths.some((sub) => sub && isSubpath(resolved, sub))) {
+      return true;
+    }
+    if (sensitive.literals.some((lit) => lit && matchesLiteralPath(resolved, lit))) {
+      return true;
+    }
+    if (HARD_DENIED_SYSTEM_LITERALS.some((lit) => matchesLiteralPath(resolved, lit))) {
+      return true;
+    }
+    if (policy?.appInternalRoot && isSubpath(resolved, policy.appInternalRoot)) {
+      return true;
+    }
+    if (policy?.otherBotPrivateDirs?.some((privDir) => privDir && isSubpath(resolved, privDir))) {
+      return true;
+    }
+    if (policy?.workspaceRoot) {
+      if (policy.mode === 'code_session') {
+        const deniedWorkspaceTrees = [
+          path.join(policy.workspaceRoot, 'bots'),
+          path.join(policy.workspaceRoot, 'shared'),
+          path.join(policy.workspaceRoot, 'services'),
+        ];
+        if (deniedWorkspaceTrees.some((tree) => isSubpath(resolved, tree))) {
+          return true;
+        }
+      }
+      if (policy.denyAllBotPrivateDirs) {
+        const botsDir = path.join(policy.workspaceRoot, 'bots');
+        const resolvedBotsDir = normalizeForComparison(resolveRealPathSafe(botsDir));
+        const prefix = resolvedBotsDir.endsWith(path.sep)
+          ? resolvedBotsDir
+          : `${resolvedBotsDir}${path.sep}`;
+        const normCandidate = normalizeForComparison(resolved);
+        if (normCandidate.startsWith(prefix)) {
+          const segments = normCandidate.slice(prefix.length).split(path.sep);
+          if (segments.length >= 2 && segments[1] === 'private') {
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    return true;
+  }
+
+  return false;
+}
+
 export interface PathAccessResult {
   allowed: boolean;
   resolvedPath: string;
@@ -566,6 +677,9 @@ export function checkPathAccess(
     };
   }
 
+  const readOnlyExtraRoots = (policy.readOnlyExtraPaths ?? []).filter(Boolean);
+  const inReadOnlyExtra = readOnlyExtraRoots.some((root) => isSubpath(resolved, root));
+
   if (policy.mode === 'code_session') {
     const writableRoots = (policy.writableWorktreePaths ?? []).filter(Boolean);
     const readOnlyRoots = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
@@ -585,6 +699,13 @@ export function checkPathAccess(
           reason: `Write access denied to read-only mounted worktree: ${resolved}`,
         };
       }
+      if (inReadOnlyExtra) {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Write access denied to read-only extra path: ${resolved}`,
+        };
+      }
       return {
         allowed: false,
         resolvedPath: resolved,
@@ -593,6 +714,16 @@ export function checkPathAccess(
     }
 
     if (inWritable || inReadOnly) {
+      return { allowed: true, resolvedPath: resolved };
+    }
+    if (inReadOnlyExtra) {
+      if (isHardDeniedPath(resolved, policy)) {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Read access denied to hard-denied path: ${resolved}`,
+        };
+      }
       return { allowed: true, resolvedPath: resolved };
     }
     return {
@@ -663,6 +794,13 @@ export function checkPathAccess(
 
     const inAllowedRw = rwRoots.some((root) => isSubpath(resolved, root));
     if (!inAllowedRw) {
+      if (inReadOnlyExtra) {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Write access denied to read-only extra path: ${resolved}`,
+        };
+      }
       return {
         allowed: false,
         resolvedPath: resolved,
@@ -682,15 +820,26 @@ export function checkPathAccess(
   ].filter(Boolean);
 
   const inAllowedRead = readRoots.some((root) => isSubpath(resolved, root));
-  if (!inAllowedRead) {
-    return {
-      allowed: false,
-      resolvedPath: resolved,
-      reason: `Read access denied outside Workspace and granted paths: ${resolved}`,
-    };
+  if (inAllowedRead) {
+    return { allowed: true, resolvedPath: resolved };
   }
 
-  return { allowed: true, resolvedPath: resolved };
+  if (inReadOnlyExtra) {
+    if (isHardDeniedPath(resolved, policy)) {
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: `Read access denied to hard-denied path: ${resolved}`,
+      };
+    }
+    return { allowed: true, resolvedPath: resolved };
+  }
+
+  return {
+    allowed: false,
+    resolvedPath: resolved,
+    reason: `Read access denied outside Workspace and granted paths: ${resolved}`,
+  };
 }
 
 export class PathAccessDeniedError extends Error {

@@ -22,6 +22,7 @@ import type {
   ServiceRecord,
   SessionContextType,
   SessionPointer,
+  UserLayerItemRecord,
   Workspace,
   Worktree,
 } from '@singularity/contracts';
@@ -121,6 +122,10 @@ export interface PluginRepository {
   upsertMcpServer(server: McpServerRecord): Promise<McpServerRecord>;
   deleteMcpServer(id: string): Promise<void>;
   deleteMcpServersByPluginId(workspaceId: string, pluginId: string): Promise<void>;
+  listUserLayerItems(workspaceId: string): Promise<UserLayerItemRecord[]>;
+  getUserLayerItem(workspaceId: string, itemKey: string): Promise<UserLayerItemRecord | null>;
+  upsertUserLayerItem(item: UserLayerItemRecord): Promise<UserLayerItemRecord>;
+  deleteUserLayerItem(workspaceId: string, itemKey: string): Promise<void>;
 }
 
 export interface RoutineRepository {

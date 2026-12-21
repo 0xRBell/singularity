@@ -14,6 +14,7 @@ export interface RegisteredHook {
   pluginId: string;
   pluginRoot: string;
   config: HookConfig;
+  source?: 'plugin' | 'user';
 }
 
 export interface HookInvocationResult {
@@ -91,7 +92,7 @@ export function collectRegisteredHooks(plugins: PluginRecord[]): RegisteredHook[
   return hooks;
 }
 
-function assertHookWithinPluginRoot(pluginRoot: string, candidatePath: string): string {
+export function assertHookWithinPluginRoot(pluginRoot: string, candidatePath: string): string {
   const resolvedRoot = path.resolve(pluginRoot);
   const resolvedCandidate = path.resolve(candidatePath);
   const rel = path.relative(resolvedRoot, resolvedCandidate);

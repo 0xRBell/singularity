@@ -22,6 +22,7 @@ const workspace: Workspace = {
     webhookPort: 43020,
     tunnelProvider: 'none',
     tunnelConfig: {},
+    userAgentsEnabled: true,
   },
   initialized: true,
   createdAt: now,
@@ -112,6 +113,7 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('`wake: false` skips the Bot');
     expect(prompt).toContain('Do not shell out to a guessed port');
     expect(prompt).not.toContain('Built-in `singularity-harness` MCP tools');
+    expect(prompt).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
@@ -258,5 +260,33 @@ describe('4-layer System Prompt Composition', () => {
     expect(parts.fullText).toContain('- memory/channel-multi-bot-pings.md');
     expect(parts.fullText).toContain('- memory/topics/dns.md');
     expect(parts.fullText).not.toContain('- memory/MEMORY.md');
+  });
+
+  it('orders User Rules (AGENTS.md) before Workspace Rules (AGENTS.md) and after Bot Instructions without overriding Layer 1', () => {
+    const parts = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      userRules: 'User Layer global rule.',
+      workspaceRules: 'Workspace AGENTS rule.',
+      botRules: 'Bot AGENTS rule.',
+    });
+
+    const idxHarness = parts.fullText.indexOf('## Singularity Harness');
+    const idxBase = parts.fullText.indexOf('## Workspace Base Instructions');
+    const idxBot = parts.fullText.indexOf('## Bot Instructions');
+    const idxUserRules = parts.fullText.indexOf('## User Rules (AGENTS.md)');
+    const idxWsRules = parts.fullText.indexOf('## Workspace Rules (AGENTS.md)');
+    const idxBotRules = parts.fullText.indexOf('## Bot Rules (AGENTS.md)');
+
+    expect(idxHarness).toBeGreaterThanOrEqual(0);
+    expect(idxBase).toBeGreaterThan(idxHarness);
+    expect(idxBot).toBeGreaterThan(idxBase);
+    expect(idxUserRules).toBeGreaterThan(idxBot);
+    expect(idxWsRules).toBeGreaterThan(idxUserRules);
+    expect(idxBotRules).toBeGreaterThan(idxWsRules);
+
+    expect(parts.stableText).toContain('## User Rules (AGENTS.md)\nUser Layer global rule.');
+    expect(parts.fullText).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
   });
 });

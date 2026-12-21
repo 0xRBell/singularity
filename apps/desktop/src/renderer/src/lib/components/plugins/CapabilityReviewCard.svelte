@@ -18,11 +18,31 @@
   interface Props {
     review: CapabilityReview;
     installing?: boolean;
+    mode?: 'install' | 'user_layer';
+    approveLabel?: string;
+    cancelLabel?: string;
+    subtitle?: string;
     onApprove: () => void;
     onCancel: () => void;
   }
 
-  let { review, installing = false, onApprove, onCancel }: Props = $props();
+  let {
+    review,
+    installing = false,
+    mode = 'install',
+    approveLabel,
+    cancelLabel,
+    subtitle,
+    onApprove,
+    onCancel,
+  }: Props = $props();
+
+  let isUserLayer = $derived(mode === 'user_layer');
+  let resolvedApproveLabel = $derived(
+    approveLabel ?? (isUserLayer ? 'Approve' : 'Approve & Install'),
+  );
+  let resolvedCancelLabel = $derived(cancelLabel ?? (isUserLayer ? 'Disable' : 'Cancel'));
+  let busyApproveLabel = $derived(isUserLayer ? 'Saving...' : 'Installing...');
 
   let hasExecutables = $derived(
     review.executables.mcpCommands.length > 0 ||
@@ -35,13 +55,24 @@
 <div class="space-y-4 rounded-3xl bg-base-100 p-5 ring-1 ring-primary/25 shadow-sm">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div class="min-w-0">
+      {#if subtitle}
+        <div class="font-mono-tabular mb-1 truncate text-[11px] font-medium text-base-content/55">
+          {subtitle}
+        </div>
+      {/if}
       <div class="flex flex-wrap items-center gap-2">
         <span class="text-[14px] font-semibold tracking-tight text-base-content">
           {review.name}
         </span>
         <span class="font-mono-tabular text-[11px] text-base-content/50">v{review.version}</span>
         <Badge tone="accent">{formatPluginFormatLabel(review.format)}</Badge>
-        <Badge tone="neutral">{formatSourceKindLabel(review.sourceKind)}</Badge>
+        {#if isUserLayer}
+          <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">
+            User (~/.agents)
+          </Badge>
+        {:else}
+          <Badge tone="neutral">{formatSourceKindLabel(review.sourceKind)}</Badge>
+        {/if}
       </div>
       {#if review.description}
         <p class="mt-1 text-[12px] leading-relaxed text-base-content/65">
@@ -72,8 +103,14 @@
     >
       <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
       <span>
-        This Plugin defines executable commands, hooks, connectors, or drivers. Review every
-        capability below before approving installation.
+        {#if isUserLayer}
+          Discovered in your read-only <span class="font-mono-tabular">~/.agents/</span> directory.
+          Review every executable capability below before approving it to run. Editing the file on
+          disk resets approval.
+        {:else}
+          This Plugin defines executable commands, hooks, connectors, or drivers. Review every
+          capability below before approving installation.
+        {/if}
       </span>
     </div>
   {/if}
@@ -243,9 +280,11 @@
   </div>
 
   <div class="flex items-center justify-end gap-2 border-t border-base-content/6 pt-3">
-    <Button variant="ghost" size="sm" disabled={installing} onclick={onCancel}>Cancel</Button>
+    <Button variant="ghost" size="sm" disabled={installing} onclick={onCancel}>
+      {resolvedCancelLabel}
+    </Button>
     <Button variant="primary" size="sm" disabled={installing} onclick={onApprove}>
-      {installing ? 'Installing...' : 'Approve & Install'}
+      {installing ? busyApproveLabel : resolvedApproveLabel}
     </Button>
   </div>
 </div>

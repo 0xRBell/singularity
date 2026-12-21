@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Blocks, BookOpen, KeyRound, Plug, RefreshCw } from '@lucide/svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
+  import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import McpServersTab from './McpServersTab.svelte';
@@ -12,6 +13,14 @@
 
   let activeTab = $state<PluginsSubTab>('plugins');
   let refreshing = $state(false);
+  let togglingUserLayer = $state(false);
+  let toggleError = $state<string | null>(null);
+
+  let userAgentsEnabled = $derived(
+    workspaceStore.workspace?.settings.userAgentsEnabled ??
+      workspaceStore.settings?.userAgentsEnabled ??
+      true,
+  );
 
   $effect(() => {
     if (!pluginsStore.hydratedOnce && !pluginsStore.loading) {
@@ -21,10 +30,28 @@
 
   async function handleRefreshAll(): Promise<void> {
     refreshing = true;
+    toggleError = null;
     try {
+      await pluginsStore.rescanUserLayer().catch(() => null);
       await pluginsStore.hydrate();
     } finally {
       refreshing = false;
+    }
+  }
+
+  async function handleToggleUserLayer(e: Event): Promise<void> {
+    const input = e.currentTarget as HTMLInputElement;
+    const checked = input.checked;
+    togglingUserLayer = true;
+    toggleError = null;
+    try {
+      await workspaceStore.updateWorkspace({ settings: { userAgentsEnabled: checked } });
+      await pluginsStore.rescanUserLayer();
+    } catch (err) {
+      toggleError = err instanceof Error ? err.message : 'Failed to update User Layer setting';
+      input.checked = !checked;
+    } finally {
+      togglingUserLayer = false;
     }
   }
 </script>
@@ -35,6 +62,11 @@
       <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">
         Plugins &amp; MCP
       </h2>
+      {#if pluginsStore.pendingUserLayerReviewCount > 0}
+        <Badge tone="warn">
+          {pluginsStore.pendingUserLayerReviewCount} pending review
+        </Badge>
+      {/if}
       {#if pluginsStore.missingRequiredSecretsCount > 0}
         <Badge tone="warn">
           {pluginsStore.missingRequiredSecretsCount} missing secret{pluginsStore.missingRequiredSecretsCount ===
@@ -45,7 +77,21 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-2">
+      <label
+        class="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-base-content/8 bg-base-200/90 px-3 text-[12px] text-base-content/80 transition-colors hover:border-base-content/15"
+        title="Discover read-only Skills, Rules, MCP Servers, Hooks, and Plugins from ~/.agents/"
+      >
+        <span class="font-mono-tabular text-[11px] font-medium">~/.agents</span>
+        <input
+          type="checkbox"
+          class="toggle toggle-primary toggle-xs"
+          checked={userAgentsEnabled}
+          disabled={togglingUserLayer}
+          aria-label="Enable User Layer (~/.agents)"
+          onchange={handleToggleUserLayer}
+        />
+      </label>
       <Button variant="secondary" size="sm" disabled={refreshing} onclick={handleRefreshAll}>
         <RefreshCw class="h-3.5 w-3.5 {refreshing ? 'animate-spin' : ''}" />
         Refresh
@@ -131,9 +177,9 @@
 
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-3 pb-8">
     <div class="mx-auto max-w-4xl">
-      {#if pluginsStore.error}
+      {#if pluginsStore.error || toggleError}
         <div class="alert alert-error alert-soft mb-4 rounded-2xl py-2.5 text-[12px]">
-          <span>{pluginsStore.error}</span>
+          <span>{toggleError ?? pluginsStore.error}</span>
         </div>
       {/if}
 
