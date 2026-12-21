@@ -1,23 +1,19 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import type { Bot, Conversation } from '@singularity/contracts';
   import { AlertTriangle, ArrowUp, Clock, Code2, GitBranch, MessageSquare, Square, X, Zap } from '@lucide/svelte';
-  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
-  import {
-    createPromptHistoryState,
-    extractPromptHistory,
-    stepPromptHistory,
-  } from '$lib/prompt-history';
+  import { toComposerSkillCandidates } from '$lib/composer';
+  import { extractPromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
+  import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
+  import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
-  import MentionAutocomplete, { type MentionCandidate } from '$lib/components/chat/MentionAutocomplete.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import TimelineEntry from '$lib/components/chat/TimelineEntry.svelte';
 
@@ -29,14 +25,11 @@
 
   let composerText = $state('');
   let referencedCodeSessionIds = $state<string[]>([]);
-  let cursorPos = $state(0);
-  let promptHistoryState = $state(createPromptHistoryState());
   let sending = $state(false);
   let sendError = $state<string | null>(null);
-  let mentionIndex = $state(0);
   let pinnedToBottom = $state(true);
   let scrollEl = $state<HTMLDivElement | null>(null);
-  let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
   let lastThreadId = '';
 
   let messages = $derived(conversationsStore.messagesByConversation[thread.id] ?? []);
@@ -85,34 +78,14 @@
     return null;
   });
 
-  let mentionTrigger = $derived(
-    promptHistoryState.index !== null ? null : findMentionTrigger(composerText, cursorPos),
+  let availableSkills = $derived(
+    toComposerSkillCandidates(
+      expectedResponderBot
+        ? pluginsStore.getSkillsForBot(expectedResponderBot.id)
+        : pluginsStore.skills,
+      expectedResponderBot,
+    ),
   );
-  let mentionCandidates = $derived.by((): MentionCandidate[] => {
-    if (!mentionTrigger) return [];
-    const q = mentionTrigger.query;
-    const list: MentionCandidate[] = [];
-    if (threadMemberBots.length > 1 && 'all'.startsWith(q)) {
-      list.push({
-        handle: 'all',
-        label: 'All Thread Bots',
-        description: `Wake all ${threadMemberBots.length} Bots in this Thread`,
-        isAll: true,
-      });
-    }
-    for (const b of threadMemberBots) {
-      if (!q || b.slug.toLowerCase().includes(q) || b.name.toLowerCase().includes(q)) {
-        list.push({
-          handle: b.slug,
-          label: b.name,
-          description: b.description || `@${b.slug}`,
-          avatar: b.avatar,
-          seed: b.id,
-        });
-      }
-    }
-    return list.slice(0, 6);
-  });
 
   let selectedProfileId = $derived(thread.selectedProviderProfileId ?? '');
   let selectedModelId = $derived(thread.selectedModelId ?? null);
@@ -139,16 +112,15 @@
       lastThreadId = id;
       composerText = '';
       referencedCodeSessionIds = [];
-      cursorPos = 0;
-      promptHistoryState = createPromptHistoryState();
       sendError = null;
       pinnedToBottom = true;
     }
   });
 
   $effect(() => {
-    void mentionCandidates.length;
-    mentionIndex = 0;
+    if (expectedResponderBot && !pluginsStore.skillsByBot[expectedResponderBot.id]) {
+      void pluginsStore.refreshSkills(expectedResponderBot.id).catch(() => {});
+    }
   });
 
   $effect(() => {
@@ -185,29 +157,6 @@
     pinnedToBottom = distanceFromBottom <= 40;
   }
 
-  function updateCursor(e: Event): void {
-    const el = e.currentTarget as HTMLTextAreaElement;
-    cursorPos = el.selectionStart ?? composerText.length;
-  }
-
-  function handleComposerInput(e: Event): void {
-    promptHistoryState = createPromptHistoryState();
-    updateCursor(e);
-  }
-
-  function selectMention(candidate: MentionCandidate): void {
-    if (!mentionTrigger) return;
-    const next = applyMentionSelection(composerText, mentionTrigger, candidate.handle);
-    composerText = next.text;
-    cursorPos = next.cursorPos;
-    queueMicrotask(() => {
-      if (textareaEl) {
-        textareaEl.focus();
-        textareaEl.setSelectionRange(next.cursorPos, next.cursorPos);
-      }
-    });
-  }
-
   function handleModelSelectionChange(next: ModelSelectionValue): void {
     void conversationsStore.setModelSelection(thread.id, next).catch((err) => {
       uiStore.globalError =
@@ -230,10 +179,8 @@
         ...(referencedCodeSessionIds.length > 0 ? { referencedCodeSessionIds } : {}),
         mode,
       });
-      composerText = '';
+      composerRef?.resetAfterSend();
       referencedCodeSessionIds = [];
-      cursorPos = 0;
-      promptHistoryState = createPromptHistoryState();
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send Thread reply';
     } finally {
@@ -276,71 +223,6 @@
       await conversationsStore.stopTrace(thread.id, traceId);
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to stop paused trace';
-    }
-  }
-
-  function handleKeydown(e: KeyboardEvent): void {
-    if (mentionCandidates.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        mentionIndex =
-          (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const picked = mentionCandidates[mentionIndex];
-        if (picked) {
-          e.preventDefault();
-          selectMention(picked);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        cursorPos = 0;
-        return;
-      }
-    }
-
-    if (
-      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-      !e.shiftKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !e.isComposing
-    ) {
-      const el = e.currentTarget as HTMLTextAreaElement;
-      const result = stepPromptHistory({
-        direction: e.key === 'ArrowUp' ? 'up' : 'down',
-        entries: promptHistory,
-        state: promptHistoryState,
-        currentText: composerText,
-        selectionStart: el.selectionStart ?? composerText.length,
-        selectionEnd: el.selectionEnd ?? composerText.length,
-      });
-      if (result.handled) {
-        e.preventDefault();
-        promptHistoryState = result.nextState;
-        composerText = result.nextText;
-        cursorPos = result.nextCursorPos;
-        void tick().then(() => {
-          if (textareaEl) {
-            textareaEl.setSelectionRange(result.nextCursorPos, result.nextCursorPos);
-          }
-        });
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend('queue');
     }
   }
 
@@ -459,13 +341,6 @@
       </div>
     {/if}
 
-    <MentionAutocomplete
-      candidates={mentionCandidates}
-      selectedIndex={mentionIndex}
-      onSelect={selectMention}
-      onHover={(idx) => (mentionIndex = idx)}
-    />
-
     {#if sendError}
       <div class="mb-1.5 text-[11px] text-error">{sendError}</div>
     {/if}
@@ -478,94 +353,96 @@
       {/if}
     </div>
 
-    <div
-      class="rounded-2xl border border-base-content/10 bg-base-100/95 px-3 pt-2.5 pb-2 transition-all focus-within:border-primary/50"
+    <Composer
+      bind:this={composerRef}
+      bind:value={composerText}
+      variant="compact"
+      skills={availableSkills}
+      mentionBots={threadMemberBots}
+      highlightBots={workspaceStore.bots}
+      allowAllMention={threadMemberBots.length > 1}
+      allMentionLabel="All Thread Bots"
+      allMentionDescription={`Wake all ${threadMemberBots.length} Bots in this Thread`}
+      mentionLimit={6}
+      promptHistory={promptHistory}
+      resetKey={thread.id}
+      placeholder="Reply in Thread..."
+      ariaLabel="Reply in Thread"
+      showMentionTrigger={true}
+      onSend={() => void handleSend('queue')}
     >
-      {#if stagedCodeSessions.length > 0}
-        <div class="mb-2 flex flex-wrap items-center gap-1">
-          {#each stagedCodeSessions as cs (cs.id)}
-            {@const branch = cs.mounts[0]?.worktree.branch}
-            <span
-              class="inline-flex max-w-full items-center gap-1 rounded-lg border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] text-base-content/90"
-            >
-              <Code2 class="h-2.5 w-2.5 shrink-0 text-primary" />
-              <span class="max-w-[140px] truncate font-medium">{cs.title}</span>
-              {#if branch}
-                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[9.5px] text-base-content/55">
-                  <GitBranch class="h-2 w-2 shrink-0" />
-                  <span class="max-w-[80px] truncate">{branch}</span>
-                </span>
-              {/if}
-              <button
-                type="button"
-                onclick={() => toggleCodeSessionRef(cs.id)}
-                class="ml-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
-                aria-label="Remove {cs.title}"
+      {#snippet header()}
+        {#if stagedCodeSessions.length > 0}
+          <div class="mb-2 flex flex-wrap items-center gap-1">
+            {#each stagedCodeSessions as cs (cs.id)}
+              {@const branch = cs.mounts[0]?.worktree.branch}
+              <span
+                class="inline-flex max-w-full items-center gap-1 rounded-lg border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] text-base-content/90"
               >
-                <X class="h-2.5 w-2.5" />
-              </button>
-            </span>
-          {/each}
-        </div>
-      {/if}
+                <Code2 class="h-2.5 w-2.5 shrink-0 text-primary" />
+                <span class="max-w-[140px] truncate font-medium">{cs.title}</span>
+                {#if branch}
+                  <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[9.5px] text-base-content/55">
+                    <GitBranch class="h-2 w-2 shrink-0" />
+                    <span class="max-w-[80px] truncate">{branch}</span>
+                  </span>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => toggleCodeSessionRef(cs.id)}
+                  class="ml-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-base-content/50 transition-colors hover:bg-base-300/80 hover:text-base-content"
+                  aria-label="Remove {cs.title}"
+                >
+                  <X class="h-2.5 w-2.5" />
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
 
-      <textarea
-        bind:this={textareaEl}
-        rows="2"
-        bind:value={composerText}
-        oninput={handleComposerInput}
-        onclick={updateCursor}
-        onkeyup={updateCursor}
-        onkeydown={handleKeydown}
-        placeholder="Reply in Thread..."
-        aria-label="Reply in Thread"
-        class="w-full resize-none bg-transparent text-[13px] leading-relaxed text-base-content placeholder:text-base-content/40 focus:outline-none"
-      ></textarea>
+      {#snippet toolbarLeft()}
+        <CodeSessionRefPicker
+          selectedIds={referencedCodeSessionIds}
+          onToggle={toggleCodeSessionRef}
+          compact={true}
+          align="left"
+        />
+        <ModelPicker
+          {selectedProfileId}
+          {selectedModelId}
+          {selectedReasoningLevel}
+          allowBotDefault={true}
+          fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
+          fallbackModelId={expectedResponderBot?.defaultModel ?? null}
+          fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
+          compact={true}
+          onChange={handleModelSelectionChange}
+        />
+      {/snippet}
 
-      <div class="mt-1.5 flex items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-1">
-          <CodeSessionRefPicker
-            selectedIds={referencedCodeSessionIds}
-            onToggle={toggleCodeSessionRef}
-            compact={true}
-            align="left"
-          />
-          <ModelPicker
-            {selectedProfileId}
-            {selectedModelId}
-            {selectedReasoningLevel}
-            allowBotDefault={true}
-            fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
-            fallbackModelId={expectedResponderBot?.defaultModel ?? null}
-            fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
-            compact={true}
-            onChange={handleModelSelectionChange}
-          />
-        </div>
-
-        <div class="flex items-center gap-1">
-          {#if activeTurn}
-            <button
-              type="button"
-              onclick={handleCancelAllActive}
-              class="btn btn-soft btn-error btn-xs btn-circle"
-              title="Stop active Thread turn(s)"
-              aria-label="Stop active Thread turn"
-            >
-              <Square class="h-3 w-3 fill-current" />
-            </button>
-          {/if}
+      {#snippet toolbarRight()}
+        {#if activeTurn}
           <button
             type="button"
-            disabled={!composerText.trim() || sending}
-            onclick={() => handleSend('queue')}
-            class="btn btn-primary btn-xs btn-circle"
-            aria-label="Send Thread reply"
+            onclick={handleCancelAllActive}
+            class="btn btn-soft btn-error btn-xs btn-circle"
+            title="Stop active Thread turn(s)"
+            aria-label="Stop active Thread turn"
           >
-            <ArrowUp class="h-3.5 w-3.5" />
+            <Square class="h-3 w-3 fill-current" />
           </button>
-        </div>
-      </div>
-    </div>
+        {/if}
+        <button
+          type="button"
+          disabled={!composerText.trim() || sending}
+          onclick={() => handleSend('queue')}
+          class="btn btn-primary btn-xs btn-circle"
+          aria-label="Send Thread reply"
+        >
+          <ArrowUp class="h-3.5 w-3.5" />
+        </button>
+      {/snippet}
+    </Composer>
   </div>
 </div>

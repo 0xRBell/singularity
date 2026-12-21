@@ -1,0 +1,416 @@
+<script lang="ts">
+  import { tick, type Snippet } from 'svelte';
+  import { AtSign, Slash } from '@lucide/svelte';
+  import {
+    appendComposerTrigger,
+    buildMentionCandidates,
+    filterSkillCandidates,
+    type ComposerMentionCandidate,
+    type ComposerSkillCandidate,
+  } from '$lib/composer';
+  import type { ComposerBotRef } from '$lib/mentions';
+  import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
+  import {
+    createPromptHistoryState,
+    stepPromptHistory,
+  } from '$lib/prompt-history';
+  import { applySkillSelection, findSkillTrigger } from '$lib/skills';
+  import MentionAutocomplete from './MentionAutocomplete.svelte';
+  import SkillAutocomplete from './SkillAutocomplete.svelte';
+  import SkillComposerMirror from './SkillComposerMirror.svelte';
+
+  export type ComposerVariant = 'floating' | 'nested' | 'compact';
+  export type ComposerPopupPlacement = 'above' | 'below-overlay';
+
+  interface Props {
+    value?: string;
+    placeholder?: string;
+    ariaLabel?: string;
+    disabled?: boolean;
+    rows?: number;
+    skills?: readonly ComposerSkillCandidate[];
+    mentionBots?: readonly ComposerBotRef[];
+    highlightBots?: readonly ComposerBotRef[];
+    allowAllMention?: boolean;
+    allMentionLabel?: string;
+    allMentionDescription?: string;
+    mentionLimit?: number;
+    promptHistory?: readonly string[];
+    resetKey?: string;
+    variant?: ComposerVariant;
+    popupPlacement?: ComposerPopupPlacement;
+    showSkillTrigger?: boolean;
+    showMentionTrigger?: boolean;
+    mentionTriggerTitle?: string;
+    autofocus?: boolean;
+    onSend?: () => void;
+    header?: Snippet;
+    toolbarLeft?: Snippet;
+    toolbarRight?: Snippet;
+  }
+
+  let {
+    value = $bindable(''),
+    placeholder = '',
+    ariaLabel = 'Message',
+    disabled = false,
+    rows = 2,
+    skills = [],
+    mentionBots = [],
+    highlightBots,
+    allowAllMention = false,
+    allMentionLabel = 'All Bots',
+    allMentionDescription = 'Wake all Bots',
+    mentionLimit = 8,
+    promptHistory = [],
+    resetKey = '',
+    variant = 'floating',
+    popupPlacement = 'above',
+    showSkillTrigger = true,
+    showMentionTrigger = false,
+    mentionTriggerTitle = 'Mention a Bot (@)',
+    autofocus = false,
+    onSend,
+    header,
+    toolbarLeft,
+    toolbarRight,
+  }: Props = $props();
+
+  let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let cursorPos = $state(0);
+  let scrollTop = $state(0);
+  let mentionIndex = $state(0);
+  let skillIndex = $state(0);
+  let promptHistoryState = $state(createPromptHistoryState());
+  let lastResetKey = '';
+
+  let mentionTrigger = $derived(
+    promptHistoryState.index !== null ? null : findMentionTrigger(value, cursorPos),
+  );
+  let mentionCandidates = $derived.by((): ComposerMentionCandidate[] => {
+    if (!mentionTrigger) return [];
+    return buildMentionCandidates({
+      query: mentionTrigger.query,
+      bots: mentionBots,
+      allowAll: allowAllMention,
+      allLabel: allMentionLabel,
+      allDescription: allMentionDescription,
+      limit: mentionLimit,
+    });
+  });
+
+  let skillTrigger = $derived(
+    promptHistoryState.index !== null || mentionCandidates.length > 0
+      ? null
+      : findSkillTrigger(value, cursorPos),
+  );
+  let skillCandidates = $derived.by((): ComposerSkillCandidate[] => {
+    if (!skillTrigger) return [];
+    return filterSkillCandidates(skills, skillTrigger.query);
+  });
+
+  let shellClass = $derived.by(() => {
+    if (variant === 'compact') {
+      return 'rounded-2xl border border-base-content/10 bg-base-100/95 px-3 pt-2.5 pb-2 transition-all focus-within:border-primary/50';
+    }
+    if (variant === 'nested') {
+      return 'floating-composer rounded-[14px] bg-base-200 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55';
+    }
+    return 'floating-composer rounded-2xl bg-base-200/95 px-4 pt-3.5 pb-2.5 transition-all focus-within:ring-1 focus-within:ring-primary/55';
+  });
+
+  let mirrorBots = $derived(highlightBots ?? mentionBots);
+
+  let triggerButtonClass = $derived(
+    variant === 'compact'
+      ? 'flex h-6 w-6 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40'
+      : 'flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40',
+  );
+
+  let toolbarClass = $derived(
+    `flex min-w-0 flex-wrap items-center justify-between gap-2 ${
+      variant === 'compact' ? 'mt-1.5' : 'mt-2'
+    }`,
+  );
+
+  let toolbarLeftClass = $derived(
+    variant === 'floating'
+      ? 'flex min-w-0 max-w-full items-center gap-1'
+      : 'flex min-w-0 flex-wrap items-center gap-1',
+  );
+
+  let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
+
+  $effect(() => {
+    void mentionCandidates.length;
+    mentionIndex = 0;
+  });
+
+  $effect(() => {
+    void skillCandidates.length;
+    skillIndex = 0;
+  });
+
+  $effect(() => {
+    const key = resetKey;
+    if (key === lastResetKey) return;
+    lastResetKey = key;
+    promptHistoryState = createPromptHistoryState();
+    cursorPos = value.length;
+    scrollTop = 0;
+    mentionIndex = 0;
+    skillIndex = 0;
+  });
+
+  $effect(() => {
+    if (!autofocus) return;
+    queueMicrotask(() => textareaEl?.focus());
+  });
+
+  function restoreCaret(nextCursor: number): void {
+    cursorPos = nextCursor;
+    queueMicrotask(() => {
+      if (!textareaEl) return;
+      textareaEl.focus();
+      textareaEl.setSelectionRange(nextCursor, nextCursor);
+    });
+  }
+
+  function updateCursor(e: Event): void {
+    const el = e.currentTarget as HTMLTextAreaElement;
+    cursorPos = el.selectionStart ?? value.length;
+  }
+
+  function handleInput(e: Event): void {
+    promptHistoryState = createPromptHistoryState();
+    updateCursor(e);
+  }
+
+  function handleScroll(e: Event): void {
+    scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
+  }
+
+  function selectMention(candidate: ComposerMentionCandidate): void {
+    if (!mentionTrigger) return;
+    const next = applyMentionSelection(value, mentionTrigger, candidate.handle);
+    value = next.text;
+    restoreCaret(next.cursorPos);
+  }
+
+  function selectSkill(candidate: ComposerSkillCandidate): void {
+    if (!skillTrigger) return;
+    const next = applySkillSelection(value, skillTrigger, candidate.name);
+    value = next.text;
+    restoreCaret(next.cursorPos);
+  }
+
+  export function focus(): void {
+    textareaEl?.focus();
+  }
+
+  export function focusAtEnd(): void {
+    promptHistoryState = createPromptHistoryState();
+    restoreCaret(value.length);
+  }
+
+  export function insertTrigger(token: '@' | '/'): void {
+    if (disabled) return;
+    const next = appendComposerTrigger(value, token);
+    value = next.text;
+    promptHistoryState = createPromptHistoryState();
+    restoreCaret(next.cursorPos);
+  }
+
+  export function resetAfterSend(): void {
+    value = '';
+    cursorPos = 0;
+    scrollTop = 0;
+    promptHistoryState = createPromptHistoryState();
+  }
+
+  function handleKeydown(e: KeyboardEvent): void {
+    if (mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex + 1) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const picked = mentionCandidates[mentionIndex];
+        if (picked) {
+          e.preventDefault();
+          selectMention(picked);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cursorPos = 0;
+        return;
+      }
+    } else if (skillCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        skillIndex = (skillIndex + 1) % skillCandidates.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        skillIndex = (skillIndex - 1 + skillCandidates.length) % skillCandidates.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const picked = skillCandidates[skillIndex];
+        if (picked) {
+          e.preventDefault();
+          selectSkill(picked);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cursorPos = 0;
+        return;
+      }
+    }
+
+    if (
+      promptHistory.length > 0 &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.isComposing
+    ) {
+      const el = e.currentTarget as HTMLTextAreaElement;
+      const result = stepPromptHistory({
+        direction: e.key === 'ArrowUp' ? 'up' : 'down',
+        entries: promptHistory,
+        state: promptHistoryState,
+        currentText: value,
+        selectionStart: el.selectionStart ?? value.length,
+        selectionEnd: el.selectionEnd ?? value.length,
+      });
+      if (result.handled) {
+        e.preventDefault();
+        promptHistoryState = result.nextState;
+        value = result.nextText;
+        cursorPos = result.nextCursorPos;
+        void tick().then(() => {
+          textareaEl?.setSelectionRange(result.nextCursorPos, result.nextCursorPos);
+        });
+        return;
+      }
+    }
+
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      onSend?.();
+    }
+  }
+</script>
+
+{#snippet autocompletePopups()}
+  <MentionAutocomplete
+    candidates={mentionCandidates}
+    selectedIndex={mentionIndex}
+    onSelect={selectMention}
+    onHover={(idx) => (mentionIndex = idx)}
+  />
+
+  <SkillAutocomplete
+    candidates={skillCandidates}
+    selectedIndex={skillIndex}
+    onSelect={selectSkill}
+    onHover={(idx) => (skillIndex = idx)}
+  />
+{/snippet}
+
+<div class="relative w-full">
+  {#if popupPlacement === 'above'}
+    {@render autocompletePopups()}
+  {/if}
+
+  <div class={shellClass}>
+    {#if header}
+      {@render header()}
+    {/if}
+
+    <SkillComposerMirror
+      text={value}
+      {skills}
+      bots={mirrorBots}
+      {allowAllMention}
+      excludeStart={skillTrigger?.startIndex}
+      excludeEnd={skillTrigger?.endIndex}
+      mentionExcludeStart={mentionTrigger?.startIndex}
+      mentionExcludeEnd={mentionTrigger?.endIndex}
+      {scrollTop}
+    >
+      <textarea
+        bind:this={textareaEl}
+        {rows}
+        bind:value
+        oninput={handleInput}
+        onclick={updateCursor}
+        onkeyup={updateCursor}
+        onkeydown={handleKeydown}
+        onscroll={handleScroll}
+        {placeholder}
+        {disabled}
+        aria-label={ariaLabel}
+        class="composer-input relative z-[1]"
+      ></textarea>
+    </SkillComposerMirror>
+
+    <div class={toolbarClass}>
+      <div class={toolbarLeftClass}>
+        {#if showSkillTrigger}
+          <button
+            type="button"
+            {disabled}
+            onclick={() => insertTrigger('/')}
+            class={triggerButtonClass}
+            title="Insert Skill (/)"
+            aria-label="Insert Skill"
+          >
+            <Slash class="h-3.5 w-3.5" />
+          </button>
+        {/if}
+        {#if showMentionTrigger}
+          <button
+            type="button"
+            {disabled}
+            onclick={() => insertTrigger('@')}
+            class={triggerButtonClass}
+            title={mentionTriggerTitle}
+            aria-label={mentionTriggerTitle}
+          >
+            <AtSign class="h-3.5 w-3.5" />
+          </button>
+        {/if}
+        {#if toolbarLeft}
+          {@render toolbarLeft()}
+        {/if}
+      </div>
+
+      <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+        {#if toolbarRight}
+          {@render toolbarRight()}
+        {/if}
+      </div>
+    </div>
+  </div>
+
+  {#if popupPlacement === 'below-overlay' && hasAutocomplete}
+    <div class="absolute top-full right-0 left-0 z-30 mt-2">
+      {@render autocompletePopups()}
+    </div>
+  {/if}
+</div>

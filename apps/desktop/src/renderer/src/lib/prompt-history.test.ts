@@ -1,7 +1,8 @@
-import type { Message } from '@singularity/contracts';
+import type { CodeMessage, Message } from '@singularity/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   createPromptHistoryState,
+  extractCodePromptHistory,
   extractPromptHistory,
   isCaretOnFirstLine,
   isCaretOnLastLine,
@@ -253,5 +254,55 @@ describe('prompt-history helpers', () => {
     expect(downToDraft.handled).toBe(true);
     expect(downToDraft.nextText).toBe('');
     expect(downToDraft.nextState.index).toBeNull();
+  });
+
+  it('extracts human Code Session prompts and skips provider or Bot replies', () => {
+    const now = '2026-01-01T00:00:00.000Z';
+    const messages: CodeMessage[] = [
+      {
+        id: 'c1',
+        workspaceId: 'ws_1',
+        codeSessionId: 'cs_1',
+        counterpartCodeSessionId: null,
+        authorKind: 'human',
+        authorId: 'human_1',
+        turnId: null,
+        status: 'completed',
+        contentMd: 'first code prompt',
+        blocks: [],
+        createdAt: now,
+      },
+      {
+        id: 'c2',
+        workspaceId: 'ws_1',
+        codeSessionId: 'cs_1',
+        counterpartCodeSessionId: null,
+        authorKind: 'provider',
+        authorId: null,
+        turnId: 'turn_1',
+        status: 'completed',
+        contentMd: 'provider reply',
+        blocks: [],
+        createdAt: now,
+      },
+      {
+        id: 'c3',
+        workspaceId: 'ws_1',
+        codeSessionId: 'cs_1',
+        counterpartCodeSessionId: null,
+        authorKind: 'human',
+        authorId: 'human_1',
+        turnId: null,
+        status: 'completed',
+        contentMd: 'second code prompt',
+        blocks: [],
+        createdAt: now,
+      },
+    ];
+
+    expect(extractCodePromptHistory(messages)).toEqual([
+      'first code prompt',
+      'second code prompt',
+    ]);
   });
 });
