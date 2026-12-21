@@ -23,9 +23,12 @@ import type {
   GetCodeSessionResponse,
   McpServerConfig,
   MessageBlock,
+  OpenPullRequestInput,
+  OpenPullRequestResponse,
   Project,
   ProviderProfile,
   PullRequestStatus,
+  PushWorktreeBranchResponse,
   ReopenCodeSessionResponse,
   RemoveCodeSessionMountResponse,
   SendCodeMessageInput,
@@ -54,13 +57,17 @@ import {
   type PermissionResolution,
   type ProviderDriver,
 } from '@singularity/acp';
-import { resolveBotMcpServers } from '@singularity/plugins';
+import { resolveBotMcpServers, resolveHttpMcpProxyPath } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
 import { parseBotMentions } from '../mentions.js';
 import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import type { WsHub } from '../ws-hub.js';
+import {
+  CODE_GIT_MCP_SERVER_NAME,
+  type CodeGitMcpServer,
+} from './code-git-mcp.js';
 import {
   deriveCodeSessionSlug,
   GitWorktreeError,
@@ -126,6 +133,7 @@ export interface CodeSessionOrchestratorOptions {
   runtime: ProviderRuntimeAdapter;
   pluginManager?: PluginManager;
   gitWorktree: GitWorktreeService;
+  codeGitMcp?: CodeGitMcpServer;
   isolator?: ExecutionIsolator;
   appInternalRoot?: string;
   sessionIdleTtlMs?: number;
@@ -418,6 +426,8 @@ export class CodeSessionOrchestrator {
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
+  private readonly codeGitTokensBySession = new Map<string, string>();
+  private daemonBaseUrl: string | null = null;
   private botConsultRunner?: BotConsultRunner;
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
@@ -462,6 +472,65 @@ export class CodeSessionOrchestrator {
 
   public setBotConsultRunner(runner: BotConsultRunner): void {
     this.botConsultRunner = runner;
+  }
+
+  public setDaemonBaseUrl(url: string): void {
+    this.daemonBaseUrl = url.replace(/\/+$/, '');
+  }
+
+  private getOrIssueCodeGitToken(workspaceId: string, codeSessionId: string): string | undefined {
+    if (!this.options.codeGitMcp || !this.daemonBaseUrl) {
+      return undefined;
+    }
+    const existing = this.codeGitTokensBySession.get(codeSessionId);
+    if (existing) {
+      return existing;
+    }
+    const token = this.options.codeGitMcp.issueToken({ workspaceId, codeSessionId });
+    this.codeGitTokensBySession.set(codeSessionId, token);
+    return token;
+  }
+
+  private revokeCodeGitToken(codeSessionId: string): void {
+    const token = this.codeGitTokensBySession.get(codeSessionId);
+    if (!token) return;
+    this.codeGitTokensBySession.delete(codeSessionId);
+    this.options.codeGitMcp?.revokeToken(token);
+  }
+
+  private buildCodeGitMcpServers(
+    token: string | undefined,
+    profile: ProviderProfile,
+  ): McpServerConfig[] {
+    if (!token || !this.daemonBaseUrl) {
+      return [];
+    }
+    const url = `${this.daemonBaseUrl}/internal/mcp/code-git`;
+    const headers = { Authorization: `Bearer ${token}` };
+    if (profile.capabilities.supportsMcpHttp) {
+      return [
+        {
+          id: CODE_GIT_MCP_SERVER_NAME,
+          name: CODE_GIT_MCP_SERVER_NAME,
+          transport: 'http',
+          url,
+          headers,
+        },
+      ];
+    }
+    return [
+      {
+        id: CODE_GIT_MCP_SERVER_NAME,
+        name: CODE_GIT_MCP_SERVER_NAME,
+        transport: 'stdio',
+        command: process.execPath,
+        args: [resolveHttpMcpProxyPath()],
+        env: {
+          SINGULARITY_MCP_HTTP_URL: url,
+          SINGULARITY_MCP_HTTP_HEADERS_JSON: JSON.stringify(headers),
+        },
+      },
+    ];
   }
 
   public async buildCodeSessionContextSnapshot(
@@ -1334,6 +1403,16 @@ export class CodeSessionOrchestrator {
       sections.push(['## Repository Instructions', ...repoSections].join('\n\n'));
     }
 
+    if (this.options.codeGitMcp && this.daemonBaseUrl) {
+      sections.push(
+        [
+          '## Git & Pull Requests',
+          'Normal local git commands (`git status`, `git diff`, `git add`, `git commit`, `git checkout -b`, `git stash`) work directly inside writable mounted worktrees (`.git/hooks` and `.git/config` remain write-protected).',
+          'Host `~/.ssh` and `~/.config/gh` are intentionally inaccessible inside the sandbox. To push your branch or create/update a pull request, call the `push_worktree_branch` and `open_pull_request` tools instead of probing credentials or cloning into `/tmp`.',
+        ].join('\n'),
+      );
+    }
+
     if (sections.length === 0) {
       return undefined;
     }
@@ -1463,7 +1542,7 @@ export class CodeSessionOrchestrator {
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
 
-      const [systemPromptText, mcpServers, providerEnv, isolator, existingPointer] =
+      const [systemPromptText, workspaceMcpServers, providerEnv, isolator, existingPointer, gitDirLists] =
         await Promise.all([
           this.buildCodeSessionSystemPrompt(workspaceId, writableWorktrees, readOnlyWorktrees),
           this.resolveWorkspaceMcpServers(workspaceId, profile),
@@ -1477,13 +1556,30 @@ export class CodeSessionOrchestrator {
             'code_session',
             codeSessionId,
           ),
+          Promise.all(
+            writableWorktrees.map((wt) => this.options.gitWorktree.resolveWorktreeGitDirs(wt.path)),
+          ),
         ]);
+
+      const gitMetadataWritePaths = Array.from(
+        new Set(
+          gitDirLists.flatMap((entry) =>
+            entry ? [entry.gitDir, entry.gitCommonDir] : [],
+          ),
+        ),
+      );
+      const codeGitToken = this.getOrIssueCodeGitToken(workspaceId, codeSessionId);
+      const mcpServers = [
+        ...this.buildCodeGitMcpServers(codeGitToken, profile),
+        ...workspaceMcpServers,
+      ];
 
       const isolationPolicy = buildCodeSessionIsolationPolicy({
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
         writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
         readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+        gitMetadataWritePaths,
       });
 
       const handleEvent = (event: AcpTurnEvent) => {
@@ -2537,6 +2633,7 @@ export class CodeSessionOrchestrator {
     await this.options.approvalGate.cancelForCodeSession(codeSession.id, 'Code Session archived');
     await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSession.id));
     this.sessionMountFingerprint.delete(codeSession.id);
+    this.revokeCodeGitToken(codeSession.id);
 
     const pointer = await this.options.storage.repos.sessions.getByKey(
       workspaceId,
@@ -2738,6 +2835,7 @@ export class CodeSessionOrchestrator {
     await this.options.approvalGate.cancelForCodeSession(codeSession.id, 'Code Session deleted');
     await this.sessionPool.evict(this.makePoolKey(workspaceId, codeSession.id));
     this.sessionMountFingerprint.delete(codeSession.id);
+    this.revokeCodeGitToken(codeSession.id);
 
     const removedWorktreeIds: string[] = [];
     for (const entry of removable) {
@@ -2868,8 +2966,188 @@ export class CodeSessionOrchestrator {
     return { worktrees, ghAvailable };
   }
 
+  public async resolveWritableWorktreeIdForSession(
+    workspaceId: string,
+    codeSessionId: string,
+    requestedWorktreeId?: string,
+  ): Promise<string> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.hydrateMounts(codeSessionId);
+    if (requestedWorktreeId) {
+      const mount = mounts.find((m) => m.worktreeId === requestedWorktreeId);
+      if (!mount) {
+        throw new CodeSessionError(
+          404,
+          'NOT_FOUND',
+          `Worktree ${requestedWorktreeId} is not mounted on Code Session ${codeSessionId}`,
+        );
+      }
+      if (this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+        throw new CodeSessionError(
+          403,
+          'FORBIDDEN',
+          `Worktree ${requestedWorktreeId} is mounted read-only during this turn`,
+        );
+      }
+      return mount.worktreeId;
+    }
+    const writer = mounts.find((m) => m.role === 'writer');
+    if (writer) return writer.worktreeId;
+    const managed = mounts.find((m) => m.worktree.origin === 'managed');
+    if (managed) return managed.worktreeId;
+    if (mounts[0]) return mounts[0].worktreeId;
+    throw new CodeSessionError(400, 'INVALID_STATE', 'Code Session has no mounted worktrees');
+  }
+
+  public async pushWorktreeBranch(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+    opts?: { actorKind?: 'human' | 'provider' },
+  ): Promise<PushWorktreeBranchResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const mount = mounts.find((m) => m.worktreeId === worktreeId);
+    if (!mount) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Worktree ${worktreeId} is not mounted on Code Session ${codeSessionId}`,
+      );
+    }
+    const actorKind = opts?.actorKind ?? 'human';
+    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+      throw new CodeSessionError(
+        403,
+        'FORBIDDEN',
+        'Cannot push a read-only mounted Worktree',
+      );
+    }
+
+    const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+    const defaultBranch = project?.defaultBranch ?? 'main';
+
+    if (actorKind === 'provider' && codeSession.autonomyPolicy === 'code_default') {
+      const decision = await this.options.approvalGate.requestCodeSessionPermission({
+        workspaceId,
+        codeSessionId,
+        turnId: this.activeTurns.get(codeSessionId)?.turnId,
+        autonomyPolicy: 'code_default',
+        category: 'shell',
+        title: `Push branch "${mount.worktree.branch ?? 'HEAD'}" to origin`,
+        payload: {
+          command: `git push -u origin ${mount.worktree.branch ?? 'HEAD'}`,
+          action: 'push_worktree_branch',
+          worktreeId,
+        },
+        cwd: mount.worktree.path,
+        defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
+        currentBranchesByWorktree: new Map([[mount.worktree.path, mount.worktree.branch]]),
+        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+      });
+      if (decision === 'deny') {
+        throw new CodeSessionError(403, 'FORBIDDEN', 'Push denied by human approval');
+      }
+    }
+
+    const result = await this.options.gitWorktree.pushWorktreeBranch({
+      worktreePath: mount.worktree.path,
+      defaultBranch,
+    });
+    void this.refreshPrStatusesAndBroadcast(
+      workspaceId,
+      codeSessionId,
+      mounts.map((m) => m.worktree),
+    ).catch(() => undefined);
+    return result;
+  }
+
+  public async openOrEditPullRequest(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+    input: OpenPullRequestInput,
+    opts?: { actorKind?: 'human' | 'provider' },
+  ): Promise<OpenPullRequestResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const mount = mounts.find((m) => m.worktreeId === worktreeId);
+    if (!mount) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Worktree ${worktreeId} is not mounted on Code Session ${codeSessionId}`,
+      );
+    }
+    const actorKind = opts?.actorKind ?? 'human';
+    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+      throw new CodeSessionError(
+        403,
+        'FORBIDDEN',
+        'Cannot open a PR for a read-only mounted Worktree',
+      );
+    }
+
+    const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+    const defaultBranch = project?.defaultBranch ?? 'main';
+
+    if (actorKind === 'provider' && codeSession.autonomyPolicy === 'code_default') {
+      const decision = await this.options.approvalGate.requestCodeSessionPermission({
+        workspaceId,
+        codeSessionId,
+        turnId: this.activeTurns.get(codeSessionId)?.turnId,
+        autonomyPolicy: 'code_default',
+        category: 'shell',
+        title: `Open pull request "${input.title}"`,
+        payload: {
+          command: `gh pr create --title "${input.title}"`,
+          action: 'open_pull_request',
+          worktreeId,
+          pushFirst: Boolean(input.pushFirst),
+        },
+        cwd: mount.worktree.path,
+        defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
+        currentBranchesByWorktree: new Map([[mount.worktree.path, mount.worktree.branch]]),
+        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+      });
+      if (decision === 'deny') {
+        throw new CodeSessionError(403, 'FORBIDDEN', 'Pull request creation denied by human approval');
+      }
+    }
+
+    const result = await this.options.gitWorktree.openOrEditPullRequest({
+      worktreePath: mount.worktree.path,
+      defaultBranch,
+      title: input.title,
+      body: input.body,
+      draft: input.draft,
+      base: input.base,
+      pushFirst: input.pushFirst,
+    });
+    void this.refreshPrStatusesAndBroadcast(
+      workspaceId,
+      codeSessionId,
+      mounts.map((m) => m.worktree),
+    ).catch(() => undefined);
+    return result;
+  }
+
   public async closeAllSessions(): Promise<void> {
     await this.stopAll();
+    for (const codeSessionId of Array.from(this.codeGitTokensBySession.keys())) {
+      this.revokeCodeGitToken(codeSessionId);
+    }
     await this.sessionPool.closeAll();
   }
 }

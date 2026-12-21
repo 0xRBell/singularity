@@ -16,6 +16,7 @@ import { RoutineEngine } from './automation/routine-engine.js';
 import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
+import { CodeGitMcpServer } from './code/code-git-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 import { GitWorktreeService } from './code/git-worktree.js';
 import { HarnessMcpServer } from './harness-mcp.js';
@@ -164,6 +165,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   orchestratorRef = orchestrator;
 
   const gitWorktree = options.gitWorktree ?? new GitWorktreeService();
+  const codeGitMcp = new CodeGitMcpServer();
   const codeSessionOrchestrator = new CodeSessionOrchestrator({
     storage: options.storage,
     wsHub,
@@ -171,11 +173,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     runtime,
     pluginManager,
     gitWorktree,
+    codeGitMcp,
     isolator: options.isolator,
     appInternalRoot,
     sessionIdleTtlMs: options.sessionIdleTtlMs,
     sessionReapIntervalMs: options.sessionReapIntervalMs,
   });
+  codeGitMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
 
   harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
   orchestrator.setCodeSessionOrchestrator(codeSessionOrchestrator);
@@ -517,6 +521,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   );
 
   app.route('/internal/mcp/harness', harnessMcp.createRoutes());
+  app.route('/internal/mcp/code-git', codeGitMcp.createRoutes());
   app.route('/internal/services', serviceManager.createInternalEventRoutes());
 
   return {
@@ -616,6 +621,7 @@ export async function startDaemonServer(
   const actualPort = typeof address === 'object' && address ? address.port : options.port;
   const baseUrl = `http://${host}:${actualPort}`;
   orchestrator.setDaemonBaseUrl(baseUrl);
+  codeSessionOrchestrator.setDaemonBaseUrl(baseUrl);
   serviceManager.setDaemonBaseUrl(baseUrl);
 
   const shouldStartWebhook = options.startWebhookListener ?? true;

@@ -1009,6 +1009,10 @@ describe('ApprovalGate', () => {
       `git commit -m "$(echo 'feat: safe dynamic message')"`,
       `WT="${writableWt}"\nWT=$(git rev-parse --show-toplevel)\necho "$WT"`,
       `python3 - << PY\nprint("$(pwd)")\nPY`,
+      // Shell `#` comments mentioning outside paths must not trigger path checks
+      `# Can we write git metadata in a fresh clone under /tmp?\ngit status`,
+      `echo "# not a comment"`,
+      `echo foo#bar`,
     ];
 
     for (const cmd of allowedCommands) {
@@ -1054,6 +1058,7 @@ describe('ApprovalGate', () => {
       `$(echo git) push --force`,
       `cd "$(echo /etc)"`,
       `echo "$(pwd"`,
+      `# harmless comment\nrm /etc/passwd`,
     ];
 
     for (const cmd of blockedCommands) {
@@ -1140,5 +1145,17 @@ describe('ApprovalGate', () => {
 
     await gate.cancelForCodeSession('cs_reason');
     await Promise.all([safePerm, unsafePerm]);
+
+    // singularty-code-git MCP tools self-gate inside the daemon (no double prompt in code_default)
+    for (const toolName of ['push_worktree_branch', 'singularity-code-git__open_pull_request']) {
+      expect(
+        evaluateCodeSessionPolicy({
+          ...baseCtx,
+          autonomyPolicy: 'code_default',
+          category: 'mcp_tool',
+          payload: { toolName },
+        }),
+      ).toEqual({ outcome: 'allow', forceAsk: false });
+    }
   });
 });

@@ -1798,6 +1798,52 @@ export function inspectCodeLooseShellCommand(
   );
 }
 
+function stripShellComments(command: string): string {
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let atWordStart = true;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaping) {
+      out += ch;
+      escaping = false;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      out += ch;
+      escaping = true;
+      atWordStart = false;
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === quote) quote = null;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      out += ch;
+      quote = ch;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === '#' && atWordStart) {
+      const nlIdx = command.indexOf('\n', i);
+      if (nlIdx === -1) break;
+      out += '\n';
+      i = nlIdx;
+      atWordStart = true;
+      continue;
+    }
+    out += ch;
+    atWordStart = /[\s;&|()]/.test(ch);
+  }
+  return out;
+}
+
 function inspectCodeLooseShellCommandInternal(
   rawCommand: string,
   ctx: CodeSessionShellInspectContext,
@@ -1854,7 +1900,7 @@ function inspectCodeLooseShellCommandInternal(
     }
   }
 
-  const cleanedCommand = heredocParsed.cleanedCommand;
+  const cleanedCommand = stripShellComments(heredocParsed.cleanedCommand);
 
   const codePolicy = buildCodeSessionIsolationPolicy({
     workspaceRoot: '',
@@ -2393,6 +2439,11 @@ function extractAllPayloadPaths(payload: Record<string, unknown>): string[] {
   return Array.from(new Set(paths));
 }
 
+const CODE_GIT_SELF_GATED_TOOLS = new Set<string>([
+  'push_worktree_branch',
+  'open_pull_request',
+]);
+
 export function evaluateCodeSessionPolicy(
   input: CodeSessionPolicyInput,
 ): CodeSessionPolicyResult {
@@ -2405,6 +2456,18 @@ export function evaluateCodeSessionPolicy(
 
   const extracted = extractApprovalFields(input.category, input.payload, input.title ?? '');
   const payloadPaths = extractAllPayloadPaths(input.payload);
+
+  // Singularity's scoped `singularity-code-git` MCP bridge enforces its own
+  // code_default / code_loose ApprovalGate checks + default-branch/no-force guardrails
+  // inside the daemon. Auto-allow at the ACP transport layer to prevent double-prompting.
+  if (
+    input.category === 'mcp_tool' &&
+    extracted.toolName &&
+    CODE_GIT_SELF_GATED_TOOLS.has(canonicalMcpToolName(extracted.toolName)) &&
+    input.payload.outsideWorkspace !== true
+  ) {
+    return { outcome: 'allow', forceAsk: false };
+  }
 
   // Writes strictly require writable mounted worktrees in both code_default and code_loose
   if (input.category === 'file_write') {

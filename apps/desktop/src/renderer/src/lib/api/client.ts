@@ -55,10 +55,13 @@ import type {
   ListProjectBranchesResponse,
   McpHealthResult,
   McpServerRecord,
+  OpenPullRequestInput,
+  OpenPullRequestResponse,
   PluginCatalog,
   PluginPreviewInput,
   PluginRecord,
   ProjectWithWorktrees,
+  PushWorktreeBranchResponse,
   PutSecretInput,
   QueuedTurnSummary,
   ReadFileResponse,
@@ -1179,6 +1182,27 @@ export class DaemonClient {
     const qs = opts?.refresh ? '?refresh=1' : '';
     return this.request<CodeSessionPrStatusResponse>(
       `/code-sessions/${encodeURIComponent(codeSessionId)}/pr-status${qs}`,
+    );
+  }
+
+  pushWorktreeBranch(
+    codeSessionId: string,
+    worktreeId: string,
+  ): Promise<PushWorktreeBranchResponse> {
+    return this.request<PushWorktreeBranchResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/push`,
+      { method: 'POST' },
+    );
+  }
+
+  openOrEditPullRequest(
+    codeSessionId: string,
+    worktreeId: string,
+    input: OpenPullRequestInput,
+  ): Promise<OpenPullRequestResponse> {
+    return this.request<OpenPullRequestResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/pr`,
+      { method: 'POST', body: JSON.stringify(input) },
     );
   }
 

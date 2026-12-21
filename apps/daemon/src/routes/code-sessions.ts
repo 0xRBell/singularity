@@ -4,6 +4,7 @@ import {
   ArchiveCodeSessionInputSchema,
   CreateCodeSessionInputSchema,
   DeleteCodeSessionInputSchema,
+  OpenPullRequestInputSchema,
   SendCodeMessageInputSchema,
   UpdateCodeSessionInputSchema,
   type CodeSessionStatus,
@@ -338,6 +339,48 @@ export function createCodeSessionRoutes(
         c.req.param('worktreeId'),
       );
       return c.json(diff);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/worktrees/:worktreeId/push', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may push via this endpoint' }, 403);
+    }
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.pushWorktreeBranch(
+        workspaceId,
+        c.req.param('id'),
+        c.req.param('worktreeId'),
+        { actorKind: 'human' },
+      );
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/worktrees/:worktreeId/pr', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may open PRs via this endpoint' }, 403);
+    }
+    const body = await parseJsonBody(c, OpenPullRequestInputSchema);
+    if (!body.ok) return body.response;
+
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.openOrEditPullRequest(
+        workspaceId,
+        c.req.param('id'),
+        c.req.param('worktreeId'),
+        body.data,
+        { actorKind: 'human' },
+      );
+      return c.json(result);
     } catch (err) {
       return handleError(c, err);
     }
