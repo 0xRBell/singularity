@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, Copy, GitPullRequest, Users } from '@lucide/svelte';
   import {
+    parseFileRef,
     parseMarkdownBlocks,
     type InlineNode,
     type MarkdownBlock,
@@ -10,6 +11,7 @@
   import { segmentBotMentions } from '$lib/mentions';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import FileTypeIcon from './FileTypeIcon.svelte';
 
   interface Props {
     content: string;
@@ -72,11 +74,23 @@
 {#snippet renderInlines(nodes: InlineNode[])}
   {#each nodes as node, nodeIdx (nodeIdx)}
     {#if node.kind === 'code'}
-      <code
-        class="font-mono-tabular rounded-[5px] border border-base-content/10 bg-base-300/65 px-1.5 py-[1px] text-[12px] text-base-content/94"
-      >
-        {node.text}
-      </code>
+      {@const fileRef = parseFileRef(node.text)}
+      {#if fileRef}
+        <span
+          class="inline-flex items-center gap-1 align-[-0.16em] text-[13.5px] font-medium leading-tight text-[var(--file-ref-ink)]"
+          title={fileRef.path}
+          data-file-ref={fileRef.ext}
+        >
+          <FileTypeIcon kind={fileRef.icon} class="h-3.5 w-3.5 shrink-0" />
+          <span class="break-all">{fileRef.path}</span>
+        </span>
+      {:else}
+        <code
+          class="font-mono-tabular rounded-[5px] border border-base-content/10 bg-base-300/65 px-1.5 py-[1px] text-[12px] text-base-content/94"
+        >
+          {node.text}
+        </code>
+      {/if}
     {:else if node.kind === 'bold'}
       <strong class="font-bold text-base-content">{@render renderInlines(node.children)}</strong>
     {:else if node.kind === 'italic'}
