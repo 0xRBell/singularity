@@ -9,6 +9,7 @@ import {
 import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
 import {
   CodeMessageSchema,
+  CodeSessionLastTurnStatusSchema,
   CodeSessionMountDetailSchema,
   CodeSessionRuntimeStateSchema,
   CodeSessionSchema,
@@ -314,6 +315,7 @@ export const CodeSessionUpdatedPayloadSchema = z.object({
   codeSession: CodeSessionSchema,
   mounts: z.array(CodeSessionMountDetailSchema).optional(),
   runtimeState: CodeSessionRuntimeStateSchema.optional(),
+  lastTurnStatus: CodeSessionLastTurnStatusSchema.nullable().optional(),
   pendingApprovalCount: z.number().int().min(0).optional(),
 });
 export type CodeSessionUpdatedPayload = z.infer<typeof CodeSessionUpdatedPayloadSchema>;

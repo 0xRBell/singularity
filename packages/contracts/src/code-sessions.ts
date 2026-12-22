@@ -54,6 +54,9 @@ export type CodeSessionStatus = z.infer<typeof CodeSessionStatusSchema>;
 export const CodeSessionRuntimeStateSchema = z.enum(['idle', 'running', 'waiting_approval']);
 export type CodeSessionRuntimeState = z.infer<typeof CodeSessionRuntimeStateSchema>;
 
+export const CodeSessionLastTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
+export type CodeSessionLastTurnStatus = z.infer<typeof CodeSessionLastTurnStatusSchema>;
+
 export const CodeSessionMountRoleSchema = z.enum(['writer', 'reader']);
 export type CodeSessionMountRole = z.infer<typeof CodeSessionMountRoleSchema>;
 
@@ -359,6 +362,7 @@ export type ListProjectBranchesResponse = z.infer<typeof ListProjectBranchesResp
 export const CodeSessionSummarySchema = CodeSessionSchema.extend({
   mounts: z.array(CodeSessionMountDetailSchema),
   runtimeState: CodeSessionRuntimeStateSchema,
+  lastTurnStatus: CodeSessionLastTurnStatusSchema.nullable().default(null),
   pendingApprovalCount: z.number().int().min(0),
   pullRequestBindings: z.array(PullRequestBindingSchema).default([]),
   pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
@@ -400,6 +404,7 @@ export const GetCodeSessionResponseSchema = z.object({
   codeSession: CodeSessionSchema,
   mounts: z.array(CodeSessionMountDetailSchema),
   runtimeState: CodeSessionRuntimeStateSchema,
+  lastTurnStatus: CodeSessionLastTurnStatusSchema.nullable().default(null),
   pendingApprovals: z.array(ApprovalSchema),
   pullRequestBindings: z.array(PullRequestBindingSchema).default([]),
   pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
@@ -414,6 +419,7 @@ export const UpdateCodeSessionInputSchema = z.object({
   effort: z.string().nullable().optional(),
   autonomyPolicy: CodeAutonomyPolicySchema.optional(),
   codeMode: CodeModeSchema.optional(),
+  linkedConversationId: z.null().optional(),
 });
 export type UpdateCodeSessionInput = z.infer<typeof UpdateCodeSessionInputSchema>;
 

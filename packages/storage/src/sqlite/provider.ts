@@ -21,6 +21,7 @@ import {
   type CodeMessageAuthorKind,
   type CodeMode,
   type CodeSession,
+  type CodeSessionLastTurnStatus,
   type CodeSessionLifecycle,
   type CodeSessionMount,
   type CodeSessionMountRole,
@@ -2596,6 +2597,53 @@ function buildRepositories(
           .set({ status })
           .where(eq(schema.codeMessagesTable.id, id))
           .run();
+      },
+      async getLatestProviderStatus(codeSessionId) {
+        const row = db
+          .select({ status: schema.codeMessagesTable.status })
+          .from(schema.codeMessagesTable)
+          .where(
+            and(
+              eq(schema.codeMessagesTable.codeSessionId, codeSessionId),
+              eq(schema.codeMessagesTable.authorKind, 'provider'),
+            ),
+          )
+          .orderBy(desc(schema.codeMessagesTable.createdAt), desc(schema.codeMessagesTable.id))
+          .limit(1)
+          .get();
+        if (
+          !row ||
+          (row.status !== 'completed' &&
+            row.status !== 'interrupted' &&
+            row.status !== 'failed')
+        ) {
+          return null;
+        }
+        return row.status;
+      },
+      async getLatestProviderStatusesByWorkspace(workspaceId) {
+        const rows = sqlite
+          .prepare(
+            `SELECT code_session_id AS codeSessionId, status
+             FROM (
+               SELECT
+                 code_session_id,
+                 status,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY code_session_id
+                   ORDER BY created_at DESC, id DESC
+                 ) AS rn
+               FROM code_messages
+               WHERE workspace_id = ? AND author_kind = 'provider'
+             )
+             WHERE rn = 1 AND status IN ('completed', 'interrupted', 'failed')`,
+          )
+          .all(workspaceId) as Array<{ codeSessionId: string; status: CodeSessionLastTurnStatus }>;
+        const result: Record<string, CodeSessionLastTurnStatus> = {};
+        for (const row of rows) {
+          result[row.codeSessionId] = row.status;
+        }
+        return result;
       },
     },
   };

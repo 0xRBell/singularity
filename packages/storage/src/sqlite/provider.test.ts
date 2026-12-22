@@ -1912,4 +1912,308 @@ describe('SqliteStorageProvider', () => {
       { kind: 'tool_call', callId: 'ctc_run', name: 'shell', status: 'cancelled' },
     ]);
   });
+
+  it('projects latest provider turn status per Code Session and ignores non-provider or streaming rows', async () => {
+    const t0 = '2026-04-01T10:00:00.000Z';
+    const t1 = '2026-04-01T10:01:00.000Z';
+    const t2 = '2026-04-01T10:02:00.000Z';
+    const t3 = '2026-04-01T10:03:00.000Z';
+
+    for (const [wsId, wsName, rootPath] of [
+      ['ws_turn', 'Turn Status Workspace', '/tmp/ws-turn'],
+      ['ws_other', 'Other Workspace', '/tmp/ws-other'],
+    ] as const) {
+      await storage.repos.workspaces.upsert({
+        id: wsId,
+        name: wsName,
+        rootPath,
+        baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+        maxAutonomousHops: 6,
+        isolationGlobalEnabled: false,
+        settings: {
+          keepDaemonOnQuit: true,
+          launchAtLogin: false,
+          webhookPort: 43020,
+          tunnelProvider: 'none',
+          tunnelConfig: {},
+          userAgentsEnabled: true,
+        },
+        initialized: true,
+        createdAt: t0,
+        updatedAt: t0,
+      });
+      await storage.repos.providerProfiles.upsert({
+        id: `pp_${wsId}`,
+        workspaceId: wsId,
+        driverId: 'mock-acp',
+        name: 'Mock',
+        commandOverride: null,
+        args: [],
+        defaultModel: null,
+        defaultReasoningLevel: null,
+        envSecretRefs: {},
+        capabilities: {
+          supportsLoadSession: false,
+          supportsSystemPrompt: 'append',
+          supportsMcpStdio: true,
+          supportsMcpHttp: false,
+          supportsMultimodal: false,
+          supportsModelSelection: false,
+          supportsReasoningSelection: false,
+          supportsCodeMode: false,
+          supportsPermissionRequests: true,
+        },
+        modelCatalog: {
+          modelConfigId: null,
+          currentModelId: null,
+          models: [],
+          reasoningConfigId: null,
+          reasoningLabel: null,
+          currentReasoningLevel: null,
+          reasoningLevels: [],
+          probedAt: null,
+        },
+        authStatus: 'authenticated',
+        createdAt: t0,
+        updatedAt: t0,
+      });
+    }
+
+    const makeSession = async (id: string, workspaceId = 'ws_turn') => {
+      await storage.repos.codeSessions.upsert({
+        id,
+        workspaceId,
+        parentCodeSessionId: null,
+        title: id,
+        slug: id,
+        lifecycle: 'collaborative',
+        providerProfileId: `pp_${workspaceId}`,
+        model: null,
+        effort: null,
+        autonomyPolicy: 'code_default',
+        codeMode: 'off',
+        status: 'active',
+        briefJson: null,
+        linkedConversationId: null,
+        linkedBotId: null,
+        createdAt: t0,
+        updatedAt: t0,
+      });
+    };
+
+    await makeSession('cs_empty');
+    await makeSession('cs_human_only');
+    await makeSession('cs_failed_then_streaming');
+    await makeSession('cs_failed');
+    await makeSession('cs_interrupted');
+    await makeSession('cs_completed');
+    await makeSession('cs_tie');
+    await makeSession('cs_other_ws', 'ws_other');
+
+    // Non-provider messages must be ignored
+    await storage.repos.codeMessages.upsert({
+      id: 'm_human',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_human_only',
+      counterpartCodeSessionId: null,
+      authorKind: 'human',
+      authorId: 'human_1',
+      turnId: null,
+      status: 'completed',
+      contentMd: 'hi',
+      blocks: [],
+      createdAt: t1,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_bot_reply',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_human_only',
+      counterpartCodeSessionId: null,
+      authorKind: 'bot_reply',
+      authorId: 'bot_1',
+      turnId: 't_bot',
+      status: 'failed',
+      contentMd: 'err',
+      blocks: [],
+      createdAt: t2,
+    });
+
+    // Failed earlier turn followed by a newer streaming turn -> null
+    await storage.repos.codeMessages.upsert({
+      id: 'm_fail_1',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_failed_then_streaming',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'failed',
+      contentMd: 'boom',
+      blocks: [],
+      createdAt: t1,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_stream_2',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_failed_then_streaming',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_2',
+      status: 'streaming',
+      contentMd: 'retrying...',
+      blocks: [],
+      createdAt: t2,
+    });
+
+    // Completed then failed -> failed (even if human sends a follow-up prompt)
+    await storage.repos.codeMessages.upsert({
+      id: 'm_comp_1',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_failed',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'completed',
+      contentMd: 'ok',
+      blocks: [],
+      createdAt: t1,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_fail_2',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_failed',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_2',
+      status: 'failed',
+      contentMd: 'err',
+      blocks: [],
+      createdAt: t2,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_human_after_fail',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_failed',
+      counterpartCodeSessionId: null,
+      authorKind: 'human',
+      authorId: 'human_1',
+      turnId: null,
+      status: 'completed',
+      contentMd: 'what happened?',
+      blocks: [],
+      createdAt: t3,
+    });
+
+    // Interrupted
+    await storage.repos.codeMessages.upsert({
+      id: 'm_int_1',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_interrupted',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'interrupted',
+      contentMd: 'stopped',
+      blocks: [],
+      createdAt: t1,
+    });
+
+    // Failed then completed -> completed
+    await storage.repos.codeMessages.upsert({
+      id: 'm_f_old',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_completed',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'failed',
+      contentMd: 'err',
+      blocks: [],
+      createdAt: t1,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_c_new',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_completed',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_2',
+      status: 'completed',
+      contentMd: 'done',
+      blocks: [],
+      createdAt: t2,
+    });
+
+    // Same createdAt tie-break -> id DESC wins ('m_tie_b' > 'm_tie_a')
+    await storage.repos.codeMessages.upsert({
+      id: 'm_tie_a',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_tie',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'failed',
+      contentMd: 'err',
+      blocks: [],
+      createdAt: t2,
+    });
+    await storage.repos.codeMessages.upsert({
+      id: 'm_tie_b',
+      workspaceId: 'ws_turn',
+      codeSessionId: 'cs_tie',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_2',
+      status: 'completed',
+      contentMd: 'done',
+      blocks: [],
+      createdAt: t2,
+    });
+
+    // Other workspace must not bleed into ws_turn
+    await storage.repos.codeMessages.upsert({
+      id: 'm_other_ws',
+      workspaceId: 'ws_other',
+      codeSessionId: 'cs_other_ws',
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 't_1',
+      status: 'failed',
+      contentMd: 'other',
+      blocks: [],
+      createdAt: t1,
+    });
+
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_empty')).toBeNull();
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_human_only')).toBeNull();
+    expect(
+      await storage.repos.codeMessages.getLatestProviderStatus('cs_failed_then_streaming'),
+    ).toBeNull();
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_failed')).toBe('failed');
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_interrupted')).toBe(
+      'interrupted',
+    );
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_completed')).toBe(
+      'completed',
+    );
+    expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_tie')).toBe('completed');
+
+    expect(await storage.repos.codeMessages.getLatestProviderStatusesByWorkspace('ws_turn')).toEqual(
+      {
+        cs_failed: 'failed',
+        cs_interrupted: 'interrupted',
+        cs_completed: 'completed',
+        cs_tie: 'completed',
+      },
+    );
+  });
 });

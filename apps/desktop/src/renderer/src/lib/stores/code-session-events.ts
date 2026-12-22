@@ -10,6 +10,7 @@ import {
   type CodeSessionCreatedPayload,
   type CodeSessionDeletedPayload,
   type CodeSessionHandoffPayload,
+  type CodeSessionLastTurnStatus,
   type CodeSessionMessageCreatedPayload,
   type CodeSessionPrStatusResponse,
   type CodeSessionPullRequestsUpdatedPayload,
@@ -53,23 +54,6 @@ export interface CodeSessionLockConflict {
   lockedByCodeSessionId: string;
   lockedByTitle: string;
   worktreeId?: string;
-}
-
-export interface CodeSessionBotCardWorktree {
-  id: string;
-  branch: string | null;
-  origin: 'mounted' | 'managed';
-  role: 'writer' | 'reader';
-  prStatus: PullRequestStatus | null;
-}
-
-export interface CodeSessionBotCardSummary {
-  id: string;
-  title: string;
-  status: CodeSession['status'];
-  runtimeState: CodeSessionRuntimeState;
-  pendingApprovalCount: number;
-  worktrees: CodeSessionBotCardWorktree[];
 }
 
 /**
@@ -308,6 +292,7 @@ function mergeCodeSessionPatch(
   overrides?: {
     mounts?: CodeSessionSummary['mounts'];
     runtimeState?: CodeSessionRuntimeState;
+    lastTurnStatus?: CodeSessionLastTurnStatus | null;
     pendingApprovalCount?: number;
     pullRequestBindings?: CodeSessionSummary['pullRequestBindings'];
     pinnedPullRequest?: CodeSessionSummary['pinnedPullRequest'];
@@ -318,6 +303,10 @@ function mergeCodeSessionPatch(
     ...session,
     mounts: overrides?.mounts ?? existing?.mounts ?? [],
     runtimeState: overrides?.runtimeState ?? existing?.runtimeState ?? 'idle',
+    lastTurnStatus:
+      overrides?.lastTurnStatus !== undefined
+        ? overrides.lastTurnStatus
+        : (existing?.lastTurnStatus ?? null),
     pendingApprovalCount: overrides?.pendingApprovalCount ?? existing?.pendingApprovalCount ?? 0,
     pullRequestBindings:
       overrides?.pullRequestBindings ?? existing?.pullRequestBindings ?? [],
@@ -343,42 +332,6 @@ export function filterPendingApprovalsForCodeSession(
   codeSessionId: string,
 ): Approval[] {
   return approvals.filter((a) => a.codeSessionId === codeSessionId && a.status === 'pending');
-}
-
-/**
- * Compact Bot conversation card projection.
- * Intentionally excludes all message content, tool call blocks, and diffs.
- */
-export function projectCodeSessionBotCard(
-  session: CodeSessionSummary,
-  approvals?: Approval[],
-  prStatusBySession: Record<string, CodeSessionPrStatusResponse> = {},
-  approvalsHydrated?: boolean,
-): CodeSessionBotCardSummary {
-  const prMap = prStatusBySession[session.id]?.worktrees ?? {};
-  const livePending = approvals
-    ? approvals.filter((a) => a.codeSessionId === session.id && a.status === 'pending').length
-    : 0;
-  const pendingApprovalCount = approvals
-    ? approvalsHydrated
-      ? livePending
-      : Math.max(livePending, session.pendingApprovalCount)
-    : session.pendingApprovalCount;
-
-  return {
-    id: session.id,
-    title: session.title,
-    status: session.status,
-    runtimeState: session.runtimeState,
-    pendingApprovalCount,
-    worktrees: session.mounts.map((mount) => ({
-      id: mount.worktreeId,
-      branch: mount.worktree.branch,
-      origin: mount.worktree.origin,
-      role: mount.role,
-      prStatus: prMap[mount.worktreeId] ?? null,
-    })),
-  };
 }
 
 export function applyCodeSessionWsEvent(
@@ -463,6 +416,7 @@ export function applyCodeSessionWsEvent(
       const summary = mergeCodeSessionPatch(existing, p.codeSession, {
         mounts: p.mounts,
         runtimeState: p.runtimeState,
+        lastTurnStatus: p.lastTurnStatus,
         pendingApprovalCount: p.pendingApprovalCount,
       });
       return {
@@ -594,6 +548,7 @@ export function applyCodeSessionWsEvent(
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
           runtimeState: 'running',
+          lastTurnStatus: null,
           updatedAt: event.ts,
         })),
       };
@@ -725,6 +680,8 @@ export function applyCodeSessionWsEvent(
         (m) => m.status === 'streaming',
       );
       const prevStream = state.streamingBySession[p.codeSessionId];
+      const nextLastTurnStatus: CodeSessionLastTurnStatus =
+        p.status === 'failed' || p.status === 'interrupted' ? p.status : 'completed';
       return {
         ...state,
         messagesBySession,
@@ -736,6 +693,7 @@ export function applyCodeSessionWsEvent(
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
           runtimeState: stillStreaming ? s.runtimeState : 'idle',
+          lastTurnStatus: nextLastTurnStatus,
           updatedAt: event.ts,
         })),
       };
@@ -771,6 +729,7 @@ export function applyCodeSessionWsEvent(
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
           runtimeState: stillStreaming ? s.runtimeState : 'idle',
+          lastTurnStatus: 'interrupted',
           updatedAt: event.ts,
         })),
       };
@@ -814,6 +773,7 @@ export function applyCodeSessionWsEvent(
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
           runtimeState: stillStreaming ? s.runtimeState : 'idle',
+          lastTurnStatus: 'failed',
           updatedAt: event.ts,
         })),
       };

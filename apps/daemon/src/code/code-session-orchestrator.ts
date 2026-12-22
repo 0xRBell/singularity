@@ -802,14 +802,16 @@ export class CodeSessionOrchestrator {
     codeSession: CodeSession,
     opts?: { includeMounts?: boolean },
   ): Promise<void> {
-    const [mounts, pendingApprovalCount] = await Promise.all([
+    const [mounts, pendingApprovalCount, lastTurnStatus] = await Promise.all([
       opts?.includeMounts ? this.hydrateMounts(codeSession.id) : Promise.resolve(undefined),
       this.getPendingApprovalCount(workspaceId, codeSession.id),
+      this.options.storage.repos.codeMessages.getLatestProviderStatus(codeSession.id),
     ]);
     this.options.wsHub.broadcast(workspaceId, 'code_session.updated', {
       codeSession,
       ...(mounts ? { mounts } : {}),
       runtimeState: this.getRuntimeState(codeSession.id),
+      lastTurnStatus,
       pendingApprovalCount,
     });
   }
@@ -919,7 +921,7 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     opts?: { status?: CodeSessionStatus | 'all'; projectId?: string; linkedBotId?: string },
   ): Promise<CodeSessionSummary[]> {
-    const [sessions, allBindings, allPins] = await Promise.all([
+    const [sessions, allBindings, allPins, latestProviderStatuses] = await Promise.all([
       this.options.storage.repos.codeSessions.list(workspaceId, {
         status: opts?.status,
         projectId: opts?.projectId,
@@ -927,6 +929,7 @@ export class CodeSessionOrchestrator {
       }),
       this.options.storage.repos.pullRequestBindings.listByWorkspace(workspaceId),
       this.options.storage.repos.pullRequestBindings.listPinsByWorkspace(workspaceId),
+      this.options.storage.repos.codeMessages.getLatestProviderStatusesByWorkspace(workspaceId),
     ]);
 
     const bindingsBySession = new Map<string, PullRequestBinding[]>();
@@ -954,6 +957,7 @@ export class CodeSessionOrchestrator {
           ...session,
           mounts,
           runtimeState: this.getRuntimeState(session.id),
+          lastTurnStatus: latestProviderStatuses[session.id] ?? null,
           pendingApprovalCount,
           pullRequestBindings,
           pinnedPullRequest,
@@ -971,18 +975,20 @@ export class CodeSessionOrchestrator {
     if (!codeSession || codeSession.workspaceId !== workspaceId) {
       return null;
     }
-    const [mounts, pendingApprovals] = await Promise.all([
+    const [mounts, pendingApprovals, lastTurnStatus] = await Promise.all([
       this.hydrateMounts(codeSession.id),
       this.options.storage.repos.approvals.list(workspaceId, {
         status: 'pending',
         codeSessionId: codeSession.id,
       }),
+      this.options.storage.repos.codeMessages.getLatestProviderStatus(codeSession.id),
     ]);
     const associations = await this.buildPullRequestAssociations(codeSession.id, mounts);
     return {
       codeSession,
       mounts,
       runtimeState: this.getRuntimeState(codeSession.id),
+      lastTurnStatus,
       pendingApprovals,
       ...associations,
     };
@@ -1245,18 +1251,36 @@ export class CodeSessionOrchestrator {
           ? (targetProfile.defaultReasoningLevel ?? null)
           : existing.effort;
 
+    const nextTitle = patch.title?.trim() || existing.title;
+    const nextAutonomyPolicy = patch.autonomyPolicy ?? existing.autonomyPolicy;
+    const nextLinkedConversationId =
+      patch.linkedConversationId === null ? null : existing.linkedConversationId;
+
+    const nonUnlinkChanged =
+      nextTitle !== existing.title ||
+      nextProfileId !== existing.providerProfileId ||
+      nextModel !== existing.model ||
+      nextEffort !== existing.effort ||
+      nextAutonomyPolicy !== existing.autonomyPolicy ||
+      nextCodeMode !== existing.codeMode;
+    const unlinkChanged = nextLinkedConversationId !== existing.linkedConversationId;
+
     const updated: CodeSession = {
       ...existing,
-      title: patch.title?.trim() || existing.title,
+      title: nextTitle,
       providerProfileId: nextProfileId,
       model: nextModel,
       effort: nextEffort,
-      autonomyPolicy: patch.autonomyPolicy ?? existing.autonomyPolicy,
+      autonomyPolicy: nextAutonomyPolicy,
       codeMode: nextCodeMode,
-      updatedAt: new Date().toISOString(),
+      linkedConversationId: nextLinkedConversationId,
+      updatedAt: nonUnlinkChanged ? new Date().toISOString() : existing.updatedAt,
     };
 
-    const saved = await this.options.storage.repos.codeSessions.upsert(updated);
+    const saved =
+      nonUnlinkChanged || unlinkChanged
+        ? await this.options.storage.repos.codeSessions.upsert(updated)
+        : existing;
     let handoffTriggered = false;
 
     if (profileChanged) {
@@ -1882,7 +1906,10 @@ export class CodeSessionOrchestrator {
           onWaitStateChange: async (state) => {
             if (!this.activeTurns.has(codeSessionId)) return;
             this.runtimeStates.set(codeSessionId, state);
-            await this.broadcastUpdated(workspaceId, latestSession);
+            const currentSession =
+              (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ??
+              latestSession;
+            await this.broadcastUpdated(workspaceId, currentSession);
           },
         });
         return { decision };

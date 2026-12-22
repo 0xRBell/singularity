@@ -100,8 +100,8 @@
     onclick={toggleMenu}
     aria-haspopup="listbox"
     aria-expanded={open}
-    title="Link Code Session"
-    aria-label="Link Code Session"
+    title="Reference Code Session"
+    aria-label="Reference Code Session"
     class="relative flex items-center justify-center rounded-full transition-colors disabled:opacity-40 {compact
       ? 'h-6 w-6'
       : 'h-7 w-7'} {selectedIds.length > 0 || open
@@ -134,7 +134,7 @@
           bind:this={searchEl}
           bind:value={searchQuery}
           type="text"
-          placeholder="Link a Code Session..."
+          placeholder="Reference a Code Session..."
           class="min-w-0 flex-1 bg-transparent text-[12px] text-base-content placeholder:text-base-content/40 focus:outline-none"
         />
       </div>
