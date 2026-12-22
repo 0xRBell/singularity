@@ -1,8 +1,9 @@
-import type { Message } from '@singularity/contracts';
+import type { Checklist, Message } from '@singularity/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   buildHandoffContextPack,
   formatArchivedTranscript,
+  formatChecklistForHandoff,
 } from '../handoff.js';
 
 function makeMessage(overrides: Partial<Message> & { id: string }): Message {
@@ -174,5 +175,103 @@ describe('Deterministic Session Handoff Context Pack', () => {
     expect(pack!.olderCount).toBe(2);
     expect(pack!.promptPrefix).toContain('C'.repeat(120));
     expect(pack!.promptPrefix).toContain('Earlier history summary (2 older messages)');
+  });
+
+  it('formats open checklists and includes them in handoff context while omitting resolved or null checklists', () => {
+    const now = new Date().toISOString();
+    const openChecklist: Checklist = {
+      actorBotId: 'bot-1',
+      actorBotSlug: 'builder',
+      turnId: 'turn-1',
+      updatedAt: now,
+      items: [
+        { title: 'Done step', status: 'completed' },
+        { title: 'Skipped step', status: 'skipped' },
+        { title: 'Working step', status: 'in_progress' },
+        { title: 'Next step', status: 'pending' },
+        { title: 'Broken step', status: 'failed' },
+      ],
+    };
+
+    const resolvedChecklist: Checklist = {
+      actorBotId: 'bot-1',
+      actorBotSlug: 'builder',
+      turnId: 'turn-2',
+      updatedAt: now,
+      items: [
+        { title: 'Done step', status: 'completed' },
+        { title: 'Skipped step', status: 'skipped' },
+      ],
+    };
+
+    expect(formatChecklistForHandoff(null)).toBeNull();
+    expect(formatChecklistForHandoff(undefined)).toBeNull();
+    expect(formatChecklistForHandoff(resolvedChecklist)).toBeNull();
+    expect(formatChecklistForHandoff(openChecklist)).toBe(
+      [
+        'Current open checklist (2/5 resolved):',
+        '- [x] Done step',
+        '- [-] Skipped step (skipped)',
+        '- [~] Working step (in progress)',
+        '- [ ] Next step',
+        '- [!] Broken step (failed)',
+      ].join('\n'),
+    );
+
+    const messages = [
+      makeMessage({ id: 'm1', contentMd: 'First message' }),
+      makeMessage({ id: 'm2', contentMd: 'Second message' }),
+    ];
+
+    const withOpen = buildHandoffContextPack({
+      botSlug: 'builder',
+      conversationKind: 'direct_chat',
+      conversationTitle: 'Checklist feature',
+      toProviderProfileName: 'Claude',
+      messages,
+      checklist: openChecklist,
+    });
+    expect(withOpen).not.toBeNull();
+    expect(withOpen!.promptPrefix).toContain('Current open checklist (2/5 resolved):');
+    expect(withOpen!.promptPrefix).toContain('- [~] Working step (in progress)');
+    expect(
+      withOpen!.promptPrefix.indexOf('Current open checklist (2/5 resolved):'),
+    ).toBeLessThan(
+      withOpen!.promptPrefix.indexOf('Recent conversation history (oldest to newest):'),
+    );
+
+    const withResolved = buildHandoffContextPack({
+      botSlug: 'builder',
+      conversationKind: 'direct_chat',
+      conversationTitle: 'Checklist feature',
+      toProviderProfileName: 'Claude',
+      messages,
+      checklist: resolvedChecklist,
+    });
+    expect(withResolved).not.toBeNull();
+    expect(withResolved!.promptPrefix).not.toContain('Current open checklist');
+
+    const withNull = buildHandoffContextPack({
+      botSlug: 'builder',
+      conversationKind: 'direct_chat',
+      conversationTitle: 'Checklist feature',
+      toProviderProfileName: 'Claude',
+      messages,
+      checklist: null,
+    });
+    expect(withNull).not.toBeNull();
+    expect(withNull!.promptPrefix).not.toContain('Current open checklist');
+
+    const onlyChecklist = buildHandoffContextPack({
+      botSlug: 'builder',
+      conversationKind: 'direct_chat',
+      conversationTitle: 'Checklist feature',
+      toProviderProfileName: 'Claude',
+      messages: [],
+      checklist: openChecklist,
+    });
+    expect(onlyChecklist).not.toBeNull();
+    expect(onlyChecklist!.includedCount).toBe(0);
+    expect(onlyChecklist!.promptPrefix).toContain('Current open checklist (2/5 resolved):');
   });
 });

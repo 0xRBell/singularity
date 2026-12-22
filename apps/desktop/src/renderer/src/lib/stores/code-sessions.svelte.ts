@@ -216,6 +216,7 @@ class CodeSessionsStore {
         const existingSession = this.getSession(id);
         const summary: CodeSessionSummary = {
           ...detail.codeSession,
+          checklist: detail.codeSession.checklist ?? null,
           mounts: detail.mounts,
           runtimeState: detail.runtimeState,
           lastTurnStatus:
@@ -324,6 +325,16 @@ class CodeSessionsStore {
     }
   }
 
+  async dismissChecklist(codeSessionId: string): Promise<void> {
+    await daemonClient.dismissCodeSessionChecklist(codeSessionId);
+    const existing = this.getSession(codeSessionId);
+    if (!existing) return;
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...existing,
+      checklist: null,
+    });
+  }
+
   async stopSession(id: string): Promise<void> {
     const res = await daemonClient.stopCodeSession(id);
     const existing = this.getSession(id);
@@ -353,6 +364,9 @@ class CodeSessionsStore {
     const existing = this.getSession(id);
     this.sessions = upsertCodeSessionInList(this.sessions, {
       ...res.codeSession,
+      checklist: existing
+        ? (existing.checklist ?? null)
+        : (res.codeSession.checklist ?? null),
       mounts: existing?.mounts ?? [],
       runtimeState: existing?.runtimeState ?? 'idle',
       lastTurnStatus: existing?.lastTurnStatus ?? null,
@@ -405,6 +419,10 @@ class CodeSessionsStore {
     const removed = new Set(res.removedWorktreeIds);
     this.sessions = upsertCodeSessionInList(this.sessions, {
       ...res.codeSession,
+      checklist:
+        res.codeSession.checklist !== undefined
+          ? res.codeSession.checklist
+          : (existing?.checklist ?? null),
       mounts: (existing?.mounts ?? []).filter((m) => !removed.has(m.worktreeId)),
       runtimeState: 'idle',
       lastTurnStatus: existing?.lastTurnStatus ?? null,
@@ -424,6 +442,10 @@ class CodeSessionsStore {
     const existing = this.getSession(id);
     this.sessions = upsertCodeSessionInList(this.sessions, {
       ...res.codeSession,
+      checklist:
+        res.codeSession.checklist !== undefined
+          ? res.codeSession.checklist
+          : (existing?.checklist ?? null),
       mounts: res.mounts,
       runtimeState: 'idle',
       lastTurnStatus: existing?.lastTurnStatus ?? null,

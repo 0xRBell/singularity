@@ -576,6 +576,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
       interruptedRoutineRuns: 1,
       expiredApprovals: 1,
       resetServices: 1,
+      recoveredChecklists: 0,
     });
 
     const msg = await storage.repos.messages.getById('msg_inflight');
@@ -615,6 +616,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
       interruptedRoutineRuns: 0,
       expiredApprovals: 0,
       resetServices: 0,
+      recoveredChecklists: 0,
     });
     expect(await storage.repos.auditLogs.listRecent('ws_crash')).toHaveLength(1);
   });

@@ -12,6 +12,7 @@
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ChatCodeSessionsMenu from '$lib/components/chat/ChatCodeSessionsMenu.svelte';
+  import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
@@ -62,6 +63,14 @@
       conversationsStore.messagesByConversation[thread.parentConversationId] ?? [];
     return parentMsgs.find((m) => m.id === thread.parentMessageId) ?? null;
   });
+
+  let parentIsChannel = $derived(
+    Boolean(
+      thread.parentConversationId &&
+        conversationsStore.conversations.find((c) => c.id === thread.parentConversationId)
+          ?.kind === 'channel',
+    ),
+  );
 
   // Member Bots scoped to this Thread (falling back to parent conversation members, then workspace)
   let threadMemberBots = $derived.by((): Bot[] => {
@@ -350,6 +359,15 @@
   </div>
 
   <div class="mt-2 shrink-0 pt-2">
+    <ChecklistStrip
+      checklist={thread.checklist}
+      isRunning={Boolean(activeTurn)}
+      compact={true}
+      showActorAttribution={parentIsChannel}
+      resetKey={thread.id}
+      onDismiss={() => conversationsStore.dismissChecklist(thread.id)}
+    />
+
     {#if queuedTurns.length > 0}
       <div class="mb-2 space-y-1 rounded-xl bg-base-100/80 p-2 text-[11px] ring-1 ring-base-content/8">
         <div class="flex items-center gap-1 text-base-content/55">

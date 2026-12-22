@@ -646,6 +646,15 @@ export class DaemonClient {
     );
   }
 
+  dismissConversationChecklist(
+    conversationId: string,
+  ): Promise<{ conversationId: string; checklist: null }> {
+    return this.request<{ conversationId: string; checklist: null }>(
+      `/conversations/${encodeURIComponent(conversationId)}/checklist`,
+      { method: 'DELETE' },
+    );
+  }
+
   // ---- Workspace Files ----
   listFileTree(path = '', depth?: number): Promise<FileTreeResponse> {
     const params = new URLSearchParams();
@@ -1159,6 +1168,15 @@ export class DaemonClient {
     return this.request<StopCodeSessionResponse>(
       `/code-sessions/${encodeURIComponent(id)}/stop`,
       { method: 'POST' },
+    );
+  }
+
+  dismissCodeSessionChecklist(
+    codeSessionId: string,
+  ): Promise<{ codeSessionId: string; checklist: null }> {
+    return this.request<{ codeSessionId: string; checklist: null }>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/checklist`,
+      { method: 'DELETE' },
     );
   }
 

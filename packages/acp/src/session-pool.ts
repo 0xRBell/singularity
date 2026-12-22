@@ -132,6 +132,8 @@ export class SessionPool {
     const entry = this.entries.get(key);
     if (entry) {
       entry.busy = false;
+      entry.currentTurnSink = undefined;
+      entry.currentPermissionSink = undefined;
       entry.lastActiveAt = this.now();
     }
   }

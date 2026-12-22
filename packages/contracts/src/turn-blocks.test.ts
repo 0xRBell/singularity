@@ -143,6 +143,66 @@ describe('turn-blocks contracts and helpers', () => {
     });
   });
 
+  it('finalizeInFlightBlocks transitions in_progress plan steps without mutating input', () => {
+    const blocks: MessageBlock[] = [
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Step 1', status: 'completed' },
+          { title: 'Step 2', status: 'in_progress' },
+          { title: 'Step 3', status: 'skipped' },
+          { title: 'Step 4', status: 'pending' },
+          { title: 'Step 5', status: 'failed' },
+        ],
+      },
+    ];
+
+    const cancelled = finalizeInFlightBlocks(blocks, 'cancelled');
+    expect(cancelled).toEqual([
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Step 1', status: 'completed' },
+          { title: 'Step 2', status: 'pending' },
+          { title: 'Step 3', status: 'skipped' },
+          { title: 'Step 4', status: 'pending' },
+          { title: 'Step 5', status: 'failed' },
+        ],
+      },
+    ]);
+    // Input must not be mutated
+    expect(blocks[0]?.kind === 'plan' && blocks[0].steps[1]?.status).toBe('in_progress');
+
+    const failed = finalizeInFlightBlocks(blocks, 'failed');
+    expect(failed).toEqual([
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Step 1', status: 'completed' },
+          { title: 'Step 2', status: 'failed' },
+          { title: 'Step 3', status: 'skipped' },
+          { title: 'Step 4', status: 'pending' },
+          { title: 'Step 5', status: 'failed' },
+        ],
+      },
+    ]);
+    expect(blocks[0]?.kind === 'plan' && blocks[0].steps[1]?.status).toBe('in_progress');
+
+    // No-op plan block returns shallow copy with identical contents
+    const settled: MessageBlock[] = [
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Step 1', status: 'completed' },
+          { title: 'Step 2', status: 'skipped' },
+        ],
+      },
+    ];
+    const unchanged = finalizeInFlightBlocks(settled, 'cancelled');
+    expect(unchanged).toEqual(settled);
+    expect(unchanged).not.toBe(settled);
+  });
+
   it('stripTrailingErrorBlocks removes only trailing error blocks', () => {
     const blocks: MessageBlock[] = [
       { kind: 'text', text: 'Step 1' },

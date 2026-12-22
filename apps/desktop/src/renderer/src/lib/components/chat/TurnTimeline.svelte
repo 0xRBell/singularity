@@ -9,7 +9,6 @@
     ChevronDown,
     ChevronRight,
     FileDiff,
-    ListChecks,
     Square,
   } from '@lucide/svelte';
   import {
@@ -70,7 +69,7 @@
     }),
   );
 
-  let hasWorkRail = $derived(Boolean(timeline.plan) || timeline.workSteps.length > 0);
+  let hasWorkRail = $derived(timeline.workSteps.length > 0);
   let showLiveStatusRow = $derived(
     status === 'streaming' &&
       Boolean(timeline.activeStatusLabel) &&
@@ -282,56 +281,6 @@
         : 'my-2.5 space-y-2.5 pl-3.5'}"
       data-testid="turn-work-rail"
     >
-      {#if timeline.plan && timeline.plan.steps.length > 0}
-        <div
-          class="space-y-1 rounded-xl border border-base-content/8 bg-base-200/60 px-3 py-2 text-[12px]"
-          data-testid="turn-plan"
-        >
-          <div
-            class="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wider text-base-content/50 uppercase"
-          >
-            <ListChecks class="h-3 w-3" />
-            <span>Plan</span>
-          </div>
-          <div class="space-y-1 pt-0.5">
-            {#each timeline.plan.steps as planStep, planIdx (planIdx)}
-              <div class="flex items-start gap-2 text-[12px]">
-                {#if planStep.status === 'completed'}
-                  <Check class="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-                {:else if planStep.status === 'in_progress'}
-                  {#if status === 'streaming'}
-                    <span
-                      class="mt-1.5 inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary"
-                    ></span>
-                  {:else if status === 'failed'}
-                    <span
-                      class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-error/80"
-                    ></span>
-                  {:else}
-                    <span
-                      class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-base-content/35"
-                    ></span>
-                  {/if}
-                {:else if planStep.status === 'failed'}
-                  <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-error" />
-                {:else}
-                  <span
-                    class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-base-content/30"
-                  ></span>
-                {/if}
-                <span
-                  class={planStep.status === 'completed'
-                    ? 'text-base-content/60 line-through decoration-base-content/25'
-                    : 'text-base-content/85'}
-                >
-                  {planStep.title}
-                </span>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
-
       {#if visibility.compactCollapsed}
         <button
           type="button"

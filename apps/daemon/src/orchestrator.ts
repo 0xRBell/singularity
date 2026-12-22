@@ -4,10 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   appendTextBlock,
+  finalizeChecklistInFlight,
   finalizeInFlightBlocks,
+  isChecklistResolved,
   ProviderModelCatalogSchema,
   stripTrailingErrorBlocks,
   type Bot,
+  type Checklist,
+  type ChecklistItem,
   type Conversation,
   type McpServerConfig,
   type Message,
@@ -265,6 +269,7 @@ export class TurnOrchestrator {
   private readonly sessionReadOnlyFingerprint = new Map<string, string>();
   private readonly botConfigEpoch = new Map<string, number>();
   private readonly inFlightDirectChats = new Map<string, Promise<Conversation>>();
+  private readonly checklistQueues = new Map<string, Promise<void>>();
   private globalConfigEpoch = 0;
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
@@ -402,11 +407,143 @@ export class TurnOrchestrator {
 
   public hasActiveTurnForConversation(conversationId: string): boolean {
     for (const turn of this.activeTurns.values()) {
-      if (turn.conversationId === conversationId && !turn.cancelled) {
+      if (turn.conversationId === conversationId) {
         return true;
       }
     }
     return false;
+  }
+
+  private enqueueConversationChecklistOp<T>(
+    conversationId: string,
+    op: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.checklistQueues.get(conversationId) ?? Promise.resolve();
+    const result = prev.then(op, op);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.checklistQueues.set(conversationId, tail);
+    void tail.finally(() => {
+      if (this.checklistQueues.get(conversationId) === tail) {
+        this.checklistQueues.delete(conversationId);
+      }
+    });
+    return result;
+  }
+
+  private clearResolvedConversationChecklistIfNeeded(
+    workspaceId: string,
+    conversationId: string,
+  ): Promise<void> {
+    return this.enqueueConversationChecklistOp(conversationId, async () => {
+      const latest = await this.options.storage.repos.conversations.getById(conversationId);
+      if (!latest || !isChecklistResolved(latest.checklist)) {
+        return;
+      }
+      await this.options.storage.repos.conversations.setChecklist(conversationId, null);
+      this.options.wsHub.broadcast(workspaceId, 'conversation.checklist_updated', {
+        conversationId,
+        checklist: null,
+      });
+    });
+  }
+
+  public dismissChecklist(
+    workspaceId: string,
+    conversationId: string,
+  ): Promise<{ status: 'ok' } | { status: 'not_found' } | { status: 'turn_running' }> {
+    return this.enqueueConversationChecklistOp(conversationId, async () => {
+      const conv = await this.options.storage.repos.conversations.getById(conversationId);
+      if (!conv || conv.workspaceId !== workspaceId) {
+        return { status: 'not_found' };
+      }
+      if (this.hasActiveTurnForConversation(conversationId)) {
+        return { status: 'turn_running' };
+      }
+      await this.options.storage.repos.conversations.setChecklist(conversationId, null);
+      this.options.wsHub.broadcast(workspaceId, 'conversation.checklist_updated', {
+        conversationId,
+        checklist: null,
+      });
+      return { status: 'ok' };
+    });
+  }
+
+  private updateConversationChecklistFromPlan(params: {
+    workspaceId: string;
+    conversationId: string;
+    bot: Bot;
+    turnId: string;
+    steps: readonly ChecklistItem[];
+  }): Promise<void> {
+    return this.enqueueConversationChecklistOp(params.conversationId, async () => {
+      if (params.steps.length === 0) {
+        await this.options.storage.repos.conversations.setChecklist(
+          params.conversationId,
+          null,
+        );
+        this.options.wsHub.broadcast(params.workspaceId, 'conversation.checklist_updated', {
+          conversationId: params.conversationId,
+          checklist: null,
+        });
+        return;
+      }
+
+      const redactedItems: ChecklistItem[] = [];
+      for (const step of params.steps) {
+        const title = this.redactText(step.title).trim();
+        if (!title) continue;
+        redactedItems.push({ title, status: step.status });
+      }
+      if (redactedItems.length === 0) {
+        return;
+      }
+
+      const checklist: Checklist = {
+        items: redactedItems,
+        actorBotId: params.bot.id,
+        actorBotSlug: params.bot.slug,
+        turnId: params.turnId,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.options.storage.repos.conversations.setChecklist(
+        params.conversationId,
+        checklist,
+      );
+      this.options.wsHub.broadcast(params.workspaceId, 'conversation.checklist_updated', {
+        conversationId: params.conversationId,
+        checklist,
+      });
+    });
+  }
+
+  private finalizeConversationChecklistForTurn(
+    workspaceId: string,
+    conversationId: string,
+    turnId: string,
+    terminal: 'pending' | 'failed',
+  ): Promise<void> {
+    return this.enqueueConversationChecklistOp(conversationId, async () => {
+      const conv = await this.options.storage.repos.conversations.getById(conversationId);
+      if (!conv?.checklist || conv.checklist.turnId !== turnId) {
+        return;
+      }
+      const next = finalizeChecklistInFlight(
+        conv.checklist,
+        terminal,
+        new Date().toISOString(),
+      );
+      if (!next) {
+        return;
+      }
+      await this.options.storage.repos.conversations.setChecklist(conversationId, next);
+      this.options.wsHub.broadcast(workspaceId, 'conversation.checklist_updated', {
+        conversationId,
+        checklist: next,
+      });
+    });
   }
 
   public listQueuedTurns(conversationId: string): QueuedTurnSummary[] {
@@ -2724,7 +2861,33 @@ export class TurnOrchestrator {
 
     let driverTerminal: DriverTerminalState = null;
     let handle: AcpSessionHandle | null = null;
+    let delegationChecklistChain: Promise<void> = Promise.resolve();
+    let closedForDelegationChecklist = false;
+    const enqueueDelegationChecklistUpdate = (steps: readonly ChecklistItem[]): void => {
+      if (closedForDelegationChecklist) return;
+      delegationChecklistChain = delegationChecklistChain
+        .then(async () => {
+          await this.updateConversationChecklistFromPlan({
+            workspaceId: session.workspaceId,
+            conversationId: targetDirectChat.id,
+            bot: targetBot,
+            turnId: delegationTurnId,
+            steps,
+          });
+        })
+        .catch(() => {
+          // Best-effort checklist persistence
+        });
+    };
+    const flushAndStopDelegationChecklist = async (): Promise<void> => {
+      closedForDelegationChecklist = true;
+      await delegationChecklistChain;
+    };
     try {
+      await this.clearResolvedConversationChecklistIfNeeded(
+        session.workspaceId,
+        targetDirectChat.id,
+      );
       this.options.wsHub.broadcast(session.workspaceId, 'bot.status_changed', {
         botId: targetBot.id,
         conversationId: targetDirectChat.id,
@@ -2786,6 +2949,9 @@ export class TurnOrchestrator {
 
           const blockSnapshot = this.applyBlockEvent(mutableMessage.blocks, event);
           if (blockSnapshot) {
+            if (event.type === 'plan.updated' && event.steps) {
+              enqueueDelegationChecklistUpdate(event.steps);
+            }
             mutableMessage = {
               ...mutableMessage,
               updatedAt: new Date().toISOString(),
@@ -2877,6 +3043,7 @@ export class TurnOrchestrator {
       }
 
       await handle.prompt(delegationPrompt, delegationTurnId);
+      await flushAndStopDelegationChecklist();
 
       const terminal = driverTerminal as DriverTerminalState;
       if (activeDelegation.cancelled || terminal?.kind === 'interrupted') {
@@ -2885,6 +3052,13 @@ export class TurnOrchestrator {
       if (terminal?.kind === 'failed') {
         throw new Error(terminal.error);
       }
+
+      await this.finalizeConversationChecklistForTurn(
+        session.workspaceId,
+        targetDirectChat.id,
+        delegationTurnId,
+        'pending',
+      );
 
       const completed: Message = {
         ...mutableMessage,
@@ -2921,8 +3095,18 @@ export class TurnOrchestrator {
         hopCount: nextHopCount,
       };
     } catch (err) {
+      await flushAndStopDelegationChecklist();
       const errorMessage = err instanceof Error ? err.message : String(err);
       const safeErr = this.redactText(errorMessage);
+      const wasInterrupted =
+        activeDelegation.cancelled ||
+        (driverTerminal as DriverTerminalState)?.kind === 'interrupted';
+      await this.finalizeConversationChecklistForTurn(
+        session.workspaceId,
+        targetDirectChat.id,
+        delegationTurnId,
+        wasInterrupted ? 'pending' : 'failed',
+      );
       if (activeDelegation.cancelled) {
         const interrupted: Message = {
           ...mutableMessage,
@@ -2984,6 +3168,7 @@ export class TurnOrchestrator {
         hopCount: nextHopCount,
       };
     } finally {
+      await flushAndStopDelegationChecklist();
       this.activeDelegations.delete(delegationId);
       if (delegationHarnessToken) {
         this.options.harnessMcp?.revokeToken(delegationHarnessToken);
@@ -3042,6 +3227,8 @@ export class TurnOrchestrator {
     const contextType: SessionContextType = conversation.kind;
     const sessionKey = activeTurn.sessionKey;
 
+    await this.clearResolvedConversationChecklistIfNeeded(workspaceId, conversation.id);
+
     this.options.wsHub.broadcast(workspaceId, 'bot.status_changed', {
       botId: bot.id,
       conversationId: conversation.id,
@@ -3070,9 +3257,27 @@ export class TurnOrchestrator {
     let driverTerminal: DriverTerminalState = null;
 
     let checkpointChain: Promise<void> = Promise.resolve();
+    let checklistChain: Promise<void> = Promise.resolve();
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
     let dirtyDelta = false;
     let closedForCheckpoints = false;
+
+    const enqueueChecklistUpdate = (steps: readonly ChecklistItem[]): void => {
+      if (closedForCheckpoints) return;
+      checklistChain = checklistChain
+        .then(async () => {
+          await this.updateConversationChecklistFromPlan({
+            workspaceId,
+            conversationId: conversation.id,
+            bot,
+            turnId: activeTurn.turnId,
+            steps,
+          });
+        })
+        .catch(() => {
+          // Best-effort checklist persistence
+        });
+    };
 
     const enqueueCheckpoint = (snapshot: Message): void => {
       if (closedForCheckpoints) return;
@@ -3106,7 +3311,7 @@ export class TurnOrchestrator {
         clearTimeout(checkpointTimer);
         checkpointTimer = null;
       }
-      await checkpointChain;
+      await Promise.all([checkpointChain, checklistChain]);
     };
 
     activeTurn.applyLiveBlock = (block: MessageBlock) => {
@@ -3167,6 +3372,9 @@ export class TurnOrchestrator {
 
       const blockSnapshot = this.applyBlockEvent(mutableMessage.blocks, event);
       if (blockSnapshot) {
+        if (event.type === 'plan.updated' && event.steps) {
+          enqueueChecklistUpdate(event.steps);
+        }
         mutableMessage = {
           ...mutableMessage,
           updatedAt: new Date().toISOString(),
@@ -3427,6 +3635,13 @@ export class TurnOrchestrator {
         return;
       }
 
+      await this.finalizeConversationChecklistForTurn(
+        workspaceId,
+        conversation.id,
+        activeTurn.turnId,
+        'pending',
+      );
+
       const completed: Message = {
         ...mutableMessage,
         blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
@@ -3527,6 +3742,12 @@ export class TurnOrchestrator {
     mutableMessage: Message,
     reason?: string,
   ): Promise<void> {
+    await this.finalizeConversationChecklistForTurn(
+      activeTurn.workspaceId,
+      activeTurn.conversationId,
+      activeTurn.turnId,
+      'pending',
+    );
     const interrupted: Message = {
       ...mutableMessage,
       blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
@@ -3558,6 +3779,13 @@ export class TurnOrchestrator {
     this.revokeHarnessToken(sessionKey);
     this.sessionSpawnEpoch.delete(sessionKey);
     await this.sessionPool.evict(sessionKey);
+
+    await this.finalizeConversationChecklistForTurn(
+      activeTurn.workspaceId,
+      activeTurn.conversationId,
+      activeTurn.turnId,
+      'failed',
+    );
 
     const safeErrorMessage = this.redactText(errorMessage);
     const finalizedBlocks: MessageBlock[] = [
@@ -3942,6 +4170,11 @@ export class TurnOrchestrator {
     excludeMessageIds: string[];
     allBots: Bot[];
   }): Promise<string | undefined> {
+    const freshConversation =
+      (await this.options.storage.repos.conversations.getById(params.conversation.id)) ??
+      params.conversation;
+    const checklist = freshConversation.checklist ?? null;
+
     const history = await this.options.storage.repos.messages.listByConversation(
       params.conversation.id,
       { limit: 200 },
@@ -3958,7 +4191,9 @@ export class TurnOrchestrator {
         !excludeSet.has(m.id) &&
         (m.contentMd.trim().length > 0 || m.blocks.length > 0),
     );
-    if (eligible.length === 0) return undefined;
+    if (eligible.length === 0 && (!checklist || isChecklistResolved(checklist))) {
+      return undefined;
+    }
 
     let archiveFilePath: string | undefined;
     if (
@@ -4002,6 +4237,7 @@ export class TurnOrchestrator {
       messages: eligible,
       botSlugById,
       archiveFilePath,
+      checklist,
       maxMessages: DEFAULT_HANDOFF_MAX_MESSAGES,
       maxChars: DEFAULT_HANDOFF_MAX_CHARS,
     });

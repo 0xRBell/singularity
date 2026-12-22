@@ -15,10 +15,33 @@ describe('buildTurnTimeline', () => {
     });
 
     expect(model.workSteps).toEqual([]);
-    expect(model.plan).toBeNull();
+    expect('plan' in model).toBe(false);
     expect(model.finalResponseMd).toBe('Here is a clean direct reply.');
     expect(model.activeStatusLabel).toBeNull();
     expect(model.errorMessage).toBeNull();
+  });
+
+  it('ignores plan blocks so plan-only turns produce no work rail or inline plan section', () => {
+    const model = buildTurnTimeline({
+      blocks: [
+        {
+          kind: 'plan',
+          steps: [
+            { title: 'Draft response', status: 'completed' },
+            { title: 'Verify formatting', status: 'skipped' },
+          ],
+        },
+        { kind: 'text', text: 'Here is the final answer.' },
+      ],
+      contentMd: 'Here is the final answer.',
+      status: 'completed',
+    });
+
+    expect(model.workSteps).toEqual([]);
+    expect('plan' in model).toBe(false);
+    expect(model.finalResponseMd).toBe('Here is the final answer.');
+    expect(model.totalToolCalls).toBe(0);
+    expect(model.totalDiffs).toBe(0);
   });
 
   it('projects interleaved multi-step narration, tool bursts, plan, and final response', () => {
@@ -78,7 +101,7 @@ describe('buildTurnTimeline', () => {
       status: 'completed',
     });
 
-    expect(model.plan?.steps).toHaveLength(2);
+    expect('plan' in model).toBe(false);
     expect(model.workSteps).toHaveLength(2);
 
     expect(model.workSteps[0]).toMatchObject({

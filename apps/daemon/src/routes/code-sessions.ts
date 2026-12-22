@@ -317,6 +317,26 @@ export function createCodeSessionRoutes(
     }
   });
 
+  router.delete('/:id/checklist', async (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json(
+        { error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' },
+        403,
+      );
+    }
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.dismissChecklist(
+        workspaceId,
+        c.req.param('id'),
+      );
+      return c.json(result, 200);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   router.delete('/:id', async (c) => {
     const body = await parseOptionalJsonBody(c, DeleteCodeSessionInputSchema);
     if (!body.ok) return body.response;

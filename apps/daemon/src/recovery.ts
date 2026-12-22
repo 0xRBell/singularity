@@ -12,6 +12,7 @@ export interface BootCrashRecoverySummary {
   interruptedRoutineRuns: number;
   expiredApprovals: number;
   resetServices: number;
+  recoveredChecklists: number;
 }
 
 export interface RunBootCrashRecoveryOptions {
@@ -29,6 +30,7 @@ export interface RunBootCrashRecoveryOptions {
  * - In-flight `running` / `waiting_approval` Routine runs -> `interrupted`
  * - Orphaned `pending` Approvals (including Code Session approvals) -> `expired`
  * - Stale `running` / `starting` Service records -> `stopped` (before autostart brings them up)
+ * - In-flight `in_progress` Checklist items on Conversations & Code Sessions -> `pending`
  */
 export async function runBootCrashRecovery(
   options: RunBootCrashRecoveryOptions,
@@ -69,6 +71,13 @@ export async function runBootCrashRecovery(
 
   const resetServices =
     await storage.repos.services.resetRuntimeStatusesOnBoot(workspaceId);
+  const nowIso = new Date().toISOString();
+  const recoveredConversationChecklists =
+    await storage.repos.conversations.finalizeInFlightChecklists(workspaceId, nowIso);
+  const recoveredCodeSessionChecklists =
+    await storage.repos.codeSessions.finalizeInFlightChecklists(workspaceId, nowIso);
+  const recoveredChecklists =
+    recoveredConversationChecklists + recoveredCodeSessionChecklists;
 
   const summary: BootCrashRecoverySummary = {
     workspaceId,
@@ -80,6 +89,7 @@ export async function runBootCrashRecovery(
     interruptedRoutineRuns,
     expiredApprovals,
     resetServices,
+    recoveredChecklists,
   };
 
   const totalRecovered =
@@ -89,7 +99,8 @@ export async function runBootCrashRecovery(
     parkedSessions +
     interruptedRoutineRuns +
     expiredApprovals +
-    resetServices;
+    resetServices +
+    recoveredChecklists;
 
   if (totalRecovered > 0) {
     await storage.repos.auditLogs.append({
@@ -108,6 +119,7 @@ export async function runBootCrashRecovery(
         interruptedRoutineRuns,
         expiredApprovals,
         resetServices,
+        recoveredChecklists,
       },
       createdAt: new Date().toISOString(),
     });

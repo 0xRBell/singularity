@@ -33,6 +33,7 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ChatCodeSessionsMenu from './ChatCodeSessionsMenu.svelte';
+  import ChecklistStrip from './ChecklistStrip.svelte';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import Composer from './Composer.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
@@ -396,6 +397,7 @@
   let isEmptyHero = $derived(
     !isLoading &&
       messages.length === 0 &&
+      !conversation?.checklist &&
       unattachedApprovals.length === 0 &&
       activeLinkedCodeSessions.length === 0 &&
       pausedTraces.length === 0 &&
@@ -429,6 +431,16 @@
 
 {#snippet composerBox()}
   <div class="w-full">
+    <ChecklistStrip
+      checklist={conversation?.checklist}
+      isRunning={Boolean(activeTurn)}
+      showActorAttribution={isChannel}
+      resetKey={conversation?.id ?? ''}
+      onDismiss={conversation
+        ? () => conversationsStore.dismissChecklist(conversation.id)
+        : undefined}
+    />
+
     {#if queuedTurns.length > 0}
       <div
         class="mb-2.5 space-y-1.5 rounded-2xl border border-base-content/8 bg-base-200/85 px-3.5 py-2.5 text-[12px]"

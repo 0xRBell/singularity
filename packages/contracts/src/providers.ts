@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApprovalCategorySchema } from './approvals.js';
+import { ChecklistItemStatusSchema } from './checklists.js';
 
 export const DriverCapabilitiesSchema = z.object({
   supportsLoadSession: z.boolean().default(false),
@@ -158,7 +159,7 @@ export const TurnEventSchema = z.discriminatedUnion('type', [
     steps: z.array(
       z.object({
         title: z.string(),
-        status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
+        status: ChecklistItemStatusSchema,
       }),
     ),
   }),

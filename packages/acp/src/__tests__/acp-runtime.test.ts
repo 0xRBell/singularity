@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { ProviderProfile } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,7 +15,9 @@ import {
 } from '../driver.js';
 import type { AcpTurnEvent } from '../events.js';
 import { NoopIsolator, type IsolationPolicy } from '../isolator.js';
+import { JsonRpcStdioTransport } from '../jsonrpc.js';
 import {
+  AcpSessionRuntime,
   inferApprovalCategory,
   normalizePermissionPayload,
   shouldHardDenyIsolatedFilesystemAccess,
@@ -1100,5 +1104,594 @@ describe('ACP Session Runtime & Driver Integration', () => {
       'high',
       'xhigh',
     ]);
+  });
+
+  function createInMemoryRuntime(events: AcpTurnEvent[]) {
+    const clientToServer = new PassThrough();
+    const serverToClient = new PassThrough();
+    const transport = new JsonRpcStdioTransport({
+      stdin: clientToServer,
+      stdout: serverToClient,
+    });
+    const fakeChild = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      kill: () => true,
+    });
+    const runtime = new AcpSessionRuntime({
+      acpSessionId: 'mem-session-1',
+      capabilities: {
+        supportsLoadSession: false,
+        supportsSystemPrompt: 'none',
+        supportsMcpStdio: false,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: false,
+        supportsPermissionRequests: false,
+      },
+      transport,
+      child: fakeChild as unknown as import('node:child_process').ChildProcess,
+      cwd: os.tmpdir(),
+      stderrLog: [],
+      onEvent: (ev) => events.push(ev),
+    });
+
+    const sentPrompts: Array<{ id: number | string; method: string }> = [];
+    let buffer = '';
+    clientToServer.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as { id?: number | string; method?: string };
+        if (msg.id !== undefined && msg.method) {
+          sentPrompts.push({ id: msg.id, method: msg.method });
+        }
+      }
+    });
+
+    function notify(update: Record<string, unknown>) {
+      serverToClient.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: 'mem-session-1', update },
+        })}\n`,
+      );
+    }
+
+    function finishPrompt(id: number | string, stopReason = 'end_turn') {
+      serverToClient.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason },
+        })}\n`,
+      );
+    }
+
+    function failPrompt(id: number | string, message: string) {
+      serverToClient.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32000, message },
+        })}\n`,
+      );
+    }
+
+    async function waitForPromptRequest(): Promise<number | string> {
+      const deadline = Date.now() + 2000;
+      while (sentPrompts.length === 0) {
+        if (Date.now() > deadline) {
+          throw new Error('Timed out waiting for session/prompt request');
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return sentPrompts.shift()!.id;
+    }
+
+    return {
+      runtime,
+      notify,
+      finishPrompt,
+      failPrompt,
+      waitForPromptRequest,
+      cleanup: async () => {
+        transport.close('test complete');
+        clientToServer.end();
+        serverToClient.end();
+      },
+    };
+  }
+
+  it('normalizes native ACP plan entries preserving skipped and other canonical statuses', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('check plan', 'turn-plan-1');
+      const reqId = await harness.waitForPromptRequest();
+
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Done item', status: 'completed' },
+          { content: 'Skipped item', status: 'skipped' },
+          { title: 'Active item', status: 'running' },
+          { step: 'Broken item', status: 'error' },
+          { content: 'Waiting item', status: 'todo' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(reqId);
+      await promptPromise;
+
+      const planEvents = events.filter((e) => e.type === 'plan.updated');
+      expect(planEvents).toEqual([
+        {
+          type: 'plan.updated',
+          turnId: 'turn-plan-1',
+          steps: [
+            { title: 'Done item', status: 'completed' },
+            { title: 'Skipped item', status: 'skipped' },
+            { title: 'Active item', status: 'in_progress' },
+            { title: 'Broken item', status: 'failed' },
+            { title: 'Waiting item', status: 'pending' },
+          ],
+        },
+      ]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('suppresses recognized raw checklist tool calls (inline and streamed) and emits plan.updated instead', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('run checklist tools', 'turn-chk-1');
+      const reqId = await harness.waitForPromptRequest();
+
+      // 1. Inline rawInput on tool_call (TodoWrite)
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-todo-1',
+        title: 'TodoWrite',
+        status: 'in_progress',
+        rawInput: {
+          todos: [
+            { content: 'Inspect repo', status: 'completed' },
+            { content: 'Edit file', status: 'in_progress' },
+          ],
+        },
+      });
+      // Subsequent completion update for the same suppressed callId
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-todo-1',
+        status: 'completed',
+        rawOutput: { ok: true },
+      });
+
+      // 2. Streamed rawInput via tool_call_update (update_plan)
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-plan-2',
+        name: 'update_plan',
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-plan-2',
+        status: 'completed',
+        rawInput: {
+          plan: [
+            { step: 'Inspect repo', status: 'completed' },
+            { step: 'Edit file', status: 'completed' },
+            { step: 'Run tests', status: 'in_progress' },
+          ],
+        },
+      });
+
+      // 3. Normal non-checklist tool still emits tool.* events
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-read-1',
+        title: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        rawOutput: 'ok',
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      harness.finishPrompt(reqId);
+      await promptPromise;
+
+      const toolEvents = events.filter(
+        (e) =>
+          e.type === 'tool.started' ||
+          e.type === 'tool.output' ||
+          e.type === 'tool.completed',
+      );
+      expect(toolEvents.every((e) => 'callId' in e && e.callId === 'tc-read-1')).toBe(
+        true,
+      );
+
+      const planEvents = events.filter((e) => e.type === 'plan.updated');
+      expect(planEvents).toHaveLength(2);
+      expect(planEvents[0]).toEqual({
+        type: 'plan.updated',
+        turnId: 'turn-chk-1',
+        steps: [
+          { title: 'Inspect repo', status: 'completed' },
+          { title: 'Edit file', status: 'in_progress' },
+        ],
+      });
+      expect(planEvents[1]).toEqual({
+        type: 'plan.updated',
+        turnId: 'turn-chk-1',
+        steps: [
+          { title: 'Inspect repo', status: 'completed' },
+          { title: 'Edit file', status: 'completed' },
+          { title: 'Run tests', status: 'in_progress' },
+        ],
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('deduplicates identical native ACP plan and raw checklist tool call within the same turn, and resets between turns', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      // Turn 1: native plan + identical TodoWrite -> only 1 plan.updated
+      const turn1 = harness.runtime.prompt('turn 1', 'turn-dedup-1');
+      const req1 = await harness.waitForPromptRequest();
+
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Step A', status: 'completed' },
+          { content: 'Step B', status: 'in_progress' },
+        ],
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-dedup-1',
+        title: 'TodoWrite',
+        status: 'completed',
+        rawInput: {
+          todos: [
+            { content: 'Step A', status: 'completed' },
+            { content: 'Step B', status: 'in_progress' },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req1);
+      await turn1;
+
+      expect(events.filter((e) => e.type === 'plan.updated')).toHaveLength(1);
+
+      // Turn 2: same steps should emit again because per-turn dedup resets in prompt() finally
+      const turn2 = harness.runtime.prompt('turn 2', 'turn-dedup-2');
+      const req2 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Step A', status: 'completed' },
+          { content: 'Step B', status: 'in_progress' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req2);
+      await turn2;
+
+      const planEvents = events.filter((e) => e.type === 'plan.updated');
+      expect(planEvents).toHaveLength(2);
+      expect(planEvents[1]?.turnId).toBe('turn-dedup-2');
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('emits plan.updated with empty steps on explicit clear for both native plan and TodoWrite', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('clear checklists', 'turn-clear-1');
+      const reqId = await harness.waitForPromptRequest();
+
+      // Populate via native plan, then explicitly clear with entries: []
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Step 1', status: 'in_progress' }],
+      });
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [],
+      });
+
+      // Populate via TodoWrite, then explicitly clear with todos: []
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-clear-1',
+        title: 'TodoWrite',
+        status: 'completed',
+        rawInput: {
+          todos: [{ content: 'Step 2', status: 'in_progress' }],
+        },
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-clear-2',
+        title: 'TodoWrite',
+        status: 'completed',
+        rawInput: {
+          todos: [],
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(reqId);
+      await promptPromise;
+
+      const planEvents = events.filter((e) => e.type === 'plan.updated');
+      expect(planEvents).toEqual([
+        {
+          type: 'plan.updated',
+          turnId: 'turn-clear-1',
+          steps: [{ title: 'Step 1', status: 'in_progress' }],
+        },
+        {
+          type: 'plan.updated',
+          turnId: 'turn-clear-1',
+          steps: [],
+        },
+        {
+          type: 'plan.updated',
+          turnId: 'turn-clear-1',
+          steps: [{ title: 'Step 2', status: 'in_progress' }],
+        },
+        {
+          type: 'plan.updated',
+          turnId: 'turn-clear-1',
+          steps: [],
+        },
+      ]);
+
+      const toolEvents = events.filter(
+        (e) =>
+          e.type === 'tool.started' ||
+          e.type === 'tool.output' ||
+          e.type === 'tool.completed',
+      );
+      expect(toolEvents).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('emits zero plan.updated and zero tool.* events when recognized checklist tool_call has missing or unparseable rawInput', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('bad checklist input', 'turn-bad-1');
+      const reqId = await harness.waitForPromptRequest();
+
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-missing-input',
+        title: 'TodoWrite',
+        status: 'in_progress',
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-missing-input',
+        status: 'completed',
+        rawOutput: { ok: true },
+      });
+
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-unparseable-input',
+        name: 'update_plan',
+        status: 'completed',
+        rawInput: '{not valid json',
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-wrong-shape',
+        title: 'TodoWrite',
+        status: 'completed',
+        rawInput: { unrelated: 123 },
+      });
+
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(reqId);
+      await promptPromise;
+
+      expect(events.filter((e) => e.type === 'plan.updated')).toEqual([]);
+      expect(
+        events.filter(
+          (e) =>
+            e.type === 'tool.started' ||
+            e.type === 'tool.output' ||
+            e.type === 'tool.completed',
+        ),
+      ).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('suppresses trailing tool_call_update frames after a completed checklist tool_call', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('completed checklist call', 'turn-trail-1');
+      const reqId = await harness.waitForPromptRequest();
+
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-done-chk',
+        title: 'TodoWrite',
+        status: 'completed',
+        rawInput: {
+          todos: [{ content: 'Finish task', status: 'completed' }],
+        },
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-done-chk',
+        status: 'completed',
+        rawOutput: 'Todos updated successfully',
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-done-chk',
+        status: 'completed',
+        rawOutput: 'Second trailing update',
+      });
+
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(reqId);
+      await promptPromise;
+
+      expect(events.filter((e) => e.type === 'plan.updated')).toEqual([
+        {
+          type: 'plan.updated',
+          turnId: 'turn-trail-1',
+          steps: [{ title: 'Finish task', status: 'completed' }],
+        },
+      ]);
+      expect(
+        events.filter(
+          (e) =>
+            e.type === 'tool.started' ||
+            e.type === 'tool.output' ||
+            e.type === 'tool.completed',
+        ),
+      ).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('resets lastEmittedChecklistSteps and suppressedChecklistToolCallIds on prompt() failure and cancel', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      // 1. Failure path
+      const turn1 = harness.runtime.prompt('turn fails', 'turn-fail-1');
+      const req1 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-reused-after-fail',
+        title: 'TodoWrite',
+        status: 'in_progress',
+        rawInput: {
+          todos: [{ content: 'Step fail', status: 'in_progress' }],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.failPrompt(req1, 'simulated prompt failure');
+      await expect(turn1).rejects.toThrow('simulated prompt failure');
+
+      // Next turn: identical checklist steps must emit again, and callId is no longer suppressed
+      const turn2 = harness.runtime.prompt('turn after fail', 'turn-after-fail');
+      const req2 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Step fail', status: 'in_progress' }],
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-reused-after-fail',
+        status: 'completed',
+        rawOutput: 'not suppressed anymore',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req2);
+      await turn2;
+
+      expect(
+        events.filter((e) => e.type === 'plan.updated' && e.turnId === 'turn-after-fail'),
+      ).toEqual([
+        {
+          type: 'plan.updated',
+          turnId: 'turn-after-fail',
+          steps: [{ title: 'Step fail', status: 'in_progress' }],
+        },
+      ]);
+      expect(
+        events.some(
+          (e) =>
+            e.type === 'tool.completed' &&
+            e.turnId === 'turn-after-fail' &&
+            e.callId === 'tc-reused-after-fail',
+        ),
+      ).toBe(true);
+
+      // 2. Cancel path
+      const turn3 = harness.runtime.prompt('turn cancels', 'turn-cancel-1');
+      const req3 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-reused-after-cancel',
+        title: 'TodoWrite',
+        status: 'in_progress',
+        rawInput: {
+          todos: [{ content: 'Step cancel', status: 'in_progress' }],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      await harness.runtime.cancel();
+      harness.finishPrompt(req3, 'cancelled');
+      await turn3;
+
+      expect(
+        events.some((e) => e.type === 'turn.interrupted' && e.turnId === 'turn-cancel-1'),
+      ).toBe(true);
+
+      // Next turn after cancel: identical checklist steps must emit again, and callId is no longer suppressed
+      const turn4 = harness.runtime.prompt('turn after cancel', 'turn-after-cancel');
+      const req4 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Step cancel', status: 'in_progress' }],
+      });
+      harness.notify({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-reused-after-cancel',
+        status: 'completed',
+        rawOutput: 'also not suppressed anymore',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req4);
+      await turn4;
+
+      expect(
+        events.filter((e) => e.type === 'plan.updated' && e.turnId === 'turn-after-cancel'),
+      ).toEqual([
+        {
+          type: 'plan.updated',
+          turnId: 'turn-after-cancel',
+          steps: [{ title: 'Step cancel', status: 'in_progress' }],
+        },
+      ]);
+      expect(
+        events.some(
+          (e) =>
+            e.type === 'tool.completed' &&
+            e.turnId === 'turn-after-cancel' &&
+            e.callId === 'tc-reused-after-cancel',
+        ),
+      ).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
   });
 });

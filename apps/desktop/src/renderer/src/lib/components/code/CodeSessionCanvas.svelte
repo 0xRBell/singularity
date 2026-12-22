@@ -31,6 +31,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
+  import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
@@ -722,6 +723,14 @@
           </div>
         </div>
       {:else}
+        <ChecklistStrip
+          checklist={session.checklist}
+          {isRunning}
+          showActorAttribution={false}
+          resetKey={session.id}
+          onDismiss={() => codeSessionsStore.dismissChecklist(session.id)}
+        />
+
         <Composer
           bind:this={composerRef}
           bind:value={composerText}

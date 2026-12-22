@@ -1,6 +1,5 @@
 import type { MessageBlock, MessageStatus } from '@singularity/contracts';
 
-export type PlanBlock = Extract<MessageBlock, { kind: 'plan' }>;
 export type ToolCallBlock = Extract<MessageBlock, { kind: 'tool_call' }>;
 export type ThoughtBlock = Extract<MessageBlock, { kind: 'thought' }>;
 export type DiffBlock = Extract<MessageBlock, { kind: 'diff' }>;
@@ -18,7 +17,6 @@ export interface TurnWorkStep {
 }
 
 export interface TurnTimelineModel {
-  plan: PlanBlock | null;
   workSteps: TurnWorkStep[];
   finalResponseMd: string;
   activeStatusLabel: string | null;
@@ -363,15 +361,12 @@ export function buildTurnTimeline(params: {
 }): TurnTimelineModel {
   const { blocks, contentMd, status } = params;
 
-  let plan: PlanBlock | null = null;
   let errorMessage: string | null = null;
   let hasWorkBlock = false;
   let hasTextBlock = false;
 
   for (const block of blocks) {
-    if (block.kind === 'plan') {
-      plan = block;
-    } else if (block.kind === 'error') {
+    if (block.kind === 'error') {
       errorMessage = block.message;
     } else if (block.kind === 'text') {
       hasTextBlock = true;
@@ -397,7 +392,6 @@ export function buildTurnTimeline(params: {
       errorMessage,
     );
     return {
-      plan,
       workSteps: [],
       finalResponseMd: resolved.finalResponseMd,
       activeStatusLabel,
@@ -434,7 +428,6 @@ export function buildTurnTimeline(params: {
       ...(durationMs !== undefined ? { durationMs } : {}),
     };
     return {
-      plan,
       workSteps: [step],
       finalResponseMd: resolved.finalResponseMd,
       activeStatusLabel,
@@ -518,7 +511,6 @@ export function buildTurnTimeline(params: {
   });
 
   return {
-    plan,
     workSteps,
     finalResponseMd,
     activeStatusLabel,

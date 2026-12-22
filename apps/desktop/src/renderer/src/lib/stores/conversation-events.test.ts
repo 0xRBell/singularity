@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { Approval, MessageBlock, WsEventEnvelope } from '@singularity/contracts';
+import type {
+  Approval,
+  Checklist,
+  Conversation,
+  MessageBlock,
+  WsEventEnvelope,
+} from '@singularity/contracts';
 import {
   applyApprovalWsEvent,
+  applyConversationChecklistUpdate,
   applyConversationWsEvent,
   filterPendingApprovalsForConversation,
   mergeInitialMessageInMap,
@@ -893,5 +900,51 @@ describe('applyApprovalWsEvent', () => {
       payload: { approval: second },
     });
     expect(list.map((a) => a.id)).toEqual(['appr_1', 'appr_2']);
+  });
+});
+
+describe('applyConversationChecklistUpdate', () => {
+  function makeConversation(id: string, checklist: Checklist | null = null): Conversation {
+    return {
+      id,
+      workspaceId: 'ws_1',
+      kind: 'direct_chat',
+      title: `Conv ${id}`,
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: 'bot_1',
+      checklist,
+      archivedAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('updates and clears checklist on matching conversation and returns original array if missing', () => {
+    const initial: Conversation[] = [makeConversation('conv_1'), makeConversation('conv_2')];
+
+    const checklist: Checklist = {
+      items: [
+        { title: 'Read files', status: 'completed' },
+        { title: 'Patch store', status: 'in_progress' },
+      ],
+      actorBotId: 'bot_1',
+      actorBotSlug: 'builder',
+      turnId: 'turn_1',
+      updatedAt: '2026-01-01T00:05:00.000Z',
+    };
+
+    const untouched = applyConversationChecklistUpdate(initial, 'conv_missing', checklist);
+    expect(untouched).toBe(initial);
+
+    const updated = applyConversationChecklistUpdate(initial, 'conv_1', checklist);
+    expect(updated).not.toBe(initial);
+    expect(updated[0]?.checklist).toEqual(checklist);
+    expect(updated[1]).toBe(initial[1]);
+
+    const cleared = applyConversationChecklistUpdate(updated, 'conv_1', null);
+    expect(cleared[0]?.checklist).toBeNull();
+    expect(cleared[1]).toBe(initial[1]);
   });
 });

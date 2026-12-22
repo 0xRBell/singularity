@@ -34,6 +34,10 @@ _Avoid_: Sub-chat, reply chain
 A file a human uploads onto a message in a **Direct Chat**, **Channel**, or **Thread**.
 _Avoid_: File, image, blob, upload
 
+**Checklist**:
+An agent-maintained list of work steps on a **Code Session**, **Direct Chat**, **Channel**, or **Thread**, tracking progress from planned to completed.
+_Avoid_: Todo, todo list, task list, plan doc
+
 ### Code
 
 **Project**:
