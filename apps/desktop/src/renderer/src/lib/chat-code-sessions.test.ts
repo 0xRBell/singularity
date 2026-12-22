@@ -1,0 +1,447 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  Approval,
+  CodeSessionMountDetail,
+  CodeSessionSummary,
+  Worktree,
+} from '@singularity/contracts';
+import {
+  formatChatCodeSessionsChipLabel,
+  projectChatCodeSessions,
+  resolveBotAttributionMode,
+  shouldShowBotAttribution,
+} from './chat-code-sessions';
+
+const T1 = '2026-12-22T10:00:00.000Z';
+const T2 = '2026-12-22T10:05:00.000Z';
+const T3 = '2026-12-22T10:10:00.000Z';
+const T4 = '2026-12-22T10:15:00.000Z';
+
+function makeWorktree(overrides: Partial<Worktree> = {}): Worktree {
+  return {
+    id: 'wt_1',
+    workspaceId: 'ws_1',
+    projectId: 'proj_1',
+    origin: 'managed',
+    path: '/tmp/wt_1',
+    branch: 'singularity/fix-auth',
+    createdByCodeSessionId: 'cs_1',
+    createdAt: T1,
+    ...overrides,
+  };
+}
+
+function makeMount(overrides: Partial<CodeSessionMountDetail> = {}): CodeSessionMountDetail {
+  const worktree = overrides.worktree ?? makeWorktree();
+  return {
+    workspaceId: 'ws_1',
+    codeSessionId: 'cs_1',
+    worktreeId: worktree.id,
+    role: 'writer',
+    mountedAt: T1,
+    worktree,
+    projectName: 'singularity',
+    ...overrides,
+  };
+}
+
+function makeSummary(overrides: Partial<CodeSessionSummary> = {}): CodeSessionSummary {
+  return {
+    id: 'cs_1',
+    workspaceId: 'ws_1',
+    parentCodeSessionId: null,
+    title: 'Fix auth redirect',
+    slug: 'fix-auth-redirect',
+    lifecycle: 'collaborative',
+    providerProfileId: 'prof_1',
+    model: 'claude-sonnet-4',
+    effort: 'medium',
+    autonomyPolicy: 'code_default',
+    codeMode: 'unsupported',
+    status: 'active',
+    briefJson: null,
+    linkedConversationId: 'conv_1',
+    linkedBotId: 'bot_1',
+    createdAt: T1,
+    updatedAt: T1,
+    mounts: [makeMount()],
+    runtimeState: 'idle',
+    lastTurnStatus: null,
+    pendingApprovalCount: 0,
+    pullRequestBindings: [],
+    pinnedPullRequest: null,
+    primaryPullRequest: null,
+    ...overrides,
+  };
+}
+
+function makeApproval(overrides: Partial<Approval> = {}): Approval {
+  return {
+    id: 'appr_1',
+    workspaceId: 'ws_1',
+    botId: null,
+    codeSessionId: 'cs_1',
+    conversationId: null,
+    messageId: null,
+    routineRunId: null,
+    category: 'shell',
+    title: 'Run tests',
+    payload: { command: 'pnpm test' },
+    status: 'pending',
+    resolvedByActorId: null,
+    resolutionNote: null,
+    createdAt: T1,
+    resolvedAt: null,
+    ...overrides,
+  };
+}
+
+describe('projectChatCodeSessions', () => {
+  it('hides the chip at 0 active sessions even when archived sessions exist and excludes child sessions', () => {
+    const result = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [
+        makeSummary({ id: 'cs_archived_1', status: 'archived', updatedAt: T1 }),
+        makeSummary({ id: 'cs_archived_2', status: 'archived', updatedAt: T2 }),
+        makeSummary({
+          id: 'cs_child',
+          parentCodeSessionId: 'cs_parent',
+          runtimeState: 'running',
+        }),
+        makeSummary({ id: 'cs_other_conv', linkedConversationId: 'conv_other' }),
+      ],
+    });
+
+    expect(result.chip.visible).toBe(false);
+    expect(result.activeRows).toHaveLength(0);
+    expect(result.archivedRows.map((r) => r.session.id)).toEqual([
+      'cs_archived_2',
+      'cs_archived_1',
+    ]);
+    expect(result.archivedRows.every((r) => !r.canStop)).toBe(true);
+  });
+
+  it('sorts active rows by urgency rank (waiting_approval > running > failed > interrupted > idle), then updatedAt DESC, then id ASC', () => {
+    const result = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [
+        makeSummary({ id: 'cs_idle_old', updatedAt: T1, lastTurnStatus: 'completed' }),
+        makeSummary({ id: 'cs_idle_new_b', updatedAt: T4, lastTurnStatus: null }),
+        makeSummary({ id: 'cs_idle_new_a', updatedAt: T4, lastTurnStatus: 'completed' }),
+        makeSummary({ id: 'cs_interrupted', updatedAt: T4, lastTurnStatus: 'interrupted' }),
+        makeSummary({ id: 'cs_failed', updatedAt: T1, lastTurnStatus: 'failed' }),
+        makeSummary({ id: 'cs_running', updatedAt: T1, runtimeState: 'running' }),
+        makeSummary({
+          id: 'cs_waiting',
+          updatedAt: T1,
+          runtimeState: 'waiting_approval',
+          pendingApprovalCount: 1,
+        }),
+      ],
+    });
+
+    expect(result.activeRows.map((r) => [r.session.id, r.attentionState])).toEqual([
+      ['cs_waiting', 'waiting_approval'],
+      ['cs_running', 'running'],
+      ['cs_failed', 'failed'],
+      ['cs_interrupted', 'interrupted'],
+      ['cs_idle_new_a', 'idle'],
+      ['cs_idle_new_b', 'idle'],
+      ['cs_idle_old', 'idle'],
+    ]);
+    expect(result.attentionGroup).toHaveLength(4);
+    expect(result.idleGroup).toHaveLength(3);
+    expect(result.hasSplitGroups).toBe(true);
+    expect(result.idleCollapsedByDefault).toBe(false);
+  });
+
+  it('collapses idle group by default iff attentionGroup > 0 and idleGroup > 3', () => {
+    const fourIdle = [1, 2, 3, 4].map((i) =>
+      makeSummary({ id: `cs_idle_${i}`, updatedAt: T1 }),
+    );
+
+    // 0 attention + 4 idle -> NOT collapsed
+    const allIdle = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: fourIdle,
+    });
+    expect(allIdle.hasSplitGroups).toBe(false);
+    expect(allIdle.idleCollapsedByDefault).toBe(false);
+
+    // 1 attention + 4 idle -> collapsed
+    const mixed = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [makeSummary({ id: 'cs_run', runtimeState: 'running' }), ...fourIdle],
+    });
+    expect(mixed.hasSplitGroups).toBe(true);
+    expect(mixed.idleCollapsedByDefault).toBe(true);
+  });
+
+  it('escalates chip tone warn > accent > err > neutral and computes threadCountLabel', () => {
+    const warnRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [
+        makeSummary({ id: 'cs_w1', runtimeState: 'waiting_approval', pendingApprovalCount: 2 }),
+        makeSummary({ id: 'cs_w2', runtimeState: 'waiting_approval', pendingApprovalCount: 0 }),
+        makeSummary({ id: 'cs_r1', runtimeState: 'running' }),
+        makeSummary({ id: 'cs_f1', lastTurnStatus: 'failed' }),
+      ],
+    });
+    expect(warnRes.chip.tone).toBe('warn');
+    expect(warnRes.chip.pulsing).toBe(false);
+    expect(warnRes.chip.waitingApprovalsTotal).toBe(3); // 2 + max(1, 0)
+    expect(warnRes.chip.threadCountLabel).toBe('3');
+    expect(warnRes.chip.label).toBe('3 approvals · 1 running');
+
+    const accentRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [
+        makeSummary({ id: 'cs_r1', runtimeState: 'running' }),
+        makeSummary({ id: 'cs_r2', runtimeState: 'running' }),
+        makeSummary({ id: 'cs_f1', lastTurnStatus: 'failed' }),
+        makeSummary({ id: 'cs_i1' }),
+      ],
+    });
+    expect(accentRes.chip.tone).toBe('accent');
+    expect(accentRes.chip.pulsing).toBe(true);
+    expect(accentRes.chip.threadCountLabel).toBe('2');
+    expect(accentRes.chip.label).toBe('2 running · 1 failed (+1)');
+
+    const errRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [
+        makeSummary({ id: 'cs_int1', lastTurnStatus: 'interrupted' }),
+        makeSummary({ id: 'cs_int2', lastTurnStatus: 'interrupted' }),
+      ],
+    });
+    expect(errRes.chip.tone).toBe('err');
+    expect(errRes.chip.pulsing).toBe(false);
+    expect(errRes.chip.threadCountLabel).toBe('2');
+    expect(errRes.chip.label).toBe('2 interrupted');
+
+    const neutralRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [makeSummary({ id: 'cs_idle1', lastTurnStatus: 'completed' })],
+    });
+    expect(neutralRes.chip.tone).toBe('neutral');
+    expect(neutralRes.chip.pulsing).toBe(false);
+    expect(neutralRes.chip.threadCountLabel).toBe('1');
+    expect(neutralRes.chip.label).toBe('1 Code Session');
+  });
+
+  it('respects approvalsHydrated semantics for pendingApprovalCount', () => {
+    const session = makeSummary({
+      id: 'cs_1',
+      runtimeState: 'idle',
+      pendingApprovalCount: 1,
+    });
+    const resolvedApproval = makeApproval({ status: 'approved' });
+
+    // Hydrated store is authoritative -> drops to 0 and idle
+    const hydrated = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [session],
+      approvals: [resolvedApproval],
+      approvalsHydrated: true,
+    });
+    expect(hydrated.activeRows[0]?.pendingApprovalCount).toBe(0);
+    expect(hydrated.activeRows[0]?.attentionState).toBe('idle');
+
+    // Unhydrated store uses Math.max safeguard -> stays 1 and waiting_approval
+    const unhydrated = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [session],
+      approvals: [resolvedApproval],
+      approvalsHydrated: false,
+    });
+    expect(unhydrated.activeRows[0]?.pendingApprovalCount).toBe(1);
+    expect(unhydrated.activeRows[0]?.attentionState).toBe('waiting_approval');
+  });
+
+  it('picks Default Worktree (first managed mount, else first mount) and reports extra mount count', () => {
+    const mounted = makeMount({
+      worktreeId: 'wt_mounted',
+      worktree: makeWorktree({ id: 'wt_mounted', origin: 'mounted', branch: 'main' }),
+    });
+    const managed = makeMount({
+      worktreeId: 'wt_managed',
+      worktree: makeWorktree({
+        id: 'wt_managed',
+        origin: 'managed',
+        branch: 'singularity/feat-x',
+        projectId: 'proj_2',
+      }),
+      projectName: 'beta',
+    });
+
+    const result = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [makeSummary({ mounts: [mounted, managed] })],
+    });
+
+    expect(result.activeRows[0]?.primaryBranch).toBe('singularity/feat-x');
+    expect(result.activeRows[0]?.primaryProjectId).toBe('proj_2');
+    expect(result.activeRows[0]?.extraMountCount).toBe(1);
+  });
+});
+
+describe('formatChatCodeSessionsChipLabel', () => {
+  it('formats all spec combinations deterministically', () => {
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 1,
+        waitingApprovalsTotal: 0,
+        runningCount: 0,
+        failedCount: 0,
+        interruptedCount: 0,
+        idleCount: 1,
+      }),
+    ).toBe('1 Code Session');
+
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 3,
+        waitingApprovalsTotal: 0,
+        runningCount: 0,
+        failedCount: 0,
+        interruptedCount: 0,
+        idleCount: 3,
+      }),
+    ).toBe('3 Code Sessions');
+
+    // 2 running + 5 idle = 7 active sessions
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 7,
+        waitingApprovalsTotal: 0,
+        runningCount: 2,
+        failedCount: 0,
+        interruptedCount: 0,
+        idleCount: 5,
+      }),
+    ).toBe('2 running · 7 sessions');
+
+    // 1 approval + 2 running + 2 idle
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 5,
+        waitingApprovalsTotal: 1,
+        runningCount: 2,
+        failedCount: 0,
+        interruptedCount: 0,
+        idleCount: 2,
+      }),
+    ).toBe('1 approval · 2 running (+2)');
+
+    // 1 failed + 1 interrupted -> 2 failed
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 2,
+        waitingApprovalsTotal: 0,
+        runningCount: 0,
+        failedCount: 1,
+        interruptedCount: 1,
+        idleCount: 0,
+      }),
+    ).toBe('2 failed');
+
+    // 3 simultaneous attention tiers: joins first 2 segments; appends (+idle) only when idle > 0
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 3,
+        waitingApprovalsTotal: 1,
+        runningCount: 1,
+        failedCount: 1,
+        interruptedCount: 0,
+        idleCount: 0,
+      }),
+    ).toBe('1 approval · 1 running');
+    expect(
+      formatChatCodeSessionsChipLabel({
+        activeCount: 5,
+        waitingApprovalsTotal: 1,
+        runningCount: 1,
+        failedCount: 1,
+        interruptedCount: 0,
+        idleCount: 2,
+      }),
+    ).toBe('1 approval · 1 running (+2)');
+  });
+
+  it('handles empty mounts and detached HEAD mounts cleanly', () => {
+    const emptyRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [makeSummary({ id: 'cs_empty', mounts: [] })],
+    });
+    expect(emptyRes.activeRows[0]?.primaryBranch).toBeNull();
+    expect(emptyRes.activeRows[0]?.primaryProjectName).toBeNull();
+    expect(emptyRes.activeRows[0]?.primaryProjectId).toBeNull();
+    expect(emptyRes.activeRows[0]?.extraMountCount).toBe(0);
+
+    const detachedMount = makeMount({
+      worktree: makeWorktree({ branch: null, projectId: 'proj_detached' }),
+      projectName: undefined,
+    });
+    const detachedRes = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [makeSummary({ id: 'cs_detached', mounts: [detachedMount] })],
+    });
+    expect(detachedRes.activeRows[0]?.primaryBranch).toBeNull();
+    expect(detachedRes.activeRows[0]?.primaryProjectName).toBeNull();
+    expect(detachedRes.activeRows[0]?.primaryProjectId).toBe('proj_detached');
+  });
+});
+
+describe('Bot attribution rules', () => {
+  it('resolves attribution mode by conversation kind and parent kind', () => {
+    expect(resolveBotAttributionMode('channel')).toBe('always');
+    expect(resolveBotAttributionMode('thread', 'channel')).toBe('always');
+    expect(resolveBotAttributionMode('thread', null)).toBe('always');
+    expect(resolveBotAttributionMode('direct_chat')).toBe('mismatch_only');
+    expect(resolveBotAttributionMode('thread', 'direct_chat')).toBe('mismatch_only');
+  });
+
+  it('shows Bot attribution in Channels/Channel Threads and mismatched Direct Chats, omitting matching Direct Chats and null linkedBotId', () => {
+    expect(
+      shouldShowBotAttribution({ linkedBotId: null, mode: 'always' }),
+    ).toBe(false);
+    expect(
+      shouldShowBotAttribution({ linkedBotId: 'bot_1', mode: 'always' }),
+    ).toBe(true);
+    expect(
+      shouldShowBotAttribution({
+        linkedBotId: 'bot_1',
+        mode: 'mismatch_only',
+        directChatBotId: 'bot_1',
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowBotAttribution({
+        linkedBotId: 'bot_2',
+        mode: 'mismatch_only',
+        directChatBotId: 'bot_1',
+      }),
+    ).toBe(true);
+  });
+});

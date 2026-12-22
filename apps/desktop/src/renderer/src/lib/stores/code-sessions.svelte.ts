@@ -72,7 +72,9 @@ class CodeSessionsStore {
   }
 
   sessionsForConversation(conversationId: string): CodeSessionSummary[] {
-    return this.sessions.filter((s) => s.linkedConversationId === conversationId);
+    return this.sessions.filter(
+      (s) => s.linkedConversationId === conversationId && s.parentCodeSessionId === null,
+    );
   }
 
   async hydrate(): Promise<void> {
@@ -166,6 +168,7 @@ class CodeSessionsStore {
       ...res.codeSession,
       mounts: res.mounts,
       runtimeState: 'running',
+      lastTurnStatus: null,
       pendingApprovalCount: 0,
       pullRequestBindings: [],
       pinnedPullRequest: null,
@@ -210,21 +213,26 @@ class CodeSessionsStore {
           daemonClient.listCodeMessages(id, { limit: 50 }),
         ]);
         if (this.openSessionSeq.get(id) !== seq) return;
+        const existingSession = this.getSession(id);
         const summary: CodeSessionSummary = {
           ...detail.codeSession,
           mounts: detail.mounts,
           runtimeState: detail.runtimeState,
+          lastTurnStatus:
+            detail.lastTurnStatus !== undefined
+              ? detail.lastTurnStatus
+              : (existingSession?.lastTurnStatus ?? null),
           pendingApprovalCount: detail.pendingApprovals.length,
           pullRequestBindings:
-            detail.pullRequestBindings ?? this.getSession(id)?.pullRequestBindings ?? [],
+            detail.pullRequestBindings ?? existingSession?.pullRequestBindings ?? [],
           pinnedPullRequest:
             detail.pinnedPullRequest !== undefined
               ? detail.pinnedPullRequest
-              : (this.getSession(id)?.pinnedPullRequest ?? null),
+              : (existingSession?.pinnedPullRequest ?? null),
           primaryPullRequest:
             detail.primaryPullRequest !== undefined
               ? detail.primaryPullRequest
-              : (this.getSession(id)?.primaryPullRequest ?? null),
+              : (existingSession?.primaryPullRequest ?? null),
         };
         this.sessions = upsertCodeSessionInList(this.sessions, summary);
         this.messagesBySession = {
@@ -310,18 +318,25 @@ class CodeSessionsStore {
       this.sessions = upsertCodeSessionInList(this.sessions, {
         ...existing,
         runtimeState: 'running',
+        lastTurnStatus: null,
         updatedAt: res.message.createdAt,
       });
     }
   }
 
   async stopSession(id: string): Promise<void> {
-    await daemonClient.stopCodeSession(id);
+    const res = await daemonClient.stopCodeSession(id);
     const existing = this.getSession(id);
     if (existing) {
       this.sessions = upsertCodeSessionInList(this.sessions, {
         ...existing,
         runtimeState: 'idle',
+        ...(res.stopped
+          ? {
+              lastTurnStatus: existing.lastTurnStatus ?? 'interrupted',
+              pendingApprovalCount: 0,
+            }
+          : {}),
       });
     }
     this.streamingBySession = {
@@ -340,12 +355,17 @@ class CodeSessionsStore {
       ...res.codeSession,
       mounts: existing?.mounts ?? [],
       runtimeState: existing?.runtimeState ?? 'idle',
+      lastTurnStatus: existing?.lastTurnStatus ?? null,
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
       pullRequestBindings: existing?.pullRequestBindings ?? [],
       pinnedPullRequest: existing?.pinnedPullRequest ?? null,
       primaryPullRequest: existing?.primaryPullRequest ?? null,
     });
     return { handoffTriggered: res.handoffTriggered };
+  }
+
+  async unlinkFromConversation(id: string): Promise<void> {
+    await this.updateSession(id, { linkedConversationId: null });
   }
 
   async addMount(id: string, input: AddCodeSessionMountInput): Promise<void> {
@@ -387,6 +407,7 @@ class CodeSessionsStore {
       ...res.codeSession,
       mounts: (existing?.mounts ?? []).filter((m) => !removed.has(m.worktreeId)),
       runtimeState: 'idle',
+      lastTurnStatus: existing?.lastTurnStatus ?? null,
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
       pullRequestBindings: existing?.pullRequestBindings ?? [],
       pinnedPullRequest: existing?.pinnedPullRequest ?? null,
@@ -405,6 +426,7 @@ class CodeSessionsStore {
       ...res.codeSession,
       mounts: res.mounts,
       runtimeState: 'idle',
+      lastTurnStatus: existing?.lastTurnStatus ?? null,
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
       pullRequestBindings: existing?.pullRequestBindings ?? [],
       pinnedPullRequest: existing?.pinnedPullRequest ?? null,

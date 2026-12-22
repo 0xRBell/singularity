@@ -29,10 +29,10 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
-  import CodeSessionBotCard from '$lib/components/code/CodeSessionBotCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import ChatCodeSessionsMenu from './ChatCodeSessionsMenu.svelte';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import Composer from './Composer.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
@@ -149,8 +149,12 @@
   let conversationApprovals = $derived(
     conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
   );
-  let linkedCodeSessions = $derived(
-    conversation ? codeSessionsStore.sessionsForConversation(conversation.id) : [],
+  let activeLinkedCodeSessions = $derived(
+    conversation
+      ? codeSessionsStore
+          .sessionsForConversation(conversation.id)
+          .filter((s) => s.status === 'active')
+      : [],
   );
   let stagedCodeSessions = $derived(
     referencedCodeSessionIds
@@ -393,7 +397,7 @@
     !isLoading &&
       messages.length === 0 &&
       unattachedApprovals.length === 0 &&
-      linkedCodeSessions.length === 0 &&
+      activeLinkedCodeSessions.length === 0 &&
       pausedTraces.length === 0 &&
       queuedTurns.length === 0,
   );
@@ -409,6 +413,16 @@
     } else if (referencedCodeSessionIds.length < 10) {
       referencedCodeSessionIds = [...referencedCodeSessionIds, codeSessionId];
     }
+  }
+
+  function stageCodeSessionRef(codeSessionId: string): void {
+    if (
+      referencedCodeSessionIds.includes(codeSessionId) ||
+      referencedCodeSessionIds.length >= 10
+    ) {
+      return;
+    }
+    referencedCodeSessionIds = [...referencedCodeSessionIds, codeSessionId];
   }
 
 </script>
@@ -602,11 +616,11 @@
         <div class="w-48 shrink-0"></div>
       {/if}
       <div
-        class="titlebar-drag flex min-w-0 flex-1 items-center py-2.5 {uiStore.leftRailOpen
+        class="titlebar-drag flex min-w-0 flex-1 items-center py-2.5 max-sm:py-1 {uiStore.leftRailOpen
           ? 'pl-6'
           : ''}"
       >
-      <div class="titlebar-no-drag flex min-w-0 items-center gap-2">
+      <div class="titlebar-no-drag flex min-w-0 max-w-full items-center gap-2">
         {#if isChannel && conversation}
           <button
             type="button"
@@ -668,6 +682,18 @@
           >
             <Pencil class="h-3.5 w-3.5" />
           </button>
+        {/if}
+
+        {#if conversation}
+          <ChatCodeSessionsMenu
+            {conversation}
+            directChatBotId={conversation.kind === 'direct_chat'
+              ? (activeBot?.id ?? conversation.defaultResponderBotId ?? null)
+              : null}
+            referencedSessionIds={referencedCodeSessionIds}
+            onReferenceSession={stageCodeSessionRef}
+            variant="header"
+          />
         {/if}
       </div>
       </div>
@@ -804,14 +830,6 @@
           <div class="space-y-3 py-3">
             {#each unattachedApprovals as approval (approval.id)}
               <ApprovalCard {approval} inline={true} />
-            {/each}
-          </div>
-        {/if}
-
-        {#if linkedCodeSessions.length > 0}
-          <div class="space-y-2 py-3">
-            {#each linkedCodeSessions as codeSession (codeSession.id)}
-              <CodeSessionBotCard session={codeSession} />
             {/each}
           </div>
         {/if}

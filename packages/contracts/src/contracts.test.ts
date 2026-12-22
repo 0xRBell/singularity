@@ -15,6 +15,7 @@ import {
   CodeMessageAuthorKindSchema,
   CodeMessageSchema,
   CodeModeSchema,
+  CodeSessionLastTurnStatusSchema,
   CodeSessionLifecycleSchema,
   CodeSessionMountDetailSchema,
   CodeSessionMountRoleSchema,
@@ -23,6 +24,7 @@ import {
   CodeSessionSchema,
   CodeSessionStatusSchema,
   CodeSessionSummarySchema,
+  CodeSessionUpdatedPayloadSchema,
   ConversationSchema,
   CreateBotInputSchema,
   CreateCodeSessionInputSchema,
@@ -39,6 +41,7 @@ import {
   DriverCapabilitiesSchema,
   GenerateBotAvatarInputSchema,
   GenerateBotAvatarResponseSchema,
+  GetCodeSessionResponseSchema,
   GlobalSearchResponseSchema,
   MASCOT_BODY_IDS,
   MASCOT_COLOR_IDS,
@@ -887,6 +890,56 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       UpdateCodeSessionInputSchema.parse({ autonomyPolicy: 'code_loose', codeMode: 'on' })
         .autonomyPolicy,
     ).toBe('code_loose');
+    expect(
+      UpdateCodeSessionInputSchema.parse({ linkedConversationId: null }).linkedConversationId,
+    ).toBeNull();
+    expect(
+      UpdateCodeSessionInputSchema.safeParse({ linkedConversationId: 'conv_1' }).success,
+    ).toBe(false);
+
+    expect(summary.lastTurnStatus).toBeNull();
+    for (const st of ['completed', 'interrupted', 'failed'] as const) {
+      expect(CodeSessionLastTurnStatusSchema.parse(st)).toBe(st);
+      expect(
+        CodeSessionSummarySchema.parse({
+          ...cs,
+          mounts: [mountDetail],
+          runtimeState: 'idle',
+          lastTurnStatus: st,
+          pendingApprovalCount: 0,
+        }).lastTurnStatus,
+      ).toBe(st);
+      expect(
+        GetCodeSessionResponseSchema.parse({
+          codeSession: cs,
+          mounts: [mountDetail],
+          runtimeState: 'idle',
+          lastTurnStatus: st,
+          pendingApprovals: [],
+        }).lastTurnStatus,
+      ).toBe(st);
+    }
+    expect(CodeSessionLastTurnStatusSchema.safeParse('streaming').success).toBe(false);
+    expect(
+      GetCodeSessionResponseSchema.parse({
+        codeSession: cs,
+        mounts: [mountDetail],
+        runtimeState: 'idle',
+        pendingApprovals: [],
+      }).lastTurnStatus,
+    ).toBeNull();
+    expect(
+      CodeSessionUpdatedPayloadSchema.parse({
+        codeSession: cs,
+        lastTurnStatus: 'failed',
+      }).lastTurnStatus,
+    ).toBe('failed');
+    expect(
+      CodeSessionUpdatedPayloadSchema.parse({
+        codeSession: cs,
+        lastTurnStatus: null,
+      }).lastTurnStatus,
+    ).toBeNull();
     expect(
       SendCodeMessageInputSchema.parse({ contentMd: '  Continue  ', writeWorktreeIds: ['wt_1'] }),
     ).toEqual({ contentMd: 'Continue', writeWorktreeIds: ['wt_1'] });

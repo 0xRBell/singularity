@@ -2638,6 +2638,473 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     ws.close();
   });
 
+  it('supports human-only persisted unlink (active, running with approval, archived, idempotent) and rejects non-human 403 / non-null 400 (SIN-9 M2)', async () => {
+    let turnStartedResolve!: () => void;
+    const turnStarted = new Promise<void>((r) => {
+      turnStartedResolve = r;
+    });
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((r) => {
+      releaseTurn = r;
+    });
+    let promptCount = 0;
+
+    const driver = createMockDriver({
+      id: 'driver-unlink',
+      onPrompt: async (_text, params, turnId) => {
+        promptCount += 1;
+        if (promptCount === 1) {
+          turnStartedResolve();
+          const permPromise = params.onPermissionRequest?.({
+            requestId: 'req_unlink_1',
+            turnId: turnId ?? 't1',
+            acpSessionId: 'acp_unlink_1',
+            category: 'shell',
+            title: 'Run tests',
+            payload: { command: 'pnpm test' },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+          });
+          await turnGate;
+          await permPromise;
+        }
+        params.onEvent?.({
+          type: 'message.delta',
+          turnId: turnId ?? 't1',
+          delta: 'Unlink test complete',
+        });
+        params.onEvent?.({
+          type: 'turn.completed',
+          turnId: turnId ?? 't1',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-unlink', 'Unlink Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'unlink-repo');
+    const proj = await registerProject(daemon, repoPath, 'Unlink Repo');
+
+    // Seed a Bot and Conversation so we can link the Code Session to both
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'unlink-bot',
+        name: 'Unlink Bot',
+        avatar: { kind: 'emoji', value: '🤖' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = (await botRes.json()) as { id: string };
+
+    const now = new Date().toISOString();
+    const conv = await storage.repos.conversations.upsert({
+      id: 'conv_unlink_test',
+      workspaceId: 'ws_default',
+      kind: 'direct_chat',
+      title: 'Unlink Chat',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: bot.id,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Launch linked session via orchestrator (turn 1 pauses on approval + turnGate)
+    const created = await daemon.codeSessionOrchestrator.createCodeSession(
+      'ws_default',
+      {
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Linked Running Session',
+        prompt: 'Start work',
+        createWorktree: true,
+      },
+      {
+        actorKind: 'bot',
+        actorId: bot.id,
+        linkedBotId: bot.id,
+        linkedConversationId: conv.id,
+      },
+    );
+    const csId = created.codeSession.id;
+    await turnStarted;
+    const approvalCreatedEvent = await waitForEvent(events, (e) => e.type === 'approval.created');
+    const approvalId = (approvalCreatedEvent.payload as { approval: { id: string } }).approval.id;
+
+    // Non-null linkedConversationId rejected with 400
+    const badPatchRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ linkedConversationId: 'conv_other' }),
+    });
+    expect(badPatchRes.status).toBe(400);
+
+    // Non-human actor unlink rejected with 403
+    const { Hono } = await import('hono');
+    const { createCodeSessionRoutes } = await import('../routes/code-sessions.js');
+    const botApp = new Hono();
+    botApp.use('*', async (c, next) => {
+      (c as unknown as { set(k: string, v: unknown): void }).set('requestContext', {
+        workspaceId: 'ws_default',
+        actor: { kind: 'bot', id: bot.id },
+      });
+      await next();
+    });
+    botApp.route(
+      '/code-sessions',
+      createCodeSessionRoutes({ storage, orchestrator: daemon.codeSessionOrchestrator }),
+    );
+    const botUnlinkRes = await botApp.request(`/code-sessions/${csId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ linkedConversationId: null }),
+    });
+    expect(botUnlinkRes.status).toBe(403);
+    expect(await botUnlinkRes.json()).toEqual({
+      error: 'Only human actors may unlink a Code Session from a conversation',
+    });
+
+    // Still linked in SQLite
+    expect((await storage.repos.codeSessions.getById(csId))?.linkedConversationId).toBe(conv.id);
+
+    // Human unlink while waiting_approval / turn running succeeds without stopping turn or clearing approval
+    const updatedAtBeforeUnlink = (await storage.repos.codeSessions.getById(csId))?.updatedAt;
+    const seqBeforeUnlink = events[events.length - 1]?.seq ?? 0;
+    const unlinkRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ linkedConversationId: null }),
+    });
+    expect(unlinkRes.status).toBe(200);
+    const unlinkBody = (await unlinkRes.json()) as UpdateCodeSessionResponse;
+    expect(unlinkBody.handoffTriggered).toBe(false);
+    expect(unlinkBody.codeSession.linkedConversationId).toBeNull();
+    expect(unlinkBody.codeSession.linkedBotId).toBe(bot.id);
+    expect(unlinkBody.codeSession.updatedAt).toBe(updatedAtBeforeUnlink);
+
+    // Persisted in SQLite, turn still active, approval still pending, writer lock intact
+    const storedAfterUnlink = await storage.repos.codeSessions.getById(csId);
+    expect(storedAfterUnlink?.linkedConversationId).toBeNull();
+    expect(storedAfterUnlink?.linkedBotId).toBe(bot.id);
+    expect(daemon.codeSessionOrchestrator.getRuntimeState(csId)).toBe('waiting_approval');
+    expect((await storage.repos.approvals.getById(approvalId))?.status).toBe('pending');
+    const mountsDuringTurn = await storage.repos.codeSessions.listMounts(csId);
+    expect(mountsDuringTurn.some((m) => m.role === 'writer')).toBe(true);
+
+    // Broadcast code_session.updated with linkedConversationId: null and lastTurnStatus: null (streaming)
+    const unlinkEvent = await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeUnlink &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string; linkedConversationId: string | null } })
+          .codeSession?.id === csId,
+    );
+    const unlinkPayload = unlinkEvent.payload as {
+      codeSession: { linkedConversationId: string | null; linkedBotId: string | null };
+      lastTurnStatus: string | null;
+      runtimeState: string;
+    };
+    expect(unlinkPayload.codeSession.linkedConversationId).toBeNull();
+    expect(unlinkPayload.codeSession.linkedBotId).toBe(bot.id);
+    expect(unlinkPayload.lastTurnStatus).toBeNull();
+    expect(unlinkPayload.runtimeState).toBe('waiting_approval');
+
+    // Approve and verify the resulting running broadcast does NOT resurface stale linkedConversationId
+    const seqBeforeResolve = events[events.length - 1]?.seq ?? 0;
+    const resolveRes = await fetch(`${daemon.url}/api/v1/approvals/${approvalId}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'approve_once' }),
+    });
+    expect(resolveRes.status).toBe(200);
+    const resumedRunningEvent = await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeResolve &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          csId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'running',
+    );
+    expect(
+      (resumedRunningEvent.payload as { codeSession: { linkedConversationId: string | null } })
+        .codeSession.linkedConversationId,
+    ).toBeNull();
+
+    releaseTurn();
+    await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeResolve &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          csId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    // Idempotent unlink when already null returns 200 without bumping updatedAt and broadcasts lastTurnStatus: 'completed'
+    const updatedAtBeforeIdem = (await storage.repos.codeSessions.getById(csId))?.updatedAt;
+    const seqBeforeIdem = events[events.length - 1]?.seq ?? 0;
+    const idemRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ linkedConversationId: null }),
+    });
+    expect(idemRes.status).toBe(200);
+    const idemBody = (await idemRes.json()) as UpdateCodeSessionResponse;
+    expect(idemBody.codeSession.updatedAt).toBe(updatedAtBeforeIdem);
+    expect(idemBody.handoffTriggered).toBe(false);
+    expect(idemBody.codeSession.linkedConversationId).toBeNull();
+    expect(idemBody.codeSession.linkedBotId).toBe(bot.id);
+
+    const idemEvent = await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeIdem &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string } }).codeSession?.id === csId,
+    );
+    expect((idemEvent.payload as { lastTurnStatus: string | null }).lastTurnStatus).toBe(
+      'completed',
+    );
+
+    // Unlink also works on archived sessions
+    const archivedSession = await daemon.codeSessionOrchestrator.createCodeSession(
+      'ws_default',
+      {
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Linked Archived Session',
+        prompt: 'Quick task',
+        createWorktree: true,
+      },
+      {
+        actorKind: 'bot',
+        actorId: bot.id,
+        linkedBotId: bot.id,
+        linkedConversationId: conv.id,
+      },
+    );
+    const archivedCsId = archivedSession.codeSession.id;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          archivedCsId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    const archiveRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${archivedCsId}/archive`,
+      { method: 'POST', headers, body: JSON.stringify({}) },
+    );
+    expect(archiveRes.status).toBe(200);
+
+    const archivedUnlinkRes = await fetch(`${daemon.url}/api/v1/code-sessions/${archivedCsId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ linkedConversationId: null }),
+    });
+    expect(archivedUnlinkRes.status).toBe(200);
+    const archivedUnlinkBody = (await archivedUnlinkRes.json()) as UpdateCodeSessionResponse;
+    expect(archivedUnlinkBody.codeSession.status).toBe('archived');
+    expect(archivedUnlinkBody.codeSession.linkedConversationId).toBeNull();
+    expect(archivedUnlinkBody.codeSession.linkedBotId).toBe(bot.id);
+    const storedArchived = await storage.repos.codeSessions.getById(archivedCsId);
+    expect(storedArchived?.status).toBe('archived');
+    expect(storedArchived?.linkedConversationId).toBeNull();
+    expect(storedArchived?.linkedBotId).toBe(bot.id);
+
+    ws.close();
+  });
+
+  it('hydrates lastTurnStatus on GET /code-sessions, GET /code-sessions/:id, and WS code_session.updated across completed, failed, streaming, interrupted, and crash recovery (SIN-9 M2)', async () => {
+    let mode: 'complete' | 'fail' | 'stream_then_stop' = 'complete';
+    let streamStartedResolve: (() => void) | null = null;
+
+    const driver = createMockDriver({
+      id: 'driver-last-turn',
+      onPrompt: async (_text, params, turnId, cancelSignal) => {
+        if (mode === 'complete') {
+          params.onEvent?.({
+            type: 'message.delta',
+            turnId: turnId ?? 't1',
+            delta: 'Completed turn output',
+          });
+          params.onEvent?.({
+            type: 'turn.completed',
+            turnId: turnId ?? 't1',
+          });
+          return;
+        }
+        if (mode === 'fail') {
+          params.onEvent?.({
+            type: 'turn.failed',
+            turnId: turnId ?? 't1',
+            error: 'Simulated provider failure',
+          });
+          return;
+        }
+        streamStartedResolve?.();
+        streamStartedResolve = null;
+        await new Promise<void>((resolve) => {
+          cancelSignal.onCancel(resolve);
+          if (cancelSignal.cancelled) resolve();
+        });
+        params.onEvent?.({
+          type: 'turn.interrupted',
+          turnId: turnId ?? 't1',
+          reason: 'cancelled',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'driver-last-turn', 'Last Turn Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'last-turn-repo');
+    const proj = await registerProject(daemon, repoPath, 'Last Turn Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const fetchStatus = async (id: string) => {
+      const [listRes, getRes] = await Promise.all([
+        fetch(`${daemon.url}/api/v1/code-sessions`, { headers }),
+        fetch(`${daemon.url}/api/v1/code-sessions/${id}`, { headers }),
+      ]);
+      expect(listRes.status).toBe(200);
+      expect(getRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { codeSessions: CodeSessionSummary[] };
+      const getBody = (await getRes.json()) as GetCodeSessionResponse;
+      return {
+        listStatus: listBody.codeSessions.find((s) => s.id === id)?.lastTurnStatus,
+        getStatus: getBody.lastTurnStatus,
+      };
+    };
+
+    // 1. Completed turn
+    mode = 'complete';
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'Status Session',
+        prompt: 'Turn 1',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    const csId = created.codeSession.id;
+
+    const completedUpdate = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          csId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    expect((completedUpdate.payload as { lastTurnStatus?: string | null }).lastTurnStatus).toBe(
+      'completed',
+    );
+    expect(await fetchStatus(csId)).toEqual({ listStatus: 'completed', getStatus: 'completed' });
+
+    // 2. Failed turn
+    mode = 'fail';
+    const seqBeforeFail = events[events.length - 1]?.seq ?? 0;
+    const failSend = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ contentMd: 'Turn 2 fails' }),
+    });
+    expect(failSend.status).toBe(202);
+    const failedUpdate = await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeFail &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          csId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    expect((failedUpdate.payload as { lastTurnStatus?: string | null }).lastTurnStatus).toBe(
+      'failed',
+    );
+    expect(await fetchStatus(csId)).toEqual({ listStatus: 'failed', getStatus: 'failed' });
+
+    // 3. New streaming turn after failure resets lastTurnStatus to null while running, then stop -> 'interrupted'
+    mode = 'stream_then_stop';
+    const streamStarted = new Promise<void>((resolve) => {
+      streamStartedResolve = resolve;
+    });
+    const seqBeforeStream = events[events.length - 1]?.seq ?? 0;
+    const streamSend = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ contentMd: 'Turn 3 streaming' }),
+    });
+    expect(streamSend.status).toBe(202);
+    await streamStarted;
+
+    expect(await fetchStatus(csId)).toEqual({ listStatus: null, getStatus: null });
+
+    const stopRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/stop`, {
+      method: 'POST',
+      headers,
+    });
+    expect(stopRes.status).toBe(200);
+    const interruptedUpdate = await waitForEvent(
+      events,
+      (e) =>
+        e.seq > seqBeforeStream &&
+        e.type === 'code_session.updated' &&
+        (e.payload as { codeSession?: { id: string }; runtimeState?: string }).codeSession?.id ===
+          csId &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+    expect((interruptedUpdate.payload as { lastTurnStatus?: string | null }).lastTurnStatus).toBe(
+      'interrupted',
+    );
+    expect(await fetchStatus(csId)).toEqual({
+      listStatus: 'interrupted',
+      getStatus: 'interrupted',
+    });
+
+    // 4. Crash recovery marks in-flight streaming message as 'interrupted' -> hydrated as 'interrupted'
+    const now = new Date(Date.now() + 10_000).toISOString();
+    await storage.repos.codeMessages.upsert({
+      id: 'cmsg_crash_in_flight',
+      workspaceId: 'ws_default',
+      codeSessionId: csId,
+      counterpartCodeSessionId: null,
+      authorKind: 'provider',
+      authorId: null,
+      turnId: 'cturn_crash',
+      status: 'streaming',
+      contentMd: 'in flight before crash',
+      blocks: [],
+      createdAt: now,
+    });
+    expect(await fetchStatus(csId)).toEqual({ listStatus: null, getStatus: null });
+
+    const recovery = await runBootCrashRecovery({ storage, workspaceId: 'ws_default' });
+    expect(recovery.interruptedCodeMessages).toBe(1);
+    expect(await fetchStatus(csId)).toEqual({
+      listStatus: 'interrupted',
+      getStatus: 'interrupted',
+    });
+
+    ws.close();
+  });
+
   it('supports SIN-10 force-push approvals under Auto (code_loose) and Workspace Skill reads under shared/skills/', async () => {
     const capturedSpawns: SpawnSessionParams[] = [];
     const permissionDecisions: Array<{ label: string; decision: string }> = [];

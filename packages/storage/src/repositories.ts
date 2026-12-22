@@ -6,6 +6,7 @@ import type {
   Bot,
   CodeMessage,
   CodeSession,
+  CodeSessionLastTurnStatus,
   CodeSessionMount,
   CodeSessionStatus,
   Conversation,
@@ -301,6 +302,10 @@ export interface CodeMessageRepository {
   upsert(message: CodeMessage): Promise<CodeMessage>;
   markInFlightInterrupted(workspaceId: string): Promise<number>;
   updateStatus(id: string, status: MessageStatus): Promise<void>;
+  getLatestProviderStatus(codeSessionId: string): Promise<CodeSessionLastTurnStatus | null>;
+  getLatestProviderStatusesByWorkspace(
+    workspaceId: string,
+  ): Promise<Record<string, CodeSessionLastTurnStatus>>;
 }
 
 export interface AuditLogRepository {

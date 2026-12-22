@@ -11,6 +11,7 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import ChatCodeSessionsMenu from '$lib/components/chat/ChatCodeSessionsMenu.svelte';
   import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
@@ -42,6 +43,17 @@
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
     threadApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
+  );
+
+  let parentConversation = $derived(
+    thread.parentConversationId
+      ? (conversationsStore.findById(thread.parentConversationId) ?? null)
+      : null,
+  );
+  let threadDirectChatBotId = $derived(
+    parentConversation?.kind === 'direct_chat'
+      ? (parentConversation.defaultResponderBotId ?? null)
+      : null,
   );
 
   let parentMessage = $derived.by(() => {
@@ -103,6 +115,16 @@
     } else if (referencedCodeSessionIds.length < 10) {
       referencedCodeSessionIds = [...referencedCodeSessionIds, sessionId];
     }
+  }
+
+  function stageCodeSessionRef(sessionId: string): void {
+    if (
+      referencedCodeSessionIds.includes(sessionId) ||
+      referencedCodeSessionIds.length >= 10
+    ) {
+      return;
+    }
+    referencedCodeSessionIds = [...referencedCodeSessionIds, sessionId];
   }
 
   // Reset local state when switching between Threads
@@ -239,15 +261,25 @@
       <MessageSquare class="h-3.5 w-3.5 shrink-0 text-primary" />
       <span class="truncate text-[13px] font-semibold text-base-content">{thread.title}</span>
     </div>
-    <button
-      type="button"
-      onclick={() => uiStore.closeThread()}
-      class="btn btn-ghost btn-xs btn-circle text-base-content/50 hover:text-base-content"
-      title="Close Thread"
-      aria-label="Close Thread"
-    >
-      <X class="h-3.5 w-3.5" />
-    </button>
+    <div class="flex shrink-0 items-center gap-1.5">
+      <ChatCodeSessionsMenu
+        conversation={thread}
+        directChatBotId={threadDirectChatBotId}
+        parentConversationKind={parentConversation?.kind ?? null}
+        referencedSessionIds={referencedCodeSessionIds}
+        onReferenceSession={stageCodeSessionRef}
+        variant="thread"
+      />
+      <button
+        type="button"
+        onclick={() => uiStore.closeThread()}
+        class="btn btn-ghost btn-xs btn-circle text-base-content/50 hover:text-base-content"
+        title="Close Thread"
+        aria-label="Close Thread"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </div>
   </div>
 
   {#if parentMessage}

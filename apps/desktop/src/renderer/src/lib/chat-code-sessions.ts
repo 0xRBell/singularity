@@ -1,0 +1,358 @@
+import type {
+  Approval,
+  CodeSessionMountDetail,
+  CodeSessionSummary,
+  Conversation,
+} from '@singularity/contracts';
+
+export type ChatCodeSessionAttentionState =
+  | 'waiting_approval'
+  | 'running'
+  | 'failed'
+  | 'interrupted'
+  | 'idle';
+
+export type ChatCodeSessionsChipTone = 'warn' | 'accent' | 'err' | 'neutral';
+
+export type BotAttributionMode = 'always' | 'mismatch_only';
+
+export interface ChatCodeSessionRowViewModel {
+  session: CodeSessionSummary;
+  attentionState: ChatCodeSessionAttentionState;
+  pendingApprovalCount: number;
+  primaryBranch: string | null;
+  primaryProjectName: string | null;
+  primaryProjectId: string | null;
+  extraMountCount: number;
+  canStop: boolean;
+  showBotAttribution: boolean;
+  statusLabel: string | null;
+}
+
+export interface ChatCodeSessionsChipViewModel {
+  visible: boolean;
+  tone: ChatCodeSessionsChipTone;
+  pulsing: boolean;
+  label: string;
+  threadCountLabel: string;
+  ariaLabel: string;
+  activeCount: number;
+  archivedCount: number;
+  waitingApprovalsTotal: number;
+  runningCount: number;
+  failedCount: number;
+  interruptedCount: number;
+  idleCount: number;
+}
+
+export interface ChatCodeSessionsProjection {
+  activeRows: ChatCodeSessionRowViewModel[];
+  attentionGroup: ChatCodeSessionRowViewModel[];
+  idleGroup: ChatCodeSessionRowViewModel[];
+  archivedRows: ChatCodeSessionRowViewModel[];
+  idleCollapsedByDefault: boolean;
+  hasSplitGroups: boolean;
+  chip: ChatCodeSessionsChipViewModel;
+}
+
+export interface ProjectChatCodeSessionsOptions {
+  conversationId: string;
+  conversationKind: Conversation['kind'];
+  parentConversationKind?: Conversation['kind'] | null;
+  directChatBotId?: string | null;
+  sessions: readonly CodeSessionSummary[];
+  approvals?: readonly Approval[];
+  approvalsHydrated?: boolean;
+}
+
+const ATTENTION_RANK: Record<ChatCodeSessionAttentionState, number> = {
+  waiting_approval: 0,
+  running: 1,
+  failed: 2,
+  interrupted: 3,
+  idle: 4,
+};
+
+const ATTENTION_STATUS_LABELS: Record<ChatCodeSessionAttentionState, string | null> = {
+  waiting_approval: 'Waiting Approval',
+  running: 'Running',
+  failed: 'Failed',
+  interrupted: 'Interrupted',
+  idle: null,
+};
+
+export function resolveBotAttributionMode(
+  conversationKind: Conversation['kind'],
+  parentConversationKind?: Conversation['kind'] | null,
+): BotAttributionMode {
+  if (conversationKind === 'direct_chat') return 'mismatch_only';
+  if (conversationKind === 'thread' && parentConversationKind === 'direct_chat') {
+    return 'mismatch_only';
+  }
+  return 'always';
+}
+
+export function shouldShowBotAttribution(params: {
+  linkedBotId: string | null;
+  mode: BotAttributionMode;
+  directChatBotId?: string | null;
+}): boolean {
+  if (!params.linkedBotId) return false;
+  if (params.mode === 'always') return true;
+  return params.linkedBotId !== (params.directChatBotId ?? null);
+}
+
+export function computePendingApprovalCount(
+  session: CodeSessionSummary,
+  approvals?: readonly Approval[],
+  approvalsHydrated?: boolean,
+): number {
+  if (session.status === 'archived') return 0;
+  if (!approvals) return session.pendingApprovalCount;
+  const livePending = approvals.filter(
+    (a) => a.codeSessionId === session.id && a.status === 'pending',
+  ).length;
+  return approvalsHydrated
+    ? livePending
+    : Math.max(livePending, session.pendingApprovalCount);
+}
+
+export function getChatCodeSessionAttentionState(
+  session: CodeSessionSummary,
+  pendingApprovalCount: number,
+): ChatCodeSessionAttentionState {
+  if (session.status === 'archived') return 'idle';
+  if (pendingApprovalCount > 0 || session.runtimeState === 'waiting_approval') {
+    return 'waiting_approval';
+  }
+  if (session.runtimeState === 'running') {
+    return 'running';
+  }
+  if (session.lastTurnStatus === 'failed') {
+    return 'failed';
+  }
+  if (session.lastTurnStatus === 'interrupted') {
+    return 'interrupted';
+  }
+  return 'idle';
+}
+
+function getDefaultMount(
+  mounts: readonly CodeSessionMountDetail[],
+): CodeSessionMountDetail | null {
+  if (mounts.length === 0) return null;
+  return mounts.find((m) => m.worktree.origin === 'managed') ?? mounts[0] ?? null;
+}
+
+export function formatChatCodeSessionsChipLabel(counts: {
+  activeCount: number;
+  waitingApprovalsTotal: number;
+  runningCount: number;
+  failedCount: number;
+  interruptedCount: number;
+  idleCount: number;
+}): string {
+  const {
+    activeCount,
+    waitingApprovalsTotal,
+    runningCount,
+    failedCount,
+    interruptedCount,
+    idleCount,
+  } = counts;
+  const errorCount = failedCount + interruptedCount;
+  const segments: string[] = [];
+
+  if (waitingApprovalsTotal > 0) {
+    segments.push(
+      `${waitingApprovalsTotal} approval${waitingApprovalsTotal === 1 ? '' : 's'}`,
+    );
+  }
+  if (runningCount > 0) {
+    segments.push(`${runningCount} running`);
+  }
+  if (errorCount > 0) {
+    segments.push(failedCount > 0 ? `${errorCount} failed` : `${errorCount} interrupted`);
+  }
+
+  if (segments.length === 0) {
+    return `${activeCount} Code Session${activeCount === 1 ? '' : 's'}`;
+  }
+
+  const head = segments.slice(0, 2).join(' · ');
+  if (idleCount > 0 && segments.length === 1) {
+    return `${head} · ${activeCount} sessions`;
+  }
+  if (idleCount > 0 && segments.length >= 2) {
+    return `${head} (+${idleCount})`;
+  }
+  return head;
+}
+
+function buildRow(
+  session: CodeSessionSummary,
+  options: {
+    approvals?: readonly Approval[];
+    approvalsHydrated?: boolean;
+    attributionMode: BotAttributionMode;
+    directChatBotId?: string | null;
+  },
+): ChatCodeSessionRowViewModel {
+  const pendingApprovalCount = computePendingApprovalCount(
+    session,
+    options.approvals,
+    options.approvalsHydrated,
+  );
+  const attentionState = getChatCodeSessionAttentionState(session, pendingApprovalCount);
+  const defaultMount = getDefaultMount(session.mounts);
+  const canStop =
+    session.status === 'active' &&
+    (attentionState === 'running' || attentionState === 'waiting_approval');
+
+  return {
+    session,
+    attentionState,
+    pendingApprovalCount,
+    primaryBranch: defaultMount?.worktree.branch ?? null,
+    primaryProjectName: defaultMount?.projectName ?? null,
+    primaryProjectId: defaultMount?.worktree.projectId ?? null,
+    extraMountCount: Math.max(0, session.mounts.length - 1),
+    canStop,
+    showBotAttribution: shouldShowBotAttribution({
+      linkedBotId: session.linkedBotId,
+      mode: options.attributionMode,
+      directChatBotId: options.directChatBotId,
+    }),
+    statusLabel:
+      session.status === 'archived'
+        ? 'Archived'
+        : ATTENTION_STATUS_LABELS[attentionState],
+  };
+}
+
+export function projectChatCodeSessions(
+  options: ProjectChatCodeSessionsOptions,
+): ChatCodeSessionsProjection {
+  const attributionMode = resolveBotAttributionMode(
+    options.conversationKind,
+    options.parentConversationKind,
+  );
+
+  const rootLinked = options.sessions.filter(
+    (s) =>
+      s.linkedConversationId === options.conversationId &&
+      s.parentCodeSessionId === null,
+  );
+
+  const activeRows = rootLinked
+    .filter((s) => s.status === 'active')
+    .map((session) =>
+      buildRow(session, {
+        approvals: options.approvals,
+        approvalsHydrated: options.approvalsHydrated,
+        attributionMode,
+        directChatBotId: options.directChatBotId,
+      }),
+    )
+    .sort((a, b) => {
+      const rankDiff =
+        ATTENTION_RANK[a.attentionState] - ATTENTION_RANK[b.attentionState];
+      if (rankDiff !== 0) return rankDiff;
+      const updatedDiff = b.session.updatedAt.localeCompare(a.session.updatedAt);
+      if (updatedDiff !== 0) return updatedDiff;
+      return a.session.id.localeCompare(b.session.id);
+    });
+
+  const archivedRows = rootLinked
+    .filter((s) => s.status === 'archived')
+    .map((session) =>
+      buildRow(session, {
+        approvals: options.approvals,
+        approvalsHydrated: options.approvalsHydrated,
+        attributionMode,
+        directChatBotId: options.directChatBotId,
+      }),
+    )
+    .sort((a, b) => {
+      const updatedDiff = b.session.updatedAt.localeCompare(a.session.updatedAt);
+      if (updatedDiff !== 0) return updatedDiff;
+      return a.session.id.localeCompare(b.session.id);
+    });
+
+  const attentionGroup = activeRows.filter((r) => r.attentionState !== 'idle');
+  const idleGroup = activeRows.filter((r) => r.attentionState === 'idle');
+  const idleCollapsedByDefault = attentionGroup.length > 0 && idleGroup.length > 3;
+
+  let waitingApprovalsTotal = 0;
+  let runningCount = 0;
+  let failedCount = 0;
+  let interruptedCount = 0;
+
+  for (const row of activeRows) {
+    if (row.attentionState === 'waiting_approval') {
+      waitingApprovalsTotal += Math.max(1, row.pendingApprovalCount);
+    } else if (row.attentionState === 'running') {
+      runningCount += 1;
+    } else if (row.attentionState === 'failed') {
+      failedCount += 1;
+    } else if (row.attentionState === 'interrupted') {
+      interruptedCount += 1;
+    }
+  }
+
+  const errorCount = failedCount + interruptedCount;
+  const idleCount = idleGroup.length;
+  const activeCount = activeRows.length;
+  const archivedCount = archivedRows.length;
+
+  const tone: ChatCodeSessionsChipTone =
+    waitingApprovalsTotal > 0
+      ? 'warn'
+      : runningCount > 0
+        ? 'accent'
+        : errorCount > 0
+          ? 'err'
+          : 'neutral';
+
+  const label = formatChatCodeSessionsChipLabel({
+    activeCount,
+    waitingApprovalsTotal,
+    runningCount,
+    failedCount,
+    interruptedCount,
+    idleCount,
+  });
+
+  const threadCountLabel =
+    tone === 'warn'
+      ? `${waitingApprovalsTotal}`
+      : tone === 'accent'
+        ? `${runningCount}`
+        : tone === 'err'
+          ? `${errorCount}`
+          : `${activeCount}`;
+
+  return {
+    activeRows,
+    attentionGroup,
+    idleGroup,
+    archivedRows,
+    idleCollapsedByDefault,
+    hasSplitGroups: attentionGroup.length > 0 && idleGroup.length > 0,
+    chip: {
+      visible: activeCount > 0,
+      tone,
+      pulsing: tone === 'accent',
+      label,
+      threadCountLabel,
+      ariaLabel: `Linked Code Sessions: ${label}`,
+      activeCount,
+      archivedCount,
+      waitingApprovalsTotal,
+      runningCount,
+      failedCount,
+      interruptedCount,
+      idleCount,
+    },
+  };
+}
