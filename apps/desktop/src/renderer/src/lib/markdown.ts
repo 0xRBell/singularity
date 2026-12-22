@@ -10,6 +10,27 @@ export type GitHubPrLink = {
   subpath?: string;
 };
 
+export type FileIconKind =
+  | 'svelte'
+  | 'ts'
+  | 'js'
+  | 'json'
+  | 'css'
+  | 'md'
+  | 'markup'
+  | 'config'
+  | 'shell'
+  | 'py'
+  | 'sql'
+  | 'code';
+
+export type FileRefInfo = {
+  path: string;
+  basename: string;
+  ext: string;
+  icon: FileIconKind;
+};
+
 export type InlineNode =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
@@ -274,6 +295,78 @@ export function parseGitHubPrUrl(href: string): GitHubPrLink | null {
   } catch {
     return null;
   }
+}
+
+const FILE_ICON_BY_EXT: Record<string, FileIconKind> = {
+  svelte: 'svelte',
+  ts: 'ts',
+  mts: 'ts',
+  cts: 'ts',
+  tsx: 'ts',
+  js: 'js',
+  mjs: 'js',
+  cjs: 'js',
+  jsx: 'js',
+  json: 'json',
+  jsonc: 'json',
+  css: 'css',
+  scss: 'css',
+  sass: 'css',
+  less: 'css',
+  md: 'md',
+  mdx: 'md',
+  html: 'markup',
+  htm: 'markup',
+  xml: 'markup',
+  svg: 'markup',
+  yml: 'config',
+  yaml: 'config',
+  toml: 'config',
+  ini: 'config',
+  env: 'config',
+  sh: 'shell',
+  bash: 'shell',
+  zsh: 'shell',
+  fish: 'shell',
+  py: 'py',
+  sql: 'sql',
+  db: 'sql',
+  sqlite: 'sql',
+  go: 'code',
+  rs: 'code',
+  java: 'code',
+  kt: 'code',
+  swift: 'code',
+  c: 'code',
+  cpp: 'code',
+  h: 'code',
+};
+
+const FILE_REF_RE = /^[A-Za-z0-9_@.-][A-Za-z0-9_@./-]*$/;
+
+export function parseFileRef(raw: string): FileRefInfo | null {
+  const value = raw.trim();
+  if (!value || value.length > 160) return null;
+  if (value.includes('://') || value.startsWith('./') || value.startsWith('../')) return null;
+  if (!FILE_REF_RE.test(value)) return null;
+
+  const segments = value.split('/').filter(Boolean);
+  const basename = segments[segments.length - 1];
+  if (!basename || basename === '.' || basename === '..') return null;
+
+  // Allow .env and .env.local style dotfiles explicitly
+  if (/^\.env(\.[A-Za-z0-9_-]+)?$/i.test(basename)) {
+    return { path: value, basename, ext: 'env', icon: 'config' };
+  }
+
+  const dotIdx = basename.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === basename.length - 1) return null;
+
+  const ext = basename.slice(dotIdx + 1).toLowerCase();
+  const icon = FILE_ICON_BY_EXT[ext];
+  if (!icon) return null;
+
+  return { path: value, basename, ext, icon };
 }
 
 function isAutolinkOrRawUrlLabel(link: Tokens.Link, children: InlineNode[]): boolean {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseGitHubPrUrl, parseMarkdownBlocks } from './markdown';
+import { parseFileRef, parseGitHubPrUrl, parseMarkdownBlocks } from './markdown';
 
 describe('parseMarkdownBlocks', () => {
   it('parses headings, lists, paragraphs, and fenced code blocks', () => {
@@ -520,5 +520,59 @@ describe('parseGitHubPrUrl', () => {
     expect(parseGitHubPrUrl('https://github.com/org/repo/pull/0')).toBeNull();
     expect(parseGitHubPrUrl('javascript:alert(1)')).toBeNull();
     expect(parseGitHubPrUrl('#123')).toBeNull();
+  });
+});
+
+describe('parseFileRef', () => {
+  it('recognizes common source, config, and documentation file references', () => {
+    expect(parseFileRef('MarkdownContent.svelte')).toEqual({
+      path: 'MarkdownContent.svelte',
+      basename: 'MarkdownContent.svelte',
+      ext: 'svelte',
+      icon: 'svelte',
+    });
+    expect(parseFileRef('apps/desktop/src/main.ts')).toEqual({
+      path: 'apps/desktop/src/main.ts',
+      basename: 'main.ts',
+      ext: 'ts',
+      icon: 'ts',
+    });
+    expect(parseFileRef('package.json')).toEqual({
+      path: 'package.json',
+      basename: 'package.json',
+      ext: 'json',
+      icon: 'json',
+    });
+    expect(parseFileRef('app.css')).toEqual({
+      path: 'app.css',
+      basename: 'app.css',
+      ext: 'css',
+      icon: 'css',
+    });
+    expect(parseFileRef('06-ui-ux-design.md')).toEqual({
+      path: '06-ui-ux-design.md',
+      basename: '06-ui-ux-design.md',
+      ext: 'md',
+      icon: 'md',
+    });
+    expect(parseFileRef('.env.local')).toEqual({
+      path: '.env.local',
+      basename: '.env.local',
+      ext: 'env',
+      icon: 'config',
+    });
+  });
+
+  it('keeps relative dot-slash paths, URLs, flags, identifiers, and unknown extensions as plain code', () => {
+    expect(parseFileRef('./app.css')).toBeNull();
+    expect(parseFileRef('../utils.ts')).toBeNull();
+    expect(parseFileRef('https://example.com/file.ts')).toBeNull();
+    expect(parseFileRef('tabular-nums')).toBeNull();
+    expect(parseFileRef('--font-mono')).toBeNull();
+    expect(parseFileRef('node.text')).toBeNull();
+    expect(parseFileRef('parseFileRef(text)')).toBeNull();
+    expect(parseFileRef('.ts')).toBeNull();
+    expect(parseFileRef('foo bar.ts')).toBeNull();
+    expect(parseFileRef('archive.zip')).toBeNull();
   });
 });
