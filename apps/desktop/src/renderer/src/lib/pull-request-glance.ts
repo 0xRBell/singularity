@@ -24,10 +24,10 @@ export const PR_GLANCE_COLOR_CLASSES: Record<PullRequestGlance, string> = {
   changes_requested: 'text-warning',
   conflicts: 'text-error',
   checks_failing: 'text-error',
-  merged: 'text-primary',
+  merged: 'text-git-merged',
   draft: 'text-base-content/45',
-  open: 'text-base-content/45',
-  closed: 'text-base-content/45',
+  open: 'text-success',
+  closed: 'text-error',
 };
 
 export const PR_GLANCE_ICON_KEYS: Record<PullRequestGlance, PullRequestGlanceIconKey> = {

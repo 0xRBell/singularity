@@ -43,7 +43,7 @@ describe('pull-request-glance helpers', () => {
       icon: 'draft' | 'open' | 'merged' | 'closed';
     }> = [
       { glance: 'draft', label: 'Draft', color: 'text-base-content/45', icon: 'draft' },
-      { glance: 'open', label: 'Open', color: 'text-base-content/45', icon: 'open' },
+      { glance: 'open', label: 'Open', color: 'text-success', icon: 'open' },
       { glance: 'checks_pending', label: 'Checks pending', color: 'text-warning', icon: 'open' },
       { glance: 'checks_failing', label: 'Checks failing', color: 'text-error', icon: 'open' },
       {
@@ -54,8 +54,8 @@ describe('pull-request-glance helpers', () => {
       },
       { glance: 'conflicts', label: 'Conflicts', color: 'text-error', icon: 'open' },
       { glance: 'ready', label: 'Ready', color: 'text-success', icon: 'open' },
-      { glance: 'merged', label: 'Merged', color: 'text-primary', icon: 'merged' },
-      { glance: 'closed', label: 'Closed', color: 'text-base-content/45', icon: 'closed' },
+      { glance: 'merged', label: 'Merged', color: 'text-git-merged', icon: 'merged' },
+      { glance: 'closed', label: 'Closed', color: 'text-error', icon: 'closed' },
     ];
 
     for (const row of expected) {
