@@ -186,6 +186,73 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     for (const resolved of denyWorkspaceTrees) {
       lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     }
+
+    // Re-allow ONLY explicitly granted enabled Workspace Skill directories strictly inside
+    // <workspaceRoot>/shared/skills/ (AFTER denying shared/, BEFORE sensitive-host and
+    // appInternalRoot denies so those hard denies always win). Emit exact ancestor
+    // file-read-metadata literals for shared/ and shared/skills/ so realpath/lstat works
+    // without allowing listing shared/ or reading sibling files.
+    if (policy.readOnlyExtraPaths && policy.readOnlyExtraPaths.length > 0) {
+      const sharedDir = path.join(policy.workspaceRoot, 'shared');
+      const sharedSkillsDir = path.join(sharedDir, 'skills');
+      const sharedSkillsRoots = expandCanonicalPaths([sharedSkillsDir]);
+      const isLexicallyStrictInsideSharedSkills = (absPath: string): boolean => {
+        const normCandidate = normalizeForComparison(absPath);
+        return sharedSkillsRoots.some((root) => {
+          const normRoot = normalizeForComparison(root);
+          const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+          return normCandidate.startsWith(prefix);
+        });
+      };
+
+      const verifiedSkillSubpaths: string[] = [];
+      const verifiedSkillSymlinkLiterals: string[] = [];
+      const ancestorTargets: string[] = [];
+
+      for (const rawExtra of policy.readOnlyExtraPaths) {
+        if (!rawExtra) continue;
+        const absExtra = path.resolve(rawExtra);
+        let realExtra: string;
+        try {
+          realExtra = resolveRealPathSafe(absExtra);
+        } catch {
+          continue;
+        }
+        if (isHardDeniedPath(realExtra, policy)) {
+          continue;
+        }
+
+        if (isStrictSubpath(realExtra, sharedSkillsDir)) {
+          verifiedSkillSubpaths.push(absExtra);
+          ancestorTargets.push(absExtra, realExtra);
+        } else if (isLexicallyStrictInsideSharedSkills(absExtra)) {
+          verifiedSkillSymlinkLiterals.push(absExtra);
+          try {
+            const parentReal = resolveRealPathSafe(path.dirname(absExtra));
+            const canonicalLink = path.join(parentReal, path.basename(absExtra));
+            verifiedSkillSymlinkLiterals.push(canonicalLink);
+            ancestorTargets.push(absExtra, canonicalLink);
+          } catch {
+            ancestorTargets.push(absExtra);
+          }
+        }
+      }
+
+      if (ancestorTargets.length > 0) {
+        appendAncestorMetadataAllows(
+          lines,
+          sharedDir,
+          expandCanonicalPaths(ancestorTargets),
+        );
+      }
+      for (const lit of Array.from(new Set(verifiedSkillSymlinkLiterals))) {
+        lines.push(`(allow file-read* (literal "${escapeSeatbeltString(lit)}"))`);
+      }
+      for (const resolved of expandCanonicalPaths(verifiedSkillSubpaths)) {
+        lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+        lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      }
+    }
   }
 
   // Deny credential/personal host trees and sensitive /etc files
@@ -558,6 +625,15 @@ function isSubpath(candidate: string, parentDir: string): boolean {
   return normCandidate.startsWith(prefix);
 }
 
+function isStrictSubpath(candidate: string, parentDir: string): boolean {
+  const resolvedParent = normalizeForComparison(resolveRealPathSafe(parentDir));
+  const normCandidate = normalizeForComparison(candidate);
+  const prefix = resolvedParent.endsWith(path.sep)
+    ? resolvedParent
+    : `${resolvedParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
 function matchesLiteralPath(resolvedCandidate: string, literalPath: string): boolean {
   const normCandidate = normalizeForComparison(resolvedCandidate);
   if (normCandidate === normalizeForComparison(path.resolve(literalPath))) {
@@ -608,12 +684,14 @@ export function isHardDeniedPath(
     }
     if (policy?.workspaceRoot) {
       if (policy.mode === 'code_session') {
-        const deniedWorkspaceTrees = [
-          path.join(policy.workspaceRoot, 'bots'),
-          path.join(policy.workspaceRoot, 'shared'),
-          path.join(policy.workspaceRoot, 'services'),
-        ];
-        if (deniedWorkspaceTrees.some((tree) => isSubpath(resolved, tree))) {
+        const botsTree = path.join(policy.workspaceRoot, 'bots');
+        const sharedTree = path.join(policy.workspaceRoot, 'shared');
+        const sharedSkillsTree = path.join(sharedTree, 'skills');
+        const servicesTree = path.join(policy.workspaceRoot, 'services');
+        if (isSubpath(resolved, botsTree) || isSubpath(resolved, servicesTree)) {
+          return true;
+        }
+        if (isSubpath(resolved, sharedTree) && !isStrictSubpath(resolved, sharedSkillsTree)) {
           return true;
         }
       }

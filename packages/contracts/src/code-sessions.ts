@@ -508,21 +508,33 @@ export const CodeSessionPrStatusResponseSchema = z.object({
 });
 export type CodeSessionPrStatusResponse = z.infer<typeof CodeSessionPrStatusResponseSchema>;
 
+export const PushWorktreeBranchInputSchema = z.object({
+  force: z.boolean().optional(),
+});
+export type PushWorktreeBranchInput = z.infer<typeof PushWorktreeBranchInputSchema>;
+
 export const PushWorktreeBranchResponseSchema = z.object({
   branch: z.string().min(1),
   remote: z.string().min(1),
   pushed: z.literal(true),
+  forced: z.boolean().optional(),
   output: z.string(),
 });
 export type PushWorktreeBranchResponse = z.infer<typeof PushWorktreeBranchResponseSchema>;
 
-export const OpenPullRequestInputSchema = z.object({
-  title: z.string().trim().min(1, 'PR title cannot be empty').max(200),
-  body: z.string().max(65536).optional(),
-  draft: z.boolean().optional(),
-  base: z.string().trim().min(1).optional(),
-  pushFirst: z.boolean().optional(),
-});
+export const OpenPullRequestInputSchema = z
+  .object({
+    title: z.string().trim().min(1, 'PR title cannot be empty').max(200),
+    body: z.string().max(65536).optional(),
+    draft: z.boolean().optional(),
+    base: z.string().trim().min(1).optional(),
+    pushFirst: z.boolean().optional(),
+    forcePush: z.boolean().optional(),
+  })
+  .refine((val) => !val.forcePush || val.pushFirst === true, {
+    message: 'forcePush requires pushFirst: true',
+    path: ['forcePush'],
+  });
 export type OpenPullRequestInput = z.infer<typeof OpenPullRequestInputSchema>;
 
 export const OpenPullRequestResponseSchema = z.object({

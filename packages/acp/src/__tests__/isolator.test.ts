@@ -922,4 +922,188 @@ describe('ExecutionIsolator & Path ACL', () => {
       }
     }
   });
+
+  it('allows Code Sessions read-only access to enabled Workspace Skill dirs under shared/skills/ while keeping rest of shared/, bots/, and services/ denied', () => {
+    const { root, policy: baseBotPolicy } = makeTempWorkspace();
+    const managedWorktree = path.join(
+      baseBotPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-ws-skills',
+    );
+    const enabledSkillDir = path.join(baseBotPolicy.sharedDir, 'skills', 'create-task');
+    const enabledSkillRefDir = path.join(enabledSkillDir, 'references');
+    const enabledSkillMd = path.join(enabledSkillDir, 'SKILL.md');
+    const enabledSkillRef = path.join(enabledSkillRefDir, 'guide.md');
+    const disabledSkillDir = path.join(baseBotPolicy.sharedDir, 'skills', 'disabled-skill');
+    const disabledSkillMd = path.join(disabledSkillDir, 'SKILL.md');
+    const sharedSibling = path.join(baseBotPolicy.sharedDir, 'plan.md');
+    const servicesDir = path.join(baseBotPolicy.workspaceRoot, 'services', 'yoto');
+    const serviceFile = path.join(servicesDir, 'service.json');
+
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    fs.mkdirSync(enabledSkillRefDir, { recursive: true });
+    fs.mkdirSync(disabledSkillDir, { recursive: true });
+    fs.mkdirSync(servicesDir, { recursive: true });
+    fs.writeFileSync(enabledSkillMd, '# Create Task Skill\n', 'utf8');
+    fs.writeFileSync(enabledSkillRef, 'Reference details\n', 'utf8');
+    fs.writeFileSync(disabledSkillMd, '# Disabled Skill\n', 'utf8');
+    fs.writeFileSync(sharedSibling, 'SECRET_SHARED_PLAN\n', 'utf8');
+    fs.writeFileSync(serviceFile, '{"secret":true}\n', 'utf8');
+
+    // Escaping symlink inside enabled skill dir pointing to shared/plan.md & bots/
+    const symlinkToSharedPlan = path.join(enabledSkillDir, 'escape-shared.md');
+    fs.symlinkSync(sharedSibling, symlinkToSharedPlan);
+    const symlinkToBot = path.join(enabledSkillDir, 'escape-bot.md');
+    fs.symlinkSync(path.join(baseBotPolicy.botHomeDir, 'notes.md'), symlinkToBot);
+    fs.writeFileSync(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'BOT_NOTES\n', 'utf8');
+
+    // Symlinked skill directory inside shared/skills/ pointing to an external safe skill dir
+    const externalSkillTarget = path.join(root, 'external-skills', 'linked-skill');
+    fs.mkdirSync(externalSkillTarget, { recursive: true });
+    fs.writeFileSync(path.join(externalSkillTarget, 'SKILL.md'), '# Linked Skill\n', 'utf8');
+    const linkedSkillDir = path.join(baseBotPolicy.sharedDir, 'skills', 'linked-skill');
+    fs.symlinkSync(externalSkillTarget, linkedSkillDir);
+
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: [],
+      // Include enabled skill dirs plus poisoned shared/ and bots/ to verify only valid skill dirs work
+      readOnlyExtraPaths: [
+        enabledSkillDir,
+        linkedSkillDir,
+        baseBotPolicy.sharedDir,
+        path.join(baseBotPolicy.sharedDir, 'skills'),
+        baseBotPolicy.botHomeDir,
+        servicesDir,
+      ],
+    });
+
+    // isHardDeniedPath: strict inside shared/skills/ is NOT hard-denied; shared/, shared/plan.md, shared/skills itself, bots/, services/ ARE hard-denied
+    expect(isHardDeniedPath(enabledSkillMd, codePolicy)).toBe(false);
+    expect(isHardDeniedPath(enabledSkillRef, codePolicy)).toBe(false);
+    expect(isHardDeniedPath(path.join(baseBotPolicy.sharedDir, 'skills'), codePolicy)).toBe(true);
+    expect(isHardDeniedPath(sharedSibling, codePolicy)).toBe(true);
+    expect(isHardDeniedPath(symlinkToSharedPlan, codePolicy)).toBe(true);
+    expect(isHardDeniedPath(symlinkToBot, codePolicy)).toBe(true);
+    expect(isHardDeniedPath(path.join(baseBotPolicy.botHomeDir, 'notes.md'), codePolicy)).toBe(true);
+    expect(isHardDeniedPath(serviceFile, codePolicy)).toBe(true);
+
+    // checkPathAccess with ONLY enabled skill dirs in readOnlyExtraPaths
+    const cleanCodePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: [],
+      readOnlyExtraPaths: [enabledSkillDir, linkedSkillDir],
+    });
+
+    // Enabled workspace skill files & nested dirs are readable, NEVER writable
+    expect(checkPathAccess(enabledSkillMd, 'read', cleanCodePolicy).allowed).toBe(true);
+    expect(checkPathAccess(enabledSkillRef, 'read', cleanCodePolicy).allowed).toBe(true);
+    expect(checkPathAccess(enabledSkillDir, 'read', cleanCodePolicy).allowed).toBe(true);
+    expect(checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'read', cleanCodePolicy).allowed).toBe(true);
+    expect(checkPathAccess(enabledSkillMd, 'write', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(enabledSkillDir, 'new.md'), 'write', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'write', cleanCodePolicy).allowed).toBe(false);
+
+    // Disabled workspace skill, shared sibling, escaping symlinks, bots, services stay denied
+    expect(checkPathAccess(disabledSkillMd, 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(sharedSibling, 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(symlinkToSharedPlan, 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(symlinkToBot, 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(checkPathAccess(serviceFile, 'read', cleanCodePolicy).allowed).toBe(false);
+
+    // Seatbelt profile ordering: enabled workspace skill re-allow appears AFTER shared deny and BEFORE ~/.ssh & appInternalRoot denies
+    const profile = buildSeatbeltProfile(cleanCodePolicy);
+    const realShared = fs.realpathSync(baseBotPolicy.sharedDir);
+    const realSkillDir = fs.realpathSync(enabledSkillDir);
+    const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
+    const sharedDenyIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realShared}"))`);
+    const skillAllowIdx = profile.lastIndexOf(`(allow file-read* (subpath "${realSkillDir}"))`);
+    const skillWriteDenyIdx = profile.lastIndexOf(`(deny file-write* (subpath "${realSkillDir}"))`);
+    const internalDenyIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
+    const sshDenyIdx = profile.indexOf(`(deny file-read* (subpath "${path.resolve(path.join(os.homedir(), '.ssh'))}"))`);
+
+    expect(sharedDenyIdx).toBeGreaterThan(-1);
+    expect(skillAllowIdx).toBeGreaterThan(sharedDenyIdx);
+    expect(skillWriteDenyIdx).toBeGreaterThan(sharedDenyIdx);
+    expect(skillAllowIdx).toBeLessThan(sshDenyIdx);
+    expect(skillAllowIdx).toBeLessThan(internalDenyIdx);
+    expect(profile).toContain(`(allow file-read-metadata (literal "${realShared}"))`);
+    expect(profile).toContain(`(allow file-read-metadata (literal "${path.join(realShared, 'skills')}"))`);
+
+    // Poisoned policy does NOT emit subpath allow for shared/ or shared/skills/ or bots/ or services/
+    const poisonedProfile = buildSeatbeltProfile(codePolicy);
+    expect(poisonedProfile.lastIndexOf(`(allow file-read* (subpath "${realShared}"))`)).toBeLessThan(
+      poisonedProfile.indexOf(`(deny file-read* file-write* (subpath "${realShared}"))`),
+    );
+
+    // Live macOS Seatbelt enforcement
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+
+      // 1. realpath + cat + ls succeed on enabled Workspace Skill dir/files
+      const readProbe = isolator.wrapSpawn(
+        '/bin/sh',
+        ['-c', `cat "${enabledSkillMd}" && cat "${enabledSkillRef}" && ls "${enabledSkillDir}" > /dev/null`],
+        cleanCodePolicy,
+      );
+      try {
+        const out = execFileSync(readProbe.command, readProbe.args, { encoding: 'utf8' });
+        expect(out).toBe('# Create Task Skill\nReference details\n');
+      } finally {
+        readProbe.cleanup?.();
+      }
+
+      // 2. Node fs.realpathSync succeeds on enabled Workspace Skill file (was EPERM before)
+      const realpathProbe = isolator.wrapSpawn(
+        process.execPath,
+        ['-e', `const fs = require('node:fs'); console.log(fs.realpathSync(${JSON.stringify(enabledSkillMd)}));`],
+        cleanCodePolicy,
+      );
+      try {
+        const out = execFileSync(realpathProbe.command, realpathProbe.args, { encoding: 'utf8' }).trim();
+        expect(out).toBe(fs.realpathSync(enabledSkillMd));
+      } finally {
+        realpathProbe.cleanup?.();
+      }
+
+      // 3. Symlinked skill directory inside shared/skills/ is readable
+      const linkedProbe = isolator.wrapSpawn(
+        '/bin/cat',
+        [path.join(linkedSkillDir, 'SKILL.md')],
+        cleanCodePolicy,
+      );
+      try {
+        const out = execFileSync(linkedProbe.command, linkedProbe.args, { encoding: 'utf8' });
+        expect(out).toBe('# Linked Skill\n');
+      } finally {
+        linkedProbe.cleanup?.();
+      }
+
+      // 4. Writes to enabled skill dir, reads of disabled skill, shared/plan.md, ls shared/, bots/, services/ all fail
+      const deniedCommands = [
+        `printf 'evil' >> "${enabledSkillMd}"`,
+        `cat "${disabledSkillMd}"`,
+        `cat "${sharedSibling}"`,
+        `ls "${baseBotPolicy.sharedDir}"`,
+        `ls "${path.join(baseBotPolicy.sharedDir, 'skills')}"`,
+        `cat "${symlinkToSharedPlan}"`,
+        `cat "${path.join(baseBotPolicy.botHomeDir, 'notes.md')}"`,
+        `cat "${serviceFile}"`,
+      ];
+      for (const cmd of deniedCommands) {
+        const probe = isolator.wrapSpawn('/bin/sh', ['-c', cmd], cleanCodePolicy);
+        try {
+          expect(() => execFileSync(probe.command, probe.args, { stdio: 'pipe' })).toThrow();
+        } finally {
+          probe.cleanup?.();
+        }
+      }
+    }
+  });
 });

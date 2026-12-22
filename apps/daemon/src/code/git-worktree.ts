@@ -1204,6 +1204,7 @@ export class GitWorktreeService {
     worktreePath: string;
     defaultBranch: string;
     remote?: string;
+    force?: boolean;
   }): Promise<PushWorktreeBranchResponse> {
     const remote = (params.remote ?? 'origin').trim();
     if (!remote || remote.startsWith('-') || /\s/.test(remote)) {
@@ -1229,10 +1230,15 @@ export class GitWorktreeService {
       throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${branch}`, 400);
     }
 
+    const force = Boolean(params.force);
+    const gitArgs = force
+      ? ['push', '--force-with-lease', '-u', remote, branch]
+      : ['push', '-u', remote, branch];
+
     try {
       const res = await this.runExec(
         'git',
-        ['push', '-u', remote, branch],
+        gitArgs,
         { cwd: params.worktreePath, timeout: GIT_PUSH_TIMEOUT_MS },
       );
       this.invalidatePrCache(params.worktreePath);
@@ -1241,6 +1247,7 @@ export class GitWorktreeService {
         branch,
         remote,
         pushed: true,
+        ...(force ? { forced: true } : {}),
         output: combined,
       };
     } catch (err) {
@@ -1260,7 +1267,16 @@ export class GitWorktreeService {
     draft?: boolean;
     base?: string;
     pushFirst?: boolean;
+    forcePush?: boolean;
   }): Promise<OpenPullRequestResponse> {
+    if (params.forcePush && !params.pushFirst) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'forcePush requires pushFirst: true.',
+        400,
+      );
+    }
+
     const branch = await this.getCurrentBranch(params.worktreePath);
     if (!branch) {
       throw new GitWorktreeError(
@@ -1282,6 +1298,7 @@ export class GitWorktreeService {
       await this.pushWorktreeBranch({
         worktreePath: params.worktreePath,
         defaultBranch: params.defaultBranch,
+        ...(params.forcePush ? { force: true } : {}),
       });
       pushed = true;
     }

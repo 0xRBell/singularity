@@ -57,6 +57,7 @@ import {
   McpHealthResultSchema,
   MessageBlockSchema,
   MessageSchema,
+  OpenPullRequestInputSchema,
   PluginCatalogSchema,
   PluginFormatSchema,
   PluginPreviewInputSchema,
@@ -65,6 +66,8 @@ import {
   ProjectWithWorktreesSchema,
   ProviderProfileSchema,
   PullRequestStatusSchema,
+  PushWorktreeBranchInputSchema,
+  PushWorktreeBranchResponseSchema,
   PutSecretInputSchema,
   RegisterProjectInputSchema,
   ResolveApprovalInputSchema,
@@ -918,6 +921,32 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         size: 128,
       }).kind,
     ).toBe('file');
+
+    // Push & PR force-with-lease schemas
+    expect(PushWorktreeBranchInputSchema.parse({})).toEqual({});
+    expect(PushWorktreeBranchInputSchema.parse({ force: true })).toEqual({ force: true });
+    expect(
+      PushWorktreeBranchResponseSchema.parse({
+        branch: 'singularity/feat-x',
+        remote: 'origin',
+        pushed: true,
+        forced: true,
+        output: 'ok',
+      }).forced,
+    ).toBe(true);
+    expect(
+      OpenPullRequestInputSchema.parse({
+        title: 'Rebased PR',
+        pushFirst: true,
+        forcePush: true,
+      }),
+    ).toMatchObject({ title: 'Rebased PR', pushFirst: true, forcePush: true });
+    expect(
+      OpenPullRequestInputSchema.safeParse({
+        title: 'Invalid force without pushFirst',
+        forcePush: true,
+      }).success,
+    ).toBe(false);
     expect(
       WorktreeDiffResponseSchema.parse({
         branch: 'singularity/fix-auth',

@@ -19,7 +19,7 @@ const CODE_GIT_TOOL_DEFINITIONS = [
   {
     name: 'push_worktree_branch',
     description:
-      'Push a writable mounted Worktree branch to origin using the host git credentials (outside the sandbox). Never force-pushes and refuses to push the Project default branch or a detached HEAD.',
+      'Push a writable mounted Worktree branch to origin using the host git credentials (outside the sandbox). Set force: true after a rebase to run `git push --force-with-lease` (always requires human approval). Refuses to push the Project default branch or a detached HEAD.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -28,6 +28,11 @@ const CODE_GIT_TOOL_DEFINITIONS = [
           description:
             'Optional mounted Worktree ID. Defaults to the session primary writable Worktree when omitted.',
         },
+        force: {
+          type: 'boolean',
+          description:
+            'Optional. When true, runs `git push --force-with-lease` (e.g. after rebasing a feature branch). Always requires human approval; default branch and detached HEAD remain refused.',
+        },
       },
       additionalProperties: false,
     },
@@ -35,7 +40,7 @@ const CODE_GIT_TOOL_DEFINITIONS = [
   {
     name: 'open_pull_request',
     description:
-      'Create a new GitHub pull request (or update the existing open PR) for a writable mounted Worktree branch using host gh credentials (outside the sandbox). Set pushFirst: true to push the branch before opening the PR.',
+      'Create a new GitHub pull request (or update the existing open PR) for a writable mounted Worktree branch using host gh credentials (outside the sandbox). Set pushFirst: true to push the branch before opening the PR; also set forcePush: true after a rebase to push with `--force-with-lease` (always requires human approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -63,6 +68,11 @@ const CODE_GIT_TOOL_DEFINITIONS = [
         pushFirst: {
           type: 'boolean',
           description: 'Push the current branch to origin before creating/updating the PR.',
+        },
+        forcePush: {
+          type: 'boolean',
+          description:
+            'When pushFirst is true, push with `--force-with-lease` (e.g. after a rebase). Always requires human approval.',
         },
       },
       required: ['title'],
@@ -226,11 +236,17 @@ export class CodeGitMcpServer {
       );
 
       if (toolName === 'push_worktree_branch') {
+        if (args.force !== undefined && typeof args.force !== 'boolean') {
+          throw new Error('push_worktree_branch force must be a boolean');
+        }
         const res = await this.orchestrator.pushWorktreeBranch(
           session.workspaceId,
           session.codeSessionId,
           resolvedWorktreeId,
-          { actorKind: 'provider' },
+          {
+            actorKind: 'provider',
+            ...(args.force === true ? { force: true } : {}),
+          },
         );
         return {
           content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
@@ -242,6 +258,12 @@ export class CodeGitMcpServer {
         const title = typeof args.title === 'string' ? args.title.trim() : '';
         if (!title) {
           throw new Error('open_pull_request requires a non-empty title');
+        }
+        if (args.forcePush !== undefined && typeof args.forcePush !== 'boolean') {
+          throw new Error('open_pull_request forcePush must be a boolean');
+        }
+        if (args.forcePush === true && args.pushFirst !== true) {
+          throw new Error('open_pull_request forcePush requires pushFirst: true');
         }
         const res = await this.orchestrator.openOrEditPullRequest(
           session.workspaceId,
@@ -255,6 +277,7 @@ export class CodeGitMcpServer {
               ? { base: args.base.trim() }
               : {}),
             ...(typeof args.pushFirst === 'boolean' ? { pushFirst: args.pushFirst } : {}),
+            ...(args.forcePush === true ? { forcePush: true } : {}),
           },
           { actorKind: 'provider' },
         );

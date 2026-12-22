@@ -85,11 +85,50 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       defaultBranch: 'main',
     });
     expect(pushRes.pushed).toBe(true);
+    expect(pushRes.forced).toBeUndefined();
     expect(pushRes.branch).toBe('singularity/feat-x');
     const pushCall = calls.find((c) => c.file === 'git' && c.args[0] === 'push');
     expect(pushCall?.args).toEqual(['push', '-u', 'origin', 'singularity/feat-x']);
 
-    // Creates PR when none exists (with pushFirst)
+    // Force-pushes feature branch using --force-with-lease (never bare --force/-f)
+    const forcePushRes = await svc.pushWorktreeBranch({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+      force: true,
+    });
+    expect(forcePushRes.pushed).toBe(true);
+    expect(forcePushRes.forced).toBe(true);
+    const forcePushCalls = calls.filter((c) => c.file === 'git' && c.args[0] === 'push');
+    expect(forcePushCalls[forcePushCalls.length - 1]?.args).toEqual([
+      'push',
+      '--force-with-lease',
+      '-u',
+      'origin',
+      'singularity/feat-x',
+    ]);
+
+    // Force-push still rejects default branch and detached HEAD
+    currentBranch = 'main';
+    await expect(
+      svc.pushWorktreeBranch({ worktreePath: '/tmp/wt', defaultBranch: 'main', force: true }),
+    ).rejects.toThrow(/default branch/i);
+    currentBranch = '';
+    await expect(
+      svc.pushWorktreeBranch({ worktreePath: '/tmp/wt', defaultBranch: 'main', force: true }),
+    ).rejects.toThrow(/detached/i);
+    currentBranch = 'singularity/feat-x';
+
+    // openOrEditPullRequest rejects forcePush without pushFirst
+    await expect(
+      svc.openOrEditPullRequest({
+        worktreePath: '/tmp/wt',
+        defaultBranch: 'main',
+        title: 'feat: bad force',
+        forcePush: true,
+      }),
+    ).rejects.toThrow(/forcePush requires pushFirst/i);
+
+    // Creates PR when none exists (with pushFirst + forcePush)
     const createRes = await svc.openOrEditPullRequest({
       worktreePath: '/tmp/wt',
       defaultBranch: 'main',
@@ -97,10 +136,21 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       body: 'Body',
       draft: true,
       pushFirst: true,
+      forcePush: true,
     });
     expect(createRes.action).toBe('created');
     expect(createRes.pushed).toBe(true);
     expect(createRes.prStatus.number).toBe(42);
+    const pushBeforePrCall = calls
+      .filter((c) => c.file === 'git' && c.args[0] === 'push')
+      .at(-1);
+    expect(pushBeforePrCall?.args).toEqual([
+      'push',
+      '--force-with-lease',
+      '-u',
+      'origin',
+      'singularity/feat-x',
+    ]);
     const createCall = calls.find((c) => c.file === 'gh' && c.args[1] === 'create');
     expect(createCall?.args).toContain('--draft');
     expect(createCall?.args).toContain('--base');
@@ -151,10 +201,13 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       id: 1,
       method: 'tools/list',
     });
-    const tools = ((listRes?.result as { tools: Array<{ name: string }> })?.tools ?? []).map(
-      (t) => t.name,
-    );
+    const toolDefs = (listRes?.result as {
+      tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>;
+    })?.tools ?? [];
+    const tools = toolDefs.map((t) => t.name);
     expect(tools).toEqual(['push_worktree_branch', 'open_pull_request']);
+    expect(toolDefs[0]?.inputSchema.properties).toHaveProperty('force');
+    expect(toolDefs[1]?.inputSchema.properties).toHaveProperty('forcePush');
 
     const pushCallRes = await server.handleJsonRpc(token, {
       jsonrpc: '2.0',
@@ -167,13 +220,33 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       actorKind: 'provider',
     });
 
+    const forcePushCallRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'push_worktree_branch', arguments: { force: true } },
+    });
+    expect((forcePushCallRes?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect(pushWorktreeBranch).toHaveBeenCalledWith('ws_1', 'cs_1', 'wt_1', {
+      actorKind: 'provider',
+      force: true,
+    });
+
+    const badForceTypeRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: { name: 'push_worktree_branch', arguments: { force: 'yes' } },
+    });
+    expect((badForceTypeRes?.result as { isError?: boolean })?.isError).toBe(true);
+
     const prCallRes = await server.handleJsonRpc(token, {
       jsonrpc: '2.0',
       id: 3,
       method: 'tools/call',
       params: {
         name: 'open_pull_request',
-        arguments: { title: 'PR title', pushFirst: true },
+        arguments: { title: 'PR title', pushFirst: true, forcePush: true },
       },
     });
     expect((prCallRes?.result as { isError?: boolean })?.isError).toBeUndefined();
@@ -181,9 +254,20 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       'ws_1',
       'cs_1',
       'wt_1',
-      { title: 'PR title', pushFirst: true },
+      { title: 'PR title', pushFirst: true, forcePush: true },
       { actorKind: 'provider' },
     );
+
+    const prForceWithoutPushRes = await server.handleJsonRpc(token, {
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: {
+        name: 'open_pull_request',
+        arguments: { title: 'PR title', forcePush: true },
+      },
+    });
+    expect((prForceWithoutPushRes?.result as { isError?: boolean })?.isError).toBe(true);
 
     const unknownRes = await server.handleJsonRpc(token, {
       jsonrpc: '2.0',

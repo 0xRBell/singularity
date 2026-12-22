@@ -69,6 +69,8 @@ export interface CodeSessionShellInspectContext {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  workspaceRoot?: string;
+  appInternalRoot?: string;
 }
 
 export interface CodeSessionShellInspectResult {
@@ -88,6 +90,8 @@ export interface CodeSessionPolicyInput {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  workspaceRoot?: string;
+  appInternalRoot?: string;
 }
 
 export interface CodeSessionPolicyResult {
@@ -802,6 +806,16 @@ function isInPlaceScriptMutation(bin: string, args: string[]): boolean {
   return false;
 }
 
+function expandLeadingTilde(targetPath: string): string {
+  if (targetPath === '~') {
+    return os.homedir();
+  }
+  if (targetPath.startsWith('~/')) {
+    return path.join(os.homedir(), targetPath.slice(2));
+  }
+  return targetPath;
+}
+
 function isReadOnlyWorktreeTarget(
   targetPath: string,
   codePolicy: IsolationPolicy,
@@ -810,9 +824,10 @@ function isReadOnlyWorktreeTarget(
   if (targetPath === '/dev/null') {
     return false;
   }
-  const readCheck = checkPathAccess(targetPath, 'read', codePolicy, cwd);
+  const expanded = expandLeadingTilde(targetPath);
+  const readCheck = checkPathAccess(expanded, 'read', codePolicy, cwd);
   if (!readCheck.allowed) return false;
-  const writeCheck = checkPathAccess(targetPath, 'write', codePolicy, cwd);
+  const writeCheck = checkPathAccess(expanded, 'write', codePolicy, cwd);
   return !writeCheck.allowed;
 }
 
@@ -1905,8 +1920,8 @@ function inspectCodeLooseShellCommandInternal(
   const cleanedCommand = stripShellComments(heredocParsed.cleanedCommand);
 
   const codePolicy = buildCodeSessionIsolationPolicy({
-    workspaceRoot: '',
-    appInternalRoot: '',
+    workspaceRoot: ctx.workspaceRoot ?? '',
+    appInternalRoot: ctx.appInternalRoot ?? '',
     writableWorktreePaths: ctx.writableWorktreePaths,
     readOnlyWorktreePaths: ctx.readOnlyWorktreePaths,
     ...(ctx.readOnlyExtraPaths && ctx.readOnlyExtraPaths.length > 0
@@ -2177,17 +2192,18 @@ function inspectCodeLooseShellCommandInternal(
 
       const extractedPath = extractPathFromToken(arg);
       if (!extractedPath) continue;
-      if (extractedPath.startsWith('~')) {
+      const candidatePath = expandLeadingTilde(extractedPath);
+      if (candidatePath.startsWith('~')) {
         return {
           allowed: false,
           forceAsk: true,
           reason: `Shell path outside mounted worktrees: ${extractedPath}`,
         };
       }
-      if (extractedPath.startsWith('/') && isAllowedTempOrNullPath(extractedPath)) {
+      if (candidatePath.startsWith('/') && isAllowedTempOrNullPath(candidatePath)) {
         continue;
       }
-      const check = checkPathAccess(extractedPath, 'read', codePolicy, commandCwd);
+      const check = checkPathAccess(candidatePath, 'read', codePolicy, commandCwd);
       if (!check.allowed) {
         return {
           allowed: false,
@@ -2454,8 +2470,8 @@ export function evaluateCodeSessionPolicy(
   input: CodeSessionPolicyInput,
 ): CodeSessionPolicyResult {
   const codePolicy = buildCodeSessionIsolationPolicy({
-    workspaceRoot: '',
-    appInternalRoot: '',
+    workspaceRoot: input.workspaceRoot ?? '',
+    appInternalRoot: input.appInternalRoot ?? '',
     writableWorktreePaths: input.writableWorktreePaths,
     readOnlyWorktreePaths: input.readOnlyWorktreePaths,
     ...(input.readOnlyExtraPaths && input.readOnlyExtraPaths.length > 0
@@ -2467,7 +2483,7 @@ export function evaluateCodeSessionPolicy(
   const payloadPaths = extractAllPayloadPaths(input.payload);
 
   // Singularity's scoped `singularity-code-git` MCP bridge enforces its own
-  // code_default / code_loose ApprovalGate checks + default-branch/no-force guardrails
+  // code_default / code_loose ApprovalGate checks + default-branch/force-with-lease guardrails
   // inside the daemon. Auto-allow at the ACP transport layer to prevent double-prompting.
   if (
     input.category === 'mcp_tool' &&
@@ -2560,6 +2576,8 @@ export function evaluateCodeSessionPolicy(
         writableWorktreePaths: input.writableWorktreePaths,
         readOnlyWorktreePaths: input.readOnlyWorktreePaths,
         readOnlyExtraPaths: input.readOnlyExtraPaths,
+        workspaceRoot: input.workspaceRoot,
+        appInternalRoot: input.appInternalRoot,
       });
       if (!inspect.allowed) {
         return {
@@ -2596,6 +2614,8 @@ export function evaluateCodeSessionPolicy(
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      workspaceRoot: input.workspaceRoot,
+      appInternalRoot: input.appInternalRoot,
     });
     if (inspect.allowed) {
       return { outcome: 'allow', forceAsk: false };
@@ -2976,6 +2996,8 @@ export class ApprovalGate {
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      workspaceRoot: input.workspaceRoot,
+      appInternalRoot: input.appInternalRoot,
     });
 
     if (evaluation.outcome === 'allow') {
