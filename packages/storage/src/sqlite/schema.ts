@@ -372,6 +372,10 @@ export const codeSessionsTable = sqliteTable(
       onDelete: 'set null',
     }),
     linkedBotId: text('linked_bot_id').references(() => botsTable.id, { onDelete: 'set null' }),
+    pinnedPrHost: text('pinned_pr_host'),
+    pinnedPrOwner: text('pinned_pr_owner'),
+    pinnedPrRepo: text('pinned_pr_repo'),
+    pinnedPrNumber: integer('pinned_pr_number'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -400,6 +404,69 @@ export const codeSessionMountsTable = sqliteTable(
     uniqueIndex('uq_code_session_mounts_single_writer')
       .on(table.worktreeId)
       .where(sql`${table.role} = 'writer'`),
+  ],
+);
+
+export const codeSessionPullRequestsTable = sqliteTable(
+  'code_session_pull_requests',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    host: text('host').notNull(),
+    owner: text('owner').notNull(),
+    repo: text('repo').notNull(),
+    number: integer('number').notNull(),
+    url: text('url').notNull(),
+    title: text('title').notNull(),
+    state: text('state').notNull(),
+    isDraft: integer('is_draft', { mode: 'boolean' }).notNull().default(false),
+    reviewDecision: text('review_decision'),
+    checksStatus: text('checks_status'),
+    mergeable: text('mergeable'),
+    mergeStateStatus: text('merge_state_status'),
+    headRefName: text('head_ref_name'),
+    baseRefName: text('base_ref_name'),
+    githubUpdatedAt: text('github_updated_at'),
+    origin: text('origin').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_code_session_pull_requests_identity').on(
+      table.codeSessionId,
+      table.host,
+      table.owner,
+      table.repo,
+      table.number,
+    ),
+    index('idx_code_session_pull_requests_session').on(table.codeSessionId),
+  ],
+);
+
+export const codeSessionPullRequestUnbindsTable = sqliteTable(
+  'code_session_pull_request_unbinds',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    host: text('host').notNull(),
+    owner: text('owner').notNull(),
+    repo: text('repo').notNull(),
+    number: integer('number').notNull(),
+    unboundAt: text('unbound_at').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.codeSessionId, table.host, table.owner, table.repo, table.number],
+    }),
   ],
 );
 

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_APP_BASE_PROMPT } from '@singularity/contracts';
@@ -1067,7 +1070,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1540,6 +1543,180 @@ describe('SqliteStorageProvider', () => {
 
     await storage.repos.plugins.deleteUserLayerItem('ws_ul', 'mcp:github');
     expect(await storage.repos.plugins.getUserLayerItem('ws_ul', 'mcp:github')).toBeNull();
+  });
+
+  it('upgrades v7 database to v8 without data loss and enforces PR binding uniqueness, pins, sticky unbinds, and cascade delete', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-v7-v8-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 7)) {
+        raw.exec(m.sql);
+        raw
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(m.version, m.name, now);
+      }
+
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, settings_json, created_at, updated_at)
+           VALUES ('ws_v7', 'V7 WS', '/tmp/v7', 'base', '{}', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, args_json, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_v7', 'ws_v7', 'fake', 'Fake', '[]', '{}', '{}', 'ok', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO code_sessions (id, workspace_id, title, slug, provider_profile_id, created_at, updated_at)
+           VALUES ('cs_v7', 'ws_v7', 'Existing V7 Session', 'existing-v7', 'prof_v7', ?, ?)`,
+        )
+        .run(now, now);
+
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+        const existingSession = await upgraded.repos.codeSessions.getById('cs_v7');
+        expect(existingSession?.title).toBe('Existing V7 Session');
+        expect(await upgraded.repos.pullRequestBindings.getPin('cs_v7')).toBeNull();
+
+        const first = await upgraded.repos.pullRequestBindings.insertIfAbsent({
+          id: 'cspr_1',
+          workspaceId: 'ws_v7',
+          codeSessionId: 'cs_v7',
+          host: 'GITHUB.COM',
+          owner: '0xRBell',
+          repo: 'Singularity',
+          number: 42,
+          url: 'https://github.com/0xRBell/Singularity/pull/42',
+          title: 'Initial PR',
+          state: 'OPEN',
+          isDraft: false,
+          reviewDecision: 'APPROVED',
+          checksStatus: 'passing',
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'CLEAN',
+          headRefName: 'feat/auth',
+          baseRefName: 'main',
+          githubUpdatedAt: '2026-12-20T10:00:00.000Z',
+          origin: 'lookup',
+          fetchedAt: now,
+          createdAt: now,
+        });
+        expect(first.inserted).toBe(true);
+        expect(first.record.host).toBe('github.com');
+        expect(first.record.owner).toBe('0xrbell');
+        expect(first.record.repo).toBe('singularity');
+
+        // Duplicate insert with different casing is a no-op and preserves existing origin
+        const duplicate = await upgraded.repos.pullRequestBindings.insertIfAbsent({
+          ...first.record,
+          id: 'cspr_2',
+          owner: '0xRBELL',
+          origin: 'manual',
+        });
+        expect(duplicate.inserted).toBe(false);
+        expect(duplicate.record.id).toBe('cspr_1');
+        expect(duplicate.record.origin).toBe('lookup');
+
+        // Snapshot update overwrites display fields
+        const updated = await upgraded.repos.pullRequestBindings.updateSnapshot(
+          'cs_v7',
+          { host: 'github.com', owner: '0xrbell', repo: 'singularity', number: 42 },
+          {
+            url: 'https://github.com/0xRBell/singularity/pull/42',
+            title: 'Renamed PR',
+            state: 'OPEN',
+            isDraft: false,
+            reviewDecision: 'CHANGES_REQUESTED',
+            checksStatus: 'failing',
+            mergeable: 'CONFLICTING',
+            mergeStateStatus: 'DIRTY',
+            headRefName: 'feat/auth-v2',
+            baseRefName: 'main',
+            githubUpdatedAt: '2026-12-21T10:00:00.000Z',
+            fetchedAt: now,
+          },
+        );
+        expect(updated?.title).toBe('Renamed PR');
+        expect(updated?.mergeable).toBe('CONFLICTING');
+        expect(updated?.headRefName).toBe('feat/auth-v2');
+
+        // Pin round-trip and preservation across codeSessions.upsert
+        await upgraded.repos.pullRequestBindings.setPin('cs_v7', {
+          host: 'GITHUB.COM',
+          owner: '0xRBell',
+          repo: 'Singularity',
+          number: 42,
+        });
+        expect(await upgraded.repos.pullRequestBindings.getPin('cs_v7')).toEqual({
+          host: 'github.com',
+          owner: '0xrbell',
+          repo: 'singularity',
+          number: 42,
+        });
+        await upgraded.repos.codeSessions.upsert({ ...existingSession!, title: 'Updated Title' });
+        expect((await upgraded.repos.pullRequestBindings.getPin('cs_v7'))?.number).toBe(42);
+        expect(await upgraded.repos.pullRequestBindings.listPinsByWorkspace('ws_v7')).toEqual({
+          cs_v7: {
+            host: 'github.com',
+            owner: '0xrbell',
+            repo: 'singularity',
+            number: 42,
+          },
+        });
+
+        // Sticky unbind
+        await upgraded.repos.pullRequestBindings.upsertUnbind({
+          workspaceId: 'ws_v7',
+          codeSessionId: 'cs_v7',
+          host: 'GITHUB.COM',
+          owner: '0xRBell',
+          repo: 'Singularity',
+          number: 99,
+          unboundAt: now,
+        });
+        expect(
+          await upgraded.repos.pullRequestBindings.isUnbound('cs_v7', {
+            host: 'github.com',
+            owner: '0xrbell',
+            repo: 'singularity',
+            number: 99,
+          }),
+        ).toBe(true);
+
+        // Cascade delete removes bindings and sticky unbinds
+        await upgraded.repos.codeSessions.delete('cs_v7');
+        expect(await upgraded.repos.pullRequestBindings.listByCodeSession('cs_v7')).toEqual([]);
+        expect(await upgraded.repos.pullRequestBindings.listUnbindsByCodeSession('cs_v7')).toEqual(
+          [],
+        );
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('markInFlightInterrupted flips streaming rows to interrupted and cancels running tool blocks for both messages and code_messages', async () => {

@@ -470,6 +470,56 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON user_layer_items(workspace_id, kind);
     `,
   },
+  {
+    version: 8,
+    name: '0008_code_session_pull_requests',
+    sql: `
+      ALTER TABLE code_sessions ADD COLUMN pinned_pr_host TEXT;
+      ALTER TABLE code_sessions ADD COLUMN pinned_pr_owner TEXT;
+      ALTER TABLE code_sessions ADD COLUMN pinned_pr_repo TEXT;
+      ALTER TABLE code_sessions ADD COLUMN pinned_pr_number INTEGER;
+
+      CREATE TABLE IF NOT EXISTS code_session_pull_requests (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        host TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL CHECK (number > 0),
+        url TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('OPEN', 'CLOSED', 'MERGED')),
+        is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1)),
+        review_decision TEXT,
+        checks_status TEXT CHECK (checks_status IS NULL OR checks_status IN ('passing', 'failing', 'pending', 'unknown')),
+        mergeable TEXT CHECK (mergeable IS NULL OR mergeable IN ('MERGEABLE', 'CONFLICTING', 'UNKNOWN')),
+        merge_state_status TEXT,
+        head_ref_name TEXT,
+        base_ref_name TEXT,
+        github_updated_at TEXT,
+        origin TEXT NOT NULL CHECK (origin IN ('lookup', 'session_action', 'manual')),
+        fetched_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_code_session_pull_requests_identity
+        ON code_session_pull_requests(code_session_id, host, owner, repo, number);
+      CREATE INDEX IF NOT EXISTS idx_code_session_pull_requests_session
+        ON code_session_pull_requests(code_session_id);
+
+      CREATE TABLE IF NOT EXISTS code_session_pull_request_unbinds (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        host TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL CHECK (number > 0),
+        unbound_at TEXT NOT NULL,
+        PRIMARY KEY (code_session_id, host, owner, repo, number)
+      );
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

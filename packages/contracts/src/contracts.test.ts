@@ -1077,4 +1077,261 @@ describe('@singularity/contracts Phase 1 schemas', () => {
 
     expect(WsEventTypeSchema.safeParse('user_layer.updated').success).toBe(true);
   });
+
+  it('validates SIN-3 Pull Request Binding contracts, computePullRequestGlance, and selectPrimaryPullRequest', async () => {
+    const {
+      BindPullRequestInputSchema,
+      CodeSessionPullRequestsResponseSchema,
+      CodeSessionSummarySchema,
+      computePullRequestGlance,
+      PullRequestBindingOriginSchema,
+      PullRequestBindingSchema,
+      PullRequestGlanceSchema,
+      PullRequestIdentityInputSchema,
+      PullRequestStatusSchema,
+      RefreshCodeSessionPullRequestsInputSchema,
+      selectPrimaryPullRequest,
+      WsEventTypeSchema,
+    } = await import('./index.js');
+
+    expect(PullRequestGlanceSchema.options).toEqual([
+      'merged',
+      'closed',
+      'draft',
+      'conflicts',
+      'checks_failing',
+      'changes_requested',
+      'checks_pending',
+      'ready',
+      'open',
+    ]);
+    expect(PullRequestBindingOriginSchema.options).toEqual(['lookup', 'session_action', 'manual']);
+    expect(WsEventTypeSchema.safeParse('code_session.pull_requests_updated').success).toBe(true);
+
+    expect(
+      PullRequestStatusSchema.parse({
+        number: 42,
+        title: 'Fix auth',
+        url: 'https://github.com/acme/repo/pull/42',
+        state: 'OPEN',
+        mergeable: 'CONFLICTING',
+        mergeStateStatus: 'DIRTY',
+      }),
+    ).toMatchObject({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+
+    // Precedence rules for computePullRequestGlance (§3.2)
+    expect(
+      computePullRequestGlance({
+        state: 'MERGED',
+        isDraft: true,
+        checksStatus: 'failing',
+        mergeable: 'CONFLICTING',
+      }),
+    ).toBe('merged');
+    expect(
+      computePullRequestGlance({
+        state: 'CLOSED',
+        isDraft: true,
+        checksStatus: 'failing',
+      }),
+    ).toBe('closed');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: true,
+        mergeable: 'CONFLICTING',
+        checksStatus: 'failing',
+      }),
+    ).toBe('draft');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        mergeable: 'CONFLICTING',
+        checksStatus: 'failing',
+      }),
+    ).toBe('conflicts');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'DIRTY',
+        checksStatus: 'passing',
+      }),
+    ).toBe('conflicts');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'failing',
+        reviewDecision: 'CHANGES_REQUESTED',
+      }),
+    ).toBe('checks_failing');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'pending',
+        reviewDecision: 'CHANGES_REQUESTED',
+      }),
+    ).toBe('changes_requested');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'pending',
+        reviewDecision: 'APPROVED',
+      }),
+    ).toBe('checks_pending');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'unknown',
+        reviewDecision: 'APPROVED',
+      }),
+    ).toBe('ready');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'passing',
+        reviewDecision: null,
+      }),
+    ).toBe('ready');
+    expect(
+      computePullRequestGlance({
+        state: 'OPEN',
+        isDraft: false,
+        checksStatus: 'passing',
+        reviewDecision: 'REVIEW_REQUIRED',
+      }),
+    ).toBe('open');
+
+    const makeBinding = (overrides: Partial<import('./index.js').PullRequestBinding>) =>
+      PullRequestBindingSchema.parse({
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'singularity',
+        number: 1,
+        url: 'https://github.com/acme/singularity/pull/1',
+        title: 'PR #1',
+        state: 'OPEN',
+        isDraft: false,
+        reviewDecision: null,
+        checksStatus: 'passing',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        headRefName: 'feat/a',
+        baseRefName: 'main',
+        githubUpdatedAt: '2026-12-20T10:00:00.000Z',
+        origin: 'lookup',
+        fetchedAt: now,
+        glance: 'ready',
+        ...overrides,
+      });
+
+    // selectPrimaryPullRequest rules (§3.2)
+    expect(selectPrimaryPullRequest([], null, 'feat/a')).toBeNull();
+
+    const oldMerged = makeBinding({
+      number: 10,
+      state: 'MERGED',
+      glance: 'merged',
+      headRefName: 'feat/old',
+      githubUpdatedAt: '2026-12-19T10:00:00.000Z',
+    });
+    const headOpenOlder = makeBinding({
+      number: 11,
+      state: 'OPEN',
+      headRefName: 'feat/current',
+      githubUpdatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    const headOpenNewer = makeBinding({
+      number: 12,
+      state: 'OPEN',
+      headRefName: 'feat/current',
+      githubUpdatedAt: '2026-12-20T12:00:00.000Z',
+    });
+    const otherOpenNewest = makeBinding({
+      number: 13,
+      state: 'OPEN',
+      headRefName: 'feat/other',
+      githubUpdatedAt: '2026-12-21T10:00:00.000Z',
+    });
+
+    // 1. Pin wins over everything (case-insensitive owner/repo/host)
+    expect(
+      selectPrimaryPullRequest(
+        [oldMerged, headOpenOlder, headOpenNewer, otherOpenNewest],
+        { host: 'GITHUB.COM', owner: 'ACME', repo: 'SINGULARITY', number: 10 },
+        'feat/current',
+      )?.number,
+    ).toBe(10);
+
+    // 2. Default Worktree HEAD match (latest githubUpdatedAt, tie higher number)
+    expect(
+      selectPrimaryPullRequest(
+        [oldMerged, headOpenOlder, headOpenNewer, otherOpenNewest],
+        null,
+        'feat/current',
+      )?.number,
+    ).toBe(12);
+
+    // Tie on githubUpdatedAt chooses higher number
+    const tieA = makeBinding({
+      number: 20,
+      headRefName: 'feat/tie',
+      githubUpdatedAt: '2026-12-21T12:00:00.000Z',
+    });
+    const tieB = makeBinding({
+      number: 21,
+      headRefName: 'feat/tie',
+      githubUpdatedAt: '2026-12-21T12:00:00.000Z',
+    });
+    expect(selectPrimaryPullRequest([tieA, tieB], null, 'feat/tie')?.number).toBe(21);
+
+    // 3. No head match -> latest OPEN
+    expect(
+      selectPrimaryPullRequest([oldMerged, headOpenOlder, otherOpenNewest], null, 'feat/none')
+        ?.number,
+    ).toBe(13);
+
+    // 4. Only merged/closed -> latest binding
+    const newerMerged = makeBinding({
+      number: 15,
+      state: 'MERGED',
+      glance: 'merged',
+      githubUpdatedAt: '2026-12-21T08:00:00.000Z',
+    });
+    expect(selectPrimaryPullRequest([oldMerged, newerMerged], null, 'feat/none')?.number).toBe(15);
+
+    // Input & default summary shapes
+    expect(BindPullRequestInputSchema.parse({ ref: ' acme/repo#42 ' }).ref).toBe('acme/repo#42');
+    expect(
+      PullRequestIdentityInputSchema.parse({ owner: 'acme', repo: 'repo', number: 42 }).host,
+    ).toBeUndefined();
+    expect(RefreshCodeSessionPullRequestsInputSchema.parse({}).refresh).toBe(false);
+    expect(CodeSessionPullRequestsResponseSchema.parse({})).toEqual({
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
+    });
+    const summaryDefaults = CodeSessionSummarySchema.parse({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      title: 'Fix auth',
+      slug: 'fix-auth',
+      providerProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+      mounts: [],
+      runtimeState: 'idle',
+      pendingApprovalCount: 0,
+    });
+    expect(summaryDefaults.pullRequestBindings).toEqual([]);
+    expect(summaryDefaults.pinnedPullRequest).toBeNull();
+    expect(summaryDefaults.primaryPullRequest).toBeNull();
+  });
 });

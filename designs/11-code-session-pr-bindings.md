@@ -1,7 +1,7 @@
 # Code Session Pull Request Bindings and Rail Glance (SIN-3)
 
 **One-liner:** Persist **Pull Request Binding** identity on each **Code Session** and show **Primary Pull Request** glance status on the Code left rail—Singularity owns binding, pin, sticky unbind, glance derivation, and rail disclosure; GitHub via host `gh` owns live **Pull Request** status.
-**Status:** Ready
+**Status:** Implemented
 **Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md).
 **References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), Linear `SIN-3`. Chat **Pull Request** chips remain `SIN-2`.
 

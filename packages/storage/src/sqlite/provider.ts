@@ -42,6 +42,8 @@ import {
   type Project,
   type ProviderModelCatalog,
   type ProviderProfile,
+  type PullRequestBindingOrigin,
+  type PullRequestIdentity,
   type Routine,
   type RoutineOverlapPolicy,
   type RoutinePreCheck,
@@ -66,6 +68,8 @@ import type {
   ClaimWriterLocksResult,
   DeleteChannelResult,
   MessageSearchHit,
+  PullRequestBindingRecord,
+  PullRequestUnbindRecord,
   StorageProvider,
   StorageRepositories,
 } from '../repositories.js';
@@ -439,6 +443,57 @@ function toCodeMessage(row: typeof schema.codeMessagesTable.$inferSelect): CodeM
     contentMd: row.contentMd,
     blocks: parseJson<MessageBlock[]>(row.blocksJson),
     createdAt: row.createdAt,
+  };
+}
+
+function normalizePrIdentity(identity: PullRequestIdentity): PullRequestIdentity {
+  return {
+    host: identity.host.trim().toLowerCase(),
+    owner: identity.owner.trim().toLowerCase(),
+    repo: identity.repo.trim().toLowerCase(),
+    number: identity.number,
+  };
+}
+
+function toPullRequestBinding(
+  row: typeof schema.codeSessionPullRequestsTable.$inferSelect,
+): PullRequestBindingRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    codeSessionId: row.codeSessionId,
+    host: row.host,
+    owner: row.owner,
+    repo: row.repo,
+    number: row.number,
+    url: row.url,
+    title: row.title,
+    state: row.state as PullRequestBindingRecord['state'],
+    isDraft: row.isDraft,
+    reviewDecision: row.reviewDecision ?? null,
+    checksStatus: (row.checksStatus as PullRequestBindingRecord['checksStatus']) ?? null,
+    mergeable: (row.mergeable as PullRequestBindingRecord['mergeable']) ?? null,
+    mergeStateStatus: row.mergeStateStatus ?? null,
+    headRefName: row.headRefName ?? null,
+    baseRefName: row.baseRefName ?? null,
+    githubUpdatedAt: row.githubUpdatedAt ?? null,
+    origin: row.origin as PullRequestBindingOrigin,
+    fetchedAt: row.fetchedAt,
+    createdAt: row.createdAt,
+  };
+}
+
+function toPullRequestUnbind(
+  row: typeof schema.codeSessionPullRequestUnbindsTable.$inferSelect,
+): PullRequestUnbindRecord {
+  return {
+    workspaceId: row.workspaceId,
+    codeSessionId: row.codeSessionId,
+    host: row.host,
+    owner: row.owner,
+    repo: row.repo,
+    number: row.number,
+    unboundAt: row.unboundAt,
   };
 }
 
@@ -2097,6 +2152,320 @@ function buildRepositories(
           )
           .run();
         return res.changes;
+      },
+    },
+
+    pullRequestBindings: {
+      async listByCodeSession(codeSessionId) {
+        return db
+          .select()
+          .from(schema.codeSessionPullRequestsTable)
+          .where(eq(schema.codeSessionPullRequestsTable.codeSessionId, codeSessionId))
+          .orderBy(
+            desc(schema.codeSessionPullRequestsTable.githubUpdatedAt),
+            desc(schema.codeSessionPullRequestsTable.number),
+          )
+          .all()
+          .map(toPullRequestBinding);
+      },
+      async listByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.codeSessionPullRequestsTable)
+          .where(eq(schema.codeSessionPullRequestsTable.workspaceId, workspaceId))
+          .orderBy(
+            desc(schema.codeSessionPullRequestsTable.githubUpdatedAt),
+            desc(schema.codeSessionPullRequestsTable.number),
+          )
+          .all()
+          .map(toPullRequestBinding);
+      },
+      async getByIdentity(codeSessionId, identity) {
+        const norm = normalizePrIdentity(identity);
+        const row = db
+          .select()
+          .from(schema.codeSessionPullRequestsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestsTable.number, norm.number),
+            ),
+          )
+          .get();
+        return row ? toPullRequestBinding(row) : null;
+      },
+      async insertIfAbsent(record) {
+        const norm = normalizePrIdentity(record);
+        const values = {
+          id: record.id,
+          workspaceId: record.workspaceId,
+          codeSessionId: record.codeSessionId,
+          host: norm.host,
+          owner: norm.owner,
+          repo: norm.repo,
+          number: norm.number,
+          url: record.url,
+          title: record.title,
+          state: record.state,
+          isDraft: record.isDraft,
+          reviewDecision: record.reviewDecision ?? null,
+          checksStatus: record.checksStatus ?? null,
+          mergeable: record.mergeable ?? null,
+          mergeStateStatus: record.mergeStateStatus ?? null,
+          headRefName: record.headRefName ?? null,
+          baseRefName: record.baseRefName ?? null,
+          githubUpdatedAt: record.githubUpdatedAt ?? null,
+          origin: record.origin,
+          fetchedAt: record.fetchedAt,
+          createdAt: record.createdAt,
+        };
+        const res = db
+          .insert(schema.codeSessionPullRequestsTable)
+          .values(values)
+          .onConflictDoNothing({
+            target: [
+              schema.codeSessionPullRequestsTable.codeSessionId,
+              schema.codeSessionPullRequestsTable.host,
+              schema.codeSessionPullRequestsTable.owner,
+              schema.codeSessionPullRequestsTable.repo,
+              schema.codeSessionPullRequestsTable.number,
+            ],
+          })
+          .run();
+        if (res.changes > 0) {
+          return {
+            inserted: true,
+            record: {
+              ...record,
+              host: norm.host,
+              owner: norm.owner,
+              repo: norm.repo,
+            },
+          };
+        }
+        const existing = db
+          .select()
+          .from(schema.codeSessionPullRequestsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestsTable.codeSessionId, record.codeSessionId),
+              eq(schema.codeSessionPullRequestsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestsTable.number, norm.number),
+            ),
+          )
+          .get();
+        return {
+          inserted: false,
+          record: existing ? toPullRequestBinding(existing) : { ...record, ...norm },
+        };
+      },
+      async updateSnapshot(codeSessionId, identity, snapshot) {
+        const norm = normalizePrIdentity(identity);
+        const res = db
+          .update(schema.codeSessionPullRequestsTable)
+          .set({
+            url: snapshot.url,
+            title: snapshot.title,
+            state: snapshot.state,
+            isDraft: snapshot.isDraft,
+            reviewDecision: snapshot.reviewDecision ?? null,
+            checksStatus: snapshot.checksStatus ?? null,
+            mergeable: snapshot.mergeable ?? null,
+            mergeStateStatus: snapshot.mergeStateStatus ?? null,
+            headRefName: snapshot.headRefName ?? null,
+            baseRefName: snapshot.baseRefName ?? null,
+            githubUpdatedAt: snapshot.githubUpdatedAt ?? null,
+            fetchedAt: snapshot.fetchedAt,
+          })
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestsTable.number, norm.number),
+            ),
+          )
+          .run();
+        if (res.changes === 0) return null;
+        const row = db
+          .select()
+          .from(schema.codeSessionPullRequestsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestsTable.number, norm.number),
+            ),
+          )
+          .get();
+        return row ? toPullRequestBinding(row) : null;
+      },
+      async deleteByIdentity(codeSessionId, identity) {
+        const norm = normalizePrIdentity(identity);
+        const res = db
+          .delete(schema.codeSessionPullRequestsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestsTable.number, norm.number),
+            ),
+          )
+          .run();
+        return res.changes > 0;
+      },
+      async listUnbindsByCodeSession(codeSessionId) {
+        return db
+          .select()
+          .from(schema.codeSessionPullRequestUnbindsTable)
+          .where(eq(schema.codeSessionPullRequestUnbindsTable.codeSessionId, codeSessionId))
+          .all()
+          .map(toPullRequestUnbind);
+      },
+      async isUnbound(codeSessionId, identity) {
+        const norm = normalizePrIdentity(identity);
+        const row = db
+          .select({ number: schema.codeSessionPullRequestUnbindsTable.number })
+          .from(schema.codeSessionPullRequestUnbindsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestUnbindsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestUnbindsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestUnbindsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestUnbindsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestUnbindsTable.number, norm.number),
+            ),
+          )
+          .get();
+        return row !== undefined;
+      },
+      async upsertUnbind(record) {
+        const norm = normalizePrIdentity(record);
+        db.insert(schema.codeSessionPullRequestUnbindsTable)
+          .values({
+            workspaceId: record.workspaceId,
+            codeSessionId: record.codeSessionId,
+            host: norm.host,
+            owner: norm.owner,
+            repo: norm.repo,
+            number: norm.number,
+            unboundAt: record.unboundAt,
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.codeSessionPullRequestUnbindsTable.codeSessionId,
+              schema.codeSessionPullRequestUnbindsTable.host,
+              schema.codeSessionPullRequestUnbindsTable.owner,
+              schema.codeSessionPullRequestUnbindsTable.repo,
+              schema.codeSessionPullRequestUnbindsTable.number,
+            ],
+            set: { unboundAt: record.unboundAt },
+          })
+          .run();
+      },
+      async deleteUnbind(codeSessionId, identity) {
+        const norm = normalizePrIdentity(identity);
+        const res = db
+          .delete(schema.codeSessionPullRequestUnbindsTable)
+          .where(
+            and(
+              eq(schema.codeSessionPullRequestUnbindsTable.codeSessionId, codeSessionId),
+              eq(schema.codeSessionPullRequestUnbindsTable.host, norm.host),
+              eq(schema.codeSessionPullRequestUnbindsTable.owner, norm.owner),
+              eq(schema.codeSessionPullRequestUnbindsTable.repo, norm.repo),
+              eq(schema.codeSessionPullRequestUnbindsTable.number, norm.number),
+            ),
+          )
+          .run();
+        return res.changes > 0;
+      },
+      async getPin(codeSessionId) {
+        const row = db
+          .select({
+            host: schema.codeSessionsTable.pinnedPrHost,
+            owner: schema.codeSessionsTable.pinnedPrOwner,
+            repo: schema.codeSessionsTable.pinnedPrRepo,
+            number: schema.codeSessionsTable.pinnedPrNumber,
+          })
+          .from(schema.codeSessionsTable)
+          .where(eq(schema.codeSessionsTable.id, codeSessionId))
+          .get();
+        if (!row || !row.host || !row.owner || !row.repo || !row.number) {
+          return null;
+        }
+        return {
+          host: row.host,
+          owner: row.owner,
+          repo: row.repo,
+          number: row.number,
+        };
+      },
+      async listPinsByWorkspace(workspaceId) {
+        const rows = db
+          .select({
+            id: schema.codeSessionsTable.id,
+            host: schema.codeSessionsTable.pinnedPrHost,
+            owner: schema.codeSessionsTable.pinnedPrOwner,
+            repo: schema.codeSessionsTable.pinnedPrRepo,
+            number: schema.codeSessionsTable.pinnedPrNumber,
+          })
+          .from(schema.codeSessionsTable)
+          .where(
+            and(
+              eq(schema.codeSessionsTable.workspaceId, workspaceId),
+              isNotNull(schema.codeSessionsTable.pinnedPrHost),
+              isNotNull(schema.codeSessionsTable.pinnedPrOwner),
+              isNotNull(schema.codeSessionsTable.pinnedPrRepo),
+              isNotNull(schema.codeSessionsTable.pinnedPrNumber),
+            ),
+          )
+          .all();
+        const result: Record<string, PullRequestIdentity> = {};
+        for (const row of rows) {
+          if (row.host && row.owner && row.repo && row.number) {
+            result[row.id] = {
+              host: row.host,
+              owner: row.owner,
+              repo: row.repo,
+              number: row.number,
+            };
+          }
+        }
+        return result;
+      },
+      async setPin(codeSessionId, identity) {
+        if (!identity) {
+          db.update(schema.codeSessionsTable)
+            .set({
+              pinnedPrHost: null,
+              pinnedPrOwner: null,
+              pinnedPrRepo: null,
+              pinnedPrNumber: null,
+            })
+            .where(eq(schema.codeSessionsTable.id, codeSessionId))
+            .run();
+          return;
+        }
+        const norm = normalizePrIdentity(identity);
+        db.update(schema.codeSessionsTable)
+          .set({
+            pinnedPrHost: norm.host,
+            pinnedPrOwner: norm.owner,
+            pinnedPrRepo: norm.repo,
+            pinnedPrNumber: norm.number,
+          })
+          .where(eq(schema.codeSessionsTable.id, codeSessionId))
+          .run();
       },
     },
 

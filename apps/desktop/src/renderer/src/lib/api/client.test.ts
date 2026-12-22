@@ -667,6 +667,61 @@ describe('DaemonClient Projects & Code Sessions', () => {
     );
     expect(pr.ghAvailable).toBe(false);
   });
+
+  it('calls Pull Request binding refresh, bind, unbind, pin, and unpin endpoints', async () => {
+    const emptyAssoc = {
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ok: true }))
+      .mockResolvedValueOnce(jsonResponse(emptyAssoc))
+      .mockResolvedValueOnce(jsonResponse(emptyAssoc))
+      .mockResolvedValueOnce(jsonResponse(emptyAssoc))
+      .mockResolvedValueOnce(jsonResponse(emptyAssoc));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    const refreshRes = await client.refreshCodeSessionPullRequests({ refresh: true });
+    expect(refreshRes).toEqual({ ok: true });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/pull-requests/refresh',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ refresh: true });
+
+    await client.bindCodeSessionPullRequest('cs_1', '0xRBell/singularity#42');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pull-requests/bind',
+    );
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      ref: '0xRBell/singularity#42',
+    });
+
+    const id = { host: 'github.com', owner: '0xrbell', repo: 'singularity', number: 42 };
+    await client.unbindCodeSessionPullRequest('cs_1', id);
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pull-requests/unbind',
+    );
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual(id);
+
+    await client.pinCodeSessionPullRequest('cs_1', id);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pull-requests/pin',
+    );
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual(id);
+
+    await client.unpinCodeSessionPullRequest('cs_1');
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pull-requests/unpin',
+    );
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe('POST');
+  });
 });
 
 describe('DaemonClient User Layer', () => {

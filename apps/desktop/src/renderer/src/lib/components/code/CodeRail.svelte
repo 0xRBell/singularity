@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { CodeSessionSummary } from '@singularity/contracts';
   import {
     Archive,
     Bell,
@@ -6,15 +7,26 @@
     ChevronRight,
     FolderGit2,
     FolderPlus,
+    GitMerge,
+    GitPullRequest,
+    GitPullRequestClosed,
+    GitPullRequestDraft,
     Plus,
     SquarePen,
     Trash2,
   } from '@lucide/svelte';
+  import {
+    formatPrExtraCount,
+    getPullRequestGlanceColorClass,
+    getPullRequestGlanceIconKey,
+    getPullRequestGlanceLabel,
+  } from '$lib/pull-request-glance';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { extractExistingProjectId } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CodeSessionPrDisclosure from './CodeSessionPrDisclosure.svelte';
 
   let showManualPathForm = $state(false);
   let manualPath = $state('');
@@ -22,6 +34,98 @@
   let registerError = $state<string | null>(null);
   let expandedArchivedByProject = $state<Record<string, boolean>>({});
   let deletingProjectId = $state<string | null>(null);
+
+  let openPrSessionId = $state<string | null>(null);
+  let openAnchorRect = $state<DOMRect | null>(null);
+  let disclosureEl = $state<HTMLElement | null>(null);
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pointerInsideDisclosure = false;
+  const rowWrapperEls = new Map<string, HTMLElement>();
+
+  let openPrSession = $derived(
+    openPrSessionId ? codeSessionsStore.getSession(openPrSessionId) : null,
+  );
+
+  function cancelCloseTimer(): void {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
+
+  function openDisclosureFor(sessionId: string, el: HTMLElement | null): void {
+    cancelCloseTimer();
+    if (!el) return;
+    openPrSessionId = sessionId;
+    openAnchorRect = el.getBoundingClientRect();
+  }
+
+  $effect(() => {
+    return () => {
+      cancelCloseTimer();
+    };
+  });
+
+  function closeDisclosure(restoreFocus = false): void {
+    const previousSessionId = openPrSessionId;
+    cancelCloseTimer();
+    pointerInsideDisclosure = false;
+    openPrSessionId = null;
+    openAnchorRect = null;
+    if (restoreFocus && previousSessionId) {
+      const trigger = rowWrapperEls.get(previousSessionId)?.querySelector('button');
+      trigger?.focus();
+    }
+  }
+
+  function scheduleCloseDisclosure(): void {
+    cancelCloseTimer();
+    closeTimer = setTimeout(() => {
+      if (!pointerInsideDisclosure) {
+        openPrSessionId = null;
+        openAnchorRect = null;
+      }
+    }, 80);
+  }
+
+  function handleFocusOut(sessionId: string, e: FocusEvent): void {
+    const nextTarget = e.relatedTarget as Node | null;
+    const rowEl = rowWrapperEls.get(sessionId);
+    if (nextTarget && ((rowEl && rowEl.contains(nextTarget)) || (disclosureEl && disclosureEl.contains(nextTarget)))) {
+      return;
+    }
+    if (openPrSessionId === sessionId) {
+      closeDisclosure();
+    }
+  }
+
+  function handleRowKeydown(sessionId: string, e: KeyboardEvent): void {
+    if (e.key === 'Escape' && openPrSessionId === sessionId) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDisclosure(true);
+    }
+  }
+
+  function trackRowWrapper(node: HTMLElement, sessionId: string) {
+    rowWrapperEls.set(sessionId, node);
+    return {
+      update(nextId: string) {
+        rowWrapperEls.delete(sessionId);
+        sessionId = nextId;
+        rowWrapperEls.set(sessionId, node);
+      },
+      destroy() {
+        rowWrapperEls.delete(sessionId);
+      },
+    };
+  }
+
+  $effect(() => {
+    if (openPrSessionId && !openPrSession) {
+      closeDisclosure();
+    }
+  });
 
   function toggleArchived(projectId: string): void {
     expandedArchivedByProject = {
@@ -301,32 +405,7 @@
             </button>
           {:else}
             {#each activeList as session (session.id)}
-              {@const selected =
-                uiStore.activeView === 'chat' &&
-                uiStore.activeSurface === 'code' &&
-                uiStore.selectedCodeSessionId === session.id}
-              {@const pendingCount = approvalsStore.pendingForCodeSession(session.id).length}
-              <button
-                type="button"
-                onclick={() => handleSelectSession(session.id, project.id)}
-                class="flex w-full items-center justify-between gap-2 rounded-xl px-4 py-1.5 text-left text-[12.5px] transition-colors {selected
-                  ? 'bg-base-300/90 font-medium text-base-content'
-                  : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
-              >
-                <span class="flex min-w-0 items-center gap-2">
-                  <span
-                    class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {runtimeDotClass(session.runtimeState)}"
-                  ></span>
-                  <span class="truncate">{session.title}</span>
-                </span>
-                {#if pendingCount > 0}
-                  <span
-                    class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
-                  >
-                    {pendingCount}
-                  </span>
-                {/if}
-              </button>
+              {@render sessionRow(session, project.id, false)}
             {/each}
           {/if}
 
@@ -353,20 +432,7 @@
               {#if archivedOpen}
                 <div class="mt-0.5 space-y-0.5 pl-3">
                   {#each archivedList as session (session.id)}
-                    {@const selected =
-                      uiStore.activeView === 'chat' &&
-                      uiStore.activeSurface === 'code' &&
-                      uiStore.selectedCodeSessionId === session.id}
-                    <button
-                      type="button"
-                      onclick={() => handleSelectSession(session.id, project.id)}
-                      class="flex w-full items-center gap-2 rounded-xl px-4 py-1 text-left text-[12px] transition-colors {selected
-                        ? 'bg-base-300/80 font-medium text-base-content/90'
-                        : 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'}"
-                    >
-                      <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-base-content/25"></span>
-                      <span class="truncate">{session.title}</span>
-                    </button>
+                    {@render sessionRow(session, project.id, true)}
                   {/each}
                 </div>
               {/if}
@@ -377,3 +443,105 @@
     </div>
   {/if}
 </div>
+
+{#snippet sessionRow(session: CodeSessionSummary, projectId: string, isArchived: boolean)}
+  {@const selected =
+    uiStore.activeView === 'chat' &&
+    uiStore.activeSurface === 'code' &&
+    uiStore.selectedCodeSessionId === session.id}
+  {@const pendingCount = isArchived ? 0 : approvalsStore.pendingForCodeSession(session.id).length}
+  {@const primaryPr = session.primaryPullRequest ?? null}
+  {@const extraPrCount = primaryPr ? formatPrExtraCount(session.pullRequestBindings?.length ?? 0) : null}
+  {@const prLabel = primaryPr ? getPullRequestGlanceLabel(primaryPr.glance) : null}
+  {@const prColor = primaryPr ? getPullRequestGlanceColorClass(primaryPr.glance) : ''}
+  {@const prIconKey = primaryPr ? getPullRequestGlanceIconKey(primaryPr.glance) : null}
+  {@const accessibleLabel = primaryPr && prLabel
+    ? `${session.title}, Pull Request ${prLabel}${extraPrCount ? `, ${extraPrCount} more` : ''}`
+    : session.title}
+  <div
+    use:trackRowWrapper={session.id}
+    role="group"
+    aria-label={session.title}
+    class="relative"
+    onpointerenter={(e) => openDisclosureFor(session.id, e.currentTarget as HTMLElement)}
+    onpointerleave={() => scheduleCloseDisclosure()}
+    onfocusin={(e) => openDisclosureFor(session.id, e.currentTarget as HTMLElement)}
+    onfocusout={(e) => handleFocusOut(session.id, e)}
+  >
+    <button
+      type="button"
+      aria-label={accessibleLabel}
+      onclick={() => handleSelectSession(session.id, projectId)}
+      onkeydown={(e) => handleRowKeydown(session.id, e)}
+      class="flex w-full items-center justify-between gap-2 rounded-xl px-4 text-left transition-colors {isArchived
+        ? 'py-1 text-[12px]'
+        : 'py-1.5 text-[12.5px]'} {selected
+        ? isArchived
+          ? 'bg-base-300/80 font-medium text-base-content/90'
+          : 'bg-base-300/90 font-medium text-base-content'
+        : isArchived
+          ? 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'
+          : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <span class="flex min-w-0 items-center gap-2">
+        <span
+          class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {isArchived
+            ? 'bg-base-content/25'
+            : runtimeDotClass(session.runtimeState)}"
+        ></span>
+        <span class="truncate">{session.title}</span>
+      </span>
+
+      <span class="flex shrink-0 items-center gap-1.5">
+        {#if primaryPr && prIconKey && prLabel}
+          <span
+            class="inline-flex items-center gap-0.5 {prColor}"
+            title="PR #{primaryPr.number}: {prLabel}"
+          >
+            {#if prIconKey === 'draft'}
+              <GitPullRequestDraft class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {:else if prIconKey === 'merged'}
+              <GitMerge class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {:else if prIconKey === 'closed'}
+              <GitPullRequestClosed class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {:else}
+              <GitPullRequest class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {/if}
+            {#if extraPrCount}
+              <span class="font-mono-tabular text-[10px] text-base-content/45">
+                {extraPrCount}
+              </span>
+            {/if}
+          </span>
+        {/if}
+        {#if pendingCount > 0}
+          <span
+            class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+          >
+            {pendingCount}
+          </span>
+        {/if}
+      </span>
+    </button>
+
+    {#if openPrSessionId === session.id && openAnchorRect}
+      <CodeSessionPrDisclosure
+        {session}
+        anchorRect={openAnchorRect}
+        onclose={() => closeDisclosure(true)}
+        onpanelref={(el) => {
+          disclosureEl = el;
+        }}
+        onpointerenter={() => {
+          pointerInsideDisclosure = true;
+          cancelCloseTimer();
+        }}
+        onpointerleave={() => {
+          pointerInsideDisclosure = false;
+          scheduleCloseDisclosure();
+        }}
+        onfocusout={(e) => handleFocusOut(session.id, e)}
+      />
+    {/if}
+  </div>
+{/snippet}
