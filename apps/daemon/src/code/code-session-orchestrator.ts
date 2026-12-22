@@ -1643,8 +1643,9 @@ export class CodeSessionOrchestrator {
       sections.push(
         [
           '## Git & Pull Requests',
-          'Normal local git commands (`git status`, `git diff`, `git add`, `git commit`, `git checkout -b`, `git stash`) work directly inside writable mounted worktrees (`.git/hooks` and `.git/config` remain write-protected).',
+          'Normal local git commands (`git status`, `git diff`, `git add`, `git commit`, `git checkout -b`, `git stash`, `git rebase`) work directly inside writable mounted worktrees (`.git/hooks` and `.git/config` remain write-protected).',
           'Host `~/.ssh` and `~/.config/gh` are intentionally inaccessible inside the sandbox. To push your branch or create/update a pull request, call the `push_worktree_branch` and `open_pull_request` tools instead of probing credentials or cloning into `/tmp`.',
+          'After a rebase, pass `force: true` to `push_worktree_branch` (or `pushFirst: true` with `forcePush: true` to `open_pull_request`) to run `git push --force-with-lease` through the host tool instead of probing credentials. Force-push always requires human approval, and pushing to the Project default branch or a detached HEAD remains refused.',
         ].join('\n'),
       );
     }
@@ -1796,27 +1797,42 @@ export class CodeSessionOrchestrator {
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
 
-      const [systemPromptText, workspaceMcpServers, providerEnv, isolator, existingPointer, gitDirLists, readOnlyExtraPaths] =
-        await Promise.all([
-          this.buildCodeSessionSystemPrompt(workspaceId, writableWorktrees, readOnlyWorktrees),
-          this.resolveWorkspaceMcpServers(workspaceId, profile),
-          this.options.pluginManager
-            ? this.options.pluginManager.resolveProviderProfileEnv(workspaceId, profile)
-            : Promise.resolve({}),
-          this.resolveIsolator(workspaceId),
-          this.options.storage.repos.sessions.getByKey(
-            workspaceId,
-            null,
-            'code_session',
-            codeSessionId,
-          ),
-          Promise.all(
-            writableWorktrees.map((wt) => this.options.gitWorktree.resolveWorktreeGitDirs(wt.path)),
-          ),
-          this.options.pluginManager
-            ? this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
-            : Promise.resolve([]),
-        ]);
+      const [
+        systemPromptText,
+        workspaceMcpServers,
+        providerEnv,
+        isolator,
+        existingPointer,
+        gitDirLists,
+        userLayerReadOnlyPaths,
+        workspaceSkillReadOnlyPaths,
+      ] = await Promise.all([
+        this.buildCodeSessionSystemPrompt(workspaceId, writableWorktrees, readOnlyWorktrees),
+        this.resolveWorkspaceMcpServers(workspaceId, profile),
+        this.options.pluginManager
+          ? this.options.pluginManager.resolveProviderProfileEnv(workspaceId, profile)
+          : Promise.resolve({}),
+        this.resolveIsolator(workspaceId),
+        this.options.storage.repos.sessions.getByKey(
+          workspaceId,
+          null,
+          'code_session',
+          codeSessionId,
+        ),
+        Promise.all(
+          writableWorktrees.map((wt) => this.options.gitWorktree.resolveWorktreeGitDirs(wt.path)),
+        ),
+        this.options.pluginManager
+          ? this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
+          : Promise.resolve([]),
+        this.options.pluginManager
+          ? this.options.pluginManager.getReadOnlyWorkspaceSkillPaths(workspaceId)
+          : Promise.resolve([]),
+      ]);
+
+      const readOnlyExtraPaths = Array.from(
+        new Set([...userLayerReadOnlyPaths, ...workspaceSkillReadOnlyPaths]),
+      ).sort();
 
       const gitMetadataWritePaths = Array.from(
         new Set(
@@ -1947,6 +1963,8 @@ export class CodeSessionOrchestrator {
           writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
           readOnlyWorktreePaths: policyReadOnlyWorktreePaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+          workspaceRoot: ws?.rootPath ?? '',
+          appInternalRoot: this.appInternalRoot,
           onWaitStateChange: async (state) => {
             if (!this.activeTurns.has(codeSessionId)) return;
             this.runtimeStates.set(codeSessionId, state);
@@ -3785,7 +3803,7 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     codeSessionId: string,
     worktreeId: string,
-    opts?: { actorKind?: 'human' | 'provider' },
+    opts?: { actorKind?: 'human' | 'provider'; force?: boolean },
   ): Promise<PushWorktreeBranchResponse> {
     const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
     if (!codeSession || codeSession.workspaceId !== workspaceId) {
@@ -3811,25 +3829,65 @@ export class CodeSessionOrchestrator {
 
     const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
     const defaultBranch = project?.defaultBranch ?? 'main';
+    const liveBranch = await this.options.gitWorktree.getCurrentBranch(mount.worktree.path);
+    if (!liveBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot push from a detached HEAD. Checkout a feature branch first.',
+        400,
+      );
+    }
+    if (liveBranch === defaultBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Refusing to push directly to default branch "${defaultBranch}" from Code Session.`,
+        400,
+      );
+    }
+    if (liveBranch.startsWith('-') || liveBranch.startsWith('+') || /\s/.test(liveBranch)) {
+      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${liveBranch}`, 400);
+    }
 
-    if (actorKind === 'provider' && codeSession.autonomyPolicy === 'code_default') {
+    const force = Boolean(opts?.force);
+    if (actorKind === 'provider' && (codeSession.autonomyPolicy === 'code_default' || force)) {
+      const ws =
+        (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+        (await this.options.storage.repos.workspaces.getDefault());
+      const activeTurn = this.activeTurns.get(codeSessionId);
+      const command = force
+        ? `git push --force-with-lease -u origin ${liveBranch}`
+        : `git push -u origin ${liveBranch}`;
+      const title = force
+        ? `Force-push branch "${liveBranch}" to origin (--force-with-lease)`
+        : `Push branch "${liveBranch}" to origin`;
       const decision = await this.options.approvalGate.requestCodeSessionPermission({
         workspaceId,
         codeSessionId,
-        turnId: this.activeTurns.get(codeSessionId)?.turnId,
-        autonomyPolicy: 'code_default',
+        messageId: activeTurn?.messageId ?? null,
+        turnId: activeTurn?.turnId,
+        autonomyPolicy: codeSession.autonomyPolicy,
         category: 'shell',
-        title: `Push branch "${mount.worktree.branch ?? 'HEAD'}" to origin`,
+        title,
         payload: {
-          command: `git push -u origin ${mount.worktree.branch ?? 'HEAD'}`,
+          command,
           action: 'push_worktree_branch',
           worktreeId,
+          ...(force ? { force: true } : {}),
         },
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
-        currentBranchesByWorktree: new Map([[mount.worktree.path, mount.worktree.branch]]),
+        currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
         writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
         readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        workspaceRoot: ws?.rootPath ?? '',
+        appInternalRoot: this.appInternalRoot,
+        onWaitStateChange: async (state) => {
+          if (!this.activeTurns.has(codeSessionId)) return;
+          this.runtimeStates.set(codeSessionId, state);
+          const latestSession =
+            (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
+          await this.broadcastUpdated(workspaceId, latestSession);
+        },
       });
       if (decision === 'deny') {
         throw new CodeSessionError(403, 'FORBIDDEN', 'Push denied by human approval');
@@ -3839,6 +3897,7 @@ export class CodeSessionOrchestrator {
     const result = await this.options.gitWorktree.pushWorktreeBranch({
       worktreePath: mount.worktree.path,
       defaultBranch,
+      ...(force ? { force: true } : {}),
     });
     void this.refreshPrStatusesAndBroadcast(
       workspaceId,
@@ -3855,6 +3914,14 @@ export class CodeSessionOrchestrator {
     input: OpenPullRequestInput,
     opts?: { actorKind?: 'human' | 'provider' },
   ): Promise<OpenPullRequestResponse> {
+    if (input.forcePush && !input.pushFirst) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'forcePush requires pushFirst: true.',
+        400,
+      );
+    }
+
     const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
     if (!codeSession || codeSession.workspaceId !== workspaceId) {
       throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
@@ -3879,26 +3946,69 @@ export class CodeSessionOrchestrator {
 
     const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
     const defaultBranch = project?.defaultBranch ?? 'main';
+    const liveBranch = await this.options.gitWorktree.getCurrentBranch(mount.worktree.path);
+    if (!liveBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot open a pull request from a detached HEAD.',
+        400,
+      );
+    }
+    if (liveBranch === defaultBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Refusing to open a pull request from default branch "${defaultBranch}".`,
+        400,
+      );
+    }
+    if (liveBranch.startsWith('-') || liveBranch.startsWith('+') || /\s/.test(liveBranch)) {
+      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${liveBranch}`, 400);
+    }
 
-    if (actorKind === 'provider' && codeSession.autonomyPolicy === 'code_default') {
+    const shouldForcePush = Boolean(input.pushFirst && input.forcePush);
+    if (
+      actorKind === 'provider' &&
+      (codeSession.autonomyPolicy === 'code_default' || shouldForcePush)
+    ) {
+      const ws =
+        (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+        (await this.options.storage.repos.workspaces.getDefault());
+      const activeTurn = this.activeTurns.get(codeSessionId);
+      const command = shouldForcePush
+        ? `git push --force-with-lease -u origin ${liveBranch}`
+        : `gh pr create --title "${input.title}"`;
+      const title = shouldForcePush
+        ? `Force-push branch "${liveBranch}" (--force-with-lease) and open pull request "${input.title}"`
+        : `Open pull request "${input.title}"`;
       const decision = await this.options.approvalGate.requestCodeSessionPermission({
         workspaceId,
         codeSessionId,
-        turnId: this.activeTurns.get(codeSessionId)?.turnId,
-        autonomyPolicy: 'code_default',
+        messageId: activeTurn?.messageId ?? null,
+        turnId: activeTurn?.turnId,
+        autonomyPolicy: codeSession.autonomyPolicy,
         category: 'shell',
-        title: `Open pull request "${input.title}"`,
+        title,
         payload: {
-          command: `gh pr create --title "${input.title}"`,
+          command,
           action: 'open_pull_request',
           worktreeId,
           pushFirst: Boolean(input.pushFirst),
+          ...(shouldForcePush ? { forcePush: true, prTitle: input.title } : {}),
         },
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
-        currentBranchesByWorktree: new Map([[mount.worktree.path, mount.worktree.branch]]),
+        currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
         writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
         readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        workspaceRoot: ws?.rootPath ?? '',
+        appInternalRoot: this.appInternalRoot,
+        onWaitStateChange: async (state) => {
+          if (!this.activeTurns.has(codeSessionId)) return;
+          this.runtimeStates.set(codeSessionId, state);
+          const latestSession =
+            (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
+          await this.broadcastUpdated(workspaceId, latestSession);
+        },
       });
       if (decision === 'deny') {
         throw new CodeSessionError(403, 'FORBIDDEN', 'Pull request creation denied by human approval');
@@ -3913,6 +4023,7 @@ export class CodeSessionOrchestrator {
       draft: input.draft,
       base: input.base,
       pushFirst: input.pushFirst,
+      ...(shouldForcePush ? { forcePush: true } : {}),
     });
 
     const prIdentity = parsePullRequestIdentityFromUrl(result.prStatus.url);

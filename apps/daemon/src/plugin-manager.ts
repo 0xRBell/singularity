@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { isHardDeniedPath } from '@singularity/acp';
+import { isHardDeniedPath, resolveRealPathSafe } from '@singularity/acp';
 import {
   type ActorRef,
   type ApproveUserLayerItemInput,
@@ -483,6 +483,49 @@ export class PluginManager {
   public async getReadOnlyUserLayerPaths(workspaceId: string): Promise<string[]> {
     const scanned = await this.scanWorkspaceUserLayer(workspaceId);
     return scanned.summary.enabled ? scanned.readOnlyPaths : [];
+  }
+
+  public async getReadOnlyWorkspaceSkillPaths(workspaceId: string): Promise<string[]> {
+    const ws =
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault());
+    if (!ws?.rootPath) {
+      return [];
+    }
+
+    const skills = await this.listSkills(workspaceId);
+    const sharedSkillsDir = path.join(ws.rootPath, 'shared', 'skills');
+    let realSharedSkillsDir: string;
+    try {
+      realSharedSkillsDir = resolveRealPathSafe(sharedSkillsDir);
+    } catch {
+      realSharedSkillsDir = path.resolve(sharedSkillsDir);
+    }
+    const norm = (p: string): string =>
+      process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p;
+    const rawPrefix = `${norm(path.resolve(sharedSkillsDir))}${path.sep}`;
+    const realPrefix = `${norm(realSharedSkillsDir)}${path.sep}`;
+
+    const dirs = new Set<string>();
+    for (const skill of skills) {
+      if (!skill.enabled || skill.sourceLayer !== 'workspace') continue;
+      const skillDir = path.resolve(path.dirname(skill.path));
+      const normSkillDir = norm(skillDir);
+      if (!normSkillDir.startsWith(rawPrefix) && !normSkillDir.startsWith(realPrefix)) {
+        continue;
+      }
+      if (
+        isHardDeniedPath(skillDir, {
+          mode: 'code_session',
+          workspaceRoot: ws.rootPath,
+          appInternalRoot: this.options.appInternalRoot,
+        })
+      ) {
+        continue;
+      }
+      dirs.add(skillDir);
+    }
+    return Array.from(dirs).sort();
   }
 
   public async getUserRulesDocument(workspaceId: string): Promise<RulesDocument> {

@@ -7,6 +7,7 @@ import {
   DeleteCodeSessionInputSchema,
   OpenPullRequestInputSchema,
   PullRequestIdentityInputSchema,
+  PushWorktreeBranchInputSchema,
   RefreshCodeSessionPullRequestsInputSchema,
   SendCodeMessageInputSchema,
   UpdateCodeSessionInputSchema,
@@ -393,13 +394,19 @@ export function createCodeSessionRoutes(
     if (ctx.actor.kind !== 'human') {
       return c.json({ error: 'Only human actors may push via this endpoint' }, 403);
     }
+    const body = await parseOptionalJsonBody(c, PushWorktreeBranchInputSchema);
+    if (!body.ok) return body.response;
+
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     try {
       const result = await options.orchestrator.pushWorktreeBranch(
         workspaceId,
         c.req.param('id'),
         c.req.param('worktreeId'),
-        { actorKind: 'human' },
+        {
+          actorKind: 'human',
+          ...(body.data.force ? { force: true } : {}),
+        },
       );
       return c.json(result);
     } catch (err) {

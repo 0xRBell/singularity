@@ -3104,4 +3104,293 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   });
+
+  it('supports SIN-10 force-push approvals under Auto (code_loose) and Workspace Skill reads under shared/skills/', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const permissionDecisions: Array<{ label: string; decision: string }> = [];
+
+    // Create an enabled Workspace Skill under <workspaceRoot>/shared/skills/create-task/
+    const skillDir = path.join(workspaceRoot, 'shared', 'skills', 'create-task');
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    const sharedPlan = path.join(workspaceRoot, 'shared', 'plan.md');
+    await fs.promises.mkdir(skillDir, { recursive: true });
+    await fs.promises.writeFile(
+      skillFile,
+      '---\nname: create-task\ndescription: File Linear issues\n---\nRead this skill first.\n',
+      'utf8',
+    );
+    await fs.promises.writeFile(sharedPlan, 'PRIVATE_SHARED_PLAN\n', 'utf8');
+
+    const gitPushCalls: string[][] = [];
+    let mockCurrentBranch: string | null = 'singularity/rebased-branch';
+    const customRunner: ExecFileRunner = async (file, args, options) => {
+      if (file === 'git' && args[0] === 'push') {
+        gitPushCalls.push(args);
+        return { stdout: '', stderr: 'To origin\n + abc..def forced update' };
+      }
+      if (file === 'git' && args.includes('symbolic-ref') && args.includes('HEAD')) {
+        if (mockCurrentBranch === null) {
+          throw new Error('detached HEAD');
+        }
+        return { stdout: `${mockCurrentBranch}\n`, stderr: '' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && (args[1] === 'create' || args[1] === 'edit')) {
+        return { stdout: 'https://github.com/acme/repo/pull/99\n', stderr: '' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        return {
+          stdout: JSON.stringify({
+            number: 99,
+            title: 'Rebased PR',
+            url: 'https://github.com/acme/repo/pull/99',
+            state: 'OPEN',
+            isDraft: false,
+          }),
+          stderr: '',
+        };
+      }
+      if (file === 'gh' && args[0] === 'repo' && args[1] === 'view') {
+        return {
+          stdout: JSON.stringify({
+            nameWithOwner: 'acme/repo',
+            url: 'https://github.com/acme/repo',
+          }),
+          stderr: '',
+        };
+      }
+      const res = await execFileAsync(file, args, {
+        cwd: options?.cwd,
+        timeout: options?.timeout,
+        encoding: 'utf8',
+      });
+      return { stdout: res.stdout, stderr: res.stderr };
+    };
+
+    const driver = createMockDriver({
+      id: 'mock-sin10',
+      onSpawn: (params) => capturedSpawns.push(params),
+      onPrompt: async (_text, params, turnId) => {
+        // Verify enabled Workspace Skill read auto-allows in Auto (code_loose)
+        const readRes = await params.onPermissionRequest?.({
+          requestId: 'req_skill_read',
+          turnId: turnId ?? 't1',
+          acpSessionId: 'acp_sin10',
+          category: 'mcp_tool',
+          title: `Read ${skillFile}`,
+          payload: { path: skillFile, readOnly: true, outsideWorkspace: false },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        });
+        permissionDecisions.push({ label: 'skill-read', decision: readRes?.decision ?? 'none' });
+
+        // Verify shell cat on enabled Workspace Skill auto-allows in Auto (code_loose)
+        const catRes = await params.onPermissionRequest?.({
+          requestId: 'req_skill_cat',
+          turnId: turnId ?? 't1',
+          acpSessionId: 'acp_sin10',
+          category: 'shell',
+          title: `cat ${skillFile}`,
+          payload: { command: `cat "${skillFile}"` },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        });
+        permissionDecisions.push({ label: 'skill-cat', decision: catRes?.decision ?? 'none' });
+      },
+    });
+
+    const daemon = await bootDaemon({
+      drivers: [driver],
+      gitWorktree: new GitWorktreeService({ execFile: customRunner }),
+    });
+    const prof = await createProfile(daemon, 'mock-sin10', 'SIN-10 Driver');
+    const repoDir = await initTempGitRepo(tmpDir, 'sin10-repo');
+    const proj = await registerProject(daemon, repoDir, 'SIN-10 Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        prompt: 'Rebase and update PR',
+        autonomyPolicy: 'code_loose',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    const csId = created.codeSession.id;
+    const wtId = created.mounts[0]!.worktree.id;
+
+    // 1. System prompt includes force-push guidance and Workspace Skill path
+    const spawn = capturedSpawns[0]!;
+    const promptText = spawn.systemPrompt?.text ?? '';
+    expect(promptText).toContain('force: true');
+    expect(promptText).toContain('forcePush: true');
+    expect(promptText).toContain('--force-with-lease');
+    expect(promptText).toContain('create-task');
+
+    // 2. Spawn isolation policy includes enabled Workspace Skill dir in readOnlyExtraPaths
+    expect(spawn.isolationPolicy?.readOnlyExtraPaths).toContain(path.resolve(skillDir));
+    expect(permissionDecisions).toEqual([
+      { label: 'skill-read', decision: 'approve_once' },
+      { label: 'skill-cat', decision: 'approve_once' },
+    ]);
+
+    // 3. Non-force provider push in code_loose runs without raising Approval
+    const normalPush = await daemon.codeSessionOrchestrator.pushWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      { actorKind: 'provider' },
+    );
+    expect(normalPush.pushed).toBe(true);
+    expect(normalPush.forced).toBeUndefined();
+    expect(gitPushCalls.at(-1)).toEqual(['push', '-u', 'origin', 'singularity/rebased-branch']);
+
+    // 4. Force-push provider call in code_loose ALWAYS raises a forceAsk Approval; approving executes --force-with-lease
+    const forcePushPromise = daemon.codeSessionOrchestrator.pushWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      { actorKind: 'provider', force: true },
+    );
+    const forceApprEvt = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'approval.created' &&
+        (e.payload as { approval: { codeSessionId: string; payload: Record<string, unknown> } })
+          .approval.codeSessionId === csId &&
+        (e.payload as { approval: { payload: Record<string, unknown> } }).approval.payload
+          .action === 'push_worktree_branch',
+    );
+    const forceAppr = (
+      forceApprEvt.payload as { approval: { id: string; payload: Record<string, unknown> } }
+    ).approval;
+    expect(forceAppr.payload.forceAsk).toBe(true);
+    expect(forceAppr.payload.force).toBe(true);
+    expect(String(forceAppr.payload.command)).toContain('--force-with-lease');
+
+    const approveForceRes = await fetch(`${daemon.url}/api/v1/approvals/${forceAppr.id}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'approve_once' }),
+    });
+    expect(approveForceRes.status).toBe(200);
+
+    const forcePushRes = await forcePushPromise;
+    expect(forcePushRes.pushed).toBe(true);
+    expect(forcePushRes.forced).toBe(true);
+    expect(gitPushCalls.at(-1)).toEqual([
+      'push',
+      '--force-with-lease',
+      '-u',
+      'origin',
+      'singularity/rebased-branch',
+    ]);
+
+    // 5. Denying a force-push Approval rejects with 403 and does NOT run git push
+    const pushCountBeforeDeny = gitPushCalls.length;
+    const deniedPushResult = daemon.codeSessionOrchestrator
+      .pushWorktreeBranch('ws_default', csId, wtId, { actorKind: 'provider', force: true })
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+    const denyApprEvt = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'approval.created' &&
+        (e.payload as { approval: { id: string } }).approval.id !== forceAppr.id,
+    );
+    const denyApprId = (denyApprEvt.payload as { approval: { id: string } }).approval.id;
+    await fetch(`${daemon.url}/api/v1/approvals/${denyApprId}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'deny' }),
+    });
+    const deniedErr = await deniedPushResult;
+    expect(deniedErr).toBeInstanceOf(Error);
+    expect((deniedErr as Error).message).toMatch(/denied by human approval/i);
+    expect(gitPushCalls.length).toBe(pushCountBeforeDeny);
+
+    // 6. open_pull_request with pushFirst + forcePush in code_loose ALSO raises a forceAsk Approval
+    const forcePrPromise = daemon.codeSessionOrchestrator.openOrEditPullRequest(
+      'ws_default',
+      csId,
+      wtId,
+      { title: 'Rebased PR', pushFirst: true, forcePush: true },
+      { actorKind: 'provider' },
+    );
+    const prApprEvt = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'approval.created' &&
+        (e.payload as { approval: { payload: Record<string, unknown> } }).approval.payload
+          .action === 'open_pull_request',
+    );
+    const prAppr = (
+      prApprEvt.payload as { approval: { id: string; payload: Record<string, unknown> } }
+    ).approval;
+    expect(prAppr.payload.forceAsk).toBe(true);
+    expect(prAppr.payload.forcePush).toBe(true);
+    expect(String(prAppr.payload.command)).toContain('--force-with-lease');
+
+    await fetch(`${daemon.url}/api/v1/approvals/${prAppr.id}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'approve_once' }),
+    });
+    const forcePrRes = await forcePrPromise;
+    expect(forcePrRes.pushed).toBe(true);
+    expect(forcePrRes.prStatus.number).toBe(99);
+    expect(gitPushCalls.at(-1)).toEqual([
+      'push',
+      '--force-with-lease',
+      '-u',
+      'origin',
+      'singularity/rebased-branch',
+    ]);
+
+    // 7. Default branch and detached HEAD stay refused immediately WITHOUT raising an Approval
+    const approvalCountBeforeRefusal = (
+      await storage.repos.approvals.list('ws_default')
+    ).length;
+
+    mockCurrentBranch = 'main';
+    await expect(
+      daemon.codeSessionOrchestrator.pushWorktreeBranch('ws_default', csId, wtId, {
+        actorKind: 'provider',
+        force: true,
+      }),
+    ).rejects.toThrow(/default branch/i);
+
+    mockCurrentBranch = null;
+    await expect(
+      daemon.codeSessionOrchestrator.pushWorktreeBranch('ws_default', csId, wtId, {
+        actorKind: 'provider',
+        force: true,
+      }),
+    ).rejects.toThrow(/detached/i);
+
+    expect(
+      (await storage.repos.approvals.list('ws_default')).length,
+    ).toBe(approvalCountBeforeRefusal);
+
+    // 8. Human REST endpoint supports optional { force: true }
+    mockCurrentBranch = 'singularity/rebased-branch';
+    const humanForceRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csId}/worktrees/${wtId}/push`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ force: true }),
+      },
+    );
+    expect(humanForceRes.status).toBe(200);
+    expect(((await humanForceRes.json()) as { forced?: boolean }).forced).toBe(true);
+
+    // Unused variable check guard for sharedPlan created above
+    expect(fs.existsSync(sharedPlan)).toBe(true);
+    ws.close();
+  });
 });

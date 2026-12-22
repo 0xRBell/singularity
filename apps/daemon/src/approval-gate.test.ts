@@ -1256,4 +1256,141 @@ describe('ApprovalGate', () => {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('allows verified Workspace Skill reads under shared/skills/ while gating writes and keeping shared siblings, bots/, and services/ denied', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-ag-ws-skills-'));
+    try {
+      const worktree = path.join(tmpRoot, 'worktree');
+      const workspaceRoot = path.join(tmpRoot, 'Singularity');
+      const appInternalRoot = path.join(tmpRoot, '.singularity');
+      const skillDir = path.join(workspaceRoot, 'shared', 'skills', 'create-task');
+      const skillFile = path.join(skillDir, 'SKILL.md');
+      const skillRefFile = path.join(skillDir, 'references', 'linear.md');
+      const sharedPlan = path.join(workspaceRoot, 'shared', 'plan.md');
+      const botFile = path.join(workspaceRoot, 'bots', 'alpha', 'notes.md');
+      const serviceFile = path.join(workspaceRoot, 'services', 'yoto', 'service.json');
+
+      await fs.mkdir(worktree, { recursive: true });
+      await fs.mkdir(appInternalRoot, { recursive: true });
+      await fs.mkdir(path.dirname(skillRefFile), { recursive: true });
+      await fs.mkdir(path.dirname(botFile), { recursive: true });
+      await fs.mkdir(path.dirname(serviceFile), { recursive: true });
+      await fs.writeFile(skillFile, '# Create Task\n');
+      await fs.writeFile(skillRefFile, 'Linear reference\n');
+      await fs.writeFile(sharedPlan, 'Shared plan\n');
+      await fs.writeFile(botFile, 'Bot notes\n');
+      await fs.writeFile(serviceFile, '{}');
+
+      const baseInput = {
+        cwd: worktree,
+        workspaceRoot,
+        appInternalRoot,
+        defaultBranchesByWorktree: new Map([[worktree, 'main']]),
+        currentBranchesByWorktree: new Map([[worktree, 'singularity/feat-sin10']]),
+        writableWorktreePaths: [worktree],
+        readOnlyWorktreePaths: [] as string[],
+        readOnlyExtraPaths: [skillDir],
+      };
+
+      // Verified reads of enabled Workspace Skill file & nested ref auto-allow in code_default and code_loose
+      for (const policy of ['code_default', 'code_loose'] as const) {
+        for (const target of [skillFile, skillRefFile]) {
+          expect(
+            evaluateCodeSessionPolicy({
+              ...baseInput,
+              autonomyPolicy: policy,
+              category: 'mcp_tool',
+              payload: { path: target, readOnly: true, outsideWorkspace: false },
+            }),
+          ).toEqual({ outcome: 'allow', forceAsk: false });
+        }
+
+        // Writes inside skillDir stay denied / forceAsk
+        const writeRes = evaluateCodeSessionPolicy({
+          ...baseInput,
+          autonomyPolicy: policy,
+          category: 'file_write',
+          payload: { path: skillFile },
+        });
+        expect(writeRes.outcome).toBe('ask');
+        expect(writeRes.forceAsk).toBe(true);
+      }
+
+      // Shell `cat` on enabled Workspace Skill auto-allows in code_loose; shell write stays forceAsk
+      expect(
+        evaluateCodeSessionPolicy({
+          ...baseInput,
+          autonomyPolicy: 'code_loose',
+          category: 'shell',
+          payload: { command: `cat "${skillFile}"` },
+        }),
+      ).toEqual({ outcome: 'allow', forceAsk: false });
+
+      const shellWrite = evaluateCodeSessionPolicy({
+        ...baseInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: `echo "nope" >> "${skillFile}"` },
+      });
+      expect(shellWrite.outcome).toBe('ask');
+      expect(shellWrite.forceAsk).toBe(true);
+
+      // Shell `cat ~/...` resolves tilde against homedir when path is inside readOnlyExtraPaths,
+      // while keeping `~/.ssh/id_rsa` and writes via `~/` gated
+      const homeRelSkill = path.join(os.homedir(), '.singularity-test-tilde-skill-check');
+      const tildeInput = {
+        ...baseInput,
+        readOnlyExtraPaths: [skillDir, homeRelSkill],
+      };
+      expect(
+        evaluateCodeSessionPolicy({
+          ...tildeInput,
+          autonomyPolicy: 'code_loose',
+          category: 'shell',
+          payload: { command: 'cat ~/.singularity-test-tilde-skill-check/SKILL.md' },
+        }),
+      ).toEqual({ outcome: 'allow', forceAsk: false });
+
+      const tildeWrite = evaluateCodeSessionPolicy({
+        ...tildeInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: 'echo x > ~/.singularity-test-tilde-skill-check/SKILL.md' },
+      });
+      expect(tildeWrite.outcome).toBe('ask');
+      expect(tildeWrite.forceAsk).toBe(true);
+
+      const tildeSsh = evaluateCodeSessionPolicy({
+        ...tildeInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: 'cat ~/.ssh/id_rsa' },
+      });
+      expect(tildeSsh.outcome).toBe('ask');
+      expect(tildeSsh.forceAsk).toBe(true);
+
+      // Even if readOnlyExtraPaths were poisoned with shared/, bots/, or services/, workspaceRoot hard-deny keeps them gated
+      const poisonedInput = {
+        ...baseInput,
+        readOnlyExtraPaths: [
+          skillDir,
+          path.join(workspaceRoot, 'shared'),
+          path.join(workspaceRoot, 'bots'),
+          path.join(workspaceRoot, 'services'),
+        ],
+      };
+      for (const forbidden of [sharedPlan, botFile, serviceFile]) {
+        const res = evaluateCodeSessionPolicy({
+          ...poisonedInput,
+          autonomyPolicy: 'code_loose',
+          category: 'shell',
+          payload: { command: `cat "${forbidden}"` },
+        });
+        expect(res.outcome).toBe('ask');
+        expect(res.forceAsk).toBe(true);
+      }
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
