@@ -83,6 +83,8 @@
   --human-bubble-bg: oklch(18.4% 0.007 260);
   --human-bubble-border: color-mix(in oklch, var(--color-base-content) 11%, transparent);
   --work-rail-border: color-mix(in oklch, var(--color-base-content) 13%, transparent);
+  /* GitHub-aligned PR icon tones (left rail + disclosure) */
+  --git-merged-fg: oklch(62% 0.22 303);
 }
 
 [data-theme='singularity-light'] {
@@ -96,6 +98,11 @@
   --human-bubble-bg: oklch(94.6% 0.007 260);
   --human-bubble-border: color-mix(in oklch, var(--color-base-content) 10%, transparent);
   --work-rail-border: color-mix(in oklch, var(--color-base-content) 12%, transparent);
+  --git-merged-fg: oklch(52% 0.24 303);
+}
+
+.text-git-merged {
+  color: var(--git-merged-fg);
 }
 
 html,
