@@ -15,6 +15,7 @@ import type {
   WorktreeFileEntry,
 } from '@singularity/contracts';
 import { generateManagedWorktreeName } from './worktree-name.js';
+import { createConcurrencyLimiter } from './pull-request-bindings.js';
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -23,6 +24,11 @@ const PR_CACHE_TTL_MS = 30_000;
 const GH_TIMEOUT_MS = 5_000;
 const GIT_PUSH_TIMEOUT_MS = 60_000;
 const GH_MUTATE_TIMEOUT_MS = 30_000;
+const GH_PR_LOOKUP_CONCURRENCY = 4;
+const GH_PR_JSON_FIELDS =
+  'number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefName,baseRefName,updatedAt,mergeable,mergeStateStatus';
+
+const ghPrLookupSemaphore = createConcurrencyLimiter(GH_PR_LOOKUP_CONCURRENCY);
 
 export interface ExecFileResult {
   stdout: string;
@@ -107,9 +113,75 @@ export interface PrStatusCacheResult {
   prStatus: PullRequestStatus | null;
 }
 
-interface PrCacheEntry {
+export interface PrIdentityLookupResult {
+  ghAvailable: boolean;
+  notFound?: boolean;
+  prStatus: PullRequestStatus | null;
+}
+
+export interface PrListForHeadResult {
+  ghAvailable: boolean;
+  pullRequests: PullRequestStatus[];
+}
+
+export interface RepoIdentity {
+  host: string;
+  owner: string;
+  repo: string;
+}
+
+interface PrCacheEntry<T> {
   expiresAt: number;
-  value: PrStatusCacheResult;
+  value: T;
+}
+
+interface RawGhPullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft?: boolean;
+  reviewDecision?: string | null;
+  statusCheckRollup?: unknown;
+  headRefName?: string;
+  baseRefName?: string;
+  updatedAt?: string;
+  mergeable?: string | null;
+  mergeStateStatus?: string | null;
+}
+
+function mapMergeable(raw: unknown): PullRequestStatus['mergeable'] | undefined {
+  if (raw === 'MERGEABLE' || raw === 'CONFLICTING' || raw === 'UNKNOWN') {
+    return raw;
+  }
+  return undefined;
+}
+
+function mapGhPullRequest(parsed: RawGhPullRequest): PullRequestStatus {
+  const mergeable = mapMergeable(parsed.mergeable);
+  const mergeStateStatus =
+    typeof parsed.mergeStateStatus === 'string' && parsed.mergeStateStatus.length > 0
+      ? parsed.mergeStateStatus
+      : undefined;
+
+  return {
+    number: parsed.number,
+    title: parsed.title,
+    url: parsed.url,
+    state: parsed.state,
+    isDraft: Boolean(parsed.isDraft),
+    ...(parsed.reviewDecision !== undefined ? { reviewDecision: parsed.reviewDecision } : {}),
+    checksStatus: mapChecksStatus(parsed.statusCheckRollup),
+    ...(mergeable !== undefined ? { mergeable } : {}),
+    ...(mergeStateStatus !== undefined ? { mergeStateStatus } : {}),
+    ...(parsed.headRefName ? { headRefName: parsed.headRefName } : {}),
+    ...(parsed.baseRefName ? { baseRefName: parsed.baseRefName } : {}),
+    ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
+  };
+}
+
+function isGhNotFoundError(message: string): boolean {
+  return /could not resolve|not found|no pull requests? found|\b404\b/i.test(message);
 }
 
 export function expandTilde(inputPath: string): string {
@@ -278,7 +350,8 @@ function parseNumstat(stdout: string, changedFiles: Set<string>): {
 
 export class GitWorktreeService {
   private readonly runExec: ExecFileRunner;
-  private readonly prCache = new Map<string, PrCacheEntry>();
+  private readonly prCache = new Map<string, PrCacheEntry<PrStatusCacheResult>>();
+  private readonly prIdentityCache = new Map<string, PrCacheEntry<PrIdentityLookupResult>>();
   private readonly now: () => number;
 
   constructor(options?: { execFile?: ExecFileRunner; now?: () => number }) {
@@ -912,56 +985,190 @@ export class GitWorktreeService {
       }
     }
 
-    let result: PrStatusCacheResult;
+    const result = await ghPrLookupSemaphore(async (): Promise<PrStatusCacheResult> => {
+      try {
+        const res = await this.runExec(
+          'gh',
+          ['pr', 'view', '--json', GH_PR_JSON_FIELDS],
+          { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
+        );
+        const parsed = JSON.parse(res.stdout) as RawGhPullRequest;
+        return { ghAvailable: true, prStatus: mapGhPullRequest(parsed) };
+      } catch (err) {
+        const msg = formatErrorMessage(err);
+        if (/no pull requests? found/i.test(msg)) {
+          return { ghAvailable: true, prStatus: null };
+        }
+        return { ghAvailable: false, prStatus: null };
+      }
+    });
+
+    this.prCache.set(cacheKey, {
+      expiresAt: currentTime + PR_CACHE_TTL_MS,
+      value: result,
+    });
+    return result;
+  }
+
+  async resolveRepoIdentity(worktreePath: string): Promise<RepoIdentity | null> {
     try {
       const res = await this.runExec(
         'gh',
-        [
-          'pr',
-          'view',
-          '--json',
-          'number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefName,baseRefName,updatedAt',
-        ],
+        ['repo', 'view', '--json', 'nameWithOwner,url'],
         { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
       );
+      const parsed = JSON.parse(res.stdout) as { nameWithOwner?: unknown; url?: unknown };
+      const nameWithOwner =
+        typeof parsed.nameWithOwner === 'string' ? parsed.nameWithOwner.trim() : '';
+      const slashIdx = nameWithOwner.indexOf('/');
+      if (slashIdx <= 0 || slashIdx >= nameWithOwner.length - 1) {
+        return null;
+      }
+      const owner = nameWithOwner.slice(0, slashIdx).trim().toLowerCase();
+      const repo = nameWithOwner.slice(slashIdx + 1).trim().toLowerCase();
+      if (!owner || !repo || repo.includes('/')) {
+        return null;
+      }
 
-      const parsed = JSON.parse(res.stdout) as {
-        number: number;
-        title: string;
-        url: string;
-        state: 'OPEN' | 'CLOSED' | 'MERGED';
-        isDraft?: boolean;
-        reviewDecision?: string | null;
-        statusCheckRollup?: unknown;
-        headRefName?: string;
-        baseRefName?: string;
-        updatedAt?: string;
-      };
+      let host = 'github.com';
+      if (typeof parsed.url === 'string' && parsed.url.trim().length > 0) {
+        try {
+          const u = new URL(parsed.url.trim());
+          if (u.hostname) {
+            host = u.hostname.toLowerCase();
+          }
+        } catch {
+          // Keep default github.com
+        }
+      }
 
-      const prStatus: PullRequestStatus = {
-        number: parsed.number,
-        title: parsed.title,
-        url: parsed.url,
-        state: parsed.state,
-        isDraft: Boolean(parsed.isDraft),
-        ...(parsed.reviewDecision !== undefined ? { reviewDecision: parsed.reviewDecision } : {}),
-        checksStatus: mapChecksStatus(parsed.statusCheckRollup),
-        ...(parsed.headRefName ? { headRefName: parsed.headRefName } : {}),
-        ...(parsed.baseRefName ? { baseRefName: parsed.baseRefName } : {}),
-        ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
-      };
+      return { host, owner, repo };
+    } catch {
+      return null;
+    }
+  }
 
-      result = { ghAvailable: true, prStatus };
-    } catch (err) {
-      const msg = formatErrorMessage(err);
-      if (/no pull requests? found/i.test(msg)) {
-        result = { ghAvailable: true, prStatus: null };
-      } else {
-        result = { ghAvailable: false, prStatus: null };
+  async listPullRequestsForHead(
+    worktreePath: string,
+    headRefName: string,
+  ): Promise<PrListForHeadResult> {
+    const trimmedHead = headRefName.trim();
+    if (!trimmedHead) {
+      return { ghAvailable: true, pullRequests: [] };
+    }
+
+    return ghPrLookupSemaphore(async (): Promise<PrListForHeadResult> => {
+      try {
+        const openRes = await this.runExec(
+          'gh',
+          [
+            'pr',
+            'list',
+            '--head',
+            trimmedHead,
+            '--state',
+            'open',
+            '--json',
+            GH_PR_JSON_FIELDS,
+          ],
+          { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
+        );
+        const openParsed = JSON.parse(openRes.stdout) as RawGhPullRequest[];
+        if (Array.isArray(openParsed) && openParsed.length > 0) {
+          return {
+            ghAvailable: true,
+            pullRequests: openParsed.map(mapGhPullRequest),
+          };
+        }
+
+        const allRes = await this.runExec(
+          'gh',
+          [
+            'pr',
+            'list',
+            '--head',
+            trimmedHead,
+            '--state',
+            'all',
+            '--limit',
+            '20',
+            '--json',
+            GH_PR_JSON_FIELDS,
+          ],
+          { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
+        );
+        const allParsed = JSON.parse(allRes.stdout) as RawGhPullRequest[];
+        const historical = Array.isArray(allParsed)
+          ? allParsed
+              .filter((item) => item.state === 'MERGED' || item.state === 'CLOSED')
+              .map(mapGhPullRequest)
+          : [];
+        if (historical.length === 0) {
+          return { ghAvailable: true, pullRequests: [] };
+        }
+        historical.sort((a, b) => {
+          const aTime = a.updatedAt ? Date.parse(a.updatedAt) : Number.NEGATIVE_INFINITY;
+          const bTime = b.updatedAt ? Date.parse(b.updatedAt) : Number.NEGATIVE_INFINITY;
+          const safeA = Number.isNaN(aTime) ? Number.NEGATIVE_INFINITY : aTime;
+          const safeB = Number.isNaN(bTime) ? Number.NEGATIVE_INFINITY : bTime;
+          if (safeA !== safeB) return safeB - safeA;
+          return b.number - a.number;
+        });
+        return {
+          ghAvailable: true,
+          pullRequests: historical.slice(0, 1),
+        };
+      } catch {
+        return { ghAvailable: false, pullRequests: [] };
+      }
+    });
+  }
+
+  async getPullRequestByIdentity(
+    identity: { host: string; owner: string; repo: string; number: number },
+    opts?: { refresh?: boolean },
+  ): Promise<PrIdentityLookupResult> {
+    const host = identity.host.trim().toLowerCase();
+    const owner = identity.owner.trim().toLowerCase();
+    const repo = identity.repo.trim().toLowerCase();
+    const repoSlug = `${host}/${owner}/${repo}`;
+    const cacheKey = `identity:${repoSlug}#${identity.number}`;
+    const currentTime = this.now();
+
+    if (!opts?.refresh) {
+      const cached = this.prIdentityCache.get(cacheKey);
+      if (cached && cached.expiresAt > currentTime) {
+        return cached.value;
       }
     }
 
-    this.prCache.set(cacheKey, {
+    const result = await ghPrLookupSemaphore(async (): Promise<PrIdentityLookupResult> => {
+      try {
+        const res = await this.runExec(
+          'gh',
+          [
+            'pr',
+            'view',
+            String(identity.number),
+            '--repo',
+            repoSlug,
+            '--json',
+            GH_PR_JSON_FIELDS,
+          ],
+          { timeout: GH_TIMEOUT_MS },
+        );
+        const parsed = JSON.parse(res.stdout) as RawGhPullRequest;
+        return { ghAvailable: true, prStatus: mapGhPullRequest(parsed) };
+      } catch (err) {
+        const msg = formatErrorMessage(err);
+        if (isGhNotFoundError(msg)) {
+          return { ghAvailable: true, notFound: true, prStatus: null };
+        }
+        return { ghAvailable: false, prStatus: null };
+      }
+    });
+
+    this.prIdentityCache.set(cacheKey, {
       expiresAt: currentTime + PR_CACHE_TTL_MS,
       value: result,
     });
@@ -1152,6 +1359,7 @@ export class GitWorktreeService {
   invalidatePrCache(worktreePath?: string): void {
     if (!worktreePath) {
       this.prCache.clear();
+      this.prIdentityCache.clear();
       return;
     }
     const cacheKey = normalizeForComparison(resolveRealPathSafe(worktreePath));
@@ -1231,7 +1439,7 @@ export class GitWorktreeService {
     }
   }
 
-  private async getCurrentBranch(repoPath: string): Promise<string | null> {
+  public async getCurrentBranch(repoPath: string): Promise<string | null> {
     try {
       const res = await this.runExec('git', ['-C', repoPath, 'symbolic-ref', '--short', 'HEAD']);
       const branch = res.stdout.trim();

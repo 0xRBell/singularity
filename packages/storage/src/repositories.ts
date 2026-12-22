@@ -17,6 +17,8 @@ import type {
   PluginRecord,
   Project,
   ProviderProfile,
+  PullRequestBindingOrigin,
+  PullRequestIdentity,
   Routine,
   RoutineRun,
   ServiceRecord,
@@ -215,6 +217,80 @@ export interface CodeSessionRepository {
   releaseAllWriterLocks(workspaceId: string): Promise<number>;
 }
 
+export interface PullRequestBindingRecord {
+  id: string;
+  workspaceId: string;
+  codeSessionId: string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+  title: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  reviewDecision: string | null;
+  checksStatus: 'passing' | 'failing' | 'pending' | 'unknown' | null;
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
+  mergeStateStatus: string | null;
+  headRefName: string | null;
+  baseRefName: string | null;
+  githubUpdatedAt: string | null;
+  origin: PullRequestBindingOrigin;
+  fetchedAt: string;
+  createdAt: string;
+}
+
+export interface PullRequestUnbindRecord {
+  workspaceId: string;
+  codeSessionId: string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  unboundAt: string;
+}
+
+export interface PullRequestBindingSnapshotPatch {
+  url: string;
+  title: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  reviewDecision: string | null;
+  checksStatus: 'passing' | 'failing' | 'pending' | 'unknown' | null;
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
+  mergeStateStatus: string | null;
+  headRefName: string | null;
+  baseRefName: string | null;
+  githubUpdatedAt: string | null;
+  fetchedAt: string;
+}
+
+export interface PullRequestBindingRepository {
+  listByCodeSession(codeSessionId: string): Promise<PullRequestBindingRecord[]>;
+  listByWorkspace(workspaceId: string): Promise<PullRequestBindingRecord[]>;
+  getByIdentity(
+    codeSessionId: string,
+    identity: PullRequestIdentity,
+  ): Promise<PullRequestBindingRecord | null>;
+  insertIfAbsent(
+    record: PullRequestBindingRecord,
+  ): Promise<{ inserted: boolean; record: PullRequestBindingRecord }>;
+  updateSnapshot(
+    codeSessionId: string,
+    identity: PullRequestIdentity,
+    snapshot: PullRequestBindingSnapshotPatch,
+  ): Promise<PullRequestBindingRecord | null>;
+  deleteByIdentity(codeSessionId: string, identity: PullRequestIdentity): Promise<boolean>;
+  listUnbindsByCodeSession(codeSessionId: string): Promise<PullRequestUnbindRecord[]>;
+  isUnbound(codeSessionId: string, identity: PullRequestIdentity): Promise<boolean>;
+  upsertUnbind(record: PullRequestUnbindRecord): Promise<void>;
+  deleteUnbind(codeSessionId: string, identity: PullRequestIdentity): Promise<boolean>;
+  getPin(codeSessionId: string): Promise<PullRequestIdentity | null>;
+  listPinsByWorkspace(workspaceId: string): Promise<Record<string, PullRequestIdentity>>;
+  setPin(codeSessionId: string, identity: PullRequestIdentity | null): Promise<void>;
+}
+
 export interface CodeMessageRepository {
   listByCodeSession(
     codeSessionId: string,
@@ -247,6 +323,7 @@ export interface StorageRepositories {
   projects: ProjectRepository;
   worktrees: WorktreeRepository;
   codeSessions: CodeSessionRepository;
+  pullRequestBindings: PullRequestBindingRepository;
   codeMessages: CodeMessageRepository;
 }
 

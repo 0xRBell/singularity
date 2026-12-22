@@ -13,6 +13,8 @@ import {
   CodeSessionRuntimeStateSchema,
   CodeSessionSchema,
   ProjectSchema,
+  PullRequestBindingSchema,
+  PullRequestIdentitySchema,
   PullRequestStatusSchema,
   WorktreeSchema,
 } from './code-sessions.js';
@@ -61,6 +63,7 @@ export const WsEventTypeSchema = z.enum([
   'code_session.turn_failed',
   'code_session.handoff',
   'code_session.pr_updated',
+  'code_session.pull_requests_updated',
   'user_layer.updated',
 ]);
 export type WsEventType = z.infer<typeof WsEventTypeSchema>;
@@ -413,6 +416,16 @@ export const CodeSessionPrUpdatedPayloadSchema = z.object({
 });
 export type CodeSessionPrUpdatedPayload = z.infer<typeof CodeSessionPrUpdatedPayloadSchema>;
 
+export const CodeSessionPullRequestsUpdatedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  pullRequestBindings: z.array(PullRequestBindingSchema),
+  pinnedPullRequest: PullRequestIdentitySchema.nullable(),
+  primaryPullRequest: PullRequestBindingSchema.nullable(),
+});
+export type CodeSessionPullRequestsUpdatedPayload = z.infer<
+  typeof CodeSessionPullRequestsUpdatedPayloadSchema
+>;
+
 export const UserLayerUpdatedPayloadSchema = z.object({
   workspaceId: z.string().min(1),
   enabled: z.boolean(),
@@ -483,6 +496,7 @@ export interface WsEventPayloadMap {
   'code_session.turn_failed': CodeSessionTurnFailedPayload;
   'code_session.handoff': CodeSessionHandoffPayload;
   'code_session.pr_updated': CodeSessionPrUpdatedPayload;
+  'code_session.pull_requests_updated': CodeSessionPullRequestsUpdatedPayload;
   'user_layer.updated': UserLayerUpdatedPayload;
 }
 

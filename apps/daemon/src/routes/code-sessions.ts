@@ -2,9 +2,12 @@ import { Hono, type Context } from 'hono';
 import {
   AddCodeSessionMountInputSchema,
   ArchiveCodeSessionInputSchema,
+  BindPullRequestInputSchema,
   CreateCodeSessionInputSchema,
   DeleteCodeSessionInputSchema,
   OpenPullRequestInputSchema,
+  PullRequestIdentityInputSchema,
+  RefreshCodeSessionPullRequestsInputSchema,
   SendCodeMessageInputSchema,
   UpdateCodeSessionInputSchema,
   type CodeSessionStatus,
@@ -133,6 +136,18 @@ export function createCodeSessionRoutes(
     } catch (err) {
       return handleError(c, err);
     }
+  });
+
+  // Must be registered before /:id routes so Hono does not match "pull-requests" as :id.
+  router.post('/pull-requests/refresh', async (c) => {
+    const body = await parseOptionalJsonBody(c, RefreshCodeSessionPullRequestsInputSchema);
+    if (!body.ok) return body.response;
+
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    void options.orchestrator
+      .refreshPullRequestsForAllSessions(workspaceId, { refresh: body.data.refresh })
+      .catch(() => undefined);
+    return c.json({ ok: true });
   });
 
   router.get('/:id', async (c) => {
@@ -397,6 +412,87 @@ export function createCodeSessionRoutes(
         { refresh },
       );
       return c.json(status);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/pull-requests/bind', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may bind Pull Requests' }, 403);
+    }
+    const body = await parseJsonBody(c, BindPullRequestInputSchema);
+    if (!body.ok) return body.response;
+
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.bindPullRequest(
+        workspaceId,
+        c.req.param('id'),
+        body.data.ref,
+      );
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/pull-requests/unbind', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may unbind Pull Requests' }, 403);
+    }
+    const body = await parseJsonBody(c, PullRequestIdentityInputSchema);
+    if (!body.ok) return body.response;
+
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.unbindPullRequest(
+        workspaceId,
+        c.req.param('id'),
+        body.data,
+      );
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/pull-requests/pin', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may pin Pull Requests' }, 403);
+    }
+    const body = await parseJsonBody(c, PullRequestIdentityInputSchema);
+    if (!body.ok) return body.response;
+
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.pinPullRequest(
+        workspaceId,
+        c.req.param('id'),
+        body.data,
+      );
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/pull-requests/unpin', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may unpin Pull Requests' }, 403);
+    }
+
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.unpinPullRequest(
+        workspaceId,
+        c.req.param('id'),
+      );
+      return c.json(result);
     } catch (err) {
       return handleError(c, err);
     }

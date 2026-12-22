@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     FolderOpen,
     OctagonX,
@@ -95,6 +96,32 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = uiStore.theme;
+  });
+
+  onMount(() => {
+    const refreshPullRequestsIfReady = () => {
+      if (uiStore.connectionState === 'online' && workspaceStore.initialized) {
+        void codeSessionsStore.refreshAllPullRequests(false);
+      }
+    };
+
+    const handleWindowFocus = () => {
+      refreshPullRequestsIfReady();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshPullRequestsIfReady();
+      }
+    };
+
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   });
 
   async function jumpToQuickSlot(slot: number): Promise<void> {

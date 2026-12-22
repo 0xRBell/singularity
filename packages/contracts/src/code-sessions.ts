@@ -119,11 +119,170 @@ export const PullRequestStatusSchema = z.object({
   isDraft: z.boolean().default(false),
   reviewDecision: z.string().nullable().optional(),
   checksStatus: z.enum(['passing', 'failing', 'pending', 'unknown']).optional(),
+  mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']).optional(),
+  mergeStateStatus: z.string().optional(),
   headRefName: z.string().optional(),
   baseRefName: z.string().optional(),
   updatedAt: z.string().optional(),
 });
 export type PullRequestStatus = z.infer<typeof PullRequestStatusSchema>;
+
+export const PullRequestGlanceSchema = z.enum([
+  'merged',
+  'closed',
+  'draft',
+  'conflicts',
+  'checks_failing',
+  'changes_requested',
+  'checks_pending',
+  'ready',
+  'open',
+]);
+export type PullRequestGlance = z.infer<typeof PullRequestGlanceSchema>;
+
+export const PullRequestBindingOriginSchema = z.enum(['lookup', 'session_action', 'manual']);
+export type PullRequestBindingOrigin = z.infer<typeof PullRequestBindingOriginSchema>;
+
+export const PullRequestIdentitySchema = z.object({
+  host: z.string().trim().min(1),
+  owner: z.string().trim().min(1),
+  repo: z.string().trim().min(1),
+  number: z.number().int().positive(),
+});
+export type PullRequestIdentity = z.infer<typeof PullRequestIdentitySchema>;
+
+export const PullRequestBindingSchema = PullRequestIdentitySchema.extend({
+  url: z.string().min(1),
+  title: z.string(),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+  isDraft: z.boolean().default(false),
+  reviewDecision: z.string().nullable().optional(),
+  checksStatus: z.enum(['passing', 'failing', 'pending', 'unknown']).nullable().optional(),
+  mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']).nullable().optional(),
+  mergeStateStatus: z.string().nullable().optional(),
+  headRefName: z.string().nullable().optional(),
+  baseRefName: z.string().nullable().optional(),
+  githubUpdatedAt: z.string().nullable().optional(),
+  origin: PullRequestBindingOriginSchema,
+  fetchedAt: z.string(),
+  glance: PullRequestGlanceSchema,
+});
+export type PullRequestBinding = z.infer<typeof PullRequestBindingSchema>;
+
+export const CodeSessionPullRequestsResponseSchema = z.object({
+  pullRequestBindings: z.array(PullRequestBindingSchema).default([]),
+  pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
+  primaryPullRequest: PullRequestBindingSchema.nullable().default(null),
+});
+export type CodeSessionPullRequestsResponse = z.infer<
+  typeof CodeSessionPullRequestsResponseSchema
+>;
+
+export const BindPullRequestInputSchema = z.object({
+  ref: z.string().trim().min(1, 'Pull Request reference cannot be empty'),
+});
+export type BindPullRequestInput = z.infer<typeof BindPullRequestInputSchema>;
+
+export const PullRequestIdentityInputSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  owner: z.string().trim().min(1),
+  repo: z.string().trim().min(1),
+  number: z.number().int().positive(),
+});
+export type PullRequestIdentityInput = z.infer<typeof PullRequestIdentityInputSchema>;
+
+export const RefreshCodeSessionPullRequestsInputSchema = z.object({
+  refresh: z.boolean().optional().default(false),
+});
+export type RefreshCodeSessionPullRequestsInput = z.infer<
+  typeof RefreshCodeSessionPullRequestsInputSchema
+>;
+
+/**
+ * Single canonical Pull Request glance derivation (§3.2).
+ * First match wins.
+ */
+export function computePullRequestGlance(status: {
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft?: boolean | null;
+  reviewDecision?: string | null;
+  checksStatus?: 'passing' | 'failing' | 'pending' | 'unknown' | null;
+  mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
+  mergeStateStatus?: string | null;
+}): PullRequestGlance {
+  if (status.state === 'MERGED') return 'merged';
+  if (status.state === 'CLOSED') return 'closed';
+  if (status.isDraft === true) return 'draft';
+  if (status.mergeable === 'CONFLICTING' || status.mergeStateStatus === 'DIRTY') {
+    return 'conflicts';
+  }
+  if (status.checksStatus === 'failing') return 'checks_failing';
+  if (status.reviewDecision === 'CHANGES_REQUESTED') return 'changes_requested';
+  if (status.checksStatus === 'pending') return 'checks_pending';
+  if (
+    status.state === 'OPEN' &&
+    !status.isDraft &&
+    (status.reviewDecision === 'APPROVED' ||
+      status.reviewDecision === null ||
+      status.reviewDecision === undefined)
+  ) {
+    return 'ready';
+  }
+  return 'open';
+}
+
+function compareBindingsByRecency(a: PullRequestBinding, b: PullRequestBinding): number {
+  const aTime = a.githubUpdatedAt ? Date.parse(a.githubUpdatedAt) : Number.NEGATIVE_INFINITY;
+  const bTime = b.githubUpdatedAt ? Date.parse(b.githubUpdatedAt) : Number.NEGATIVE_INFINITY;
+  const safeA = Number.isNaN(aTime) ? Number.NEGATIVE_INFINITY : aTime;
+  const safeB = Number.isNaN(bTime) ? Number.NEGATIVE_INFINITY : bTime;
+  if (safeA !== safeB) return safeB - safeA;
+  return b.number - a.number;
+}
+
+/**
+ * Selects the Primary Pull Request for a Code Session rail row (§3.2).
+ * 1. Human pin if it matches a current binding.
+ * 2. Else bindings whose headRefName matches Default Worktree HEAD (latest githubUpdatedAt, tie higher number).
+ * 3. Else latest OPEN binding by githubUpdatedAt (includes drafts).
+ * 4. Else latest binding by githubUpdatedAt.
+ * 5. Empty bindings -> null.
+ */
+export function selectPrimaryPullRequest(
+  bindings: readonly PullRequestBinding[],
+  pin: PullRequestIdentity | null | undefined,
+  defaultHeadRefName: string | null | undefined,
+): PullRequestBinding | null {
+  if (bindings.length === 0) return null;
+
+  if (pin) {
+    const pinHost = pin.host.toLowerCase();
+    const pinOwner = pin.owner.toLowerCase();
+    const pinRepo = pin.repo.toLowerCase();
+    const pinned = bindings.find(
+      (b) =>
+        b.host.toLowerCase() === pinHost &&
+        b.owner.toLowerCase() === pinOwner &&
+        b.repo.toLowerCase() === pinRepo &&
+        b.number === pin.number,
+    );
+    if (pinned) return pinned;
+  }
+
+  if (defaultHeadRefName) {
+    const headMatches = bindings.filter((b) => b.headRefName === defaultHeadRefName);
+    if (headMatches.length > 0) {
+      return [...headMatches].sort(compareBindingsByRecency)[0] ?? null;
+    }
+  }
+
+  const openBindings = bindings.filter((b) => b.state === 'OPEN');
+  if (openBindings.length > 0) {
+    return [...openBindings].sort(compareBindingsByRecency)[0] ?? null;
+  }
+
+  return [...bindings].sort(compareBindingsByRecency)[0] ?? null;
+}
 
 export const WorktreeFileEntrySchema = z.object({
   name: z.string(),
@@ -201,6 +360,9 @@ export const CodeSessionSummarySchema = CodeSessionSchema.extend({
   mounts: z.array(CodeSessionMountDetailSchema),
   runtimeState: CodeSessionRuntimeStateSchema,
   pendingApprovalCount: z.number().int().min(0),
+  pullRequestBindings: z.array(PullRequestBindingSchema).default([]),
+  pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
+  primaryPullRequest: PullRequestBindingSchema.nullable().default(null),
 });
 export type CodeSessionSummary = z.infer<typeof CodeSessionSummarySchema>;
 
@@ -239,6 +401,9 @@ export const GetCodeSessionResponseSchema = z.object({
   mounts: z.array(CodeSessionMountDetailSchema),
   runtimeState: CodeSessionRuntimeStateSchema,
   pendingApprovals: z.array(ApprovalSchema),
+  pullRequestBindings: z.array(PullRequestBindingSchema).default([]),
+  pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
+  primaryPullRequest: PullRequestBindingSchema.nullable().default(null),
 });
 export type GetCodeSessionResponse = z.infer<typeof GetCodeSessionResponseSchema>;
 

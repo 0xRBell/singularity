@@ -15,6 +15,7 @@ import {
   CodeSessionMount,
   CodeSessionMountDetail,
   CodeSessionPrStatusResponse,
+  CodeSessionPullRequestsResponse,
   CodeSessionRuntimeState,
   CodeSessionStatus,
   CodeSessionSummary,
@@ -29,10 +30,15 @@ import {
   OpenPullRequestResponse,
   Project,
   ProviderProfile,
+  PullRequestBinding,
+  PullRequestBindingOrigin,
+  PullRequestIdentity,
+  PullRequestIdentityInput,
   PullRequestStatus,
   PushWorktreeBranchResponse,
   ReopenCodeSessionResponse,
   RemoveCodeSessionMountResponse,
+  selectPrimaryPullRequest,
   SendCodeMessageInput,
   SendCodeMessageResponse,
   StopCodeSessionResponse,
@@ -75,6 +81,16 @@ import {
   GitWorktreeError,
   type GitWorktreeService,
 } from './git-worktree.js';
+import {
+  createConcurrencyLimiter,
+  normalizePullRequestIdentity,
+  parsePullRequestIdentityFromUrl,
+  parsePullRequestRef,
+  pullRequestIdentitiesEqual,
+  selectDefaultWorktree,
+  toPullRequestBinding,
+  toPullRequestSnapshotPatch,
+} from './pull-request-bindings.js';
 
 const CODE_SESSION_POOL_BOT_ID = '__code_session__';
 const DELTA_CHECKPOINT_INTERVAL_MS = 200;
@@ -117,15 +133,19 @@ export type CodeSessionErrorCode =
   | 'FORBIDDEN'
   | 'INVALID_MOUNT'
   | 'DUPLICATE_MOUNT'
-  | 'INVALID_STATE';
+  | 'INVALID_STATE'
+  | 'INVALID_PR_REF'
+  | 'PR_NOT_FOUND'
+  | 'PR_BINDING_NOT_FOUND'
+  | 'GH_UNAVAILABLE';
 
 export class CodeSessionError extends Error {
-  public readonly status: 400 | 403 | 404 | 409 | 500;
+  public readonly status: 400 | 403 | 404 | 409 | 500 | 502;
   public readonly code: CodeSessionErrorCode | string;
   public readonly extra: Record<string, unknown>;
 
   constructor(
-    status: 400 | 403 | 404 | 409 | 500,
+    status: 400 | 403 | 404 | 409 | 500 | 502,
     code: CodeSessionErrorCode | string,
     message: string,
     extra: Record<string, unknown> = {},
@@ -183,6 +203,9 @@ export interface CodeSessionContextSnapshot {
     prStatus: PullRequestStatus | null;
     diffSummary: CodeSessionDiffSummary | null;
   }>;
+  pullRequestBindings: PullRequestBinding[];
+  pinnedPullRequest: PullRequestIdentity | null;
+  primaryPullRequest: PullRequestBinding | null;
   readOnlyPaths: string[];
   lastMessageSummary: string | null;
   recentMessages: Array<{
@@ -631,6 +654,9 @@ export class CodeSessionOrchestrator {
       runtimeState: detail.runtimeState,
       pendingApprovalCount: detail.pendingApprovals.length,
       worktrees,
+      pullRequestBindings: detail.pullRequestBindings,
+      pinnedPullRequest: detail.pinnedPullRequest,
+      primaryPullRequest: detail.primaryPullRequest,
       readOnlyPaths: Array.from(readOnlyPathSet),
       lastMessageSummary,
       recentMessages,
@@ -788,26 +814,150 @@ export class CodeSessionOrchestrator {
     });
   }
 
+  private async getDefaultHeadRefName(mounts: readonly CodeSessionMountDetail[]): Promise<string | null> {
+    const defaultWorktree = selectDefaultWorktree(mounts);
+    if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
+      return null;
+    }
+    return this.options.gitWorktree.getCurrentBranch(defaultWorktree.path);
+  }
+
+  private async resolveDefaultHostForMounts(mounts: readonly CodeSessionMountDetail[]): Promise<string> {
+    const defaultWorktree = selectDefaultWorktree(mounts);
+    if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
+      return 'github.com';
+    }
+    const repoIdentity = await this.options.gitWorktree.resolveRepoIdentity(defaultWorktree.path);
+    return repoIdentity?.host ?? 'github.com';
+  }
+
+  private async buildPullRequestAssociations(
+    codeSessionId: string,
+    mounts?: readonly CodeSessionMountDetail[],
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const resolvedMounts = mounts ?? (await this.hydrateMounts(codeSessionId));
+    const [records, pinnedPullRequest, defaultHeadRefName] = await Promise.all([
+      this.options.storage.repos.pullRequestBindings.listByCodeSession(codeSessionId),
+      this.options.storage.repos.pullRequestBindings.getPin(codeSessionId),
+      this.getDefaultHeadRefName(resolvedMounts),
+    ]);
+    const pullRequestBindings = records.map(toPullRequestBinding);
+    const primaryPullRequest = selectPrimaryPullRequest(
+      pullRequestBindings,
+      pinnedPullRequest,
+      defaultHeadRefName,
+    );
+    return {
+      pullRequestBindings,
+      pinnedPullRequest,
+      primaryPullRequest,
+    };
+  }
+
+  private broadcastPullRequestsUpdated(
+    workspaceId: string,
+    codeSessionId: string,
+    associations: CodeSessionPullRequestsResponse,
+  ): void {
+    this.options.wsHub.broadcast(workspaceId, 'code_session.pull_requests_updated', {
+      codeSessionId,
+      pullRequestBindings: associations.pullRequestBindings,
+      pinnedPullRequest: associations.pinnedPullRequest,
+      primaryPullRequest: associations.primaryPullRequest,
+    });
+  }
+
+  private async recordPullRequestBinding(params: {
+    workspaceId: string;
+    codeSessionId: string;
+    identity: PullRequestIdentity;
+    prStatus: PullRequestStatus;
+    origin: PullRequestBindingOrigin;
+    clearUnbind: boolean;
+    respectUnbind?: boolean;
+  }): Promise<{ inserted: boolean; updated: boolean; skipped: boolean }> {
+    const identity = normalizePullRequestIdentity(params.identity);
+    const now = new Date().toISOString();
+    const snapshot = toPullRequestSnapshotPatch(params.prStatus, now);
+
+    return this.options.storage.transaction(async (repos) => {
+      const repo = repos.pullRequestBindings;
+
+      if (params.clearUnbind) {
+        await repo.deleteUnbind(params.codeSessionId, identity);
+      } else if (params.respectUnbind && (await repo.isUnbound(params.codeSessionId, identity))) {
+        return { inserted: false, updated: false, skipped: true };
+      }
+
+      const existing = await repo.getByIdentity(params.codeSessionId, identity);
+      if (existing) {
+        await repo.updateSnapshot(params.codeSessionId, identity, snapshot);
+        return { inserted: false, updated: true, skipped: false };
+      }
+
+      const insertRes = await repo.insertIfAbsent({
+        id: `cspr_${crypto.randomUUID()}`,
+        workspaceId: params.workspaceId,
+        codeSessionId: params.codeSessionId,
+        host: identity.host,
+        owner: identity.owner,
+        repo: identity.repo,
+        number: identity.number,
+        ...snapshot,
+        origin: params.origin,
+        createdAt: now,
+      });
+      if (!insertRes.inserted) {
+        await repo.updateSnapshot(params.codeSessionId, identity, snapshot);
+        return { inserted: false, updated: true, skipped: false };
+      }
+      return { inserted: true, updated: false, skipped: false };
+    });
+  }
+
   public async listCodeSessions(
     workspaceId: string,
     opts?: { status?: CodeSessionStatus | 'all'; projectId?: string; linkedBotId?: string },
   ): Promise<CodeSessionSummary[]> {
-    const sessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
-      status: opts?.status,
-      projectId: opts?.projectId,
-      linkedBotId: opts?.linkedBotId,
-    });
+    const [sessions, allBindings, allPins] = await Promise.all([
+      this.options.storage.repos.codeSessions.list(workspaceId, {
+        status: opts?.status,
+        projectId: opts?.projectId,
+        linkedBotId: opts?.linkedBotId,
+      }),
+      this.options.storage.repos.pullRequestBindings.listByWorkspace(workspaceId),
+      this.options.storage.repos.pullRequestBindings.listPinsByWorkspace(workspaceId),
+    ]);
+
+    const bindingsBySession = new Map<string, PullRequestBinding[]>();
+    for (const record of allBindings) {
+      const list = bindingsBySession.get(record.codeSessionId) ?? [];
+      list.push(toPullRequestBinding(record));
+      bindingsBySession.set(record.codeSessionId, list);
+    }
+
     return Promise.all(
       sessions.map(async (session) => {
         const [mounts, pendingApprovalCount] = await Promise.all([
           this.hydrateMounts(session.id),
           this.getPendingApprovalCount(workspaceId, session.id),
         ]);
+        const defaultHeadRefName = await this.getDefaultHeadRefName(mounts);
+        const pullRequestBindings = bindingsBySession.get(session.id) ?? [];
+        const pinnedPullRequest = allPins[session.id] ?? null;
+        const primaryPullRequest = selectPrimaryPullRequest(
+          pullRequestBindings,
+          pinnedPullRequest,
+          defaultHeadRefName,
+        );
         return {
           ...session,
           mounts,
           runtimeState: this.getRuntimeState(session.id),
           pendingApprovalCount,
+          pullRequestBindings,
+          pinnedPullRequest,
+          primaryPullRequest,
         };
       }),
     );
@@ -828,11 +978,13 @@ export class CodeSessionOrchestrator {
         codeSessionId: codeSession.id,
       }),
     ]);
+    const associations = await this.buildPullRequestAssociations(codeSession.id, mounts);
     return {
       codeSession,
       mounts,
       runtimeState: this.getRuntimeState(codeSession.id),
       pendingApprovals,
+      ...associations,
     };
   }
 
@@ -1905,6 +2057,7 @@ export class CodeSessionOrchestrator {
 
       if (activeTurn.sawPrTriggerCommand) {
         void this.refreshPrStatusesAndBroadcast(workspaceId, codeSessionId, mountDetails.map((d) => d.worktree)).catch(() => undefined);
+        void this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, mountDetails).catch(() => undefined);
       }
     } catch (err) {
       clearCheckpointTimer();
@@ -2596,6 +2749,12 @@ export class CodeSessionOrchestrator {
     });
     await this.broadcastUpdated(workspaceId, updated, { includeMounts: true });
 
+    void this.hydrateMounts(codeSessionId)
+      .then((allMounts) =>
+        this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, allMounts),
+      )
+      .catch(() => undefined);
+
     return { mount: detail, worktree };
   }
 
@@ -3028,6 +3187,301 @@ export class CodeSessionOrchestrator {
     return this.options.gitWorktree.getWorktreeDiff(wt.path);
   }
 
+  public async bindPullRequest(
+    workspaceId: string,
+    codeSessionId: string,
+    ref: string,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const mounts = await this.hydrateMounts(codeSessionId);
+    // Only resolve the repo host when parsing a short ref (owner/repo#N).
+    let parsed = parsePullRequestRef(ref);
+    if (parsed && !/^https?:\/\//i.test(ref.trim())) {
+      const defaultHost = await this.resolveDefaultHostForMounts(mounts);
+      parsed = parsePullRequestRef(ref, defaultHost);
+    }
+    if (!parsed) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_PR_REF',
+        `Invalid Pull Request reference: "${ref}". Expected owner/repo#number or a GitHub Pull Request URL.`,
+      );
+    }
+
+    const lookup = await this.options.gitWorktree.getPullRequestByIdentity(parsed, {
+      refresh: true,
+    });
+    if (!lookup.ghAvailable) {
+      throw new CodeSessionError(
+        502,
+        'GH_UNAVAILABLE',
+        'GitHub CLI (gh) is unavailable or failed to confirm the Pull Request.',
+      );
+    }
+    if (lookup.notFound || !lookup.prStatus) {
+      throw new CodeSessionError(
+        404,
+        'PR_NOT_FOUND',
+        `Pull Request not found: ${parsed.owner}/${parsed.repo}#${parsed.number}`,
+      );
+    }
+
+    const canonicalIdentity = normalizePullRequestIdentity(
+      parsePullRequestIdentityFromUrl(lookup.prStatus.url) ?? parsed,
+    );
+    const repo = this.options.storage.repos.pullRequestBindings;
+    const existing = await repo.getByIdentity(codeSessionId, canonicalIdentity);
+    if (existing) {
+      // Duplicate bind is a 200 no-op preserving the existing origin.
+      return this.buildPullRequestAssociations(codeSessionId, mounts);
+    }
+
+    await this.recordPullRequestBinding({
+      workspaceId,
+      codeSessionId,
+      identity: canonicalIdentity,
+      prStatus: lookup.prStatus,
+      origin: 'manual',
+      clearUnbind: true,
+    });
+
+    const associations = await this.buildPullRequestAssociations(codeSessionId, mounts);
+    this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    return associations;
+  }
+
+  public async unbindPullRequest(
+    workspaceId: string,
+    codeSessionId: string,
+    identityInput: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const host = identityInput.host?.trim()
+      ? identityInput.host.trim().toLowerCase()
+      : await this.resolveDefaultHostForMounts(mounts);
+    const identity = normalizePullRequestIdentity({
+      host,
+      owner: identityInput.owner,
+      repo: identityInput.repo,
+      number: identityInput.number,
+    });
+
+    const repo = this.options.storage.repos.pullRequestBindings;
+    const existing = await repo.getByIdentity(codeSessionId, identity);
+    if (!existing) {
+      throw new CodeSessionError(
+        404,
+        'PR_BINDING_NOT_FOUND',
+        `Pull Request is not bound to this Code Session: ${identity.owner}/${identity.repo}#${identity.number}`,
+      );
+    }
+
+    await repo.deleteByIdentity(codeSessionId, identity);
+    await repo.upsertUnbind({
+      workspaceId,
+      codeSessionId,
+      host: identity.host,
+      owner: identity.owner,
+      repo: identity.repo,
+      number: identity.number,
+      unboundAt: new Date().toISOString(),
+    });
+
+    const currentPin = await repo.getPin(codeSessionId);
+    if (currentPin && pullRequestIdentitiesEqual(currentPin, identity)) {
+      await repo.setPin(codeSessionId, null);
+    }
+
+    const associations = await this.buildPullRequestAssociations(codeSessionId, mounts);
+    this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    return associations;
+  }
+
+  public async pinPullRequest(
+    workspaceId: string,
+    codeSessionId: string,
+    identityInput: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const host = identityInput.host?.trim()
+      ? identityInput.host.trim().toLowerCase()
+      : await this.resolveDefaultHostForMounts(mounts);
+    const identity = normalizePullRequestIdentity({
+      host,
+      owner: identityInput.owner,
+      repo: identityInput.repo,
+      number: identityInput.number,
+    });
+
+    const repo = this.options.storage.repos.pullRequestBindings;
+    const existing = await repo.getByIdentity(codeSessionId, identity);
+    if (!existing) {
+      throw new CodeSessionError(
+        404,
+        'PR_BINDING_NOT_FOUND',
+        `Cannot pin an unbound Pull Request: ${identity.owner}/${identity.repo}#${identity.number}`,
+      );
+    }
+
+    await repo.setPin(codeSessionId, identity);
+    const associations = await this.buildPullRequestAssociations(codeSessionId, mounts);
+    this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    return associations;
+  }
+
+  public async unpinPullRequest(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+
+    const repo = this.options.storage.repos.pullRequestBindings;
+    await repo.setPin(codeSessionId, null);
+    const associations = await this.buildPullRequestAssociations(codeSessionId);
+    this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    return associations;
+  }
+
+  public async lookupAndBindPullRequestsForSession(
+    workspaceId: string,
+    codeSessionId: string,
+    mounts: readonly CodeSessionMountDetail[],
+  ): Promise<CodeSessionPullRequestsResponse> {
+    let changed = false;
+
+    for (const mount of mounts) {
+      if (!fs.existsSync(mount.worktree.path)) continue;
+      const headBranch = await this.options.gitWorktree.getCurrentBranch(mount.worktree.path);
+      if (!headBranch) continue;
+
+      const listRes = await this.options.gitWorktree.listPullRequestsForHead(
+        mount.worktree.path,
+        headBranch,
+      );
+      if (!listRes.ghAvailable) continue;
+
+      for (const prStatus of listRes.pullRequests) {
+        const identity = parsePullRequestIdentityFromUrl(prStatus.url);
+        if (!identity) continue;
+        const normalized = normalizePullRequestIdentity(identity);
+
+        const res = await this.recordPullRequestBinding({
+          workspaceId,
+          codeSessionId,
+          identity: normalized,
+          prStatus,
+          origin: 'lookup',
+          clearUnbind: false,
+          respectUnbind: true,
+        });
+        if (!res.skipped) {
+          changed = true;
+        }
+      }
+    }
+
+    const associations = await this.buildPullRequestAssociations(codeSessionId, mounts);
+    if (changed) {
+      this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    }
+    return associations;
+  }
+
+  public async refreshPullRequestsForAllSessions(
+    workspaceId: string,
+    opts?: { refresh?: boolean },
+  ): Promise<void> {
+    const sessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
+      status: 'all',
+    });
+    const repo = this.options.storage.repos.pullRequestBindings;
+    const limiter = createConcurrencyLimiter(4);
+
+    await Promise.all(
+      sessions.map((session) =>
+        limiter(async () => {
+          const mounts = await this.hydrateMounts(session.id);
+
+          // 1. Refresh existing bindings by identity (never auto-unbind on 404 or gh failure).
+          const existingBindings = await repo.listByCodeSession(session.id);
+          for (const binding of existingBindings) {
+            const lookup = await this.options.gitWorktree.getPullRequestByIdentity(
+              {
+                host: binding.host,
+                owner: binding.owner,
+                repo: binding.repo,
+                number: binding.number,
+              },
+              { refresh: opts?.refresh },
+            );
+            if (lookup.prStatus) {
+              const now = new Date().toISOString();
+              await repo.updateSnapshot(
+                session.id,
+                {
+                  host: binding.host,
+                  owner: binding.owner,
+                  repo: binding.repo,
+                  number: binding.number,
+                },
+                toPullRequestSnapshotPatch(lookup.prStatus, now),
+              );
+            }
+          }
+
+          // 2. Discover PRs by live HEAD branch on every mount whose path exists on disk.
+          for (const mount of mounts) {
+            if (!fs.existsSync(mount.worktree.path)) continue;
+            const headBranch = await this.options.gitWorktree.getCurrentBranch(mount.worktree.path);
+            if (!headBranch) continue;
+
+            const listRes = await this.options.gitWorktree.listPullRequestsForHead(
+              mount.worktree.path,
+              headBranch,
+            );
+            if (!listRes.ghAvailable) continue;
+
+            for (const prStatus of listRes.pullRequests) {
+              const identity = parsePullRequestIdentityFromUrl(prStatus.url);
+              if (!identity) continue;
+              const normalized = normalizePullRequestIdentity(identity);
+
+              await this.recordPullRequestBinding({
+                workspaceId,
+                codeSessionId: session.id,
+                identity: normalized,
+                prStatus,
+                origin: 'lookup',
+                clearUnbind: false,
+                respectUnbind: true,
+              });
+            }
+          }
+
+          const associations = await this.buildPullRequestAssociations(session.id, mounts);
+          this.broadcastPullRequestsUpdated(workspaceId, session.id, associations);
+        }),
+      ),
+    );
+  }
+
   public async getPrStatus(
     workspaceId: string,
     codeSessionId: string,
@@ -3222,6 +3676,21 @@ export class CodeSessionOrchestrator {
       base: input.base,
       pushFirst: input.pushFirst,
     });
+
+    const prIdentity = parsePullRequestIdentityFromUrl(result.prStatus.url);
+    if (prIdentity) {
+      await this.recordPullRequestBinding({
+        workspaceId,
+        codeSessionId,
+        identity: prIdentity,
+        prStatus: result.prStatus,
+        origin: 'session_action',
+        clearUnbind: true,
+      });
+      const associations = await this.buildPullRequestAssociations(codeSessionId, mounts);
+      this.broadcastPullRequestsUpdated(workspaceId, codeSessionId, associations);
+    }
+
     void this.refreshPrStatusesAndBroadcast(
       workspaceId,
       codeSessionId,

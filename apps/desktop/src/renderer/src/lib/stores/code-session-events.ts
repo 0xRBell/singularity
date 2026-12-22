@@ -12,6 +12,7 @@ import {
   type CodeSessionHandoffPayload,
   type CodeSessionMessageCreatedPayload,
   type CodeSessionPrStatusResponse,
+  type CodeSessionPullRequestsUpdatedPayload,
   type CodeSessionReopenedPayload,
   type CodeSessionRuntimeState,
   type CodeSessionSummary,
@@ -308,6 +309,9 @@ function mergeCodeSessionPatch(
     mounts?: CodeSessionSummary['mounts'];
     runtimeState?: CodeSessionRuntimeState;
     pendingApprovalCount?: number;
+    pullRequestBindings?: CodeSessionSummary['pullRequestBindings'];
+    pinnedPullRequest?: CodeSessionSummary['pinnedPullRequest'];
+    primaryPullRequest?: CodeSessionSummary['primaryPullRequest'];
   },
 ): CodeSessionSummary {
   return {
@@ -315,6 +319,16 @@ function mergeCodeSessionPatch(
     mounts: overrides?.mounts ?? existing?.mounts ?? [],
     runtimeState: overrides?.runtimeState ?? existing?.runtimeState ?? 'idle',
     pendingApprovalCount: overrides?.pendingApprovalCount ?? existing?.pendingApprovalCount ?? 0,
+    pullRequestBindings:
+      overrides?.pullRequestBindings ?? existing?.pullRequestBindings ?? [],
+    pinnedPullRequest:
+      overrides?.pinnedPullRequest !== undefined
+        ? overrides.pinnedPullRequest
+        : (existing?.pinnedPullRequest ?? null),
+    primaryPullRequest:
+      overrides?.primaryPullRequest !== undefined
+        ? overrides.primaryPullRequest
+        : (existing?.primaryPullRequest ?? null),
   };
 }
 
@@ -880,6 +894,20 @@ export function applyCodeSessionWsEvent(
             },
           },
         },
+      };
+    }
+
+    case 'code_session.pull_requests_updated': {
+      const p = event.payload as CodeSessionPullRequestsUpdatedPayload;
+      if (!p?.codeSessionId) return state;
+      return {
+        ...state,
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          pullRequestBindings: p.pullRequestBindings ?? [],
+          pinnedPullRequest: p.pinnedPullRequest ?? null,
+          primaryPullRequest: p.primaryPullRequest ?? null,
+        })),
       };
     }
 

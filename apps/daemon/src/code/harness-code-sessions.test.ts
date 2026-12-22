@@ -586,6 +586,10 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(names).toContain('read_code_session');
     expect(names).not.toContain('spawn_code_session');
     expect(names).not.toContain('message_code_session');
+    expect(names).not.toContain('bind_pr');
+    expect(names).not.toContain('unbind_pr');
+    expect(names).not.toContain('pin_pr');
+    expect(names).not.toContain('unpin_pr');
 
     const launchTool = body.result.tools.find((t) => t.name === 'launch_code_session')!;
     expect(launchTool.inputSchema.additionalProperties).toBe(false);
@@ -796,6 +800,11 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     });
     expect(crossRead.isError).toBe(false);
     expect(crossRead.json?.codeSessionId).toBe(codeSessionId);
+    expect(crossRead.json?.pullRequestBindings).toEqual([]);
+    expect(crossRead.json?.pinnedPullRequest).toBeNull();
+    expect(crossRead.json?.primaryPullRequest).toBeNull();
+    const readWorktrees = crossRead.json?.worktrees as Array<{ prStatus: { number: number } | null }>;
+    expect(readWorktrees[0]?.prStatus?.number).toBe(42);
     expect(crossRead.text).not.toContain(toolSecretOutput);
     expect(crossRead.text).not.toContain('"blocks"');
     expect(crossRead.text).not.toContain('"tool_call"');

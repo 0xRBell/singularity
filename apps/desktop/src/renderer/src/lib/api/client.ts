@@ -26,6 +26,7 @@ import type {
   ArchiveCodeSessionResponse,
   CapabilityReview,
   CodeSessionPrStatusResponse,
+  CodeSessionPullRequestsResponse,
   CodeSessionSummary,
   ContinueTraceInput,
   ContinueTraceResponse,
@@ -62,6 +63,7 @@ import type {
   PluginPreviewInput,
   PluginRecord,
   ProjectWithWorktrees,
+  PullRequestIdentityInput,
   PushWorktreeBranchResponse,
   PutSecretInput,
   QueuedTurnSummary,
@@ -1242,6 +1244,59 @@ export class DaemonClient {
     const qs = opts?.refresh ? '?refresh=1' : '';
     return this.request<CodeSessionPrStatusResponse>(
       `/code-sessions/${encodeURIComponent(codeSessionId)}/pr-status${qs}`,
+    );
+  }
+
+  refreshCodeSessionPullRequests(opts?: { refresh?: boolean }): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('/code-sessions/pull-requests/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refresh: opts?.refresh ?? false }),
+    });
+  }
+
+  bindCodeSessionPullRequest(
+    codeSessionId: string,
+    ref: string,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    return this.request<CodeSessionPullRequestsResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/pull-requests/bind`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ref }),
+      },
+    );
+  }
+
+  unbindCodeSessionPullRequest(
+    codeSessionId: string,
+    identity: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    return this.request<CodeSessionPullRequestsResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/pull-requests/unbind`,
+      {
+        method: 'POST',
+        body: JSON.stringify(identity),
+      },
+    );
+  }
+
+  pinCodeSessionPullRequest(
+    codeSessionId: string,
+    identity: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    return this.request<CodeSessionPullRequestsResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/pull-requests/pin`,
+      {
+        method: 'POST',
+        body: JSON.stringify(identity),
+      },
+    );
+  }
+
+  unpinCodeSessionPullRequest(codeSessionId: string): Promise<CodeSessionPullRequestsResponse> {
+    return this.request<CodeSessionPullRequestsResponse>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/pull-requests/unpin`,
+      { method: 'POST' },
     );
   }
 

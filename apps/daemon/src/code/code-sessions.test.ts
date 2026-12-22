@@ -2267,4 +2267,374 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   });
+
+  it('supports SIN-3 PR bindings: lookup, merged fallback, sticky unbind, manual bind/rebind, pin/unpin, openOrEditPullRequest, refresh 404 retention, addMount lookup, and 403 for non-human', async () => {
+    const prDb = new Map<
+      string,
+      {
+        number: number;
+        title: string;
+        url: string;
+        state: 'OPEN' | 'CLOSED' | 'MERGED';
+        isDraft: boolean;
+        reviewDecision: string | null;
+        statusCheckRollup: Array<{ conclusion: string; status: string }>;
+        headRefName: string;
+        baseRefName: string;
+        updatedAt: string;
+        mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+        mergeStateStatus: string;
+      }
+    >();
+    let ghOnline = true;
+    let twoOpenOnBranch = true;
+    let return404ForNumber: number | null = null;
+    let openPrForCreate = {
+      number: 77,
+      title: 'Opened from session',
+      url: 'https://github.com/org/repo/pull/77',
+      state: 'OPEN' as const,
+      isDraft: false,
+      reviewDecision: null,
+      statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+      headRefName: 'feat/pr-bindings',
+      baseRefName: 'main',
+      updatedAt: '2026-12-21T12:00:00Z',
+      mergeable: 'MERGEABLE' as const,
+      mergeStateStatus: 'CLEAN',
+    };
+
+    const seedPr = (
+      num: number,
+      overrides: Partial<{
+        state: 'OPEN' | 'CLOSED' | 'MERGED';
+        title: string;
+        headRefName: string;
+        updatedAt: string;
+        mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+        mergeStateStatus: string;
+      }> = {},
+    ) => {
+      const pr = {
+        number: num,
+        title: overrides.title ?? `PR ${num}`,
+        url: `https://github.com/org/repo/pull/${num}`,
+        state: overrides.state ?? ('OPEN' as const),
+        isDraft: false,
+        reviewDecision: 'APPROVED',
+        statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+        headRefName: overrides.headRefName ?? 'feat/pr-bindings',
+        baseRefName: 'main',
+        updatedAt: overrides.updatedAt ?? `2026-12-21T10:0${num % 10}:00Z`,
+        mergeable: overrides.mergeable ?? ('MERGEABLE' as const),
+        mergeStateStatus: overrides.mergeStateStatus ?? 'CLEAN',
+      };
+      prDb.set(`github.com/org/repo#${num}`, pr);
+      return pr;
+    };
+
+    const pr1 = seedPr(1, { updatedAt: '2026-12-21T10:01:00Z' });
+    const pr2 = seedPr(2, { updatedAt: '2026-12-21T10:02:00Z' });
+    const prMerged = seedPr(5, { state: 'MERGED', headRefName: 'feat/second', updatedAt: '2026-12-21T09:00:00Z' });
+    seedPr(9, { title: 'Manual PR 9', headRefName: 'other/branch' });
+
+    const { execFile: rawExecFile } = await import('node:child_process');
+    const { promisify: rawPromisify } = await import('node:util');
+    const execAsync = rawPromisify(rawExecFile);
+
+    const gitWorktree = new GitWorktreeService({
+      execFile: async (file, args, options) => {
+        if (file !== 'gh') {
+          const res = await execAsync(file, args, {
+            cwd: options?.cwd,
+            timeout: options?.timeout,
+            encoding: 'utf8',
+          });
+          return { stdout: String(res.stdout), stderr: String(res.stderr) };
+        }
+        if (!ghOnline) {
+          throw new Error('gh: not logged in');
+        }
+        if (args[0] === 'repo' && args[1] === 'view') {
+          return {
+            stdout: JSON.stringify({
+              nameWithOwner: 'org/repo',
+              url: 'https://github.com/org/repo',
+            }),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'pr' && args[1] === 'list') {
+          const head = args[args.indexOf('--head') + 1];
+          const state = args[args.indexOf('--state') + 1];
+          if (head === 'feat/pr-bindings') {
+            if (state === 'open') {
+              return { stdout: JSON.stringify(twoOpenOnBranch ? [pr1, pr2] : [pr1]), stderr: '' };
+            }
+            return { stdout: '[]', stderr: '' };
+          }
+          if (head === 'feat/second') {
+            if (state === 'open') return { stdout: '[]', stderr: '' };
+            return { stdout: JSON.stringify([prMerged]), stderr: '' };
+          }
+          return { stdout: '[]', stderr: '' };
+        }
+        if (args[0] === 'pr' && args[1] === 'view' && args.includes('--repo')) {
+          const num = Number(args[2]);
+          if (return404ForNumber === num) {
+            throw new Error(`GraphQL: Could not resolve to a PullRequest with the number of ${num}.`);
+          }
+          const repoSlug = (args[args.indexOf('--repo') + 1] ?? '').toLowerCase();
+          const hit = prDb.get(`${repoSlug}#${num}`);
+          if (!hit) {
+            throw new Error(`GraphQL: Could not resolve to a PullRequest with the number of ${num}.`);
+          }
+          return { stdout: JSON.stringify(hit), stderr: '' };
+        }
+        if (args[0] === 'pr' && args[1] === 'view') {
+          return { stdout: JSON.stringify(openPrForCreate), stderr: '' };
+        }
+        if (args[0] === 'pr' && (args[1] === 'create' || args[1] === 'edit')) {
+          prDb.set(`github.com/org/repo#${openPrForCreate.number}`, openPrForCreate);
+          return { stdout: openPrForCreate.url, stderr: '' };
+        }
+        throw new Error(`Unexpected gh call: ${args.join(' ')}`);
+      },
+    });
+
+    const driver = createMockDriver({ id: 'driver-pr-bindings' });
+    const daemon = await bootDaemon({ drivers: [driver], gitWorktree });
+    const prof = await createProfile(daemon, 'driver-pr-bindings', 'PR Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'pr-bindings-repo');
+    await execAsync('git', ['-C', repoPath, 'checkout', '-b', 'feat/pr-bindings']);
+    const proj = await registerProject(daemon, repoPath, 'PR Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        title: 'PR Bindings Session',
+        prompt: 'Hi',
+        createWorktree: false,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      codeSession: { id: string };
+      mounts: Array<{ worktreeId: string }>;
+    };
+    const csId = created.codeSession.id;
+    const wtId = created.mounts[0]!.worktreeId;
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.updated' &&
+        (e.payload as { runtimeState?: string }).runtimeState === 'idle',
+    );
+
+    // 1. Refresh discovers both open PRs on the branch (origin: 'lookup')
+    const refreshRes = await fetch(`${daemon.url}/api/v1/code-sessions/pull-requests/refresh`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ refresh: true }),
+    });
+    expect(refreshRes.status).toBe(200);
+    expect(await refreshRes.json()).toEqual({ ok: true });
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.pull_requests_updated' &&
+        (e.payload as { pullRequestBindings: unknown[] }).pullRequestBindings.length === 2,
+    );
+
+    let detailRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, { headers });
+    let detail = (await detailRes.json()) as {
+      pullRequestBindings: Array<{ number: number; origin: string; title: string; glance: string }>;
+      pinnedPullRequest: { number: number } | null;
+      primaryPullRequest: { number: number } | null;
+    };
+    expect(detail.pullRequestBindings.map((b) => b.number).sort()).toEqual([1, 2]);
+    expect(detail.pullRequestBindings.every((b) => b.origin === 'lookup')).toBe(true);
+    expect(detail.primaryPullRequest?.number).toBe(2);
+
+    // 2. Invalid ref -> 400
+    const badRef = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/bind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'https://github.com/org/repo/issues/99' }),
+    });
+    expect(badRef.status).toBe(400);
+
+    // 3. gh unavailable on manual bind -> 502 with no row inserted
+    ghOnline = false;
+    const ghFail = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/bind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'org/repo#9' }),
+    });
+    expect(ghFail.status).toBe(502);
+
+    // GET /code-sessions and GET /code-sessions/:id return SQLite snapshots even while gh is offline
+    const listOffline = await fetch(`${daemon.url}/api/v1/code-sessions`, { headers });
+    expect(listOffline.status).toBe(200);
+    const listBody = (await listOffline.json()) as {
+      codeSessions: Array<{ id: string; pullRequestBindings: Array<{ number: number }> }>;
+    };
+    expect(listBody.codeSessions.find((s) => s.id === csId)?.pullRequestBindings).toHaveLength(2);
+    ghOnline = true;
+
+    // 4. Manual bind PR #9 succeeds (origin: 'manual'); duplicate bind is 200 no-op preserving origin
+    const bind9 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/bind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'https://github.com/org/repo/pull/9/files' }),
+    });
+    expect(bind9.status).toBe(200);
+    const bind9Body = (await bind9.json()) as {
+      pullRequestBindings: Array<{ number: number; origin: string }>;
+    };
+    expect(bind9Body.pullRequestBindings.find((b) => b.number === 9)?.origin).toBe('manual');
+
+    const dupBind1 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/bind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'org/repo#1' }),
+    });
+    expect(dupBind1.status).toBe(200);
+    const dupBind1Body = (await dupBind1.json()) as {
+      pullRequestBindings: Array<{ number: number; origin: string }>;
+    };
+    expect(dupBind1Body.pullRequestBindings.find((b) => b.number === 1)?.origin).toBe('lookup');
+
+    // 5. Pin PR #9 makes it primary, then unbind PR #1 creates sticky unbind so refresh skips it
+    const pin9 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/pin`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ owner: 'org', repo: 'repo', number: 9 }),
+    });
+    expect(pin9.status).toBe(200);
+    expect(((await pin9.json()) as { primaryPullRequest: { number: number } }).primaryPullRequest.number).toBe(9);
+
+    const unbind1 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/unbind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ owner: 'org', repo: 'repo', number: 1 }),
+    });
+    expect(unbind1.status).toBe(200);
+
+    // Refresh must NOT recreate unbound PR #1, and 404 on PR #9 must keep PR #9 snapshot
+    return404ForNumber = 9;
+    await daemon.codeSessionOrchestrator.refreshPullRequestsForAllSessions('ws_default', {
+      refresh: true,
+    });
+    return404ForNumber = null;
+
+    detailRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, { headers });
+    detail = (await detailRes.json()) as typeof detail;
+    expect(detail.pullRequestBindings.some((b) => b.number === 1)).toBe(false);
+    expect(detail.pullRequestBindings.some((b) => b.number === 9)).toBe(true);
+
+    // Manual rebind clears sticky unbind and binds PR #1 with origin: 'manual'
+    const rebind1 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/bind`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'org/repo#1' }),
+    });
+    expect(rebind1.status).toBe(200);
+    const rebind1Body = (await rebind1.json()) as {
+      pullRequestBindings: Array<{ number: number; origin: string }>;
+    };
+    expect(rebind1Body.pullRequestBindings.find((b) => b.number === 1)?.origin).toBe('manual');
+
+    // 6. openOrEditPullRequest clears sticky unbind and inserts with origin: 'session_action'
+    await storage.repos.pullRequestBindings.upsertUnbind({
+      workspaceId: 'ws_default',
+      codeSessionId: csId,
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+      number: 77,
+      unboundAt: new Date().toISOString(),
+    });
+    const openPrRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/worktrees/${wtId}/pr`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'Opened from session' }),
+    });
+    expect(openPrRes.status).toBe(200);
+    detailRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, { headers });
+    detail = (await detailRes.json()) as typeof detail;
+    expect(detail.pullRequestBindings.find((b) => b.number === 77)?.origin).toBe('session_action');
+    expect(
+      await storage.repos.pullRequestBindings.isUnbound(csId, {
+        host: 'github.com',
+        owner: 'org',
+        repo: 'repo',
+        number: 77,
+      }),
+    ).toBe(false);
+
+    // 7. addMount triggers lookup for merged fallback PR #5
+    const secondRepo = await initTempGitRepo(tmpDir, 'pr-bindings-repo-2');
+    await execAsync('git', ['-C', secondRepo, 'checkout', '-b', 'feat/second']);
+    const proj2 = await registerProject(daemon, secondRepo, 'PR Repo 2');
+    const mountRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/mounts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectId: proj2.project.id }),
+    });
+    expect(mountRes.status).toBe(201);
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.pull_requests_updated' &&
+        (e.payload as { pullRequestBindings: Array<{ number: number }> }).pullRequestBindings.some(
+          (b) => b.number === 5,
+        ),
+    );
+
+    // 8. Unpin works and clears pin
+    const unpinRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/unpin`, {
+      method: 'POST',
+      headers,
+    });
+    expect(unpinRes.status).toBe(200);
+    expect(((await unpinRes.json()) as { pinnedPullRequest: unknown }).pinnedPullRequest).toBeNull();
+
+    // 9. Non-human actor receives 403 on bind/unbind/pin/unpin
+    const { Hono } = await import('hono');
+    const { createCodeSessionRoutes } = await import('../routes/code-sessions.js');
+    const botApp = new Hono();
+    botApp.use('*', async (c, next) => {
+      (c as unknown as { set(k: string, v: unknown): void }).set('requestContext', {
+        workspaceId: 'ws_default',
+        actor: { kind: 'bot', id: 'bot_1' },
+      });
+      await next();
+    });
+    botApp.route(
+      '/code-sessions',
+      createCodeSessionRoutes({ storage, orchestrator: daemon.codeSessionOrchestrator }),
+    );
+    for (const [ep, body] of [
+      ['bind', { ref: 'org/repo#1' }],
+      ['unbind', { owner: 'org', repo: 'repo', number: 1 }],
+      ['pin', { owner: 'org', repo: 'repo', number: 1 }],
+      ['unpin', {}],
+    ] as const) {
+      const res = await botApp.request(`/code-sessions/${csId}/pull-requests/${ep}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(403);
+    }
+
+    ws.close();
+  });
 });

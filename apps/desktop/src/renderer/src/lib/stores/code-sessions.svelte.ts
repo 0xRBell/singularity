@@ -2,11 +2,13 @@ import type {
   AddCodeSessionMountInput,
   CodeMessage,
   CodeSessionPrStatusResponse,
+  CodeSessionPullRequestsResponse,
   CodeSessionSummary,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   ListProjectBranchesResponse,
   ProjectWithWorktrees,
+  PullRequestIdentityInput,
   ReopenCodeSessionResponse,
   UpdateCodeSessionInput,
   Worktree,
@@ -83,6 +85,7 @@ class CodeSessionsStore {
       ]);
       this.projects = [...projects].sort((a, b) => a.name.localeCompare(b.name));
       this.sessions = sortCodeSessions(sessions);
+      void this.refreshAllPullRequests(false);
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to load Projects and Code Sessions';
     } finally {
@@ -164,6 +167,9 @@ class CodeSessionsStore {
       mounts: res.mounts,
       runtimeState: 'running',
       pendingApprovalCount: 0,
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
     };
     this.sessions = upsertCodeSessionInList(this.sessions, summary);
     let nextMessages = upsertCodeMessageInMap(
@@ -209,6 +215,16 @@ class CodeSessionsStore {
           mounts: detail.mounts,
           runtimeState: detail.runtimeState,
           pendingApprovalCount: detail.pendingApprovals.length,
+          pullRequestBindings:
+            detail.pullRequestBindings ?? this.getSession(id)?.pullRequestBindings ?? [],
+          pinnedPullRequest:
+            detail.pinnedPullRequest !== undefined
+              ? detail.pinnedPullRequest
+              : (this.getSession(id)?.pinnedPullRequest ?? null),
+          primaryPullRequest:
+            detail.primaryPullRequest !== undefined
+              ? detail.primaryPullRequest
+              : (this.getSession(id)?.primaryPullRequest ?? null),
         };
         this.sessions = upsertCodeSessionInList(this.sessions, summary);
         this.messagesBySession = {
@@ -325,6 +341,9 @@ class CodeSessionsStore {
       mounts: existing?.mounts ?? [],
       runtimeState: existing?.runtimeState ?? 'idle',
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+      pullRequestBindings: existing?.pullRequestBindings ?? [],
+      pinnedPullRequest: existing?.pinnedPullRequest ?? null,
+      primaryPullRequest: existing?.primaryPullRequest ?? null,
     });
     return { handoffTriggered: res.handoffTriggered };
   }
@@ -369,6 +388,9 @@ class CodeSessionsStore {
       mounts: (existing?.mounts ?? []).filter((m) => !removed.has(m.worktreeId)),
       runtimeState: 'idle',
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+      pullRequestBindings: existing?.pullRequestBindings ?? [],
+      pinnedPullRequest: existing?.pinnedPullRequest ?? null,
+      primaryPullRequest: existing?.primaryPullRequest ?? null,
     });
     this.streamingBySession = {
       ...this.streamingBySession,
@@ -384,6 +406,9 @@ class CodeSessionsStore {
       mounts: res.mounts,
       runtimeState: 'idle',
       pendingApprovalCount: existing?.pendingApprovalCount ?? 0,
+      pullRequestBindings: existing?.pullRequestBindings ?? [],
+      pinnedPullRequest: existing?.pinnedPullRequest ?? null,
+      primaryPullRequest: existing?.primaryPullRequest ?? null,
     });
     if (res.warnings.length > 0) {
       this.reopenWarningsBySession = {
@@ -446,6 +471,61 @@ class CodeSessionsStore {
       pendingApprovalCount: nextCount,
       runtimeState: nextRuntimeState,
     });
+  }
+
+  private applyPullRequestsResponse(
+    codeSessionId: string,
+    res: CodeSessionPullRequestsResponse,
+  ): void {
+    const existing = this.getSession(codeSessionId);
+    if (!existing) return;
+    this.sessions = upsertCodeSessionInList(this.sessions, {
+      ...existing,
+      pullRequestBindings: res.pullRequestBindings ?? [],
+      pinnedPullRequest: res.pinnedPullRequest ?? null,
+      primaryPullRequest: res.primaryPullRequest ?? null,
+    });
+  }
+
+  async refreshAllPullRequests(forceRefresh = false): Promise<void> {
+    try {
+      await daemonClient.refreshCodeSessionPullRequests({ refresh: forceRefresh });
+    } catch {
+      // Quietly ignore background refresh failures; rail keeps last snapshots.
+    }
+  }
+
+  async bindPullRequest(
+    codeSessionId: string,
+    ref: string,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const res = await daemonClient.bindCodeSessionPullRequest(codeSessionId, ref);
+    this.applyPullRequestsResponse(codeSessionId, res);
+    return res;
+  }
+
+  async unbindPullRequest(
+    codeSessionId: string,
+    identity: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const res = await daemonClient.unbindCodeSessionPullRequest(codeSessionId, identity);
+    this.applyPullRequestsResponse(codeSessionId, res);
+    return res;
+  }
+
+  async pinPullRequest(
+    codeSessionId: string,
+    identity: PullRequestIdentityInput,
+  ): Promise<CodeSessionPullRequestsResponse> {
+    const res = await daemonClient.pinCodeSessionPullRequest(codeSessionId, identity);
+    this.applyPullRequestsResponse(codeSessionId, res);
+    return res;
+  }
+
+  async unpinPullRequest(codeSessionId: string): Promise<CodeSessionPullRequestsResponse> {
+    const res = await daemonClient.unpinCodeSessionPullRequest(codeSessionId);
+    this.applyPullRequestsResponse(codeSessionId, res);
+    return res;
   }
 
   async refreshPrStatus(id: string, forceRefresh = false): Promise<CodeSessionPrStatusResponse | null> {

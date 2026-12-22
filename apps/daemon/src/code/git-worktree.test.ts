@@ -581,4 +581,177 @@ describe('GitWorktreeService & /projects routes', () => {
     const missingRes = await app.request('/projects/proj_missing/branches');
     expect(missingRes.status).toBe(404);
   });
+
+  it('maps mergeable/mergeStateStatus, resolves repo identity, lists open vs merged fallback PRs, looks up by identity, and caps concurrency at 4', async () => {
+    const samplePr = (overrides: Record<string, unknown> = {}) => ({
+      number: 101,
+      title: 'Test PR',
+      url: 'https://github.com/Org/Repo/pull/101',
+      state: 'OPEN',
+      isDraft: false,
+      reviewDecision: 'APPROVED',
+      statusCheckRollup: [{ conclusion: 'SUCCESS', status: 'COMPLETED' }],
+      headRefName: 'feat/test',
+      baseRefName: 'main',
+      updatedAt: '2026-12-21T10:00:00Z',
+      mergeable: 'CONFLICTING',
+      mergeStateStatus: 'DIRTY',
+      ...overrides,
+    });
+
+    const ghRunner = vi.fn<ExecFileRunner>(async (file, args) => {
+      expect(file).toBe('gh');
+      if (args[0] === 'pr' && args[1] === 'view' && args.includes('--repo')) {
+        const jsonIdx = args.indexOf('--json');
+        expect(args[jsonIdx + 1]).toContain('mergeable');
+        expect(args[jsonIdx + 1]).toContain('mergeStateStatus');
+        const num = Number(args[2]);
+        if (num === 404) {
+          throw new Error('GraphQL: Could not resolve to a PullRequest with the number of 404.');
+        }
+        if (num === 502) {
+          throw new Error('gh auth token expired');
+        }
+        return { stdout: JSON.stringify(samplePr({ number: num })), stderr: '' };
+      }
+      if (args[0] === 'pr' && args[1] === 'view') {
+        const jsonIdx = args.indexOf('--json');
+        expect(args[jsonIdx + 1]).toContain('mergeable');
+        expect(args[jsonIdx + 1]).toContain('mergeStateStatus');
+        return { stdout: JSON.stringify(samplePr()), stderr: '' };
+      }
+      if (args[0] === 'repo' && args[1] === 'view') {
+        return {
+          stdout: JSON.stringify({
+            nameWithOwner: '0xRBell/Singularity',
+            url: 'https://github.enterprise.local/0xRBell/Singularity',
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'pr' && args[1] === 'list') {
+        const headIdx = args.indexOf('--head');
+        const head = args[headIdx + 1];
+        const stateIdx = args.indexOf('--state');
+        const state = args[stateIdx + 1];
+        if (head === 'feat/two-open' && state === 'open') {
+          return {
+            stdout: JSON.stringify([samplePr({ number: 1 }), samplePr({ number: 2 })]),
+            stderr: '',
+          };
+        }
+        if (head === 'feat/merged-only' && state === 'open') {
+          return { stdout: '[]', stderr: '' };
+        }
+        if (head === 'feat/merged-only' && state === 'all') {
+          return {
+            stdout: JSON.stringify([
+              samplePr({ number: 10, state: 'CLOSED', updatedAt: '2026-12-20T00:00:00Z' }),
+              samplePr({ number: 11, state: 'MERGED', updatedAt: '2026-12-21T00:00:00Z' }),
+            ]),
+            stderr: '',
+          };
+        }
+        return { stdout: '[]', stderr: '' };
+      }
+      throw new Error(`Unexpected gh call: ${args.join(' ')}`);
+    });
+
+    let clock = 2_000_000;
+    const prService = new GitWorktreeService({ execFile: ghRunner, now: () => clock });
+
+    // getPullRequestStatus includes mergeable + mergeStateStatus
+    const status = await prService.getPullRequestStatus(repoRoot);
+    expect(status.prStatus?.mergeable).toBe('CONFLICTING');
+    expect(status.prStatus?.mergeStateStatus).toBe('DIRTY');
+
+    // resolveRepoIdentity parses host and lowercases owner/repo
+    const identity = await prService.resolveRepoIdentity(repoRoot);
+    expect(identity).toEqual({
+      host: 'github.enterprise.local',
+      owner: '0xrbell',
+      repo: 'singularity',
+    });
+
+    // listPullRequestsForHead returns all open PRs without falling back to --state all
+    const openRes = await prService.listPullRequestsForHead(repoRoot, 'feat/two-open');
+    expect(openRes.ghAvailable).toBe(true);
+    expect(openRes.pullRequests.map((p) => p.number)).toEqual([1, 2]);
+
+    // listPullRequestsForHead falls back to latest MERGED/CLOSED when no open PRs exist
+    const mergedRes = await prService.listPullRequestsForHead(repoRoot, 'feat/merged-only');
+    expect(mergedRes.ghAvailable).toBe(true);
+    expect(mergedRes.pullRequests).toHaveLength(1);
+    expect(mergedRes.pullRequests[0]?.number).toBe(11);
+    expect(mergedRes.pullRequests[0]?.state).toBe('MERGED');
+
+    // getPullRequestByIdentity caches for 30s and distinguishes notFound vs gh unavailable
+    const callsBefore = ghRunner.mock.calls.length;
+    const found1 = await prService.getPullRequestByIdentity({
+      host: 'github.com',
+      owner: 'Org',
+      repo: 'Repo',
+      number: 101,
+    });
+    expect(found1.ghAvailable).toBe(true);
+    expect(found1.prStatus?.number).toBe(101);
+    await prService.getPullRequestByIdentity({
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+      number: 101,
+    });
+    expect(ghRunner.mock.calls.length - callsBefore).toBe(1);
+
+    clock += 31_000;
+    await prService.getPullRequestByIdentity({
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+      number: 101,
+    });
+    expect(ghRunner.mock.calls.length - callsBefore).toBe(2);
+
+    const notFound = await prService.getPullRequestByIdentity({
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+      number: 404,
+    });
+    expect(notFound).toEqual({ ghAvailable: true, notFound: true, prStatus: null });
+
+    const unavailable = await prService.getPullRequestByIdentity({
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+      number: 502,
+    });
+    expect(unavailable).toEqual({ ghAvailable: false, prStatus: null });
+
+    // Concurrency semaphore caps concurrent in-flight gh PR lookups at 4
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const slowService = new GitWorktreeService({
+      execFile: async (_file, args) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 25));
+        inFlight -= 1;
+        const num = Number(args[2]) || 1;
+        return { stdout: JSON.stringify(samplePr({ number: num })), stderr: '' };
+      },
+    });
+    await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        slowService.getPullRequestByIdentity({
+          host: 'github.com',
+          owner: 'org',
+          repo: 'repo',
+          number: idx + 1,
+        }),
+      ),
+    );
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+  });
 });

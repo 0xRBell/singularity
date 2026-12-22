@@ -155,6 +155,9 @@ describe('applyCodeSessionWsEvent', () => {
           mounts: [makeMount({ codeSessionId: 'cs_exclusive', worktreeId: 'wt_1', worktree: wt1 })],
           runtimeState: 'idle',
           pendingApprovalCount: 0,
+          pullRequestBindings: [],
+          pinnedPullRequest: null,
+          primaryPullRequest: null,
         },
         {
           ...makeSession({ id: 'cs_multi' }),
@@ -169,12 +172,18 @@ describe('applyCodeSessionWsEvent', () => {
           ],
           runtimeState: 'idle',
           pendingApprovalCount: 0,
+          pullRequestBindings: [],
+          pinnedPullRequest: null,
+          primaryPullRequest: null,
         },
         {
           ...makeSession({ id: 'cs_archived_no_mounts', status: 'archived' }),
           mounts: [],
           runtimeState: 'idle',
           pendingApprovalCount: 0,
+          pullRequestBindings: [],
+          pinnedPullRequest: null,
+          primaryPullRequest: null,
         },
       ],
       messagesBySession: {
@@ -845,6 +854,9 @@ describe('projectCodeSessionBotCard', () => {
       mounts: [mount],
       runtimeState: 'waiting_approval' as const,
       pendingApprovalCount: 0,
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
     };
 
     const approvals: Approval[] = [
@@ -915,6 +927,9 @@ describe('projectCodeSessionBotCard', () => {
       mounts: [mount],
       runtimeState: 'waiting_approval' as const,
       pendingApprovalCount: 1,
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
     };
 
     const resolvedApprovals: Approval[] = [
@@ -1145,5 +1160,111 @@ describe('error payload extraction helpers', () => {
       existingProjectId: 'proj_99',
     });
     expect(extractExistingProjectId(dupErr)).toBe('proj_99');
+  });
+});
+
+describe('code_session.pull_requests_updated WS event', () => {
+  it('replaces pull request association fields for that session without touching prStatusBySession and preserves them across other events', () => {
+    const session = makeSession({ id: 'cs_pr_1' });
+    const mount = makeMount({ codeSessionId: 'cs_pr_1' });
+    const binding1 = {
+      host: 'github.com',
+      owner: '0xrbell',
+      repo: 'singularity',
+      number: 42,
+      url: 'https://github.com/0xRBell/singularity/pull/42',
+      title: 'Fix auth redirect',
+      state: 'OPEN' as const,
+      isDraft: false,
+      reviewDecision: 'APPROVED',
+      checksStatus: 'passing' as const,
+      mergeable: 'MERGEABLE' as const,
+      mergeStateStatus: 'CLEAN',
+      headRefName: 'fix-auth',
+      baseRefName: 'main',
+      githubUpdatedAt: LATER,
+      origin: 'manual' as const,
+      fetchedAt: LATER,
+      glance: 'ready' as const,
+    };
+    const pin = {
+      host: 'github.com',
+      owner: '0xrbell',
+      repo: 'singularity',
+      number: 42,
+    };
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.pr_updated', {
+        codeSessionId: 'cs_pr_1',
+        worktreeId: 'wt_1',
+        prStatus: {
+          number: 99,
+          title: 'Inspector PR',
+          url: 'https://github.com/0xRBell/singularity/pull/99',
+          state: 'OPEN',
+          isDraft: false,
+          checksStatus: 'pending',
+        },
+      }),
+    );
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.pull_requests_updated', {
+        codeSessionId: 'cs_pr_1',
+        pullRequestBindings: [binding1],
+        pinnedPullRequest: pin,
+        primaryPullRequest: binding1,
+      }),
+    );
+
+    expect(state.sessions[0]?.pullRequestBindings).toEqual([binding1]);
+    expect(state.sessions[0]?.pinnedPullRequest).toEqual(pin);
+    expect(state.sessions[0]?.primaryPullRequest).toEqual(binding1);
+    // prStatusBySession stays completely untouched
+    expect(state.prStatusBySession['cs_pr_1']?.worktrees['wt_1']?.number).toBe(99);
+
+    // Other session events preserve association fields
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.updated', {
+        codeSession: { ...session, title: 'Renamed session' },
+      }),
+    );
+    expect(state.sessions[0]?.title).toBe('Renamed session');
+    expect(state.sessions[0]?.pullRequestBindings).toEqual([binding1]);
+    expect(state.sessions[0]?.pinnedPullRequest).toEqual(pin);
+    expect(state.sessions[0]?.primaryPullRequest).toEqual(binding1);
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.archived', {
+        codeSession: { ...session, status: 'archived' },
+        removedWorktreeIds: ['wt_1'],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('archived');
+    expect(state.sessions[0]?.pullRequestBindings).toEqual([binding1]);
+    expect(state.sessions[0]?.pinnedPullRequest).toEqual(pin);
+    expect(state.sessions[0]?.primaryPullRequest).toEqual(binding1);
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.reopened', {
+        codeSession: { ...session, status: 'active' },
+        mounts: [mount],
+        warnings: [],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('active');
+    expect(state.sessions[0]?.pullRequestBindings).toEqual([binding1]);
+    expect(state.sessions[0]?.pinnedPullRequest).toEqual(pin);
+    expect(state.sessions[0]?.primaryPullRequest).toEqual(binding1);
   });
 });
