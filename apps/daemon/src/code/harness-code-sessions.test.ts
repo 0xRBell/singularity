@@ -991,4 +991,81 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(writeDenied.isError).toBe(true);
     expect(writeDenied.text.toLowerCase()).toContain('denied');
   });
+
+  it('allows owning Bot to steer_code_session after human unlinks conversation and preserves linkedConversationId === null (SIN-9 M2)', async () => {
+    const regRes = await fetch(`${daemon.url}/api/v1/projects`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${daemonToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ path: repoPath, name: 'Demo Repo' }),
+    });
+    expect(regRes.status).toBe(201);
+    const { project } = (await regRes.json()) as { project: Project };
+
+    const launchRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
+      projectId: project.id,
+      prompt: 'Initial Bot-launched task',
+      title: 'Bot Linked Session',
+    });
+    expect(launchRes.isError).toBe(false);
+    const codeSessionId = String(launchRes.json?.codeSessionId);
+
+    await waitFor(
+      () => daemon.codeSessionOrchestrator.getRuntimeState(codeSessionId),
+      (state) => state === 'idle',
+    );
+
+    // Human unlinks the Code Session from conv1
+    const unlinkRes = await fetch(`${daemon.url}/api/v1/code-sessions/${codeSessionId}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${daemonToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ linkedConversationId: null }),
+    });
+    expect(unlinkRes.status).toBe(200);
+    const unlinkedStored = await storage.repos.codeSessions.getById(codeSessionId);
+    expect(unlinkedStored?.linkedConversationId).toBeNull();
+    expect(unlinkedStored?.linkedBotId).toBe(bot1Id);
+
+    // Non-owning Bot is still rejected
+    const nonOwnerSteer = await callHarnessMcp(daemon.url, bot2Token, 'steer_code_session', {
+      codeSessionId,
+      message: 'Unauthorized steer after unlink',
+    });
+    expect(nonOwnerSteer.isError).toBe(true);
+    expect(nonOwnerSteer.text.toLowerCase()).toContain('not authorized');
+
+    // Owning Bot steers successfully and does NOT re-populate linkedConversationId
+    const steerRes = await callHarnessMcp(daemon.url, bot1Token, 'steer_code_session', {
+      codeSessionId,
+      message: 'Follow-up after unlink',
+    });
+    expect(steerRes.isError).toBe(false);
+    expect(steerRes.json?.codeSessionId).toBe(codeSessionId);
+    expect(steerRes.json?.status).toBe('running');
+    expect(steerRes.json?.turnId).toBeTruthy();
+
+    await waitFor(
+      () => daemon.codeSessionOrchestrator.getRuntimeState(codeSessionId),
+      (state) => state === 'idle',
+    );
+
+    const afterSteerStored = await storage.repos.codeSessions.getById(codeSessionId);
+    expect(afterSteerStored?.linkedConversationId).toBeNull();
+    expect(afterSteerStored?.linkedBotId).toBe(bot1Id);
+
+    const readAfterSteer = await callHarnessMcp(daemon.url, bot1Token, 'read_code_session', {
+      codeSessionId,
+    });
+    expect(readAfterSteer.isError).toBe(false);
+    expect(readAfterSteer.json?.linkedConversationId).toBeNull();
+    expect(readAfterSteer.json?.linkedBotId).toBe(bot1Id);
+    expect(readAfterSteer.json?.lastMessageSummary).toContain(
+      'Summary response for: Follow-up after unlink',
+    );
+  });
 });

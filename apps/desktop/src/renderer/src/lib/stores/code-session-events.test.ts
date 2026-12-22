@@ -16,7 +16,6 @@ import {
   extractExistingProjectId,
   extractLockConflict,
   mergeCodeMessages,
-  projectCodeSessionBotCard,
   shouldShowApproveAlways,
   type CodeSessionEventState,
 } from './code-session-events';
@@ -154,6 +153,7 @@ describe('applyCodeSessionWsEvent', () => {
           ...makeSession({ id: 'cs_exclusive' }),
           mounts: [makeMount({ codeSessionId: 'cs_exclusive', worktreeId: 'wt_1', worktree: wt1 })],
           runtimeState: 'idle',
+          lastTurnStatus: null,
           pendingApprovalCount: 0,
           pullRequestBindings: [],
           pinnedPullRequest: null,
@@ -171,6 +171,7 @@ describe('applyCodeSessionWsEvent', () => {
             }),
           ],
           runtimeState: 'idle',
+          lastTurnStatus: null,
           pendingApprovalCount: 0,
           pullRequestBindings: [],
           pinnedPullRequest: null,
@@ -180,6 +181,7 @@ describe('applyCodeSessionWsEvent', () => {
           ...makeSession({ id: 'cs_archived_no_mounts', status: 'archived' }),
           mounts: [],
           runtimeState: 'idle',
+          lastTurnStatus: null,
           pendingApprovalCount: 0,
           pullRequestBindings: [],
           pinnedPullRequest: null,
@@ -846,123 +848,130 @@ describe('shouldShowApproveAlways', () => {
   });
 });
 
-describe('projectCodeSessionBotCard', () => {
-  it('projects pending approvals and PR status while strictly omitting tool traces', () => {
-    const mount = makeMount();
-    const session = {
-      ...makeSession({ linkedConversationId: 'conv_1', linkedBotId: 'bot_1' }),
-      mounts: [mount],
-      runtimeState: 'waiting_approval' as const,
-      pendingApprovalCount: 0,
-      pullRequestBindings: [],
-      pinnedPullRequest: null,
-      primaryPullRequest: null,
-    };
-
-    const approvals: Approval[] = [
-      {
-        id: 'appr_1',
-        workspaceId: 'ws_1',
-        botId: null,
-        codeSessionId: 'cs_1',
-        conversationId: null,
-        messageId: null,
-        routineRunId: null,
-        category: 'shell',
-        title: 'Run tests',
-        payload: { command: 'pnpm test' },
-        status: 'pending',
-        resolvedByActorId: null,
-        resolutionNote: null,
-        createdAt: NOW,
-        resolvedAt: null,
-      },
-      {
-        id: 'appr_2',
-        workspaceId: 'ws_1',
-        botId: null,
-        codeSessionId: 'cs_1',
-        conversationId: null,
-        messageId: null,
-        routineRunId: null,
-        category: 'shell',
-        title: 'Old check',
-        payload: {},
-        status: 'approved',
-        resolvedByActorId: 'human_1',
-        resolutionNote: null,
-        createdAt: NOW,
-        resolvedAt: LATER,
-      },
-    ];
-
-    const card = projectCodeSessionBotCard(session, approvals, {
-      cs_1: {
-        ghAvailable: true,
-        worktrees: {
-          wt_1: {
-            number: 12,
-            title: 'Fix auth',
-            url: 'https://github.com/org/repo/pull/12',
-            state: 'OPEN',
-            isDraft: false,
-            checksStatus: 'passing',
-          },
-        },
-      },
+describe('lastTurnStatus & linkedConversationId WS transitions', () => {
+  it('tracks lastTurnStatus across turn_started, turn_completed, turn_interrupted, turn_failed, and code_session.updated', () => {
+    const session = makeSession({
+      linkedConversationId: 'conv_1',
+      linkedBotId: 'bot_1',
     });
-
-    expect(card.pendingApprovalCount).toBe(1);
-    expect(card.worktrees[0]?.prStatus?.number).toBe(12);
-    expect(card.worktrees[0]?.branch).toBe('singularity/fix-auth');
-    expect('blocks' in card).toBe(false);
-    expect('messages' in card).toBe(false);
-    expect('toolCalls' in card).toBe(false);
-  });
-
-  it('immediately drops pendingApprovalCount to 0 when approvalsHydrated is true and falls back to session count when approvals is omitted', () => {
     const mount = makeMount();
-    const session = {
-      ...makeSession({ linkedConversationId: 'conv_1', linkedBotId: 'bot_1' }),
-      mounts: [mount],
-      runtimeState: 'waiting_approval' as const,
-      pendingApprovalCount: 1,
-      pullRequestBindings: [],
-      pinnedPullRequest: null,
-      primaryPullRequest: null,
-    };
 
-    const resolvedApprovals: Approval[] = [
-      {
-        id: 'appr_1',
-        workspaceId: 'ws_1',
-        botId: null,
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBeNull();
+
+    // Failed turn sets lastTurnStatus = 'failed'
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.turn_started', {
         codeSessionId: 'cs_1',
-        conversationId: null,
-        messageId: null,
-        routineRunId: null,
-        category: 'shell',
-        title: 'Run tests',
-        payload: { command: 'pnpm test' },
-        status: 'approved',
-        resolvedByActorId: 'human_1',
-        resolutionNote: null,
-        createdAt: NOW,
-        resolvedAt: LATER,
-      },
-    ];
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBeNull();
 
-    // Hydrated authoritative store immediately reflects 0 even if session count is still stale
-    const hydratedCard = projectCodeSessionBotCard(session, resolvedApprovals, {}, true);
-    expect(hydratedCard.pendingApprovalCount).toBe(0);
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.turn_failed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        error: 'command failed',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('failed');
 
-    // Unhydrated store keeps Math.max safeguard
-    const unhydratedCard = projectCodeSessionBotCard(session, resolvedApprovals, {}, false);
-    expect(unhydratedCard.pendingApprovalCount).toBe(1);
+    // Starting a new turn clears lastTurnStatus back to null while running
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_2',
+        turnId: 'turn_2',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+    expect(state.sessions[0]?.lastTurnStatus).toBeNull();
 
-    // No approvals array provided falls back to session.pendingApprovalCount
-    const sessionOnlyCard = projectCodeSessionBotCard(session, undefined, {});
-    expect(sessionOnlyCard.pendingApprovalCount).toBe(1);
+    // Interrupting sets lastTurnStatus = 'interrupted'
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.turn_interrupted', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_2',
+        turnId: 'turn_2',
+        reason: 'stopped',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('interrupted');
+
+    // Completing sets lastTurnStatus = 'completed'
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.turn_started', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_3',
+        turnId: 'turn_3',
+        providerProfileId: 'prof_claude',
+      }),
+    );
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'code_session.turn_completed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_3',
+        turnId: 'turn_3',
+        status: 'completed',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('completed');
+
+    // turn_completed with status 'failed' or 'interrupted' preserves that terminal status
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'code_session.turn_completed', {
+        codeSessionId: 'cs_1',
+        messageId: 'msg_3',
+        turnId: 'turn_3',
+        status: 'interrupted',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('interrupted');
+
+    // code_session.updated updates lastTurnStatus when provided and preserves when omitted
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(9, 'code_session.updated', {
+        codeSession: { ...session, title: 'Renamed' },
+        lastTurnStatus: 'failed',
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('failed');
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(10, 'code_session.updated', {
+        codeSession: { ...session, title: 'Renamed again' },
+      }),
+    );
+    expect(state.sessions[0]?.lastTurnStatus).toBe('failed');
+
+    // Unlink via code_session.updated clears linkedConversationId to null while keeping linkedBotId
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(11, 'code_session.updated', {
+        codeSession: { ...session, linkedConversationId: null },
+        lastTurnStatus: null,
+      }),
+    );
+    expect(state.sessions[0]?.linkedConversationId).toBeNull();
+    expect(state.sessions[0]?.linkedBotId).toBe('bot_1');
+    expect(state.sessions[0]?.lastTurnStatus).toBeNull();
   });
 });
 

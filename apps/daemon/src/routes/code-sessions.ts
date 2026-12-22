@@ -173,6 +173,15 @@ export function createCodeSessionRoutes(
         403,
       );
     }
+    if (
+      body.data.linkedConversationId !== undefined &&
+      (ctx.actor.kind as string) !== 'human'
+    ) {
+      return c.json(
+        { error: 'Only human actors may unlink a Code Session from a conversation' },
+        403,
+      );
+    }
 
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     try {
