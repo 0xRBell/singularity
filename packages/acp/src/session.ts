@@ -1,11 +1,18 @@
 import type { ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import type {
-  ApprovalCategory,
-  ApprovalDecision,
-  DriverCapabilities,
-  ProviderModelCatalog,
+import {
+  areChecklistItemsEqual,
+  type ApprovalCategory,
+  type ApprovalDecision,
+  type ChecklistItem,
+  type DriverCapabilities,
+  type ProviderModelCatalog,
 } from '@singularity/contracts';
+import {
+  extractChecklistStepsFromToolInput,
+  isChecklistToolName,
+  normalizePlanEntries,
+} from './checklist-normalizer.js';
 import {
   extractModelCatalog,
   extractSessionModeCatalog,
@@ -541,6 +548,8 @@ export class AcpSessionRuntime {
   private readonly cleanup?: () => void;
   private readonly listeners = new Set<(event: AcpTurnEvent) => void>();
   private readonly toolStartTimes = new Map<string, number>();
+  private readonly suppressedChecklistToolCallIds = new Set<string>();
+  private lastEmittedChecklistSteps: ChecklistItem[] | null = null;
 
   private activeTurnId: string | null = null;
   private closed = false;
@@ -652,6 +661,8 @@ export class AcpSessionRuntime {
         this.activeTurnId = null;
       }
       this.toolStartTimes.clear();
+      this.suppressedChecklistToolCallIds.clear();
+      this.lastEmittedChecklistSteps = null;
     }
   }
 
@@ -870,6 +881,21 @@ export class AcpSessionRuntime {
     }
   }
 
+  private emitNormalizedPlanIfChanged(
+    turnId: string,
+    steps: ChecklistItem[] | null,
+  ): void {
+    if (steps === null) return;
+    if (
+      this.lastEmittedChecklistSteps !== null &&
+      areChecklistItemsEqual(this.lastEmittedChecklistSteps, steps)
+    ) {
+      return;
+    }
+    this.lastEmittedChecklistSteps = steps.map((s) => ({ ...s }));
+    this.emit({ type: 'plan.updated', turnId, steps });
+  }
+
   private emitToolUpdateContent(
     turnId: string,
     callId: string,
@@ -970,23 +996,10 @@ export class AcpSessionRuntime {
         break;
       }
       case 'plan': {
-        const entries = Array.isArray(update.entries) ? update.entries : [];
-        const steps = entries
-          .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
-          .map((e) => {
-            const statusRaw = e.status;
-            const status: 'pending' | 'in_progress' | 'completed' | 'failed' =
-              statusRaw === 'in_progress' ||
-              statusRaw === 'completed' ||
-              statusRaw === 'failed'
-                ? statusRaw
-                : 'pending';
-            return {
-              title: typeof e.content === 'string' ? e.content : String(e.title ?? ''),
-              status,
-            };
-          });
-        this.emit({ type: 'plan.updated', turnId, steps });
+        this.emitNormalizedPlanIfChanged(
+          turnId,
+          normalizePlanEntries(update.entries),
+        );
         break;
       }
       case 'tool_call': {
@@ -1000,6 +1013,18 @@ export class AcpSessionRuntime {
             : typeof update.name === 'string'
               ? update.name
               : 'tool';
+        if (
+          isChecklistToolName(name) ||
+          (typeof update.name === 'string' && isChecklistToolName(update.name)) ||
+          (typeof update.title === 'string' && isChecklistToolName(update.title))
+        ) {
+          this.suppressedChecklistToolCallIds.add(callId);
+          this.emitNormalizedPlanIfChanged(
+            turnId,
+            extractChecklistStepsFromToolInput(update.rawInput),
+          );
+          break;
+        }
         this.toolStartTimes.set(callId, Date.now());
         this.emit({
           type: 'tool.started',
@@ -1023,6 +1048,15 @@ export class AcpSessionRuntime {
           typeof update.toolCallId === 'string'
             ? update.toolCallId
             : crypto.randomUUID();
+        if (this.suppressedChecklistToolCallIds.has(callId)) {
+          if (update.rawInput !== undefined) {
+            this.emitNormalizedPlanIfChanged(
+              turnId,
+              extractChecklistStepsFromToolInput(update.rawInput),
+            );
+          }
+          break;
+        }
         this.emitToolUpdateContent(turnId, callId, update);
         break;
       }

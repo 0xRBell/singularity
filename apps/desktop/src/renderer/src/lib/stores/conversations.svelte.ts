@@ -1,6 +1,7 @@
 import type {
   Bot,
   Conversation,
+  ConversationChecklistUpdatedPayload,
   ConversationMember,
   Message,
   QueuedTurnSummary,
@@ -12,6 +13,7 @@ import type {
 import { DaemonApiError, daemonClient } from '../api/client';
 import type { BotRuntimeStatus } from '../api/types';
 import {
+  applyConversationChecklistUpdate,
   applyConversationWsEvent,
   mergeInitialMessageInMap,
   mergeResumedMessageInMap,
@@ -162,7 +164,9 @@ class ConversationsStore {
     patch: UpdateConversationInput,
   ): Promise<Conversation> {
     const updated = await daemonClient.updateConversation(id, patch);
-    this.conversations = this.conversations.map((c) => (c.id === id ? updated : c));
+    this.conversations = this.conversations.map((c) =>
+      c.id === id ? { ...updated, checklist: c.checklist ?? null } : c,
+    );
     if (patch.memberBotIds !== undefined || patch.defaultResponderBotId !== undefined) {
       await this.loadMembers(id);
     }
@@ -198,7 +202,7 @@ class ConversationsStore {
       return updated;
     }
     this.conversations = this.conversations.map((c) =>
-      c.id === conversationId ? updated : c,
+      c.id === conversationId ? { ...updated, checklist: c.checklist ?? null } : c,
     );
     return updated;
   }
@@ -535,12 +539,33 @@ class ConversationsStore {
     };
   }
 
+  async dismissChecklist(conversationId: string): Promise<void> {
+    await daemonClient.dismissConversationChecklist(conversationId);
+    this.conversations = applyConversationChecklistUpdate(
+      this.conversations,
+      conversationId,
+      null,
+    );
+  }
+
   clearPausedAndQueued(): void {
     this.queuedTurnsByConversation = {};
     this.pausedTracesByConversation = {};
   }
 
   applyWsEvent(event: WsEventEnvelope): void {
+    if (event.type === 'conversation.checklist_updated') {
+      const p = event.payload as ConversationChecklistUpdatedPayload;
+      if (p?.conversationId) {
+        this.conversations = applyConversationChecklistUpdate(
+          this.conversations,
+          p.conversationId,
+          p.checklist ?? null,
+        );
+      }
+      return;
+    }
+
     const next = applyConversationWsEvent(
       {
         messagesByConversation: this.messagesByConversation,

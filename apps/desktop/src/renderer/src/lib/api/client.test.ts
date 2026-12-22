@@ -892,3 +892,34 @@ describe('DaemonClient User Layer', () => {
     expect((apiErr.data?.userLayer as { executables: unknown[] }).executables).toHaveLength(1);
   });
 });
+
+describe('DaemonClient Checklists', () => {
+  const configProvider = async () => ({
+    url: 'http://127.0.0.1:43010',
+    token: 'tok',
+    defaultWorkspacePath: '/tmp/ws',
+  });
+
+  it('calls DELETE /api/v1/conversations/:id/checklist and DELETE /api/v1/code-sessions/:id/checklist', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ conversationId: 'conv_1', checklist: null }))
+      .mockResolvedValueOnce(jsonResponse({ codeSessionId: 'cs_1', checklist: null }));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    const convRes = await client.dismissConversationChecklist('conv_1');
+    expect(convRes).toEqual({ conversationId: 'conv_1', checklist: null });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/conversations/conv_1/checklist',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('DELETE');
+
+    const csRes = await client.dismissCodeSessionChecklist('cs_1');
+    expect(csRes).toEqual({ codeSessionId: 'cs_1', checklist: null });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/checklist',
+    );
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('DELETE');
+  });
+});

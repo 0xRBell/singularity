@@ -5,6 +5,8 @@ import Database from 'better-sqlite3';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
+  ChecklistSchema,
+  finalizeChecklistInFlight,
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
   type ActorKind,
@@ -16,6 +18,7 @@ import {
   type AutonomyPolicy,
   type Bot,
   type BotAvatar,
+  type Checklist,
   type CodeAutonomyPolicy,
   type CodeMessage,
   type CodeMessageAuthorKind,
@@ -88,6 +91,17 @@ function parseJson<T>(raw: string): T {
 
 function parseNullableJson<T>(raw: string | null): T | null {
   return raw === null ? null : (JSON.parse(raw) as T);
+}
+
+function parseChecklistJson(raw: string | null | undefined): Checklist | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const result = ChecklistSchema.safeParse(parsed);
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
 }
 
 function finalizeInFlightBlocksJson(rawBlocksJson: string): string {
@@ -211,6 +225,7 @@ function toConversation(row: typeof schema.conversationsTable.$inferSelect): Con
     selectedProviderProfileId: row.selectedProviderProfileId,
     selectedModelId: row.selectedModelId,
     selectedReasoningLevel: row.selectedReasoningLevel,
+    checklist: parseChecklistJson(row.checklistJson),
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -414,6 +429,7 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     briefJson: row.briefJson,
     linkedConversationId: row.linkedConversationId,
     linkedBotId: row.linkedBotId,
+    checklist: parseChecklistJson(row.checklistJson),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -810,6 +826,10 @@ function buildRepositories(
           selectedProviderProfileId: conversation.selectedProviderProfileId ?? null,
           selectedModelId: conversation.selectedModelId ?? null,
           selectedReasoningLevel: conversation.selectedReasoningLevel ?? null,
+          checklistJson:
+            conversation.checklist && conversation.checklist.items.length > 0
+              ? JSON.stringify(conversation.checklist)
+              : null,
           archivedAt: conversation.archivedAt,
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
@@ -830,7 +850,54 @@ function buildRepositories(
             },
           })
           .run();
-        return conversation;
+        const persisted = db
+          .select({ checklistJson: schema.conversationsTable.checklistJson })
+          .from(schema.conversationsTable)
+          .where(eq(schema.conversationsTable.id, conversation.id))
+          .get();
+        return {
+          ...conversation,
+          checklist: parseChecklistJson(persisted?.checklistJson),
+        };
+      },
+      async setChecklist(conversationId, checklist) {
+        db.update(schema.conversationsTable)
+          .set({
+            checklistJson:
+              checklist && checklist.items.length > 0 ? JSON.stringify(checklist) : null,
+          })
+          .where(eq(schema.conversationsTable.id, conversationId))
+          .run();
+      },
+      async finalizeInFlightChecklists(workspaceId, nowIso) {
+        return sqlite.transaction(() => {
+          const rows = db
+            .select({
+              id: schema.conversationsTable.id,
+              checklistJson: schema.conversationsTable.checklistJson,
+            })
+            .from(schema.conversationsTable)
+            .where(
+              and(
+                eq(schema.conversationsTable.workspaceId, workspaceId),
+                isNotNull(schema.conversationsTable.checklistJson),
+              ),
+            )
+            .all();
+          let updated = 0;
+          for (const row of rows) {
+            const parsed = parseChecklistJson(row.checklistJson);
+            if (!parsed) continue;
+            const finalized = finalizeChecklistInFlight(parsed, 'pending', nowIso);
+            if (!finalized) continue;
+            db.update(schema.conversationsTable)
+              .set({ checklistJson: JSON.stringify(finalized) })
+              .where(eq(schema.conversationsTable.id, row.id))
+              .run();
+            updated += 1;
+          }
+          return updated;
+        })();
       },
       async deleteChannel(workspaceId, id) {
         return sqlite.transaction((): DeleteChannelResult => {
@@ -1988,6 +2055,10 @@ function buildRepositories(
           briefJson: session.briefJson ?? null,
           linkedConversationId: session.linkedConversationId ?? null,
           linkedBotId: session.linkedBotId ?? null,
+          checklistJson:
+            session.checklist && session.checklist.items.length > 0
+              ? JSON.stringify(session.checklist)
+              : null,
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
         };
@@ -2013,7 +2084,54 @@ function buildRepositories(
             },
           })
           .run();
-        return session;
+        const persisted = db
+          .select({ checklistJson: schema.codeSessionsTable.checklistJson })
+          .from(schema.codeSessionsTable)
+          .where(eq(schema.codeSessionsTable.id, session.id))
+          .get();
+        return {
+          ...session,
+          checklist: parseChecklistJson(persisted?.checklistJson),
+        };
+      },
+      async setChecklist(codeSessionId, checklist) {
+        db.update(schema.codeSessionsTable)
+          .set({
+            checklistJson:
+              checklist && checklist.items.length > 0 ? JSON.stringify(checklist) : null,
+          })
+          .where(eq(schema.codeSessionsTable.id, codeSessionId))
+          .run();
+      },
+      async finalizeInFlightChecklists(workspaceId, nowIso) {
+        return sqlite.transaction(() => {
+          const rows = db
+            .select({
+              id: schema.codeSessionsTable.id,
+              checklistJson: schema.codeSessionsTable.checklistJson,
+            })
+            .from(schema.codeSessionsTable)
+            .where(
+              and(
+                eq(schema.codeSessionsTable.workspaceId, workspaceId),
+                isNotNull(schema.codeSessionsTable.checklistJson),
+              ),
+            )
+            .all();
+          let updated = 0;
+          for (const row of rows) {
+            const parsed = parseChecklistJson(row.checklistJson);
+            if (!parsed) continue;
+            const finalized = finalizeChecklistInFlight(parsed, 'pending', nowIso);
+            if (!finalized) continue;
+            db.update(schema.codeSessionsTable)
+              .set({ checklistJson: JSON.stringify(finalized) })
+              .where(eq(schema.codeSessionsTable.id, row.id))
+              .run();
+            updated += 1;
+          }
+          return updated;
+        })();
       },
       async delete(id) {
         db.delete(schema.codeSessionsTable).where(eq(schema.codeSessionsTable.id, id)).run();

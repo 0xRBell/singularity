@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApprovalSchema } from './approvals.js';
+import { ChecklistSchema } from './checklists.js';
 import { MessageBlockSchema, MessageStatusSchema } from './conversations.js';
 
 const SafeProjectPathSchema = z
@@ -76,6 +77,7 @@ export const CodeSessionSchema = z.object({
   briefJson: z.string().nullable().default(null),
   linkedConversationId: z.string().min(1).nullable().default(null),
   linkedBotId: z.string().min(1).nullable().default(null),
+  checklist: ChecklistSchema.nullable().optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });

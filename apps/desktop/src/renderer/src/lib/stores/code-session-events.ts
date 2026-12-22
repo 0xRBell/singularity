@@ -7,6 +7,7 @@ import {
   type CodeMessage,
   type CodeSession,
   type CodeSessionArchivedPayload,
+  type CodeSessionChecklistUpdatedPayload,
   type CodeSessionCreatedPayload,
   type CodeSessionDeletedPayload,
   type CodeSessionHandoffPayload,
@@ -297,10 +298,18 @@ function mergeCodeSessionPatch(
     pullRequestBindings?: CodeSessionSummary['pullRequestBindings'];
     pinnedPullRequest?: CodeSessionSummary['pinnedPullRequest'];
     primaryPullRequest?: CodeSessionSummary['primaryPullRequest'];
+    preserveChecklist?: boolean;
   },
 ): CodeSessionSummary {
+  const checklist = overrides?.preserveChecklist
+    ? existing
+      ? (existing.checklist ?? null)
+      : (session.checklist ?? null)
+    : (session.checklist ?? existing?.checklist ?? null);
+
   return {
     ...session,
+    checklist,
     mounts: overrides?.mounts ?? existing?.mounts ?? [],
     runtimeState: overrides?.runtimeState ?? existing?.runtimeState ?? 'idle',
     lastTurnStatus:
@@ -418,6 +427,7 @@ export function applyCodeSessionWsEvent(
         runtimeState: p.runtimeState,
         lastTurnStatus: p.lastTurnStatus,
         pendingApprovalCount: p.pendingApprovalCount,
+        preserveChecklist: true,
       });
       return {
         ...state,
@@ -436,6 +446,7 @@ export function applyCodeSessionWsEvent(
       const summary = mergeCodeSessionPatch(existing, p.codeSession, {
         mounts: remainingMounts,
         runtimeState: 'idle',
+        preserveChecklist: true,
       });
       return {
         ...state,
@@ -854,6 +865,18 @@ export function applyCodeSessionWsEvent(
             },
           },
         },
+      };
+    }
+
+    case 'code_session.checklist_updated': {
+      const p = event.payload as CodeSessionChecklistUpdatedPayload;
+      if (!p?.codeSessionId) return state;
+      return {
+        ...state,
+        sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
+          ...s,
+          checklist: p.checklist ?? null,
+        })),
       };
     }
 

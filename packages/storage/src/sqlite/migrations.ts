@@ -520,6 +520,14 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       );
     `,
   },
+  {
+    version: 9,
+    name: '0009_session_checklists',
+    sql: `
+      ALTER TABLE conversations ADD COLUMN checklist_json TEXT;
+      ALTER TABLE code_sessions ADD COLUMN checklist_json TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

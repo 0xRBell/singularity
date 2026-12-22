@@ -1,6 +1,7 @@
 import type {
   ApprovalCategory,
   ApprovalDecision,
+  ChecklistItem,
   ProviderModelCatalog,
 } from '@singularity/contracts';
 import type { AcpAuthMethod, AcpPermissionOption } from './protocol.js';
@@ -31,10 +32,7 @@ export type AcpTurnEvent =
   | {
       type: 'plan.updated';
       turnId: string;
-      steps: Array<{
-        title: string;
-        status: 'pending' | 'in_progress' | 'completed' | 'failed';
-      }>;
+      steps: ChecklistItem[];
     }
   | {
       type: 'tool.started';

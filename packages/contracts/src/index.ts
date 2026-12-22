@@ -1,4 +1,5 @@
 export * from './common.js';
+export * from './checklists.js';
 export * from './providers.js';
 export * from './bots.js';
 export * from './conversations.js';

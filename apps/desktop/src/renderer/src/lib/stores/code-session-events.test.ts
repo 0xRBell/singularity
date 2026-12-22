@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type {
   Approval,
+  Checklist,
   CodeMessage,
   CodeSession,
   CodeSessionMountDetail,
@@ -1275,5 +1276,115 @@ describe('code_session.pull_requests_updated WS event', () => {
     expect(state.sessions[0]?.pullRequestBindings).toEqual([binding1]);
     expect(state.sessions[0]?.pinnedPullRequest).toEqual(pin);
     expect(state.sessions[0]?.primaryPullRequest).toEqual(binding1);
+  });
+});
+
+describe('code_session.checklist_updated WS event', () => {
+  it('updates and clears checklist on the matching session and preserves it across code_session.updated (including checklist: null) and code_session.archived', () => {
+    const session = makeSession({ id: 'cs_chk_1' });
+    const mount = makeMount({ codeSessionId: 'cs_chk_1' });
+    const checklist: Checklist = {
+      items: [
+        { title: 'Add schemas', status: 'completed' },
+        { title: 'Wire UI', status: 'in_progress' },
+      ],
+      actorBotId: null,
+      actorBotSlug: null,
+      turnId: 'turn_1',
+      updatedAt: LATER,
+    };
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: session, mounts: [mount] }),
+    );
+    expect(state.sessions[0]?.checklist).toBeNull();
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.checklist_updated', {
+        codeSessionId: 'cs_chk_1',
+        checklist,
+      }),
+    );
+    expect(state.sessions[0]?.checklist).toEqual(checklist);
+
+    // Omitted checklist on code_session.updated preserves existing checklist
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.updated', {
+        codeSession: { ...session, title: 'Renamed with checklist' },
+      }),
+    );
+    expect(state.sessions[0]?.title).toBe('Renamed with checklist');
+    expect(state.sessions[0]?.checklist).toEqual(checklist);
+
+    // Explicit checklist: null on code_session.updated (matching daemon wire payloads) preserves live checklist
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.updated', {
+        codeSession: { ...session, title: 'Updated metadata', checklist: null },
+        runtimeState: 'running',
+      }),
+    );
+    expect(state.sessions[0]?.title).toBe('Updated metadata');
+    expect(state.sessions[0]?.checklist).toEqual(checklist);
+
+    // code_session.archived with checklist: null preserves already-delivered checklist
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'code_session.archived', {
+        codeSession: { ...session, status: 'archived', checklist: null },
+        removedWorktreeIds: ['wt_1'],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('archived');
+    expect(state.sessions[0]?.checklist).toEqual(checklist);
+
+    // Clearing checklist sets it to null
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'code_session.checklist_updated', {
+        codeSessionId: 'cs_chk_1',
+        checklist: null,
+      }),
+    );
+    expect(state.sessions[0]?.checklist).toBeNull();
+  });
+
+  it('restores a persisted checklist cleanly on code_session.reopened', () => {
+    const session = makeSession({ id: 'cs_chk_reopen', status: 'archived' });
+    const mount = makeMount({ codeSessionId: 'cs_chk_reopen' });
+    const persistedChecklist: Checklist = {
+      items: [
+        { title: 'Draft migration', status: 'completed' },
+        { title: 'Verify rollback', status: 'skipped' },
+      ],
+      actorBotId: null,
+      actorBotSlug: null,
+      turnId: 'turn_old',
+      updatedAt: LATER,
+    };
+
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', {
+        codeSession: { ...session, checklist: null },
+        mounts: [],
+      }),
+    );
+    expect(state.sessions[0]?.checklist).toBeNull();
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.reopened', {
+        codeSession: { ...session, status: 'active', checklist: persistedChecklist },
+        mounts: [mount],
+        warnings: [],
+      }),
+    );
+    expect(state.sessions[0]?.status).toBe('active');
+    expect(state.sessions[0]?.mounts).toHaveLength(1);
+    expect(state.sessions[0]?.checklist).toEqual(persistedChecklist);
   });
 });

@@ -1,4 +1,12 @@
-import type { ConversationKind, Message, MessageBlock } from '@singularity/contracts';
+import {
+  countResolvedChecklistItems,
+  isChecklistResolved,
+  type Checklist,
+  type ChecklistItem,
+  type ConversationKind,
+  type Message,
+  type MessageBlock,
+} from '@singularity/contracts';
 
 export const DEFAULT_HANDOFF_MAX_MESSAGES = 12;
 export const DEFAULT_HANDOFF_MAX_CHARS = 12_000;
@@ -20,6 +28,8 @@ export interface HandoffContextPackInput {
   botSlugById?: Record<string, string>;
   /** Optional Workspace-relative or absolute path to full archived transcript if history exceeds window. */
   archiveFilePath?: string;
+  /** Optional active session/conversation checklist to inject if still open. */
+  checklist?: Checklist | null;
   maxMessages?: number;
   maxChars?: number;
 }
@@ -174,6 +184,40 @@ export function formatArchivedTranscript(
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
+function formatChecklistItemLine(item: ChecklistItem): string {
+  switch (item.status) {
+    case 'completed':
+      return `- [x] ${item.title}`;
+    case 'skipped':
+      return `- [-] ${item.title} (skipped)`;
+    case 'in_progress':
+      return `- [~] ${item.title} (in progress)`;
+    case 'failed':
+      return `- [!] ${item.title} (failed)`;
+    case 'pending':
+      return `- [ ] ${item.title}`;
+  }
+}
+
+/**
+ * Formats an open Checklist compactly for Session Handoff context injection.
+ * Returns `null` if the checklist is missing, empty, or already fully resolved.
+ */
+export function formatChecklistForHandoff(
+  checklist: Checklist | null | undefined,
+): string | null {
+  if (!checklist || checklist.items.length === 0 || isChecklistResolved(checklist)) {
+    return null;
+  }
+
+  const resolvedCount = countResolvedChecklistItems(checklist);
+  const lines = [
+    `Current open checklist (${resolvedCount}/${checklist.items.length} resolved):`,
+    ...checklist.items.map(formatChecklistItemLine),
+  ];
+  return lines.join('\n');
+}
+
 /**
  * Deterministically builds a token-bounded Session Handoff Context Pack from Singularity's
  * canonical message log so any Provider Profile can seamlessly continue an ongoing conversation.
@@ -184,13 +228,14 @@ export function buildHandoffContextPack(
   const maxMessages = input.maxMessages ?? DEFAULT_HANDOFF_MAX_MESSAGES;
   const maxChars = input.maxChars ?? DEFAULT_HANDOFF_MAX_CHARS;
   const excludeSet = new Set(input.excludeMessageIds ?? []);
+  const checklistBlock = formatChecklistForHandoff(input.checklist);
 
   const eligible = input.messages.filter((msg) => {
     if (excludeSet.has(msg.id)) return false;
     return msg.contentMd.trim().length > 0 || msg.blocks.length > 0;
   });
 
-  if (eligible.length === 0) {
+  if (eligible.length === 0 && !checklistBlock) {
     return null;
   }
 
@@ -221,7 +266,7 @@ export function buildHandoffContextPack(
     charBudgetUsed += bounded.length;
   }
 
-  if (selectedReversed.length === 0) {
+  if (selectedReversed.length === 0 && !checklistBlock) {
     return null;
   }
 
@@ -263,14 +308,20 @@ export function buildHandoffContextPack(
     sections.push(`Topic: ${input.conversationTopic.trim()}`);
   }
 
+  if (checklistBlock) {
+    sections.push(checklistBlock);
+  }
+
   if (olderMessages.length > 0) {
     sections.push(
       buildOlderHistorySummary(olderMessages, input.botSlugById, input.archiveFilePath),
     );
   }
 
-  sections.push('Recent conversation history (oldest to newest):');
-  sections.push(...recentEntries);
+  if (recentEntries.length > 0) {
+    sections.push('Recent conversation history (oldest to newest):');
+    sections.push(...recentEntries);
+  }
   sections.push('</session_handoff>');
 
   const promptPrefix = sections.join('\n');

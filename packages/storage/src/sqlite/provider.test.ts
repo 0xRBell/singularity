@@ -1070,7 +1070,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1590,7 +1590,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -1800,6 +1800,15 @@ describe('SqliteStorageProvider', () => {
       contentMd: 'Inspecting files...',
       blocks: [
         { kind: 'text', text: 'Inspecting files...' },
+        {
+          kind: 'plan',
+          steps: [
+            { title: 'Read config', status: 'completed' },
+            { title: 'Run shell check', status: 'in_progress' },
+            { title: 'Skip lint', status: 'skipped' },
+            { title: 'Report results', status: 'pending' },
+          ],
+        },
         { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
         { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'running' },
         {
@@ -1872,6 +1881,14 @@ describe('SqliteStorageProvider', () => {
       contentMd: 'Running tests...',
       blocks: [
         { kind: 'text', text: 'Running tests...' },
+        {
+          kind: 'plan',
+          steps: [
+            { title: 'Build workspace', status: 'completed' },
+            { title: 'Execute unit tests', status: 'in_progress' },
+            { title: 'Old step', status: 'failed' },
+          ],
+        },
         { kind: 'tool_call', callId: 'ctc_done', name: 'read_file', status: 'completed' },
         { kind: 'tool_call', callId: 'ctc_run', name: 'shell', status: 'running' },
       ],
@@ -1885,6 +1902,15 @@ describe('SqliteStorageProvider', () => {
     expect(recoveredMsg?.status).toBe('interrupted');
     expect(recoveredMsg?.blocks).toEqual([
       { kind: 'text', text: 'Inspecting files...' },
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Read config', status: 'completed' },
+          { title: 'Run shell check', status: 'pending' },
+          { title: 'Skip lint', status: 'skipped' },
+          { title: 'Report results', status: 'pending' },
+        ],
+      },
       { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
       { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'cancelled' },
       {
@@ -1908,6 +1934,14 @@ describe('SqliteStorageProvider', () => {
     expect(recoveredCodeMsg?.status).toBe('interrupted');
     expect(recoveredCodeMsg?.blocks).toEqual([
       { kind: 'text', text: 'Running tests...' },
+      {
+        kind: 'plan',
+        steps: [
+          { title: 'Build workspace', status: 'completed' },
+          { title: 'Execute unit tests', status: 'pending' },
+          { title: 'Old step', status: 'failed' },
+        ],
+      },
       { kind: 'tool_call', callId: 'ctc_done', name: 'read_file', status: 'completed' },
       { kind: 'tool_call', callId: 'ctc_run', name: 'shell', status: 'cancelled' },
     ]);
@@ -2215,5 +2249,236 @@ describe('SqliteStorageProvider', () => {
         cs_tie: 'completed',
       },
     );
+  });
+
+  it('upgrades v8 database to v9 cleanly, persists checklists without upsert clobber, handles corrupt JSON, and scopes finalizeInFlightChecklists by workspace', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-v8-v9-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+    const recoveredAt = '2026-12-22T18:00:00.000Z';
+
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 8)) {
+        raw.exec(m.sql);
+        raw
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(m.version, m.name, now);
+      }
+
+      // Seed existing v8 rows across two workspaces
+      for (const wsId of ['ws_a', 'ws_b']) {
+        raw
+          .prepare(
+            `INSERT INTO workspaces (id, name, root_path, base_system_prompt, settings_json, created_at, updated_at)
+             VALUES (?, ?, ?, 'base', '{}', ?, ?)`,
+          )
+          .run(wsId, `Workspace ${wsId}`, `/tmp/${wsId}`, now, now);
+        raw
+          .prepare(
+            `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, args_json, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+             VALUES (?, ?, 'fake', 'Fake', '[]', '{}', '{}', 'authenticated', ?, ?)`,
+          )
+          .run(`prof_${wsId}`, wsId, now, now);
+        raw
+          .prepare(
+            `INSERT INTO conversations (id, workspace_id, kind, title, topic, created_at, updated_at)
+             VALUES (?, ?, 'channel', ?, '', ?, ?)`,
+          )
+          .run(`conv_${wsId}`, wsId, `Channel ${wsId}`, now, now);
+        raw
+          .prepare(
+            `INSERT INTO code_sessions (id, workspace_id, title, slug, provider_profile_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(`cs_${wsId}`, wsId, `Session ${wsId}`, `session-${wsId}`, `prof_${wsId}`, now, now);
+      }
+
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+
+        // Upgraded rows start with null checklist
+        const convA0 = await upgraded.repos.conversations.getById('conv_ws_a');
+        const csA0 = await upgraded.repos.codeSessions.getById('cs_ws_a');
+        expect(convA0?.checklist).toBeNull();
+        expect(csA0?.checklist).toBeNull();
+
+        const checklistConvA = {
+          items: [
+            { title: 'Done step', status: 'completed' as const },
+            { title: 'Active step', status: 'in_progress' as const },
+          ],
+          actorBotId: 'bot_1',
+          actorBotSlug: 'builder',
+          turnId: 'turn_conv_a',
+          updatedAt: now,
+        };
+        const checklistCsA = {
+          items: [
+            { title: 'Skipped step', status: 'skipped' as const },
+            { title: 'Working step', status: 'in_progress' as const },
+          ],
+          actorBotId: null,
+          actorBotSlug: null,
+          turnId: 'turn_cs_a',
+          updatedAt: now,
+        };
+        const checklistWsB = {
+          items: [{ title: 'Other workspace active', status: 'in_progress' as const }],
+          actorBotId: null,
+          actorBotSlug: null,
+          turnId: 'turn_b',
+          updatedAt: now,
+        };
+
+        // setChecklist persists on conversations and code_sessions
+        await upgraded.repos.conversations.setChecklist('conv_ws_a', checklistConvA);
+        await upgraded.repos.conversations.setChecklist('conv_ws_b', checklistWsB);
+        await upgraded.repos.codeSessions.setChecklist('cs_ws_a', checklistCsA);
+        await upgraded.repos.codeSessions.setChecklist('cs_ws_b', checklistWsB);
+
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.checklist).toEqual(
+          checklistConvA,
+        );
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.checklist).toEqual(
+          checklistCsA,
+        );
+
+        // Subsequent upsert() MUST NOT clobber checklist_json and MUST return the preserved persisted checklist
+        const upsertedConvA = await upgraded.repos.conversations.upsert({
+          ...convA0!,
+          title: 'Renamed Channel A',
+          checklist: null,
+          updatedAt: recoveredAt,
+        });
+        expect(upsertedConvA.checklist).toEqual(checklistConvA);
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.title).toBe(
+          'Renamed Channel A',
+        );
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.checklist).toEqual(
+          checklistConvA,
+        );
+
+        const upsertedCsA = await upgraded.repos.codeSessions.upsert({
+          ...csA0!,
+          title: 'Renamed Session A',
+          checklist: null,
+          updatedAt: recoveredAt,
+        });
+        expect(upsertedCsA.checklist).toEqual(checklistCsA);
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.title).toBe(
+          'Renamed Session A',
+        );
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.checklist).toEqual(
+          checklistCsA,
+        );
+
+        // finalizeInFlightChecklists updates only ws_a and leaves ws_b untouched
+        expect(
+          await upgraded.repos.conversations.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(1);
+        expect(
+          await upgraded.repos.codeSessions.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(1);
+
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.checklist).toEqual({
+          ...checklistConvA,
+          items: [
+            { title: 'Done step', status: 'completed' },
+            { title: 'Active step', status: 'pending' },
+          ],
+          updatedAt: recoveredAt,
+        });
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.checklist).toEqual({
+          ...checklistCsA,
+          items: [
+            { title: 'Skipped step', status: 'skipped' },
+            { title: 'Working step', status: 'pending' },
+          ],
+          updatedAt: recoveredAt,
+        });
+
+        // Running finalizeInFlightChecklists again on ws_a is a no-op (returns 0)
+        expect(
+          await upgraded.repos.conversations.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(0);
+        expect(
+          await upgraded.repos.codeSessions.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(0);
+
+        // ws_b checklists still have in_progress
+        expect(
+          (await upgraded.repos.conversations.getById('conv_ws_b'))?.checklist?.items[0]?.status,
+        ).toBe('in_progress');
+        expect(
+          (await upgraded.repos.codeSessions.getById('cs_ws_b'))?.checklist?.items[0]?.status,
+        ).toBe('in_progress');
+
+        // setChecklist with empty items defensively stores null (enforces non-empty invariant)
+        await upgraded.repos.conversations.setChecklist('conv_ws_a', {
+          ...checklistConvA,
+          items: [],
+        });
+        await upgraded.repos.codeSessions.setChecklist('cs_ws_a', {
+          ...checklistCsA,
+          items: [],
+        });
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.checklist).toBeNull();
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.checklist).toBeNull();
+
+        // Re-populate and verify setChecklist(id, null) clears checklist_json
+        await upgraded.repos.conversations.setChecklist('conv_ws_a', checklistConvA);
+        await upgraded.repos.codeSessions.setChecklist('cs_ws_a', checklistCsA);
+        await upgraded.repos.conversations.setChecklist('conv_ws_a', null);
+        await upgraded.repos.codeSessions.setChecklist('cs_ws_a', null);
+        expect((await upgraded.repos.conversations.getById('conv_ws_a'))?.checklist).toBeNull();
+        expect((await upgraded.repos.codeSessions.getById('cs_ws_a'))?.checklist).toBeNull();
+      } finally {
+        await upgraded.close();
+      }
+
+      // Corrupt checklist_json in SQLite deserializes safely to null without throwing
+      const corruptDb = new Database(dbPath);
+      corruptDb
+        .prepare('UPDATE conversations SET checklist_json = ? WHERE id = ?')
+        .run('{not-valid-json', 'conv_ws_a');
+      corruptDb
+        .prepare('UPDATE code_sessions SET checklist_json = ? WHERE id = ?')
+        .run(JSON.stringify({ items: [], updatedAt: now }), 'cs_ws_a');
+      corruptDb.close();
+
+      const reopened = createSqliteStorageProvider({ dbPath });
+      try {
+        expect((await reopened.repos.conversations.getById('conv_ws_a'))?.checklist).toBeNull();
+        expect((await reopened.repos.codeSessions.getById('cs_ws_a'))?.checklist).toBeNull();
+        expect(
+          await reopened.repos.conversations.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(0);
+        expect(
+          await reopened.repos.codeSessions.finalizeInFlightChecklists('ws_a', recoveredAt),
+        ).toBe(0);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

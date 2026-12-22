@@ -7,6 +7,7 @@ import {
   ServiceRecordSchema,
 } from './automation.js';
 import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
+import { ChecklistSchema } from './checklists.js';
 import {
   CodeMessageSchema,
   CodeSessionLastTurnStatusSchema,
@@ -32,6 +33,7 @@ export const WsEventTypeSchema = z.enum([
   'turn.completed',
   'turn.interrupted',
   'turn.failed',
+  'conversation.checklist_updated',
   'session.handoff',
   'provider.updated',
   'bot.upserted',
@@ -62,6 +64,7 @@ export const WsEventTypeSchema = z.enum([
   'code_session.turn_completed',
   'code_session.turn_interrupted',
   'code_session.turn_failed',
+  'code_session.checklist_updated',
   'code_session.handoff',
   'code_session.pr_updated',
   'code_session.pull_requests_updated',
@@ -209,6 +212,14 @@ export const TurnFailedPayloadSchema = z.object({
   message: MessageSchema.optional(),
 });
 export type TurnFailedPayload = z.infer<typeof TurnFailedPayloadSchema>;
+
+export const ConversationChecklistUpdatedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  checklist: ChecklistSchema.nullable(),
+});
+export type ConversationChecklistUpdatedPayload = z.infer<
+  typeof ConversationChecklistUpdatedPayloadSchema
+>;
 
 export const SessionHandoffPayloadSchema = z.object({
   conversationId: z.string().min(1),
@@ -403,6 +414,14 @@ export const CodeSessionTurnFailedPayloadSchema = z.object({
 });
 export type CodeSessionTurnFailedPayload = z.infer<typeof CodeSessionTurnFailedPayloadSchema>;
 
+export const CodeSessionChecklistUpdatedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  checklist: ChecklistSchema.nullable(),
+});
+export type CodeSessionChecklistUpdatedPayload = z.infer<
+  typeof CodeSessionChecklistUpdatedPayloadSchema
+>;
+
 export const CodeSessionHandoffPayloadSchema = z.object({
   codeSessionId: z.string().min(1),
   fromProviderProfileId: z.string().nullable(),
@@ -466,6 +485,7 @@ export interface WsEventPayloadMap {
   'turn.completed': TurnCompletedPayload;
   'turn.interrupted': TurnInterruptedPayload;
   'turn.failed': TurnFailedPayload;
+  'conversation.checklist_updated': ConversationChecklistUpdatedPayload;
   'session.handoff': SessionHandoffPayload;
   'provider.updated': ProviderUpdatedPayload;
   'bot.upserted': BotUpsertedPayload;
@@ -496,6 +516,7 @@ export interface WsEventPayloadMap {
   'code_session.turn_completed': CodeSessionTurnCompletedPayload;
   'code_session.turn_interrupted': CodeSessionTurnInterruptedPayload;
   'code_session.turn_failed': CodeSessionTurnFailedPayload;
+  'code_session.checklist_updated': CodeSessionChecklistUpdatedPayload;
   'code_session.handoff': CodeSessionHandoffPayload;
   'code_session.pr_updated': CodeSessionPrUpdatedPayload;
   'code_session.pull_requests_updated': CodeSessionPullRequestsUpdatedPayload;

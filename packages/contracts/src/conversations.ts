@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChecklistItemStatusSchema, ChecklistSchema } from './checklists.js';
 import { ActorKindSchema, ActorRefSchema } from './common.js';
 
 export const ConversationKindSchema = z.enum(['direct_chat', 'channel', 'thread']);
@@ -17,6 +18,7 @@ export const ConversationSchema = z.object({
   selectedProviderProfileId: z.string().nullable().optional(),
   selectedModelId: z.string().nullable().optional(),
   selectedReasoningLevel: z.string().nullable().optional(),
+  checklist: ChecklistSchema.nullable().optional(),
   archivedAt: z.string().datetime().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -58,7 +60,7 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     steps: z.array(
       z.object({
         title: z.string(),
-        status: z.enum(['pending', 'in_progress', 'completed', 'failed']),
+        status: ChecklistItemStatusSchema,
       }),
     ),
   }),

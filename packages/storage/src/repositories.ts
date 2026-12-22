@@ -4,6 +4,7 @@ import type {
   ApprovalStatus,
   AuditLog,
   Bot,
+  Checklist,
   CodeMessage,
   CodeSession,
   CodeSessionLastTurnStatus,
@@ -70,6 +71,8 @@ export interface ConversationRepository {
   getById(id: string): Promise<Conversation | null>;
   findDirectChat(workspaceId: string, botId: string): Promise<Conversation | null>;
   upsert(conversation: Conversation): Promise<Conversation>;
+  setChecklist(conversationId: string, checklist: Checklist | null): Promise<void>;
+  finalizeInFlightChecklists(workspaceId: string, nowIso: string): Promise<number>;
   deleteChannel(workspaceId: string, id: string): Promise<DeleteChannelResult>;
   listMembers(conversationId: string): Promise<ConversationMember[]>;
   addMember(member: ConversationMember): Promise<void>;
@@ -206,6 +209,8 @@ export interface CodeSessionRepository {
   ): Promise<CodeSession[]>;
   getById(id: string): Promise<CodeSession | null>;
   upsert(session: CodeSession): Promise<CodeSession>;
+  setChecklist(codeSessionId: string, checklist: Checklist | null): Promise<void>;
+  finalizeInFlightChecklists(workspaceId: string, nowIso: string): Promise<number>;
   delete(id: string): Promise<void>;
   listMounts(codeSessionId: string): Promise<CodeSessionMount[]>;
   listMountsByWorktree(worktreeId: string): Promise<CodeSessionMount[]>;

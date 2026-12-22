@@ -4,11 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   appendTextBlock,
+  finalizeChecklistInFlight,
   finalizeInFlightBlocks,
+  isChecklistResolved,
   type AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   ArchiveCodeSessionResponse,
   Bot,
+  type Checklist,
+  type ChecklistItem,
   CodeAutonomyPolicy,
   CodeMessage,
   CodeSession,
@@ -54,6 +58,7 @@ import {
   DEFAULT_HANDOFF_MAX_CHARS,
   DEFAULT_HANDOFF_MAX_MESSAGES,
   DEFAULT_SESSION_IDLE_TTL_MS,
+  formatChecklistForHandoff,
   makeSessionKey,
   resolveRealPathSafe,
   SessionPool,
@@ -319,18 +324,20 @@ function formatCodeMessageEntry(msg: CodeMessage): string | null {
   return parts.join('\n');
 }
 
-function buildCodeSessionHandoffContext(params: {
+export function buildCodeSessionHandoffContext(params: {
   codeSession: CodeSession;
   fromProviderProfileName?: string | null;
   toProviderProfileName: string;
   messages: CodeMessage[];
   excludeMessageIds: string[];
+  checklist?: Checklist | null;
 }): string | null {
   const excludeSet = new Set(params.excludeMessageIds);
+  const checklistBlock = formatChecklistForHandoff(params.checklist);
   const eligible = params.messages.filter(
     (msg) => !excludeSet.has(msg.id) && (msg.contentMd.trim().length > 0 || msg.blocks.length > 0),
   );
-  if (eligible.length === 0) return null;
+  if (eligible.length === 0 && !checklistBlock) return null;
 
   const candidateRecent = eligible.slice(-DEFAULT_HANDOFF_MAX_MESSAGES);
   const candidateOlder = eligible.slice(0, Math.max(0, eligible.length - candidateRecent.length));
@@ -358,7 +365,7 @@ function buildCodeSessionHandoffContext(params: {
     charBudgetUsed += bounded.length;
   }
 
-  if (selectedReversed.length === 0) return null;
+  if (selectedReversed.length === 0 && !checklistBlock) return null;
 
   const reason = params.fromProviderProfileName ? 'provider_switch' : 'rehydrate';
   const headerAttrs = [
@@ -382,13 +389,19 @@ function buildCodeSessionHandoffContext(params: {
     );
   }
 
+  if (checklistBlock) {
+    lines.push(checklistBlock);
+  }
+
   const olderCount = candidateOlder.length + overflowCount;
   if (olderCount > 0) {
     lines.push(`(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`);
   }
 
-  lines.push('Recent session history (oldest to newest):');
-  lines.push(...selectedReversed.reverse());
+  if (selectedReversed.length > 0) {
+    lines.push('Recent session history (oldest to newest):');
+    lines.push(...selectedReversed.reverse());
+  }
   lines.push('</session_handoff>');
 
   return lines.join('\n');
@@ -466,6 +479,7 @@ export class CodeSessionOrchestrator {
   private readonly sessionMountFingerprint = new Map<string, string>();
   private readonly runtimeStates = new Map<string, CodeSessionRuntimeState>();
   private readonly pendingHandoffs = new Map<string, PendingHandoffMeta>();
+  private readonly checklistQueues = new Map<string, Promise<void>>();
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
@@ -1669,6 +1683,29 @@ export class CodeSessionOrchestrator {
     let pendingFlush = false;
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
     let driverTerminal: DriverTerminalState = null;
+    let checklistChain: Promise<void> = Promise.resolve();
+    let closedForChecklistUpdates = false;
+
+    const enqueueChecklistUpdate = (steps: readonly ChecklistItem[]): void => {
+      if (closedForChecklistUpdates) return;
+      checklistChain = checklistChain
+        .then(async () => {
+          await this.updateCodeSessionChecklistFromPlan({
+            workspaceId,
+            codeSessionId,
+            turnId,
+            steps,
+          });
+        })
+        .catch(() => {
+          // Best-effort checklist persistence
+        });
+    };
+
+    const flushChecklistUpdates = async (): Promise<void> => {
+      closedForChecklistUpdates = true;
+      await checklistChain;
+    };
 
     const flushMessage = async () => {
       pendingFlush = false;
@@ -1700,9 +1737,13 @@ export class CodeSessionOrchestrator {
     };
 
     try {
-      const codeSession =
+      let codeSession =
         (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ??
         params.codeSession;
+
+      if (await this.clearResolvedCodeSessionChecklistIfNeeded(workspaceId, codeSessionId)) {
+        codeSession = { ...codeSession, checklist: null };
+      }
 
       const profile = await this.options.storage.repos.providerProfiles.getById(
         codeSession.providerProfileId,
@@ -1857,6 +1898,9 @@ export class CodeSessionOrchestrator {
 
         const blockSnapshot = this.applyBlockEvent(mutableMessage.blocks, event);
         if (blockSnapshot) {
+          if (event.type === 'plan.updated' && event.steps) {
+            enqueueChecklistUpdate(event.steps);
+          }
           this.options.wsHub.broadcast(workspaceId, 'code_session.turn_block', {
             codeSessionId,
             messageId: mutableMessage.id,
@@ -1991,6 +2035,7 @@ export class CodeSessionOrchestrator {
       });
 
       if (activeTurn.cancelled) {
+        await flushChecklistUpdates();
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
         return;
       }
@@ -2012,16 +2057,18 @@ export class CodeSessionOrchestrator {
 
       let promptText = userMessage.contentMd;
       if (needsHandoff) {
-        const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
-          codeSessionId,
-          { limit: 100 },
-        );
+        const [{ messages }, freshSession] = await Promise.all([
+          this.options.storage.repos.codeMessages.listByCodeSession(codeSessionId, { limit: 100 }),
+          this.options.storage.repos.codeSessions.getById(codeSessionId),
+        ]);
+        const handoffSession = freshSession ?? codeSession;
         const handoffPrefix = buildCodeSessionHandoffContext({
-          codeSession,
+          codeSession: handoffSession,
           fromProviderProfileName: fromProfileName,
           toProviderProfileName: profile.name,
           messages,
           excludeMessageIds: [userMessage.id, mutableMessage.id],
+          checklist: handoffSession.checklist ?? null,
         });
         if (handoffPrefix) {
           promptText = `${handoffPrefix}\n\n${userMessage.contentMd}`;
@@ -2052,6 +2099,7 @@ export class CodeSessionOrchestrator {
 
       await acquired.handle.prompt(promptText, turnId);
       clearCheckpointTimer();
+      await flushChecklistUpdates();
 
       const terminal = driverTerminal as DriverTerminalState;
       if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
@@ -2067,6 +2115,13 @@ export class CodeSessionOrchestrator {
         await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
         return;
       }
+
+      await this.finalizeCodeSessionChecklistForTurn(
+        workspaceId,
+        codeSessionId,
+        turnId,
+        'pending',
+      );
 
       const completed: CodeMessage = {
         ...mutableMessage,
@@ -2088,6 +2143,7 @@ export class CodeSessionOrchestrator {
       }
     } catch (err) {
       clearCheckpointTimer();
+      await flushChecklistUpdates();
       if (activeTurn.cancelled) {
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
       } else {
@@ -2096,6 +2152,7 @@ export class CodeSessionOrchestrator {
       }
     } finally {
       clearCheckpointTimer();
+      await flushChecklistUpdates();
       if (poolAcquired) {
         this.sessionPool.markIdle(activeTurn.sessionKey);
       }
@@ -2111,11 +2168,157 @@ export class CodeSessionOrchestrator {
     }
   }
 
+  private enqueueCodeSessionChecklistOp<T>(
+    codeSessionId: string,
+    op: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.checklistQueues.get(codeSessionId) ?? Promise.resolve();
+    const result = prev.then(op, op);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.checklistQueues.set(codeSessionId, tail);
+    void tail.finally(() => {
+      if (this.checklistQueues.get(codeSessionId) === tail) {
+        this.checklistQueues.delete(codeSessionId);
+      }
+    });
+    return result;
+  }
+
+  private clearResolvedCodeSessionChecklistIfNeeded(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<boolean> {
+    return this.enqueueCodeSessionChecklistOp(codeSessionId, async () => {
+      const latest = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!latest || !isChecklistResolved(latest.checklist)) {
+        return false;
+      }
+      await this.options.storage.repos.codeSessions.setChecklist(codeSessionId, null);
+      this.options.wsHub.broadcast(workspaceId, 'code_session.checklist_updated', {
+        codeSessionId,
+        checklist: null,
+      });
+      return true;
+    });
+  }
+
+  public dismissChecklist(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<{ codeSessionId: string; checklist: null }> {
+    return this.enqueueCodeSessionChecklistOp(codeSessionId, async () => {
+      const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!session || session.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          404,
+          'NOT_FOUND',
+          `Code Session not found: ${codeSessionId}`,
+        );
+      }
+      if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
+        throw new CodeSessionError(
+          409,
+          'TURN_RUNNING',
+          'Cannot dismiss checklist while a turn is running',
+        );
+      }
+      await this.options.storage.repos.codeSessions.setChecklist(codeSessionId, null);
+      this.options.wsHub.broadcast(workspaceId, 'code_session.checklist_updated', {
+        codeSessionId,
+        checklist: null,
+      });
+      return { codeSessionId, checklist: null };
+    });
+  }
+
+  private updateCodeSessionChecklistFromPlan(params: {
+    workspaceId: string;
+    codeSessionId: string;
+    turnId: string;
+    steps: readonly ChecklistItem[];
+  }): Promise<void> {
+    return this.enqueueCodeSessionChecklistOp(params.codeSessionId, async () => {
+      if (params.steps.length === 0) {
+        await this.options.storage.repos.codeSessions.setChecklist(
+          params.codeSessionId,
+          null,
+        );
+        this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
+          codeSessionId: params.codeSessionId,
+          checklist: null,
+        });
+        return;
+      }
+
+      const redactedItems: ChecklistItem[] = [];
+      for (const step of params.steps) {
+        const title = this.redactText(step.title).trim();
+        if (!title) continue;
+        redactedItems.push({ title, status: step.status });
+      }
+      if (redactedItems.length === 0) {
+        return;
+      }
+
+      const checklist: Checklist = {
+        items: redactedItems,
+        actorBotId: null,
+        actorBotSlug: null,
+        turnId: params.turnId,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.options.storage.repos.codeSessions.setChecklist(
+        params.codeSessionId,
+        checklist,
+      );
+      this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
+        codeSessionId: params.codeSessionId,
+        checklist,
+      });
+    });
+  }
+
+  private finalizeCodeSessionChecklistForTurn(
+    workspaceId: string,
+    codeSessionId: string,
+    turnId: string,
+    terminal: 'pending' | 'failed',
+  ): Promise<void> {
+    return this.enqueueCodeSessionChecklistOp(codeSessionId, async () => {
+      const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!session?.checklist || session.checklist.turnId !== turnId) {
+        return;
+      }
+      const next = finalizeChecklistInFlight(
+        session.checklist,
+        terminal,
+        new Date().toISOString(),
+      );
+      if (!next) {
+        return;
+      }
+      await this.options.storage.repos.codeSessions.setChecklist(codeSessionId, next);
+      this.options.wsHub.broadcast(workspaceId, 'code_session.checklist_updated', {
+        codeSessionId,
+        checklist: next,
+      });
+    });
+  }
+
   private async finalizeTurnInterrupted(
     activeTurn: ActiveCodeTurn,
     mutableMessage: CodeMessage,
     reason?: string,
   ): Promise<void> {
+    await this.finalizeCodeSessionChecklistForTurn(
+      activeTurn.workspaceId,
+      activeTurn.codeSessionId,
+      activeTurn.turnId,
+      'pending',
+    );
     const interrupted: CodeMessage = {
       ...mutableMessage,
       blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
@@ -2136,6 +2339,12 @@ export class CodeSessionOrchestrator {
     mutableMessage: CodeMessage,
     error: string,
   ): Promise<void> {
+    await this.finalizeCodeSessionChecklistForTurn(
+      activeTurn.workspaceId,
+      activeTurn.codeSessionId,
+      activeTurn.turnId,
+      'failed',
+    );
     const safeError = this.redactText(error);
     const failed: CodeMessage = {
       ...mutableMessage,
@@ -2936,8 +3145,10 @@ export class CodeSessionOrchestrator {
     }
 
     await this.options.storage.repos.codeSessions.releaseWriterLocks(codeSession.id);
+    const freshSession =
+      (await this.options.storage.repos.codeSessions.getById(codeSession.id)) ?? codeSession;
     const archived = await this.options.storage.repos.codeSessions.upsert({
-      ...codeSession,
+      ...freshSession,
       status: 'archived',
       updatedAt: new Date().toISOString(),
     });

@@ -3,6 +3,8 @@ import {
   finalizeInFlightBlocks,
   stripTrailingErrorBlocks,
   type Approval,
+  type Checklist,
+  type Conversation,
   type Message,
   type MessageBlock,
   type QueuedTurnSummary,
@@ -630,6 +632,16 @@ export function applyConversationWsEvent(
     default:
       return state;
   }
+}
+
+export function applyConversationChecklistUpdate(
+  conversations: readonly Conversation[],
+  conversationId: string,
+  checklist: Checklist | null,
+): Conversation[] {
+  const idx = conversations.findIndex((c) => c.id === conversationId);
+  if (idx < 0) return conversations as Conversation[];
+  return conversations.map((c, i) => (i === idx ? { ...c, checklist } : c));
 }
 
 export function upsertApprovalInList(

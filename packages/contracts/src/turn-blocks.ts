@@ -19,8 +19,9 @@ export function appendTextBlock(
 
 /**
  * Transitions any in-flight (`status === 'running'`) tool calls or delegations
- * to the terminal status (`'cancelled'` or `'failed'`) so completed/interrupted/
- * failed turns never retain orphaned active indicators.
+ * and any in-flight (`status === 'in_progress'`) plan steps to the terminal
+ * status so completed/interrupted/failed turns never retain orphaned active
+ * indicators.
  */
 export function finalizeInFlightBlocks(
   blocks: readonly MessageBlock[],
@@ -31,6 +32,18 @@ export function finalizeInFlightBlocks(
     if (block.kind === 'tool_call' && block.status === 'running') {
       changed = true;
       return { ...block, status: terminal };
+    }
+    if (block.kind === 'plan') {
+      if (block.steps.some((step) => step.status === 'in_progress')) {
+        changed = true;
+        const nextStatus = terminal === 'failed' ? 'failed' : 'pending';
+        return {
+          ...block,
+          steps: block.steps.map((step) =>
+            step.status === 'in_progress' ? { ...step, status: nextStatus } : { ...step },
+          ),
+        };
+      }
     }
     if (block.kind === 'delegation') {
       let delegationChanged = false;

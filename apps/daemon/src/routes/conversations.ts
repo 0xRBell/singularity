@@ -318,6 +318,33 @@ export function createConversationRoutes(
     return c.json(saved);
   });
 
+  router.delete('/:id/checklist', async (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json(
+        { error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' },
+        403,
+      );
+    }
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    const id = c.req.param('id');
+    const result = await options.orchestrator.dismissChecklist(workspaceId, id);
+    switch (result.status) {
+      case 'not_found':
+        return c.json({ error: 'Conversation not found', code: 'NOT_FOUND' }, 404);
+      case 'turn_running':
+        return c.json(
+          {
+            error: 'Cannot dismiss checklist while a turn is running',
+            code: 'TURN_RUNNING',
+          },
+          409,
+        );
+      case 'ok':
+        return c.json({ conversationId: id, checklist: null }, 200);
+    }
+  });
+
   router.delete('/:id', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
     const result = await options.storage.repos.conversations.deleteChannel(workspaceId, c.req.param('id'));
