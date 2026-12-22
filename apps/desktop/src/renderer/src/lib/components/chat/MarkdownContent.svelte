@@ -52,9 +52,16 @@
   }
 
   function headingClass(level: 1 | 2 | 3 | 4 | 5 | 6): string {
-    if (level === 1) return 'pt-1 text-[16px] font-semibold tracking-tight text-base-content';
-    if (level === 2) return 'pt-1 text-[15px] font-semibold tracking-tight text-base-content';
-    return 'pt-0.5 text-[14px] font-semibold text-base-content';
+    if (level === 1) {
+      return 'mt-6 border-b border-base-content/10 pb-1.5 text-[16.5px] font-bold tracking-tight text-base-content first:mt-0';
+    }
+    if (level === 2) {
+      return 'mt-5 border-b border-base-content/10 pb-1.5 text-[15.5px] font-bold tracking-tight text-base-content first:mt-0';
+    }
+    if (level === 3) {
+      return 'mt-4 text-[14.5px] font-semibold tracking-tight text-base-content first:mt-0';
+    }
+    return 'mt-3 text-[13px] font-semibold tracking-tight text-base-content/85 first:mt-0';
   }
 
   function isTightParagraphItem(item: MarkdownListItem): boolean {
@@ -65,15 +72,17 @@
 {#snippet renderInlines(nodes: InlineNode[])}
   {#each nodes as node, nodeIdx (nodeIdx)}
     {#if node.kind === 'code'}
-      <code class="font-mono-tabular rounded-md bg-base-200 px-1.5 py-0.5 text-[12px] text-base-content/90">
+      <code
+        class="font-mono-tabular rounded-[5px] border border-base-content/10 bg-base-300/65 px-1.5 py-[1px] text-[12px] text-base-content/94"
+      >
         {node.text}
       </code>
     {:else if node.kind === 'bold'}
-      <strong class="font-semibold text-base-content">{@render renderInlines(node.children)}</strong>
+      <strong class="font-bold text-base-content">{@render renderInlines(node.children)}</strong>
     {:else if node.kind === 'italic'}
-      <em class="italic">{@render renderInlines(node.children)}</em>
+      <em class="italic text-base-content/88">{@render renderInlines(node.children)}</em>
     {:else if node.kind === 'strikethrough'}
-      <del class="text-base-content/70">{@render renderInlines(node.children)}</del>
+      <del class="text-base-content/50">{@render renderInlines(node.children)}</del>
     {:else if node.kind === 'link'}
       <a
         href={node.href}
@@ -175,22 +184,41 @@
   </div>
 {/snippet}
 
-{#snippet renderList(block: Extract<MarkdownBlock, { kind: 'list' }>, key: string, showCaret: boolean)}
+{#snippet renderList(
+  block: Extract<MarkdownBlock, { kind: 'list' }>,
+  key: string,
+  showCaret: boolean,
+  nested = false,
+)}
+  {@const hasSectionItems = block.items.some((item) => item.blocks.length > 1)}
   {#if block.ordered}
     <ol
       start={block.start}
-      class="list-decimal space-y-1.5 pl-5 marker:text-base-content/35"
+      class="list-decimal pl-5 {hasSectionItems
+        ? 'space-y-4'
+        : 'space-y-1.5'} marker:text-[13.5px] marker:font-semibold marker:tabular-nums marker:text-base-content/55"
     >
       {@render renderListItems(block.items, key, showCaret)}
     </ol>
+  {:else if nested}
+    <ul
+      class="mt-1.5 ml-0.5 list-none space-y-2 border-l border-base-content/10 pl-3.5"
+    >
+      {@render renderListItems(block.items, key, showCaret, true)}
+    </ul>
   {:else}
-    <ul class="list-disc space-y-1.5 pl-5 marker:text-base-content/35">
+    <ul class="list-disc space-y-2 pl-5 marker:text-base-content/40">
       {@render renderListItems(block.items, key, showCaret)}
     </ul>
   {/if}
 {/snippet}
 
-{#snippet renderListItems(items: MarkdownListItem[], key: string, showCaret: boolean)}
+{#snippet renderListItems(
+  items: MarkdownListItem[],
+  key: string,
+  showCaret: boolean,
+  withRailDot = false,
+)}
   {#each items as item, itemIdx (itemIdx)}
     <li class="break-words {item.checked !== null ? 'list-none' : ''}">
       <div class="flex items-start gap-2">
@@ -203,12 +231,17 @@
             tabindex="-1"
             aria-hidden="true"
           />
+        {:else if withRailDot}
+          <span
+            class="mt-[0.62em] h-1 w-1 shrink-0 rounded-full bg-base-content/40"
+            aria-hidden="true"
+          ></span>
         {/if}
         <div class="min-w-0 flex-1 {item.blocks.length > 1 ? 'space-y-2' : ''}">
           {#if isTightParagraphItem(item) && item.blocks[0]?.kind === 'paragraph'}
             {@render renderInlines(item.blocks[0].spans)}
           {:else}
-            {@render renderBlocks(item.blocks, `${key}.${itemIdx}`, false)}
+            {@render renderBlocks(item.blocks, `${key}.${itemIdx}`, false, true)}
           {/if}
           {#if showCaret && itemIdx === items.length - 1}
             {@render streamingCaret()}
@@ -219,7 +252,12 @@
   {/each}
 {/snippet}
 
-{#snippet renderBlocks(blocksToRender: MarkdownBlock[], keyPrefix: string, showCaret: boolean)}
+{#snippet renderBlocks(
+  blocksToRender: MarkdownBlock[],
+  keyPrefix: string,
+  showCaret: boolean,
+  nested = false,
+)}
   {#each blocksToRender as block, idx (idx)}
     {@const key = `${keyPrefix}.${idx}`}
     {@const isLast = showCaret && idx === blocksToRender.length - 1}
@@ -261,7 +299,7 @@
         </div>
       </blockquote>
     {:else if block.kind === 'list'}
-      {@render renderList(block, key, isLast)}
+      {@render renderList(block, key, isLast, nested)}
     {:else if block.kind === 'table'}
       {@render renderTable(block)}
       {#if isLast}{@render streamingCaret()}{/if}
@@ -276,6 +314,6 @@
   {/each}
 {/snippet}
 
-<div class="space-y-3 text-[14px] leading-relaxed text-base-content/92">
+<div class="space-y-3 text-[14px] leading-[1.62] text-base-content/78">
   {@render renderBlocks(blocks, 'root', streaming)}
 </div>
