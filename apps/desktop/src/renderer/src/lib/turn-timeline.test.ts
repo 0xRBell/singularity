@@ -234,6 +234,13 @@ describe('buildTurnTimeline', () => {
     });
     expect(thinking.activeStatusLabel).toBe('Thinking…');
 
+    const compacting = buildTurnTimeline({
+      blocks: [{ kind: 'compaction', status: 'running' }],
+      contentMd: '',
+      status: 'streaming',
+    });
+    expect(compacting.activeStatusLabel).toBe('Compacting conversation…');
+
     const fallback = buildTurnTimeline({
       blocks: [],
       contentMd: '',

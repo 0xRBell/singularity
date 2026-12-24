@@ -33,6 +33,13 @@ export function finalizeInFlightBlocks(
       changed = true;
       return { ...block, status: terminal };
     }
+    if (block.kind === 'compaction' && block.status === 'running') {
+      changed = true;
+      return {
+        ...block,
+        status: terminal === 'failed' ? 'failed' : 'cancelled',
+      };
+    }
     if (block.kind === 'plan') {
       if (block.steps.some((step) => step.status === 'in_progress')) {
         changed = true;
@@ -73,6 +80,22 @@ export function finalizeInFlightBlocks(
   return changed ? next : [...blocks];
 }
 
+export function upsertCompactionBlock(
+  blocks: MessageBlock[],
+  next: Extract<MessageBlock, { kind: 'compaction' }>,
+): MessageBlock {
+  const existingIdx = [...blocks]
+    .map((block, idx) => ({ block, idx }))
+    .reverse()
+    .find(({ block }) => block.kind === 'compaction')?.idx;
+  if (existingIdx !== undefined) {
+    blocks[existingIdx] = next;
+  } else {
+    blocks.push(next);
+  }
+  return { ...next };
+}
+
 /**
  * Removes trailing `{ kind: 'error' }` blocks (used when resuming a failed turn).
  */
@@ -91,7 +114,8 @@ function isWorkBlock(block: MessageBlock): boolean {
     block.kind === 'tool_call' ||
     block.kind === 'thought' ||
     block.kind === 'diff' ||
-    block.kind === 'delegation'
+    block.kind === 'delegation' ||
+    block.kind === 'compaction'
   );
 }
 

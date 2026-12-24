@@ -44,6 +44,9 @@ export interface AcpClientCapabilities {
     writeTextFile?: boolean;
   };
   terminal?: boolean;
+  session?: {
+    compaction?: Record<string, never> | Record<string, unknown>;
+  };
 }
 
 export interface AcpInitializeParams {

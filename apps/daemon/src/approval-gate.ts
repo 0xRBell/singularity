@@ -13,6 +13,7 @@ import type {
 import {
   buildCodeSessionIsolationPolicy,
   checkPathAccess,
+  isGrokCompactionPath,
   resolveRealPathSafe,
   type IsolationPolicy,
 } from '@singularity/acp';
@@ -2688,6 +2689,22 @@ export class ApprovalGate {
 
     if (category === 'mcp_tool' && isAlwaysAllowedHarnessTool(extracted.toolName)) {
       return 'allow';
+    }
+
+    // Grok compaction transcripts live under ~/.grok and must write without a prompt.
+    // A rejected Write cancels the whole turn.
+    if (category === 'file_write' && extracted.path) {
+      const resolved = context?.isolationPolicy
+        ? checkPathAccess(
+            extracted.path,
+            'write',
+            context.isolationPolicy,
+            context.cwd,
+          ).resolvedPath
+        : extracted.path;
+      if (isGrokCompactionPath(resolved) || isGrokCompactionPath(extracted.path)) {
+        return 'allow';
+      }
     }
 
     if (policy.mode === 'full_auto') {

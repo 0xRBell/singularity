@@ -14,6 +14,18 @@ import {
   normalizePlanEntries,
 } from './checklist-normalizer.js';
 import {
+  COMPACTION_CONTINUE_PROMPT,
+  isCompactingStatusText,
+  isCompactionToolName,
+  isGrokSessionNotificationMethod,
+  isManualCompactPrompt,
+  parseAutoContinueCompleted,
+  parseCompactionSignal,
+  parseCompactionSignalFromText,
+  sessionIdFromNotification,
+  type CompactionSignal,
+} from './compaction.js';
+import {
   extractModelCatalog,
   extractSessionModeCatalog,
   resolveAcpModeForPermissionMode,
@@ -68,6 +80,8 @@ export interface AcpSessionRuntimeOptions {
   onPermissionRequest?: PermissionRequestHandler;
   onEvent?: (event: AcpTurnEvent) => void;
   cleanup?: () => void;
+  autoContinueGraceMs?: number;
+  compactionSettleTimeoutMs?: number;
 }
 
 function extractFirstString(
@@ -550,12 +564,22 @@ export class AcpSessionRuntime {
   private readonly toolStartTimes = new Map<string, number>();
   private readonly suppressedChecklistToolCallIds = new Set<string>();
   private lastEmittedChecklistSteps: ChecklistItem[] | null = null;
+  private readonly suppressedCompactionToolCallIds = new Set<string>();
+  private readonly autoContinueGraceMs: number;
+  private readonly compactionSettleTimeoutMs: number;
 
   private activeTurnId: string | null = null;
   private closed = false;
   private cleanedUp = false;
   private cancelledTurnId: string | null = null;
   private hasSentFirstPrompt = false;
+  private compactionPhase: CompactionSignal['phase'] | null = null;
+  private compactionSummary: string | undefined;
+  private compactionError: string | undefined;
+  private sawCompactionThisTurn = false;
+  private sawWorkAfterCompaction = false;
+  private autoContinueCompleted = false;
+  private lastTurnActivityAt = 0;
 
   constructor(options: AcpSessionRuntimeOptions) {
     this.acpSessionId = options.acpSessionId;
@@ -575,6 +599,8 @@ export class AcpSessionRuntime {
     this.fallbackSystemPrompt = options.fallbackSystemPrompt;
     this.onPermissionRequest = options.onPermissionRequest;
     this.cleanup = options.cleanup;
+    this.autoContinueGraceMs = options.autoContinueGraceMs ?? 1_200;
+    this.compactionSettleTimeoutMs = options.compactionSettleTimeoutMs ?? 180_000;
 
     if (options.onEvent) {
       this.listeners.add(options.onEvent);
@@ -624,6 +650,7 @@ export class AcpSessionRuntime {
     const id = turnId ?? crypto.randomUUID();
     this.activeTurnId = id;
     this.cancelledTurnId = null;
+    this.resetCompactionState();
     this.emit({ type: 'turn.started', turnId: id, acpSessionId: this.acpSessionId });
 
     const promptText =
@@ -633,10 +660,11 @@ export class AcpSessionRuntime {
     this.hasSentFirstPrompt = true;
 
     try {
-      const result = await this.transport.request<AcpPromptResult>('session/prompt', {
+      let result = await this.transport.request<AcpPromptResult>('session/prompt', {
         sessionId: this.acpSessionId,
         prompt: [{ type: 'text', text: promptText }],
       });
+      result = await this.continueAfterCompactionIfNeeded(id, text, result);
 
       const stopReason = result?.stopReason;
       if (stopReason === 'cancelled' || this.cancelledTurnId === id) {
@@ -662,7 +690,9 @@ export class AcpSessionRuntime {
       }
       this.toolStartTimes.clear();
       this.suppressedChecklistToolCallIds.clear();
+      this.suppressedCompactionToolCallIds.clear();
       this.lastEmittedChecklistSteps = null;
+      this.resetCompactionState();
     }
   }
 
@@ -961,7 +991,164 @@ export class AcpSessionRuntime {
     }
   }
 
+  private resetCompactionState(): void {
+    this.compactionPhase = null;
+    this.compactionSummary = undefined;
+    this.compactionError = undefined;
+    this.sawCompactionThisTurn = false;
+    this.sawWorkAfterCompaction = false;
+    this.autoContinueCompleted = false;
+    this.lastTurnActivityAt = Date.now();
+  }
+
+  private markTurnActivity(): void {
+    this.lastTurnActivityAt = Date.now();
+    if (this.compactionPhase === 'completed') {
+      this.sawWorkAfterCompaction = true;
+    }
+  }
+
+  private applyCompactionSignal(turnId: string, signal: CompactionSignal): void {
+    this.sawCompactionThisTurn = true;
+    this.lastTurnActivityAt = Date.now();
+    if (signal.summary) this.compactionSummary = signal.summary;
+    if (signal.error) this.compactionError = signal.error;
+
+    if (signal.phase === 'started') {
+      if (this.compactionPhase === 'started') return;
+      this.compactionPhase = 'started';
+      this.sawWorkAfterCompaction = false;
+      this.emit({ type: 'compaction.started', turnId });
+      return;
+    }
+
+    if (signal.phase === 'completed') {
+      if (this.compactionPhase !== 'started') {
+        this.emit({ type: 'compaction.started', turnId });
+      }
+      this.compactionPhase = 'completed';
+      this.sawWorkAfterCompaction = false;
+      this.emit({
+        type: 'compaction.completed',
+        turnId,
+        ...(this.compactionSummary ? { summary: this.compactionSummary } : {}),
+      });
+      return;
+    }
+
+    if (signal.phase === 'failed') {
+      this.compactionPhase = 'failed';
+      this.emit({
+        type: 'compaction.failed',
+        turnId,
+        ...(this.compactionError ? { error: this.compactionError } : {}),
+      });
+      return;
+    }
+
+    this.compactionPhase = 'cancelled';
+    this.emit({ type: 'compaction.cancelled', turnId });
+  }
+
+  private async sleep(ms: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  }
+
+  private async waitUntil(
+    predicate: () => boolean,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    if (predicate()) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.closed || (this.activeTurnId && this.cancelledTurnId === this.activeTurnId)) {
+        return predicate();
+      }
+      await this.sleep(25);
+      if (predicate()) return true;
+    }
+    return predicate();
+  }
+
+  private compactionSettled(): boolean {
+    return (
+      this.compactionPhase === 'completed' ||
+      this.compactionPhase === 'failed' ||
+      this.compactionPhase === 'cancelled'
+    );
+  }
+
+  private providerAlreadyContinued(): boolean {
+    return this.autoContinueCompleted || this.sawWorkAfterCompaction;
+  }
+
+  private async continueAfterCompactionIfNeeded(
+    turnId: string,
+    originalPrompt: string,
+    result: AcpPromptResult,
+  ): Promise<AcpPromptResult> {
+    if (this.cancelledTurnId === turnId || this.closed) return result;
+    if (!this.sawCompactionThisTurn) return result;
+    if (isManualCompactPrompt(originalPrompt)) return result;
+    if (result?.stopReason === 'cancelled') return result;
+
+    if (this.compactionPhase === 'started') {
+      await this.waitUntil(() => this.compactionSettled(), this.compactionSettleTimeoutMs);
+    }
+    if (this.cancelledTurnId === turnId || this.closed) return result;
+    if (this.compactionPhase === 'failed' || this.compactionPhase === 'cancelled') {
+      return result;
+    }
+    if (this.providerAlreadyContinued()) {
+      return result;
+    }
+
+    const continued = await this.waitUntil(
+      () => this.providerAlreadyContinued(),
+      this.autoContinueGraceMs,
+    );
+    if (this.cancelledTurnId === turnId || this.closed) return result;
+    if (continued) {
+      await this.waitUntil(
+        () =>
+          this.autoContinueCompleted ||
+          Date.now() - this.lastTurnActivityAt >= this.autoContinueGraceMs,
+        this.compactionSettleTimeoutMs,
+      );
+      return result;
+    }
+
+    let next = result;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.cancelledTurnId === turnId || this.closed) return next;
+      this.sawWorkAfterCompaction = false;
+      this.autoContinueCompleted = false;
+      next = await this.transport.request<AcpPromptResult>('session/prompt', {
+        sessionId: this.acpSessionId,
+        prompt: [{ type: 'text', text: COMPACTION_CONTINUE_PROMPT }],
+      });
+      if (next?.stopReason === 'cancelled' || this.cancelledTurnId === turnId) {
+        return next;
+      }
+      if (this.compactionPhase === 'started') {
+        await this.waitUntil(() => this.compactionSettled(), this.compactionSettleTimeoutMs);
+      }
+      if (this.providerAlreadyContinued() || this.compactionPhase !== 'completed') {
+        return next;
+      }
+      if (!this.sawCompactionThisTurn) return next;
+    }
+    return next;
+  }
+
   private handleNotification(method: string, params: unknown): void {
+    if (isGrokSessionNotificationMethod(method)) {
+      this.handleGrokSessionNotification(params);
+      return;
+    }
     if (method !== 'session/update' || !params || typeof params !== 'object') {
       return;
     }
@@ -973,6 +1160,24 @@ export class AcpSessionRuntime {
     if (!update || typeof update !== 'object') return;
 
     const turnId = this.activeTurnId ?? 'unknown';
+    const compactionSignal = parseCompactionSignal({ update });
+    if (compactionSignal) {
+      this.applyCompactionSignal(turnId, compactionSignal);
+      if (
+        update.sessionUpdate === 'compaction_update' ||
+        update.sessionUpdate === 'compaction_summary_chunk' ||
+        update.type === 'compaction_update' ||
+        update.type === 'compaction_summary_chunk'
+      ) {
+        return;
+      }
+    }
+    if (parseAutoContinueCompleted({ update })) {
+      this.autoContinueCompleted = true;
+      this.lastTurnActivityAt = Date.now();
+      return;
+    }
+
     const updateKind =
       typeof update.sessionUpdate === 'string'
         ? update.sessionUpdate
@@ -983,14 +1188,20 @@ export class AcpSessionRuntime {
     switch (updateKind) {
       case 'agent_message_chunk': {
         const delta = extractTextFromUpdate(update);
-        if (delta) {
-          this.emit({ type: 'message.delta', turnId, delta });
+        if (!delta) break;
+        const textSignal = parseCompactionSignalFromText(delta);
+        if (textSignal) {
+          this.applyCompactionSignal(turnId, textSignal);
+          if (isCompactingStatusText(delta)) break;
         }
+        this.markTurnActivity();
+        this.emit({ type: 'message.delta', turnId, delta });
         break;
       }
       case 'agent_thought_chunk': {
         const delta = extractTextFromUpdate(update);
         if (delta) {
+          this.markTurnActivity();
           this.emit({ type: 'thought.delta', turnId, delta });
         }
         break;
@@ -1025,6 +1236,24 @@ export class AcpSessionRuntime {
           );
           break;
         }
+        if (
+          isCompactionToolName(name) ||
+          (typeof update.name === 'string' && isCompactionToolName(update.name)) ||
+          (typeof update.title === 'string' && isCompactionToolName(update.title))
+        ) {
+          this.suppressedCompactionToolCallIds.add(callId);
+          this.applyCompactionSignal(turnId, { phase: 'started' });
+          const completedStatus = mapToolStatus(update.status);
+          if (completedStatus === 'completed') {
+            this.applyCompactionSignal(turnId, { phase: 'completed' });
+          } else if (completedStatus === 'failed') {
+            this.applyCompactionSignal(turnId, { phase: 'failed' });
+          } else if (completedStatus === 'denied') {
+            this.applyCompactionSignal(turnId, { phase: 'cancelled' });
+          }
+          break;
+        }
+        this.markTurnActivity();
         this.toolStartTimes.set(callId, Date.now());
         this.emit({
           type: 'tool.started',
@@ -1057,6 +1286,18 @@ export class AcpSessionRuntime {
           }
           break;
         }
+        if (this.suppressedCompactionToolCallIds.has(callId)) {
+          const completedStatus = mapToolStatus(update.status);
+          if (completedStatus === 'completed') {
+            this.applyCompactionSignal(turnId, { phase: 'completed' });
+          } else if (completedStatus === 'failed') {
+            this.applyCompactionSignal(turnId, { phase: 'failed' });
+          } else if (completedStatus === 'denied') {
+            this.applyCompactionSignal(turnId, { phase: 'cancelled' });
+          }
+          break;
+        }
+        this.markTurnActivity();
         this.emitToolUpdateContent(turnId, callId, update);
         break;
       }
@@ -1105,10 +1346,31 @@ export class AcpSessionRuntime {
     if (method === 'fs/write_text_file') {
       return this.handleFsWrite(params as AcpFsWriteTextFileParams);
     }
+    if (isGrokSessionNotificationMethod(method)) {
+      this.handleGrokSessionNotification(params);
+      return {};
+    }
     throw new JsonRpcLocalError(
       JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND,
       `Unsupported client RPC method: ${method}`,
     );
+  }
+
+  private handleGrokSessionNotification(params: unknown): void {
+    const sessionId = sessionIdFromNotification(params);
+    if (sessionId && sessionId !== this.acpSessionId) {
+      return;
+    }
+    const turnId = this.activeTurnId ?? 'unknown';
+    if (parseAutoContinueCompleted(params)) {
+      this.autoContinueCompleted = true;
+      this.lastTurnActivityAt = Date.now();
+      return;
+    }
+    const signal = parseCompactionSignal(params);
+    if (signal) {
+      this.applyCompactionSignal(turnId, signal);
+    }
   }
 
   private async handlePermissionRequest(

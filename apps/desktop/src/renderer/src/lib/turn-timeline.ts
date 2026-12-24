@@ -264,6 +264,9 @@ function deriveActiveStatusLabel(
 
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const block = blocks[i]!;
+    if (block.kind === 'compaction' && block.status === 'running') {
+      return 'Compacting conversation…';
+    }
     if (block.kind === 'tool_call' && block.status === 'running') {
       const cat = classifyTool(block.name);
       if (cat === 'read') {

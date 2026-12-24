@@ -114,6 +114,37 @@ describe('ApprovalGate', () => {
     expect(gate.evaluatePolicy(bot, 'file_write', { path: 'src/sub/index.ts' })).toBe('ask');
   });
 
+  it('auto-allows Grok compaction transcript writes', () => {
+    const compactionPath = path.join(
+      os.homedir(),
+      '.grok',
+      'agent-host',
+      'projects',
+      'Users-ryan-worktree',
+      'agent-transcripts',
+      'conv-1',
+      'compaction',
+      'segment_000.md',
+    );
+    expect(gate.evaluatePolicy(bot, 'file_write', { path: compactionPath })).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        cwd: '/tmp/singularity-code/worktrees/proj_1/feat-a',
+        defaultBranchesByWorktree: new Map([
+          ['/tmp/singularity-code/worktrees/proj_1/feat-a', 'main'],
+        ]),
+        currentBranchesByWorktree: new Map([
+          ['/tmp/singularity-code/worktrees/proj_1/feat-a', 'singularity/feat-a'],
+        ]),
+        writableWorktreePaths: ['/tmp/singularity-code/worktrees/proj_1/feat-a'],
+        readOnlyWorktreePaths: [],
+        autonomyPolicy: 'code_default',
+        category: 'file_write',
+        payload: { path: compactionPath },
+      }).outcome,
+    ).toBe('allow');
+  });
+
   it('handles concurrent resolveApproval calls without double-resolution races', async () => {
     const permPromise = gate.requestPermission({
       workspaceId: 'ws_1',

@@ -294,6 +294,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // Allow scoped writes there while keeping hooks/ and config write-denied (last-match-wins)
   // so a sandboxed agent cannot plant host-executed hooks or rewrite remotes/helpers.
   appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
+  appendGrokCompactionSeatbeltRules(lines);
 
   return `${lines.join('\n')}\n`;
 }
@@ -476,6 +477,8 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  appendGrokCompactionSeatbeltRules(lines);
+
   return `${lines.join('\n')}\n`;
 }
 
@@ -613,6 +616,92 @@ function normalizeForComparison(p: string): string {
 function workspaceServicesDir(policy: IsolationPolicy): string {
   if (!policy.workspaceRoot) return '';
   return path.join(policy.workspaceRoot, 'services');
+}
+
+/**
+ * Grok persists compaction transcripts under
+ * `$GROK_HOME/agent-host/projects/<project>/agent-transcripts/<id>/compaction/`.
+ * Those writes sit outside mounted worktrees, so isolation must grant them
+ * or a rejected Write cancels the whole turn.
+ */
+export function grokHomeDirs(): string[] {
+  const homes = new Set<string>();
+  const envHome = process.env.GROK_HOME?.trim();
+  if (envHome) {
+    homes.add(path.resolve(envHome));
+  }
+  homes.add(path.resolve(os.homedir(), '.grok'));
+  return expandCanonicalPaths(Array.from(homes));
+}
+
+export function isGrokCompactionPath(candidatePath: string): boolean {
+  if (!candidatePath || candidatePath.includes('\0')) {
+    return false;
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(candidatePath);
+  } catch {
+    return false;
+  }
+
+  const normCandidate = normalizeForComparison(resolved);
+  for (const home of grokHomeDirs()) {
+    const projectsRoot = path.join(home, 'agent-host', 'projects');
+    let resolvedProjects: string;
+    try {
+      resolvedProjects = resolveRealPathSafe(projectsRoot);
+    } catch {
+      resolvedProjects = path.resolve(projectsRoot);
+    }
+    const normProjects = normalizeForComparison(resolvedProjects);
+    const prefix = normProjects.endsWith(path.sep)
+      ? normProjects
+      : `${normProjects}${path.sep}`;
+    if (!normCandidate.startsWith(prefix)) {
+      continue;
+    }
+    const parts = normCandidate.slice(prefix.length).split(path.sep).filter(Boolean);
+    if (
+      parts.length >= 4 &&
+      parts[1] === 'agent-transcripts' &&
+      parts[3] === 'compaction'
+    ) {
+      return true;
+    }
+    if (
+      parts.length >= 6 &&
+      parts[1] === 'agent-transcripts' &&
+      parts[3] === 'subagents' &&
+      parts[5] === 'compaction'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function appendGrokCompactionSeatbeltRules(lines: string[]): void {
+  for (const home of grokHomeDirs()) {
+    const projectsRoot = path.join(home, 'agent-host', 'projects');
+    for (const resolved of expandCanonicalPaths([projectsRoot])) {
+      const escaped = escapeSeatbeltRegex(resolved);
+      lines.push(
+        `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/compaction(/.*)?$"))`,
+      );
+      lines.push(
+        `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+/compaction(/.*)?$"))`,
+      );
+      // Creating compaction/ requires write on the conversation transcript directory.
+      lines.push(
+        `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+$"))`,
+      );
+      lines.push(
+        `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+$"))`,
+      );
+    }
+  }
 }
 
 function isSubpath(candidate: string, parentDir: string): boolean {
@@ -757,6 +846,10 @@ export function checkPathAccess(
 
   const readOnlyExtraRoots = (policy.readOnlyExtraPaths ?? []).filter(Boolean);
   const inReadOnlyExtra = readOnlyExtraRoots.some((root) => isSubpath(resolved, root));
+
+  if (isGrokCompactionPath(resolved)) {
+    return { allowed: true, resolvedPath: resolved };
+  }
 
   if (policy.mode === 'code_session') {
     const writableRoots = (policy.writableWorktreePaths ?? []).filter(Boolean);

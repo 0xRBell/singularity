@@ -231,6 +231,33 @@ describe('ACP Session Runtime & Driver Integration', () => {
         'file_write',
       ),
     ).toBe(true);
+
+    const compactionPath = path.join(
+      os.homedir(),
+      '.grok',
+      'agent-host',
+      'projects',
+      'Users-ryan-worktree',
+      'agent-transcripts',
+      'conv-1',
+      'compaction',
+      'segment_000.md',
+    );
+    const compactionPayload = normalizePermissionPayload({
+      category: 'file_write',
+      toolCall: {
+        toolCallId: 't-compact-write',
+        title: 'Write compaction segment',
+        kind: 'edit',
+        rawInput: { path: compactionPath },
+      },
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+    });
+    expect(compactionPayload.outsideWorkspace).toBe(false);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(compactionPayload, 'file_write'),
+    ).toBe(false);
   });
 
   it('testConnection detects auth_required and handles ENOENT/startup crashes safely', async () => {
@@ -1135,6 +1162,8 @@ describe('ACP Session Runtime & Driver Integration', () => {
       cwd: os.tmpdir(),
       stderrLog: [],
       onEvent: (ev) => events.push(ev),
+      autoContinueGraceMs: 40,
+      compactionSettleTimeoutMs: 1_000,
     });
 
     const sentPrompts: Array<{ id: number | string; method: string }> = [];
@@ -1158,6 +1187,16 @@ describe('ACP Session Runtime & Driver Integration', () => {
           jsonrpc: '2.0',
           method: 'session/update',
           params: { sessionId: 'mem-session-1', update },
+        })}\n`,
+      );
+    }
+
+    function notifyMethod(method: string, params: Record<string, unknown>) {
+      serverToClient.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          method,
+          params,
         })}\n`,
       );
     }
@@ -1196,6 +1235,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
     return {
       runtime,
       notify,
+      notifyMethod,
       finishPrompt,
       failPrompt,
       waitForPromptRequest,
@@ -1690,6 +1730,116 @@ describe('ACP Session Runtime & Driver Integration', () => {
             e.callId === 'tc-reused-after-cancel',
         ),
       ).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('emits compaction events from Grok session notifications and auto-continues when the prompt ends first', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('keep working on the bug', 'turn-compact-1');
+      const req1 = await harness.waitForPromptRequest();
+
+      harness.notifyMethod('x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_compact_started', percentage: 86 },
+      });
+      harness.notifyMethod('x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: {
+          sessionUpdate: 'auto_compact_completed',
+          tokens_before: 180000,
+          tokens_after: 42000,
+          summary_preview: 'Kept the bugfix plan',
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req1, 'end_turn');
+
+      const req2 = await harness.waitForPromptRequest();
+      harness.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Continuing after compaction.' },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req2, 'end_turn');
+      await promptPromise;
+
+      expect(events.filter((e) => e.type === 'compaction.started')).toEqual([
+        { type: 'compaction.started', turnId: 'turn-compact-1' },
+      ]);
+      expect(events.filter((e) => e.type === 'compaction.completed')).toEqual([
+        {
+          type: 'compaction.completed',
+          turnId: 'turn-compact-1',
+          summary: 'Kept the bugfix plan',
+        },
+      ]);
+      expect(events.some((e) => e.type === 'message.delta' && e.delta === 'Continuing after compaction.')).toBe(
+        true,
+      );
+      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-1')).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('does not send a continue prompt when Grok auto-continues inside the same turn', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('keep working on the bug', 'turn-compact-2');
+      const req1 = await harness.waitForPromptRequest();
+
+      harness.notifyMethod('_x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_compact_started', percentage: 91 },
+      });
+      harness.notifyMethod('_x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_compact_completed', summary_preview: 'Summary' },
+      });
+      harness.notifyMethod('_x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_continue_completed', total_tokens: 1200 },
+      });
+      harness.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Still working.' },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req1, 'end_turn');
+      await promptPromise;
+
+      await expect(harness.waitForPromptRequest()).rejects.toThrow(/Timed out waiting for session\/prompt/);
+      expect(events.some((e) => e.type === 'message.delta' && e.delta === 'Still working.')).toBe(true);
+      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-2')).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('does not auto-continue a manual /compact prompt', async () => {
+    const events: AcpTurnEvent[] = [];
+    const harness = createInMemoryRuntime(events);
+    try {
+      const promptPromise = harness.runtime.prompt('/compact', 'turn-compact-manual');
+      const req1 = await harness.waitForPromptRequest();
+      harness.notifyMethod('x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_compact_started' },
+      });
+      harness.notifyMethod('x.ai/session_notification', {
+        sessionId: 'mem-session-1',
+        update: { sessionUpdate: 'auto_compact_completed' },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      harness.finishPrompt(req1, 'end_turn');
+      await promptPromise;
+      await expect(harness.waitForPromptRequest()).rejects.toThrow(/Timed out waiting for session\/prompt/);
+      expect(events.some((e) => e.type === 'compaction.completed')).toBe(true);
     } finally {
       await harness.cleanup();
     }

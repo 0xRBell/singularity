@@ -80,5 +80,23 @@ export type AcpTurnEvent =
   | { type: 'turn.completed'; turnId: string; stopReason?: string }
   | { type: 'turn.interrupted'; turnId: string; reason?: string }
   | { type: 'turn.failed'; turnId: string; error: string }
+  | {
+      type: 'compaction.started';
+      turnId: string;
+    }
+  | {
+      type: 'compaction.completed';
+      turnId: string;
+      summary?: string;
+    }
+  | {
+      type: 'compaction.failed';
+      turnId: string;
+      error?: string;
+    }
+  | {
+      type: 'compaction.cancelled';
+      turnId: string;
+    }
   | { type: 'auth.required'; methods: AcpAuthMethod[] }
   | { type: 'config.updated'; modelCatalog: ProviderModelCatalog };

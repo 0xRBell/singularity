@@ -326,6 +326,11 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         projectName: 'singularity',
         branch: 'feat/auth',
       }),
+      MessageBlockSchema.parse({
+        kind: 'compaction',
+        status: 'completed',
+        summary: 'Kept the plan',
+      }),
     ];
 
     const msg = MessageSchema.parse({
@@ -338,7 +343,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       updatedAt: now,
     });
     expect(msg.status).toBe('completed');
-    expect(msg.blocks).toHaveLength(5);
+    expect(msg.blocks).toHaveLength(6);
   });
 
   it('validates Approvals, TurnEvents, and WS frames', () => {
