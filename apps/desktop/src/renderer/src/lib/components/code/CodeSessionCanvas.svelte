@@ -12,6 +12,7 @@
     Check,
     Code2,
     GitBranch,
+    MoreHorizontal,
     Pencil,
     RotateCcw,
     Shield,
@@ -58,6 +59,9 @@
   let actionError = $state<string | null>(null);
   let editingTitle = $state(false);
   let titleDraft = $state('');
+  let sessionMenuOpen = $state(false);
+  let sessionMenuTriggerEl = $state<HTMLButtonElement | null>(null);
+  let sessionMenuPanelEl = $state<HTMLDivElement | null>(null);
   let scrollContainer = $state<HTMLDivElement | null>(null);
   let pinnedToBottom = $state(true);
 
@@ -109,6 +113,7 @@
       lastSessionId = session.id;
       actionError = null;
       editingTitle = false;
+      sessionMenuOpen = false;
       dirtyDialog = null;
       pinnedToBottom = true;
       void codeSessionsStore.openSession(session.id).catch((err) => {
@@ -316,7 +321,34 @@
     Boolean(activeStreaming) &&
       !messages.some((m) => m.id === activeStreaming?.messageId),
   );
+
+  function closeSessionMenu(restoreFocus = false): void {
+    sessionMenuOpen = false;
+    if (restoreFocus) {
+      queueMicrotask(() => sessionMenuTriggerEl?.focus());
+    }
+  }
+
+  function handleSessionMenuWindowClick(e: MouseEvent): void {
+    if (!sessionMenuOpen) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (sessionMenuTriggerEl?.contains(target) || sessionMenuPanelEl?.contains(target)) {
+      return;
+    }
+    closeSessionMenu(false);
+  }
+
+  function handleSessionMenuWindowKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && sessionMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSessionMenu(true);
+    }
+  }
 </script>
+
+<svelte:window onclick={handleSessionMenuWindowClick} onkeydown={handleSessionMenuWindowKeydown} />
 
 <div class="ambient-glow-subtle relative flex h-full min-h-0 min-w-0 flex-col">
   <!-- Whisper-quiet top context strip integrated with single hidden-inset titlebar -->
@@ -329,15 +361,15 @@
         ? 'pl-6'
         : ''}"
     >
-      <div class="titlebar-no-drag flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-        <span class="truncate text-[13px] font-medium text-base-content/50">
+      <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-2">
+        <span class="max-w-[9rem] shrink-0 truncate text-[13px] font-medium text-base-content/50">
           {projectName}
         </span>
-        <span class="text-base-content/25">/</span>
+        <span class="shrink-0 text-base-content/25">/</span>
 
         {#if editingTitle}
           <form
-            class="flex items-center gap-1"
+            class="flex min-w-0 items-center gap-1"
             onsubmit={(e) => {
               e.preventDefault();
               void commitTitleEdit();
@@ -373,97 +405,66 @@
         {/if}
 
         {#if session.runtimeState === 'running'}
-          <Badge tone="accent">
+          <span class="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-primary">
             <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
             Running
-          </Badge>
+          </span>
         {:else if session.runtimeState === 'waiting_approval'}
           <Badge tone="warn">Waiting Approval</Badge>
         {:else if isArchived}
           <Badge tone="neutral">Archived</Badge>
         {/if}
 
-        {#if !isArchived}
-          <!-- Autonomy Policy human toggle (Supervised <-> Auto) -->
-          <div
-            class="ml-1 inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-200/80 p-0.5 text-[10.5px]"
-            title="Supervised asks Approval for shell commands; Auto allows shell, commit, and non-default push inside the Worktree"
-          >
-            <button
-              type="button"
-              disabled={updatingSetting}
-              onclick={() => setAutonomyPolicy('code_default')}
-              class="rounded-full px-2 py-0.5 font-medium transition-colors {session.autonomyPolicy ===
-              'code_default'
-                ? 'bg-base-300 text-base-content'
-                : 'text-base-content/50 hover:text-base-content'}"
-            >
-              Supervised
-            </button>
-            <button
-              type="button"
-              disabled={updatingSetting}
-              onclick={() => setAutonomyPolicy('code_loose')}
-              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors {session.autonomyPolicy ===
-              'code_loose'
-                ? 'bg-warning/20 text-warning'
-                : 'text-base-content/50 hover:text-base-content'}"
-            >
-              <Shield class="h-2.5 w-2.5" />
-              Auto
-            </button>
-          </div>
-
-          <!-- Code Mode toggle: hidden completely when codeMode === 'unsupported' -->
-          {#if session.codeMode !== 'unsupported'}
-            <button
-              type="button"
-              disabled={updatingSetting}
-              onclick={toggleCodeMode}
-              aria-pressed={session.codeMode === 'on'}
-              class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {session.codeMode ===
-              'on'
-                ? 'border-primary/35 bg-primary/15 text-primary'
-                : 'border-base-content/8 bg-base-200/75 text-base-content/55 hover:text-base-content'}"
-              title="Toggle provider Code Mode"
-            >
-              <Code2 class="h-3 w-3" />
-              Code Mode
-            </button>
-          {/if}
-        {/if}
-
-        <div class="ml-auto flex shrink-0 items-center gap-1">
-          {#if isRunning}
-            <Button variant="danger" size="xs" disabled={stopping} onclick={handleStop}>
-              <Square class="h-3 w-3 fill-current" />
-              Stop
-            </Button>
-          {/if}
-
-          {#if !isArchived}
-            <button
-              type="button"
-              disabled={archiving || isRunning}
-              onclick={() => handleArchive(false)}
-              class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200 hover:text-base-content disabled:opacity-40"
-              title="Archive Code Session"
-              aria-label="Archive Code Session"
-            >
-              <Archive class="h-3.5 w-3.5" />
-            </button>
-          {/if}
-
+        <div class="relative ml-auto shrink-0">
           <button
+            bind:this={sessionMenuTriggerEl}
             type="button"
-            disabled={deleting || isRunning}
-            onclick={() => handleDelete(false)}
-            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-error/15 hover:text-error disabled:opacity-40"
-            title="Delete Code Session"
-            aria-label="Delete Code Session"
+            onclick={() => (sessionMenuOpen = !sessionMenuOpen)}
+            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200 hover:text-base-content"
+            title="Code Session actions"
+            aria-label="Code Session actions"
+            aria-haspopup="menu"
+            aria-expanded={sessionMenuOpen}
           >
-            <Trash2 class="h-3.5 w-3.5" />
+            <MoreHorizontal class="h-3.5 w-3.5" />
           </button>
+
+          {#if sessionMenuOpen}
+            <div
+              bind:this={sessionMenuPanelEl}
+              role="menu"
+              class="floating-panel absolute top-full right-0 z-40 mt-1.5 w-44 overflow-hidden rounded-xl border border-base-content/10 bg-base-200 py-1 shadow-lg"
+            >
+              {#if !isArchived}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={archiving || isRunning}
+                  onclick={() => {
+                    closeSessionMenu(false);
+                    void handleArchive(false);
+                  }}
+                  class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-base-content/80 transition-colors hover:bg-base-300/70 disabled:opacity-40"
+                >
+                  <Archive class="h-3.5 w-3.5" />
+                  Archive
+                </button>
+              {/if}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={deleting || isRunning}
+                onclick={() => {
+                  closeSessionMenu(false);
+                  void handleDelete(false);
+                }}
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-error/85 transition-colors hover:bg-error/10 disabled:opacity-40"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                Delete
+              </button>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -759,6 +760,56 @@
               <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/45 opacity-75">
                 +{session.mounts.length - 1}
               </span>
+            {/if}
+
+            <div
+              class="inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-100/70 p-0.5 text-[10.5px]"
+              role="group"
+              aria-label="Autonomy Policy"
+              title="Supervised asks Approval for shell commands; Auto allows shell, commit, and non-default push inside the Worktree"
+            >
+              <button
+                type="button"
+                disabled={updatingSetting}
+                onclick={() => setAutonomyPolicy('code_default')}
+                aria-pressed={session.autonomyPolicy === 'code_default'}
+                class="rounded-full px-2 py-0.5 font-medium transition-colors {session.autonomyPolicy ===
+                'code_default'
+                  ? 'bg-base-300 text-base-content'
+                  : 'text-base-content/50 hover:text-base-content'}"
+              >
+                Supervised
+              </button>
+              <button
+                type="button"
+                disabled={updatingSetting}
+                onclick={() => setAutonomyPolicy('code_loose')}
+                aria-pressed={session.autonomyPolicy === 'code_loose'}
+                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors {session.autonomyPolicy ===
+                'code_loose'
+                  ? 'bg-warning/20 text-warning'
+                  : 'text-base-content/50 hover:text-base-content'}"
+              >
+                <Shield class="h-2.5 w-2.5" />
+                Auto
+              </button>
+            </div>
+
+            {#if session.codeMode !== 'unsupported'}
+              <button
+                type="button"
+                disabled={updatingSetting}
+                onclick={toggleCodeMode}
+                aria-pressed={session.codeMode === 'on'}
+                class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {session.codeMode ===
+                'on'
+                  ? 'border-primary/35 bg-primary/15 text-primary'
+                  : 'border-base-content/8 bg-base-100/70 text-base-content/55 hover:text-base-content'}"
+                title="Toggle provider Code Mode"
+              >
+                <Code2 class="h-3 w-3" />
+                Code Mode
+              </button>
             {/if}
           {/snippet}
 
