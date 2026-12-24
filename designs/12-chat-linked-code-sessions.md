@@ -17,7 +17,7 @@ This spec supersedes the Phase 6 conversation **Bot** card layout (`CodeSessionB
 - Do **NOT** add an inline prompt/steer text input or inline `Approve Once` / `Deny` buttons inside the chat popover. Direct prompting and full **Approval** review remain on the Code Session canvas (`CodeSessionCanvas.svelte`) and Approvals Inbox.
 - Do **NOT** add a "Re-link to chat" action or allow `PATCH /code-sessions/:id` to set a non-null `linkedConversationId` in v1.
 - Do **NOT** roll up **Thread**-linked **Code Sessions** into the parent **Channel** or **Direct Chat** header. Each conversation (**Direct Chat**, **Channel**, **Thread**) is strictly scoped to its own `linkedConversationId`.
-- Do **NOT** render nested Phase 7 child **Code Sessions** in the chat popover; filter to root sessions (`parentCodeSessionId === null`) as the Phase 7 seam ([08-orchestration.md](./08-orchestration.md)).
+- Do **NOT** render nested Phase 7 child **Code Sessions** as popover rows; filter to root sessions (`parentCodeSessionId === null`). A quiet descendant signal on the root row is specified in [08-orchestration.md](./08-orchestration.md).
 - Do **NOT** add a 4th tab to `RightInspector.svelte` or add a second full-width top bar (`06-ui-ux-design.md`).
 - Do **NOT** build a standalone mobile app. Document and implement CSS responsive bottom-sheet behavior at `< 640px` so the component degrades cleanly on narrow viewports and future mobile targets.
 

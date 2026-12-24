@@ -50,15 +50,11 @@ _Avoid_: Workspace, checkout, working copy
 
 **Code Session**:
 Durable coding work executed by a **Provider Profile** and mounting any number of **Worktrees**. When launched by a **Bot**, it is linked to that **Bot** for steering and to the launching **Direct Chat**, **Channel**, or **Thread** for chat visibility (which can be unlinked without affecting the **Bot** link); it may also be a child of another **Code Session**.
-_Avoid_: Session, thread, chat
+_Avoid_: Session, thread, chat, Consult, collaborative session
 
 **Code Session Reference**:
 A read-only pointer to a **Code Session** attached to a single message in a **Direct Chat**, **Channel**, or **Thread** so a **Bot** can inspect its context.
 _Avoid_: Link Code Session, linked session, pinned session
-
-**Consult**:
-A child **Code Session** whose run ends by returning one result to its parent. The **Code Session** remains until it is archived.
-_Avoid_: Sub-agent, subagent
 
 **Brief**:
 The instructions a parent **Code Session** writes for one child **Code Session** when it spawns that child.
@@ -73,11 +69,11 @@ A GitHub proposal to merge a branch. Singularity treats GitHub as the live sourc
 _Avoid_: PR, merge request, change request
 
 **Pull Request Binding**:
-The persisted association of a **Pull Request** with a **Code Session**. The association survives refresh, archive, and removal of the session's managed **Worktrees**.
+The persisted association of a **Pull Request** with the **Code Session** that opened or updated it. The association survives refresh, archive, and removal of the session's managed **Worktrees**. A parent **Code Session** surface may also show descendant bindings.
 _Avoid_: bind_pr, session-PR link, PR attachment
 
 **Primary Pull Request**:
-The bound **Pull Request** whose glance status is shown on a **Code Session** row. A human pin wins; otherwise Singularity matches the **Default Worktree**, then falls back through the session's other bindings.
+The **Pull Request** whose glance status is shown on a **Code Session** row. A human pin wins. Otherwise Singularity matches the **Default Worktree**, then falls back through that session's other bindings and, on a parent row, its descendants' bindings.
 _Avoid_: main PR, current PR, notable PR
 
 ### Providers
