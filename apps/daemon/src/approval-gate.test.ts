@@ -38,6 +38,7 @@ describe('ApprovalGate', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -53,6 +54,7 @@ describe('ApprovalGate', () => {
       commandOverride: null,
       args: [],
       defaultModel: null,
+      childDefaultModel: null,
       envSecretRefs: {},
       capabilities: {
         supportsLoadSession: false,

@@ -12,6 +12,7 @@ function makeProfile(overrides: Partial<ProviderProfile> & { id: string; name: s
     commandOverride: null,
     args: [],
     defaultModel: null,
+    childDefaultModel: null,
     envSecretRefs: {},
     capabilities: {
       supportsLoadSession: true,

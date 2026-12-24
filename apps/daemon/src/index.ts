@@ -77,6 +77,7 @@ async function main(): Promise<void> {
       storage,
       workspaceId: workspace.id,
       approvalGate: daemon.approvalGate,
+      codeSessionOrchestrator: daemon.codeSessionOrchestrator,
     });
     if (recovery.interruptedMessages > 0) {
       console.log(

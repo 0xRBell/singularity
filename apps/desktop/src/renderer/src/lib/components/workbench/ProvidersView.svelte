@@ -387,6 +387,53 @@
                 </div>
               {/if}
 
+              <div class="mt-3 grid grid-cols-2 gap-2">
+                <label class="block text-[11px] text-base-content/60">
+                  Default model
+                  <input
+                    value={profile.defaultModel ?? ''}
+                    onchange={(e) =>
+                      void workspaceStore.updateProfile(profile.id, {
+                        defaultModel: e.currentTarget.value.trim() || null,
+                      })}
+                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
+                  />
+                </label>
+                <label class="block text-[11px] text-base-content/60">
+                  Default reasoning
+                  <input
+                    value={profile.defaultReasoningLevel ?? ''}
+                    onchange={(e) =>
+                      void workspaceStore.updateProfile(profile.id, {
+                        defaultReasoningLevel: e.currentTarget.value.trim() || null,
+                      })}
+                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
+                  />
+                </label>
+                <label class="block text-[11px] text-base-content/60">
+                  Child default model
+                  <input
+                    value={profile.childDefaultModel ?? ''}
+                    onchange={(e) =>
+                      void workspaceStore.updateProfile(profile.id, {
+                        childDefaultModel: e.currentTarget.value.trim() || null,
+                      })}
+                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
+                  />
+                </label>
+                <label class="block text-[11px] text-base-content/60">
+                  Child default reasoning
+                  <input
+                    value={profile.childDefaultReasoningLevel ?? ''}
+                    onchange={(e) =>
+                      void workspaceStore.updateProfile(profile.id, {
+                        childDefaultReasoningLevel: e.currentTarget.value.trim() || null,
+                      })}
+                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
+                  />
+                </label>
+              </div>
+
               {#if testErrors[profile.id]}
                 <div class="mt-2.5 text-[11px] text-error">{testErrors[profile.id]}</div>
               {/if}

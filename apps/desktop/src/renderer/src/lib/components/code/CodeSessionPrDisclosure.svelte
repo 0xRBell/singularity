@@ -18,6 +18,10 @@
     orderPullRequestBindingsForDisclosure,
     truncatePrTitle,
   } from '$lib/pull-request-glance';
+  import {
+    parentGlancePullRequest,
+    treePullRequestBindings,
+  } from '$lib/code-session-tree';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
@@ -48,12 +52,15 @@
   let errorMsg = $state<string | null>(null);
   let panelHeight = $state(240);
 
-  let orderedBindings = $derived(
-    orderPullRequestBindingsForDisclosure(
-      session.pullRequestBindings,
-      session.primaryPullRequest,
-    ),
-  );
+  let treeBindings = $derived(treePullRequestBindings(session, codeSessionsStore.sessions));
+  let glancePr = $derived(parentGlancePullRequest(session, codeSessionsStore.sessions));
+  let orderedBindings = $derived(orderPullRequestBindingsForDisclosure(treeBindings, glancePr));
+
+  function ownsBinding(binding: PullRequestBinding): boolean {
+    return (session.pullRequestBindings ?? []).some((owned) =>
+      isSamePullRequestIdentity(owned, binding),
+    );
+  }
 
   let panelStyle = $derived.by(() => {
     const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -240,37 +247,39 @@
               <ExternalLink class="h-3 w-3" />
               <span>Open</span>
             </button>
-            <button
-              type="button"
-              disabled={Boolean(actionBusyKey)}
-              onclick={() => handleTogglePin(binding, isPinned)}
-              class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors disabled:opacity-45 {isPinned
-                ? 'bg-primary/12 text-primary hover:bg-primary/20'
-                : 'text-base-content/60 hover:bg-base-300/65 hover:text-base-content'}"
-              title={isPinned ? 'Unpin Primary Pull Request' : 'Pin as Primary Pull Request'}
-              aria-label={isPinned
-                ? `Unpin #${binding.number} ${binding.title}`
-                : `Pin #${binding.number} ${binding.title} as primary`}
-            >
-              {#if isPinned}
-                <PinOff class="h-3 w-3" />
-                <span>Unpin</span>
-              {:else}
-                <Pin class="h-3 w-3" />
-                <span>Pin</span>
-              {/if}
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(actionBusyKey)}
-              onclick={() => handleUnbind(binding)}
-              class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-base-content/55 transition-colors hover:bg-error/12 hover:text-error disabled:opacity-45"
-              title="Unbind Pull Request"
-              aria-label="Unbind #{binding.number} {binding.title}"
-            >
-              <Unlink class="h-3 w-3" />
-              <span>Unbind</span>
-            </button>
+            {#if ownsBinding(binding)}
+              <button
+                type="button"
+                disabled={Boolean(actionBusyKey)}
+                onclick={() => handleTogglePin(binding, isPinned)}
+                class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors disabled:opacity-45 {isPinned
+                  ? 'bg-primary/12 text-primary hover:bg-primary/20'
+                  : 'text-base-content/60 hover:bg-base-300/65 hover:text-base-content'}"
+                title={isPinned ? 'Unpin Primary Pull Request' : 'Pin as Primary Pull Request'}
+                aria-label={isPinned
+                  ? `Unpin #${binding.number} ${binding.title}`
+                  : `Pin #${binding.number} ${binding.title} as primary`}
+              >
+                {#if isPinned}
+                  <PinOff class="h-3 w-3" />
+                  <span>Unpin</span>
+                {:else}
+                  <Pin class="h-3 w-3" />
+                  <span>Pin</span>
+                {/if}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(actionBusyKey)}
+                onclick={() => handleUnbind(binding)}
+                class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-base-content/55 transition-colors hover:bg-error/12 hover:text-error disabled:opacity-45"
+                title="Unbind Pull Request"
+                aria-label="Unbind #{binding.number} {binding.title}"
+              >
+                <Unlink class="h-3 w-3" />
+                <span>Unbind</span>
+              </button>
+            {/if}
             {#if actionBusyKey === `pin:${key}` || actionBusyKey === `unbind:${key}`}
               <span class="loading loading-spinner loading-xs ml-1 text-base-content/40"></span>
             {/if}

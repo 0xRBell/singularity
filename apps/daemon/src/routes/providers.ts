@@ -127,6 +127,8 @@ export function createProviderRoutes(
       args: body.data.args ?? [],
       defaultModel: body.data.defaultModel ?? null,
       defaultReasoningLevel: body.data.defaultReasoningLevel ?? null,
+      childDefaultModel: body.data.childDefaultModel ?? null,
+      childDefaultReasoningLevel: body.data.childDefaultReasoningLevel ?? null,
       envSecretRefs: body.data.envSecretRefs ?? {},
       capabilities: DriverCapabilitiesSchema.parse({}),
       modelCatalog: ProviderModelCatalogSchema.parse({}),
@@ -165,6 +167,14 @@ export function createProviderRoutes(
         body.data.defaultReasoningLevel !== undefined
           ? body.data.defaultReasoningLevel
           : (existing.defaultReasoningLevel ?? null),
+      childDefaultModel:
+        body.data.childDefaultModel !== undefined
+          ? body.data.childDefaultModel
+          : (existing.childDefaultModel ?? null),
+      childDefaultReasoningLevel:
+        body.data.childDefaultReasoningLevel !== undefined
+          ? body.data.childDefaultReasoningLevel
+          : (existing.childDefaultReasoningLevel ?? null),
       envSecretRefs: body.data.envSecretRefs ?? existing.envSecretRefs,
       updatedAt: new Date().toISOString(),
     };

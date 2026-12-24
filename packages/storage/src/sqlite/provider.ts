@@ -2,13 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   ChecklistSchema,
   finalizeChecklistInFlight,
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
+  WorkspaceSettingsSchema,
   type ActorKind,
   type Approval,
   type ApprovalCategory,
@@ -64,12 +65,13 @@ import {
   type SessionPointer,
   type SessionState,
   type Workspace,
-  type WorkspaceSettings,
   type Worktree,
   type WorktreeOrigin,
 } from '@singularity/contracts';
 import type {
   ClaimWriterLocksResult,
+  CodeSessionPendingWake,
+  CodeSessionPendingWakeKind,
   DeleteChannelResult,
   MessageSearchHit,
   PullRequestBindingRecord,
@@ -149,7 +151,7 @@ function toWorkspace(row: typeof schema.workspacesTable.$inferSelect): Workspace
     baseSystemPrompt: row.baseSystemPrompt,
     maxAutonomousHops: row.maxAutonomousHops,
     isolationGlobalEnabled: row.isolationGlobalEnabled,
-    settings: parseJson<WorkspaceSettings>(row.settingsJson),
+    settings: WorkspaceSettingsSchema.parse(parseJson<unknown>(row.settingsJson)),
     initialized: row.initialized,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -180,6 +182,8 @@ function toProviderProfile(
     args: parseJson<string[]>(row.argsJson),
     defaultModel: row.defaultModel,
     defaultReasoningLevel: row.defaultReasoningLevel ?? null,
+    childDefaultModel: row.childDefaultModel ?? null,
+    childDefaultReasoningLevel: row.childDefaultReasoningLevel ?? null,
     envSecretRefs: parseJson<Record<string, string>>(row.envSecretRefsJson),
     capabilities: parseJson<DriverCapabilities>(row.capabilitiesJson),
     modelCatalog: parseModelCatalog(row.modelCatalogJson),
@@ -430,8 +434,25 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     linkedConversationId: row.linkedConversationId,
     linkedBotId: row.linkedBotId,
     checklist: parseChecklistJson(row.checklistJson),
+    unattendedSpawnCount: row.unattendedSpawnCount ?? 0,
+    childCount: 0,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function toPendingWake(
+  row: typeof schema.codeSessionPendingWakesTable.$inferSelect,
+): CodeSessionPendingWake {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    targetCodeSessionId: row.targetCodeSessionId,
+    sourceCodeSessionId: row.sourceCodeSessionId,
+    kind: row.kind as CodeSessionPendingWakeKind,
+    codeMessageId: row.codeMessageId,
+    payloadJson: row.payloadJson,
+    createdAt: row.createdAt,
   };
 }
 
@@ -534,6 +555,15 @@ function buildRepositories(
   sqlite: Database.Database,
   db: BetterSQLite3Database<typeof schema>,
 ): StorageRepositories {
+  const withChildCount = (
+    session: Omit<CodeSession, 'childCount'> & { childCount?: number },
+  ): CodeSession => {
+    const row = sqlite
+      .prepare('SELECT COUNT(*) AS count FROM code_sessions WHERE parent_code_session_id = ?')
+      .get(session.id) as { count: number };
+    return { ...session, childCount: row.count };
+  };
+
   return {
     workspaces: {
       async getById(id) {
@@ -615,6 +645,8 @@ function buildRepositories(
           argsJson: JSON.stringify(profile.args),
           defaultModel: profile.defaultModel,
           defaultReasoningLevel: profile.defaultReasoningLevel ?? null,
+          childDefaultModel: profile.childDefaultModel ?? null,
+          childDefaultReasoningLevel: profile.childDefaultReasoningLevel ?? null,
           envSecretRefsJson: JSON.stringify(profile.envSecretRefs),
           capabilitiesJson: JSON.stringify(profile.capabilities),
           modelCatalogJson: JSON.stringify(normalizedCatalog),
@@ -633,6 +665,8 @@ function buildRepositories(
               argsJson: values.argsJson,
               defaultModel: values.defaultModel,
               defaultReasoningLevel: values.defaultReasoningLevel,
+              childDefaultModel: values.childDefaultModel,
+              childDefaultReasoningLevel: values.childDefaultReasoningLevel,
               envSecretRefsJson: values.envSecretRefsJson,
               capabilitiesJson: values.capabilitiesJson,
               modelCatalogJson: values.modelCatalogJson,
@@ -644,6 +678,8 @@ function buildRepositories(
         return {
           ...profile,
           defaultReasoningLevel: values.defaultReasoningLevel,
+          childDefaultModel: values.childDefaultModel,
+          childDefaultReasoningLevel: values.childDefaultReasoningLevel,
           modelCatalog: normalizedCatalog,
         };
       },
@@ -2028,7 +2064,7 @@ function buildRepositories(
           .where(and(...conds))
           .orderBy(desc(schema.codeSessionsTable.updatedAt), desc(schema.codeSessionsTable.createdAt))
           .all()
-          .map(toCodeSession);
+          .map((row) => withChildCount(toCodeSession(row)));
       },
       async getById(id) {
         const row = db
@@ -2036,7 +2072,7 @@ function buildRepositories(
           .from(schema.codeSessionsTable)
           .where(eq(schema.codeSessionsTable.id, id))
           .get();
-        return row ? toCodeSession(row) : null;
+        return row ? withChildCount(toCodeSession(row)) : null;
       },
       async upsert(session) {
         const values = {
@@ -2059,6 +2095,7 @@ function buildRepositories(
             session.checklist && session.checklist.items.length > 0
               ? JSON.stringify(session.checklist)
               : null,
+          unattendedSpawnCount: session.unattendedSpawnCount ?? 0,
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
         };
@@ -2085,14 +2122,19 @@ function buildRepositories(
           })
           .run();
         const persisted = db
-          .select({ checklistJson: schema.codeSessionsTable.checklistJson })
+          .select({
+            checklistJson: schema.codeSessionsTable.checklistJson,
+            unattendedSpawnCount: schema.codeSessionsTable.unattendedSpawnCount,
+          })
           .from(schema.codeSessionsTable)
           .where(eq(schema.codeSessionsTable.id, session.id))
           .get();
-        return {
+        return withChildCount({
           ...session,
+          unattendedSpawnCount: persisted?.unattendedSpawnCount ?? values.unattendedSpawnCount,
+          childCount: session.childCount ?? 0,
           checklist: parseChecklistJson(persisted?.checklistJson),
-        };
+        });
       },
       async setChecklist(codeSessionId, checklist) {
         db.update(schema.codeSessionsTable)
@@ -2271,6 +2313,102 @@ function buildRepositories(
           )
           .run();
         return res.changes;
+      },
+      async listChildren(parentCodeSessionId, opts) {
+        const conds = [eq(schema.codeSessionsTable.parentCodeSessionId, parentCodeSessionId)];
+        if (!opts?.includeArchived) {
+          conds.push(eq(schema.codeSessionsTable.status, 'active'));
+        }
+        return db
+          .select()
+          .from(schema.codeSessionsTable)
+          .where(and(...conds))
+          .orderBy(asc(schema.codeSessionsTable.createdAt), asc(schema.codeSessionsTable.id))
+          .all()
+          .map((row) => withChildCount(toCodeSession(row)));
+      },
+      async listSubtree(rootCodeSessionId, opts) {
+        const root = db
+          .select()
+          .from(schema.codeSessionsTable)
+          .where(eq(schema.codeSessionsTable.id, rootCodeSessionId))
+          .get();
+        if (!root) return [];
+        const collected: CodeSession[] = [];
+        const queue = [rootCodeSessionId];
+        const seen = new Set<string>();
+        while (queue.length > 0) {
+          const currentId = queue.shift();
+          if (!currentId || seen.has(currentId)) continue;
+          seen.add(currentId);
+          const row = db
+            .select()
+            .from(schema.codeSessionsTable)
+            .where(eq(schema.codeSessionsTable.id, currentId))
+            .get();
+          if (!row) continue;
+          if (opts?.includeArchived || row.status === 'active' || row.id === rootCodeSessionId) {
+            collected.push(withChildCount(toCodeSession(row)));
+          }
+          const children = db
+            .select({ id: schema.codeSessionsTable.id })
+            .from(schema.codeSessionsTable)
+            .where(eq(schema.codeSessionsTable.parentCodeSessionId, currentId))
+            .orderBy(asc(schema.codeSessionsTable.createdAt), asc(schema.codeSessionsTable.id))
+            .all();
+          for (const child of children) {
+            queue.push(child.id);
+          }
+        }
+        return collected;
+      },
+      async getRoot(codeSessionId) {
+        let currentId: string | null = codeSessionId;
+        const seen = new Set<string>();
+        while (currentId) {
+          if (seen.has(currentId)) return null;
+          seen.add(currentId);
+          const row = db
+            .select()
+            .from(schema.codeSessionsTable)
+            .where(eq(schema.codeSessionsTable.id, currentId))
+            .get();
+          if (!row) return null;
+          if (!row.parentCodeSessionId) {
+            return withChildCount(toCodeSession(row));
+          }
+          currentId = row.parentCodeSessionId;
+        }
+        return null;
+      },
+      async countChildren(parentCodeSessionId) {
+        const row = sqlite
+          .prepare(
+            'SELECT COUNT(*) AS count FROM code_sessions WHERE parent_code_session_id = ?',
+          )
+          .get(parentCodeSessionId) as { count: number };
+        return row.count;
+      },
+      async incrementUnattendedSpawnCount(rootCodeSessionId, by) {
+        sqlite
+          .prepare(
+            `UPDATE code_sessions
+             SET unattended_spawn_count = unattended_spawn_count + ?
+             WHERE id = ? AND parent_code_session_id IS NULL`,
+          )
+          .run(by, rootCodeSessionId);
+        const row = db
+          .select({ count: schema.codeSessionsTable.unattendedSpawnCount })
+          .from(schema.codeSessionsTable)
+          .where(eq(schema.codeSessionsTable.id, rootCodeSessionId))
+          .get();
+        return row?.count ?? 0;
+      },
+      async resetUnattendedSpawnCount(rootCodeSessionId) {
+        db.update(schema.codeSessionsTable)
+          .set({ unattendedSpawnCount: 0 })
+          .where(eq(schema.codeSessionsTable.id, rootCodeSessionId))
+          .run();
       },
     },
 
@@ -2595,14 +2733,20 @@ function buildRepositories(
           return { messages: [], hasMore: false };
         }
 
-        const conds = [eq(schema.codeMessagesTable.codeSessionId, codeSessionId)];
+        const conds = [
+          or(
+            eq(schema.codeMessagesTable.codeSessionId, codeSessionId),
+            eq(schema.codeMessagesTable.counterpartCodeSessionId, codeSessionId),
+          )!,
+        ];
 
         if (opts?.beforeId) {
           const anchor = sqlite
             .prepare(
-              'SELECT created_at AS createdAt, rowid FROM code_messages WHERE id = ? AND code_session_id = ?',
+              `SELECT created_at AS createdAt, rowid FROM code_messages
+               WHERE id = ? AND (code_session_id = ? OR counterpart_code_session_id = ?)`,
             )
-            .get(opts.beforeId, codeSessionId) as
+            .get(opts.beforeId, codeSessionId, codeSessionId) as
             | { createdAt: string; rowid: number }
             | undefined;
           if (!anchor) {
@@ -2762,6 +2906,63 @@ function buildRepositories(
           result[row.codeSessionId] = row.status;
         }
         return result;
+      },
+    },
+
+    codeSessionPendingWakes: {
+      async insert(wake) {
+        db.insert(schema.codeSessionPendingWakesTable)
+          .values({
+            id: wake.id,
+            workspaceId: wake.workspaceId,
+            targetCodeSessionId: wake.targetCodeSessionId,
+            sourceCodeSessionId: wake.sourceCodeSessionId,
+            kind: wake.kind,
+            codeMessageId: wake.codeMessageId,
+            payloadJson: wake.payloadJson,
+            createdAt: wake.createdAt,
+          })
+          .run();
+        return wake;
+      },
+      async listByTarget(targetCodeSessionId) {
+        return db
+          .select()
+          .from(schema.codeSessionPendingWakesTable)
+          .where(eq(schema.codeSessionPendingWakesTable.targetCodeSessionId, targetCodeSessionId))
+          .orderBy(
+            asc(schema.codeSessionPendingWakesTable.createdAt),
+            asc(schema.codeSessionPendingWakesTable.id),
+          )
+          .all()
+          .map(toPendingWake);
+      },
+      async listByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.codeSessionPendingWakesTable)
+          .where(eq(schema.codeSessionPendingWakesTable.workspaceId, workspaceId))
+          .orderBy(
+            asc(schema.codeSessionPendingWakesTable.createdAt),
+            asc(schema.codeSessionPendingWakesTable.id),
+          )
+          .all()
+          .map(toPendingWake);
+      },
+      async deleteByIds(ids) {
+        if (ids.length === 0) return 0;
+        const res = db
+          .delete(schema.codeSessionPendingWakesTable)
+          .where(inArray(schema.codeSessionPendingWakesTable.id, ids))
+          .run();
+        return res.changes;
+      },
+      async deleteByTarget(targetCodeSessionId) {
+        const res = db
+          .delete(schema.codeSessionPendingWakesTable)
+          .where(eq(schema.codeSessionPendingWakesTable.targetCodeSessionId, targetCodeSessionId))
+          .run();
+        return res.changes;
       },
     },
   };

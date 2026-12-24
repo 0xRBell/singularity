@@ -61,6 +61,8 @@ export const ProviderProfileSchema = z.object({
   args: z.array(z.string()).default([]),
   defaultModel: z.string().nullable().default(null),
   defaultReasoningLevel: z.string().nullable().optional(),
+  childDefaultModel: z.string().nullable().default(null),
+  childDefaultReasoningLevel: z.string().nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).default({}),
   capabilities: DriverCapabilitiesSchema.prefault({}),
   modelCatalog: ProviderModelCatalogSchema.optional(),
@@ -77,6 +79,8 @@ export const CreateProviderProfileInputSchema = z.object({
   args: z.array(z.string()).optional(),
   defaultModel: z.string().trim().min(1).nullable().optional(),
   defaultReasoningLevel: z.string().trim().min(1).nullable().optional(),
+  childDefaultModel: z.string().trim().min(1).nullable().optional(),
+  childDefaultReasoningLevel: z.string().trim().min(1).nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).optional(),
 });
 export type CreateProviderProfileInput = z.infer<typeof CreateProviderProfileInputSchema>;

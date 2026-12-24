@@ -36,6 +36,7 @@ describe('DriverRegistry & Discovery', () => {
       commandOverride: null,
       args: [],
       defaultModel: null,
+      childDefaultModel: null,
       envSecretRefs: {},
       capabilities: {
         supportsLoadSession: false,

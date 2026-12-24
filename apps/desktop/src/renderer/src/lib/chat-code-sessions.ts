@@ -4,6 +4,7 @@ import type {
   CodeSessionSummary,
   Conversation,
 } from '@singularity/contracts';
+import { descendantSignal } from './code-session-tree';
 
 export type ChatCodeSessionAttentionState =
   | 'waiting_approval'
@@ -27,6 +28,8 @@ export interface ChatCodeSessionRowViewModel {
   canStop: boolean;
   showBotAttribution: boolean;
   statusLabel: string | null;
+  descendantCount: number;
+  descendantRunningCount: number;
 }
 
 export interface ChatCodeSessionsChipViewModel {
@@ -196,6 +199,7 @@ function buildRow(
     approvalsHydrated?: boolean;
     attributionMode: BotAttributionMode;
     directChatBotId?: string | null;
+    sessions?: readonly CodeSessionSummary[];
   },
 ): ChatCodeSessionRowViewModel {
   const pendingApprovalCount = computePendingApprovalCount(
@@ -208,6 +212,7 @@ function buildRow(
   const canStop =
     session.status === 'active' &&
     (attentionState === 'running' || attentionState === 'waiting_approval');
+  const descendants = descendantSignal(options.sessions ?? [], session.id);
 
   return {
     session,
@@ -227,6 +232,8 @@ function buildRow(
       session.status === 'archived'
         ? 'Archived'
         : ATTENTION_STATUS_LABELS[attentionState],
+    descendantCount: descendants.count,
+    descendantRunningCount: descendants.running,
   };
 }
 
@@ -252,6 +259,7 @@ export function projectChatCodeSessions(
         approvalsHydrated: options.approvalsHydrated,
         attributionMode,
         directChatBotId: options.directChatBotId,
+        sessions: options.sessions,
       }),
     )
     .sort((a, b) => {
@@ -271,6 +279,7 @@ export function projectChatCodeSessions(
         approvalsHydrated: options.approvalsHydrated,
         attributionMode,
         directChatBotId: options.directChatBotId,
+        sessions: options.sessions,
       }),
     )
     .sort((a, b) => {

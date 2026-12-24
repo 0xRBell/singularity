@@ -3,6 +3,17 @@ import { ApprovalSchema } from './approvals.js';
 import { ChecklistSchema } from './checklists.js';
 import { MessageBlockSchema, MessageStatusSchema } from './conversations.js';
 
+export {
+  CodeBriefSchema,
+  EditedSplitPayloadSchema,
+  SpawnChildSpecSchema,
+  SpawnCodeSessionInputSchema,
+  type CodeBrief,
+  type EditedSplitPayload,
+  type SpawnChildSpec,
+  type SpawnCodeSessionInput,
+} from './code-brief.js';
+
 const SafeProjectPathSchema = z
   .string()
   .trim()
@@ -78,10 +89,32 @@ export const CodeSessionSchema = z.object({
   linkedConversationId: z.string().min(1).nullable().default(null),
   linkedBotId: z.string().min(1).nullable().default(null),
   checklist: ChecklistSchema.nullable().optional(),
+  unattendedSpawnCount: z.number().int().min(0).default(0).optional(),
+  childCount: z.number().int().min(0).default(0).optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
 export type CodeSession = z.infer<typeof CodeSessionSchema>;
+
+export const MessageCodeSessionInputSchema = z.object({
+  targetCodeSessionId: z.string().min(1),
+  contentMd: z.string().trim().min(1),
+});
+export type MessageCodeSessionInput = z.infer<typeof MessageCodeSessionInputSchema>;
+
+export const CombinePullRequestInputSchema = z.object({
+  childSessionIds: z.array(z.string().min(1)).min(1),
+  title: z.string().trim().min(1).max(200).optional(),
+  baseBranch: z.string().trim().min(1).optional(),
+  branch: z.string().trim().min(1).optional(),
+});
+export type CombinePullRequestInput = z.infer<typeof CombinePullRequestInputSchema>;
+
+export const CombinePullRequestResponseSchema = z.object({
+  turnId: z.string().min(1),
+  worktreeId: z.string().min(1),
+});
+export type CombinePullRequestResponse = z.infer<typeof CombinePullRequestResponseSchema>;
 
 export const CodeSessionMountSchema = z.object({
   workspaceId: z.string().min(1),
@@ -289,6 +322,59 @@ export function selectPrimaryPullRequest(
   return [...bindings].sort(compareBindingsByRecency)[0] ?? null;
 }
 
+const PARENT_DESCENDANT_GLANCE_URGENCY: Record<PullRequestGlance, number> = {
+  conflicts: 0,
+  checks_failing: 1,
+  changes_requested: 2,
+  checks_pending: 3,
+  ready: 4,
+  open: 5,
+  draft: 6,
+  merged: 7,
+  closed: 8,
+};
+
+function compareDescendantBindings(a: PullRequestBinding, b: PullRequestBinding): number {
+  const urgency =
+    PARENT_DESCENDANT_GLANCE_URGENCY[a.glance] - PARENT_DESCENDANT_GLANCE_URGENCY[b.glance];
+  if (urgency !== 0) return urgency;
+  return compareBindingsByRecency(a, b);
+}
+
+/**
+ * Selects the Primary Pull Request for a parent Code Session row (§3.4).
+ * 1. Human pin if it matches a current parent binding.
+ * 2. Else the parent's own Primary Pull Request.
+ * 3. Else the most urgent descendant glance.
+ * 4. Empty parent and descendant bindings -> null.
+ */
+export function selectParentPrimaryPullRequest(
+  parentBindings: readonly PullRequestBinding[],
+  parentPin: PullRequestIdentity | null | undefined,
+  parentDefaultHeadRefName: string | null | undefined,
+  descendantBindings: readonly PullRequestBinding[],
+): PullRequestBinding | null {
+  if (parentPin) {
+    const pinHost = parentPin.host.toLowerCase();
+    const pinOwner = parentPin.owner.toLowerCase();
+    const pinRepo = parentPin.repo.toLowerCase();
+    const pinned = parentBindings.find(
+      (b) =>
+        b.host.toLowerCase() === pinHost &&
+        b.owner.toLowerCase() === pinOwner &&
+        b.repo.toLowerCase() === pinRepo &&
+        b.number === parentPin.number,
+    );
+    if (pinned) return pinned;
+  }
+
+  const parentPrimary = selectPrimaryPullRequest(parentBindings, null, parentDefaultHeadRefName);
+  if (parentPrimary) return parentPrimary;
+
+  if (descendantBindings.length === 0) return null;
+  return [...descendantBindings].sort(compareDescendantBindings)[0] ?? null;
+}
+
 export const WorktreeFileEntrySchema = z.object({
   name: z.string(),
   path: z.string(),
@@ -377,6 +463,23 @@ export const ListCodeSessionsResponseSchema = z.object({
 });
 export type ListCodeSessionsResponse = z.infer<typeof ListCodeSessionsResponseSchema>;
 
+export type CodeSessionTreeNode = CodeSessionSummary & {
+  children: CodeSessionTreeNode[];
+  descendantPullRequestBindings: PullRequestBinding[];
+};
+
+export const CodeSessionTreeNodeSchema: z.ZodType<CodeSessionTreeNode> = CodeSessionSummarySchema.extend(
+  {
+    children: z.lazy(() => z.array(CodeSessionTreeNodeSchema)),
+    descendantPullRequestBindings: z.array(PullRequestBindingSchema).default([]),
+  },
+);
+
+export const GetCodeSessionTreeResponseSchema = z.object({
+  root: CodeSessionTreeNodeSchema,
+});
+export type GetCodeSessionTreeResponse = z.infer<typeof GetCodeSessionTreeResponseSchema>;
+
 export const CreateCodeSessionInputSchema = z.object({
   projectId: z.string().min(1),
   prompt: z.string().trim().min(1, 'Prompt cannot be empty'),
@@ -455,6 +558,20 @@ export const StopCodeSessionResponseSchema = z.object({
   turnId: z.string().min(1).nullable(),
 });
 export type StopCodeSessionResponse = z.infer<typeof StopCodeSessionResponseSchema>;
+
+export const StopCodeSessionChildrenResponseSchema = z.object({
+  stoppedSessionIds: z.array(z.string().min(1)),
+});
+export type StopCodeSessionChildrenResponse = z.infer<
+  typeof StopCodeSessionChildrenResponseSchema
+>;
+
+export const SpawnManualChildResponseSchema = z.object({
+  child: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema),
+  turnId: z.string().min(1),
+});
+export type SpawnManualChildResponse = z.infer<typeof SpawnManualChildResponseSchema>;
 
 export const AddCodeSessionMountInputSchema = z.object({
   projectId: z.string().min(1),

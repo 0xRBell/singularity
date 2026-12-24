@@ -403,6 +403,17 @@
             </span>
           {/if}
 
+          {#if row.descendantCount > 0}
+            {#if branchLabel || (!isArchived && row.statusLabel)}
+              <span class="text-base-content/25" aria-hidden="true">·</span>
+            {/if}
+            <span class="shrink-0 text-base-content/45">
+              {row.descendantRunningCount > 0
+                ? `${row.descendantRunningCount} child running`
+                : `${row.descendantCount} child${row.descendantCount === 1 ? '' : 'ren'}`}
+            </span>
+          {/if}
+
           {#if linkedBot}
             {#if branchLabel || (!isArchived && row.statusLabel)}
               <span class="text-base-content/25" aria-hidden="true">·</span>

@@ -123,6 +123,31 @@ describe('projectChatCodeSessions', () => {
     expect(result.archivedRows.every((r) => !r.canStop)).toBe(true);
   });
 
+  it('keeps child rows out of the popover and shows a quiet descendant signal on the root', () => {
+    const result = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_1',
+      sessions: [
+        makeSummary({ id: 'cs_root', childCount: 2 }),
+        makeSummary({
+          id: 'cs_child_running',
+          parentCodeSessionId: 'cs_root',
+          runtimeState: 'running',
+        }),
+        makeSummary({
+          id: 'cs_child_idle',
+          parentCodeSessionId: 'cs_root',
+          runtimeState: 'idle',
+        }),
+      ],
+    });
+
+    expect(result.activeRows.map((row) => row.session.id)).toEqual(['cs_root']);
+    expect(result.activeRows[0]?.descendantCount).toBe(2);
+    expect(result.activeRows[0]?.descendantRunningCount).toBe(1);
+  });
+
   it('sorts active rows by urgency rank (waiting_approval > running > failed > interrupted > idle), then updatedAt DESC, then id ASC', () => {
     const result = projectChatCodeSessions({
       conversationId: 'conv_1',

@@ -1387,4 +1387,77 @@ describe('code_session.checklist_updated WS event', () => {
     expect(state.sessions[0]?.mounts).toHaveLength(1);
     expect(state.sessions[0]?.checklist).toEqual(persistedChecklist);
   });
+
+  it('applies child_spawned, counterpart_message, and children_stopped tree events', () => {
+    const parent = makeSession({ id: 'cs_parent', title: 'Parent' });
+    const parentMount = makeMount({ codeSessionId: 'cs_parent' });
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: parent, mounts: [parentMount] }),
+    );
+
+    const child = makeSession({
+      id: 'cs_child',
+      parentCodeSessionId: 'cs_parent',
+      title: 'Child',
+      slug: 'child',
+      autonomyPolicy: 'code_loose',
+    });
+    const childMount = makeMount({
+      codeSessionId: 'cs_child',
+      worktree: makeWorktree({ id: 'wt_child', createdByCodeSessionId: 'cs_child' }),
+    });
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'code_session.child_spawned', {
+        parentCodeSessionId: 'cs_parent',
+        child,
+        mounts: [childMount],
+      }),
+    );
+    expect(state.sessions.map((session) => session.id).sort()).toEqual(['cs_child', 'cs_parent']);
+    expect(state.sessions.find((session) => session.id === 'cs_parent')?.childCount).toBe(1);
+    expect(state.sessions.find((session) => session.id === 'cs_child')?.parentCodeSessionId).toBe(
+      'cs_parent',
+    );
+
+    const counterpart = {
+      id: 'msg_tree_1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_parent',
+      counterpartCodeSessionId: 'cs_child',
+      authorKind: 'provider' as const,
+      authorId: null,
+      turnId: null,
+      status: 'completed' as const,
+      contentMd: 'Please inspect the API slice.',
+      blocks: [],
+      createdAt: LATER,
+    };
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'code_session.counterpart_message', {
+        fromCodeSessionId: 'cs_parent',
+        toCodeSessionId: 'cs_child',
+        message: counterpart,
+      }),
+    );
+    expect(state.messagesBySession['cs_parent']?.[0]?.id).toBe('msg_tree_1');
+    expect(state.messagesBySession['cs_child']?.[0]?.id).toBe('msg_tree_1');
+
+    state = {
+      ...state,
+      sessions: state.sessions.map((session) =>
+        session.id === 'cs_child' ? { ...session, runtimeState: 'running' } : session,
+      ),
+    };
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'code_session.children_stopped', {
+        codeSessionId: 'cs_parent',
+        stoppedSessionIds: ['cs_child'],
+      }),
+    );
+    expect(state.sessions.find((session) => session.id === 'cs_child')?.runtimeState).toBe('idle');
+  });
 });

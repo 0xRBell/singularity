@@ -1421,4 +1421,126 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(summaryDefaults.pinnedPullRequest).toBeNull();
     expect(summaryDefaults.primaryPullRequest).toBeNull();
   });
+
+  it('validates Phase 7 orchestration contracts, spawn pause default, and parent Pull Request rollup', async () => {
+    const {
+      ApprovalCategorySchema,
+      CodeBriefSchema,
+      CodeSessionSchema,
+      CombinePullRequestInputSchema,
+      EditedSplitPayloadSchema,
+      ProviderProfileSchema,
+      ResolveApprovalInputSchema,
+      SpawnChildSpecSchema,
+      WorkspaceSettingsSchema,
+      WsEventTypeSchema,
+      selectParentPrimaryPullRequest,
+    } = await import('./index.js');
+
+    expect(WorkspaceSettingsSchema.parse({}).codeSpawnPause).toBe(8);
+    expect(ApprovalCategorySchema.parse('code_split')).toBe('code_split');
+    expect(ApprovalCategorySchema.parse('code_spawn_continue')).toBe('code_spawn_continue');
+    expect(WsEventTypeSchema.parse('code_session.child_spawned')).toBe('code_session.child_spawned');
+    expect(WsEventTypeSchema.parse('code_session.counterpart_message')).toBe(
+      'code_session.counterpart_message',
+    );
+    expect(WsEventTypeSchema.parse('code_session.spawn_paused')).toBe('code_session.spawn_paused');
+    expect(WsEventTypeSchema.parse('code_session.children_stopped')).toBe(
+      'code_session.children_stopped',
+    );
+
+    const brief = CodeBriefSchema.parse({
+      goal: 'Add tree storage',
+      owns: ['packages/storage'],
+      constraints: ['Do not change Phase 6 root launch'],
+      acceptanceCheck: 'Migration v10 tests pass',
+      sharedDecisions: ['One Code Session type'],
+    });
+    expect(brief.projectId).toBeUndefined();
+    expect(
+      SpawnChildSpecSchema.parse({
+        title: 'Storage',
+        brief,
+      }).title,
+    ).toBe('Storage');
+    expect(
+      EditedSplitPayloadSchema.parse({
+        children: [{ title: 'Storage', brief }],
+      }).children,
+    ).toHaveLength(1);
+    expect(
+      ResolveApprovalInputSchema.parse({
+        decision: 'approve_once',
+        editedSplit: { children: [{ title: 'Storage', brief }] },
+      }).editedSplit?.children,
+    ).toHaveLength(1);
+    expect(CombinePullRequestInputSchema.parse({ childSessionIds: ['cs_child'] }).childSessionIds).toEqual(
+      ['cs_child'],
+    );
+
+    const session = CodeSessionSchema.parse({
+      id: 'cs_1',
+      workspaceId: 'ws_1',
+      title: 'Fix auth',
+      slug: 'fix-auth',
+      providerProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(session.unattendedSpawnCount).toBe(0);
+    expect(session.childCount).toBe(0);
+
+    const profile = ProviderProfileSchema.parse({
+      id: 'prof_1',
+      workspaceId: 'ws_1',
+      driverId: 'agy',
+      name: 'Antigravity',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(profile.childDefaultModel).toBeNull();
+    expect(profile.childDefaultReasoningLevel).toBeUndefined();
+
+    const parentOpen = {
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'app',
+      number: 1,
+      url: 'https://github.com/acme/app/pull/1',
+      title: 'Parent',
+      state: 'OPEN' as const,
+      isDraft: false,
+      origin: 'lookup' as const,
+      fetchedAt: now,
+      glance: 'open' as const,
+      githubUpdatedAt: '2026-12-20T00:00:00.000Z',
+    };
+    const descendantConflict = {
+      ...parentOpen,
+      number: 2,
+      title: 'Child conflict',
+      glance: 'conflicts' as const,
+      mergeable: 'CONFLICTING' as const,
+      githubUpdatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    const descendantFailing = {
+      ...parentOpen,
+      number: 3,
+      title: 'Child failing',
+      glance: 'checks_failing' as const,
+      checksStatus: 'failing' as const,
+      githubUpdatedAt: '2026-12-22T00:00:00.000Z',
+    };
+
+    expect(selectParentPrimaryPullRequest([], null, null, [])).toBeNull();
+    expect(
+      selectParentPrimaryPullRequest([parentOpen], { host: 'github.com', owner: 'acme', repo: 'app', number: 1 }, null, [
+        descendantConflict,
+      ])?.number,
+    ).toBe(1);
+    expect(selectParentPrimaryPullRequest([parentOpen], null, null, [descendantConflict])?.number).toBe(1);
+    expect(selectParentPrimaryPullRequest([], null, null, [descendantFailing, descendantConflict])?.number).toBe(
+      2,
+    );
+  });
 });

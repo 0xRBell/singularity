@@ -3,9 +3,11 @@ import {
   AddCodeSessionMountInputSchema,
   ArchiveCodeSessionInputSchema,
   BindPullRequestInputSchema,
+  CombinePullRequestInputSchema,
   CreateCodeSessionInputSchema,
   DeleteCodeSessionInputSchema,
   OpenPullRequestInputSchema,
+  SpawnChildSpecSchema,
   PullRequestIdentityInputSchema,
   PushWorktreeBranchInputSchema,
   RefreshCodeSessionPullRequestsInputSchema,
@@ -149,6 +151,84 @@ export function createCodeSessionRoutes(
       .refreshPullRequestsForAllSessions(workspaceId, { refresh: body.data.refresh })
       .catch(() => undefined);
     return c.json({ ok: true });
+  });
+
+  router.get('/:id/tree', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const includeArchived = c.req.query('includeArchived') === 'true';
+    const tree = await options.orchestrator.getCodeSessionTree(workspaceId, c.req.param('id'), {
+      includeArchived,
+    });
+    if (!tree) {
+      return c.json({ error: 'Code Session not found', code: 'NOT_FOUND' }, 404);
+    }
+    return c.json(tree);
+  });
+
+  router.post('/:id/children', async (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json({ error: 'Only human actors may manually spawn a child Code Session' }, 403);
+    }
+    const body = await parseJsonBody(c, SpawnChildSpecSchema);
+    if (!body.ok) return body.response;
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const spawned = await options.orchestrator.spawnChildren(
+        workspaceId,
+        c.req.param('id'),
+        { children: [body.data] },
+        { caller: 'human', autonomous: false },
+      );
+      const childId = spawned.children[0]?.id;
+      if (!childId) {
+        return c.json({ error: 'Child Code Session was not created' }, 500);
+      }
+      const detail = await options.orchestrator.getCodeSession(workspaceId, childId);
+      if (!detail) {
+        return c.json({ error: 'Child Code Session was not created' }, 500);
+      }
+      return c.json(
+        {
+          child: detail.codeSession,
+          mounts: detail.mounts,
+          turnId: spawned.children[0]?.turnId,
+        },
+        201,
+      );
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/stop-children', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    try {
+      const result = await options.orchestrator.stopChildren(workspaceId, c.req.param('id'));
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  router.post('/:id/combine-pr', async (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json({ error: 'Only human actors may combine Pull Requests', code: 'FORBIDDEN' }, 403);
+    }
+    const body = await parseJsonBody(c, CombinePullRequestInputSchema);
+    if (!body.ok) return body.response;
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.combinePullRequest(
+        workspaceId,
+        c.req.param('id'),
+        body.data,
+      );
+      return c.json(result, 202);
+    } catch (err) {
+      return handleError(c, err);
+    }
   });
 
   router.get('/:id', async (c) => {

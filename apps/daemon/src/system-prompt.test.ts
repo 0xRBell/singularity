@@ -23,6 +23,7 @@ const workspace: Workspace = {
     tunnelProvider: 'none',
     tunnelConfig: {},
     userAgentsEnabled: true,
+    codeSpawnPause: 8,
   },
   initialized: true,
   createdAt: now,

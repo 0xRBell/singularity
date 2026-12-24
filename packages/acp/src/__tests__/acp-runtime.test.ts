@@ -36,6 +36,7 @@ function makeMockProfile(overrides?: Partial<ProviderProfile>): ProviderProfile 
     commandOverride: process.execPath,
     args: [MOCK_AGENT_PATH],
     defaultModel: null,
+    childDefaultModel: null,
     envSecretRefs: {},
     capabilities: {
       supportsLoadSession: true,

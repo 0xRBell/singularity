@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EditedSplitPayloadSchema } from './code-brief.js';
 
 export const ApprovalStatusSchema = z.enum([
   'pending',
@@ -16,6 +17,8 @@ export const ApprovalCategorySchema = z.enum([
   'connector_outbound',
   'plugin_install',
   'project_register',
+  'code_split',
+  'code_spawn_continue',
 ]);
 export type ApprovalCategory = z.infer<typeof ApprovalCategorySchema>;
 
@@ -48,6 +51,7 @@ export type Approval = z.infer<typeof ApprovalSchema>;
 export const ResolveApprovalInputSchema = z.object({
   decision: ApprovalDecisionSchema,
   note: z.string().optional(),
+  editedSplit: EditedSplitPayloadSchema.optional(),
 });
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
 
