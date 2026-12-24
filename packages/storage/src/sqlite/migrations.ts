@@ -528,6 +528,33 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE code_sessions ADD COLUMN checklist_json TEXT;
     `,
   },
+  {
+    version: 10,
+    name: '0010_code_session_tree',
+    sql: `
+      ALTER TABLE code_sessions ADD COLUMN unattended_spawn_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE provider_profiles ADD COLUMN child_default_model TEXT;
+      ALTER TABLE provider_profiles ADD COLUMN child_default_reasoning_level TEXT;
+
+      CREATE TABLE IF NOT EXISTS code_session_pending_wakes (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        target_code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        source_code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('message', 'child_completed', 'child_failed')),
+        code_message_id TEXT REFERENCES code_messages(id) ON DELETE SET NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_code_sessions_parent
+        ON code_sessions(parent_code_session_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_code_messages_counterpart
+        ON code_messages(counterpart_code_session_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_code_session_pending_wakes_target
+        ON code_session_pending_wakes(target_code_session_id, created_at);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from './approval-gate.js';
+import type { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 
 export interface BootCrashRecoverySummary {
   workspaceId: string;
@@ -19,6 +20,7 @@ export interface RunBootCrashRecoveryOptions {
   storage: StorageProvider;
   workspaceId: string;
   approvalGate?: ApprovalGate;
+  codeSessionOrchestrator?: CodeSessionOrchestrator;
 }
 
 /**
@@ -35,7 +37,10 @@ export interface RunBootCrashRecoveryOptions {
 export async function runBootCrashRecovery(
   options: RunBootCrashRecoveryOptions,
 ): Promise<BootCrashRecoverySummary> {
-  const { storage, workspaceId, approvalGate } = options;
+  const { storage, workspaceId, approvalGate, codeSessionOrchestrator } = options;
+  const pendingSplits = (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).filter(
+    (approval) => approval.category === 'code_split',
+  );
 
   const interruptedMessages =
     await storage.repos.messages.markInFlightInterrupted(workspaceId);
@@ -101,6 +106,32 @@ export async function runBootCrashRecovery(
     expiredApprovals +
     resetServices +
     recoveredChecklists;
+
+  if (approvalGate) {
+    for (const split of pendingSplits) {
+      const parentId =
+        typeof split.payload.parentCodeSessionId === 'string'
+          ? split.payload.parentCodeSessionId
+          : split.codeSessionId;
+      if (!parentId) continue;
+      await approvalGate.createStandaloneApproval({
+        workspaceId,
+        botId: null,
+        codeSessionId: parentId,
+        category: 'code_split',
+        title: split.title,
+        payload: split.payload,
+      });
+    }
+  }
+
+  if (codeSessionOrchestrator) {
+    const wakes = await storage.repos.codeSessionPendingWakes.listByWorkspace(workspaceId);
+    const targets = [...new Set(wakes.map((wake) => wake.targetCodeSessionId))];
+    for (const targetId of targets) {
+      await codeSessionOrchestrator.treeOrchestrator.deliverQueuedWakes(workspaceId, targetId);
+    }
+  }
 
   if (totalRecovered > 0) {
     await storage.repos.auditLogs.append({

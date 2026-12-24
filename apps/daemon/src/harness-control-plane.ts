@@ -2323,6 +2323,8 @@ export async function executeControlPlaneTool(
           args: parsed.data.args ?? [],
           defaultModel: parsed.data.defaultModel ?? null,
           defaultReasoningLevel: parsed.data.defaultReasoningLevel ?? null,
+          childDefaultModel: parsed.data.childDefaultModel ?? null,
+          childDefaultReasoningLevel: parsed.data.childDefaultReasoningLevel ?? null,
           envSecretRefs: parsed.data.envSecretRefs ?? {},
           capabilities: DriverCapabilitiesSchema.parse({}),
           modelCatalog: ProviderModelCatalogSchema.parse({}),
@@ -2387,6 +2389,14 @@ export async function executeControlPlaneTool(
             parsed.data.defaultReasoningLevel !== undefined
               ? parsed.data.defaultReasoningLevel
               : (existing.defaultReasoningLevel ?? null),
+          childDefaultModel:
+            parsed.data.childDefaultModel !== undefined
+              ? parsed.data.childDefaultModel
+              : (existing.childDefaultModel ?? null),
+          childDefaultReasoningLevel:
+            parsed.data.childDefaultReasoningLevel !== undefined
+              ? parsed.data.childDefaultReasoningLevel
+              : (existing.childDefaultReasoningLevel ?? null),
           envSecretRefs: parsed.data.envSecretRefs ?? existing.envSecretRefs,
           updatedAt: now,
         };

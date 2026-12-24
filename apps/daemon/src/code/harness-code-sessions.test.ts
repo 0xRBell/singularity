@@ -321,6 +321,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -794,20 +795,12 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(crossSteer.isError).toBe(true);
     expect(crossSteer.text.toLowerCase()).toContain('not authorized');
 
-    // Cross-Bot read IS allowed Workspace-wide (read-only) and omits tool blocks
+    // Cross-Bot read is refused; Bots may only read trees they launched
     const crossRead = await callHarnessMcp(daemon.url, bot2Token, 'read_code_session', {
       codeSessionId,
     });
-    expect(crossRead.isError).toBe(false);
-    expect(crossRead.json?.codeSessionId).toBe(codeSessionId);
-    expect(crossRead.json?.pullRequestBindings).toEqual([]);
-    expect(crossRead.json?.pinnedPullRequest).toBeNull();
-    expect(crossRead.json?.primaryPullRequest).toBeNull();
-    const readWorktrees = crossRead.json?.worktrees as Array<{ prStatus: { number: number } | null }>;
-    expect(readWorktrees[0]?.prStatus?.number).toBe(42);
-    expect(crossRead.text).not.toContain(toolSecretOutput);
-    expect(crossRead.text).not.toContain('"blocks"');
-    expect(crossRead.text).not.toContain('"tool_call"');
+    expect(crossRead.isError).toBe(true);
+    expect(crossRead.text.toLowerCase()).toContain('not authorized');
 
     // list_projects and list_code_sessions work for any Bot in the Workspace
     const listProjectsRes = await callHarnessMcp(daemon.url, bot2Token, 'list_projects', {});
@@ -918,7 +911,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(Object.keys(payload)).not.toContain('blocks');
 
     // Child Code Session (parentCodeSessionId !== null) MUST still be refused for steer,
-    // while read_code_session is allowed read-only across the Workspace
+    // while read_code_session is allowed for a child in a tree the Bot launched
     const childSession: CodeSession = {
       ...storedSession!,
       id: 'cs_child_test',

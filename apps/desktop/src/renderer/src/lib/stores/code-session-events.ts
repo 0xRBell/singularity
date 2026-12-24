@@ -25,6 +25,9 @@ import {
   type CodeSessionTurnInterruptedPayload,
   type CodeSessionTurnStartedPayload,
   type CodeSessionUpdatedPayload,
+  type CodeSessionChildSpawnedPayload,
+  type CodeSessionChildrenStoppedPayload,
+  type CodeSessionCounterpartMessagePayload,
   type DirtyWorktreeInfo,
   type MessageBlock,
   type ProjectCreatedPayload,
@@ -892,6 +895,56 @@ export function applyCodeSessionWsEvent(
           primaryPullRequest: p.primaryPullRequest ?? null,
         })),
       };
+    }
+
+    case 'code_session.child_spawned': {
+      const p = event.payload as CodeSessionChildSpawnedPayload;
+      if (!p?.child) return state;
+      const existing = state.sessions.find((s) => s.id === p.child.id);
+      const summary = mergeCodeSessionPatch(existing, p.child, {
+        mounts: p.mounts ?? [],
+      });
+      const parent = state.sessions.find((s) => s.id === p.parentCodeSessionId);
+      let sessions = upsertCodeSessionInList(state.sessions, summary);
+      if (parent) {
+        sessions = updateSessionSummary(sessions, parent.id, (s) => ({
+          ...s,
+          childCount: (s.childCount ?? 0) + (existing ? 0 : 1),
+        }));
+      }
+      return { ...state, sessions };
+    }
+
+    case 'code_session.counterpart_message': {
+      const p = event.payload as CodeSessionCounterpartMessagePayload;
+      if (!p?.message) return state;
+      let messagesBySession = upsertCodeMessageInMap(
+        state.messagesBySession,
+        p.fromCodeSessionId,
+        p.message,
+      );
+      messagesBySession = upsertCodeMessageInMap(
+        messagesBySession,
+        p.toCodeSessionId,
+        p.message,
+      );
+      return { ...state, messagesBySession };
+    }
+
+    case 'code_session.children_stopped': {
+      const p = event.payload as CodeSessionChildrenStoppedPayload;
+      if (!p?.stoppedSessionIds) return state;
+      let sessions = state.sessions;
+      const streamingBySession = { ...state.streamingBySession };
+      for (const id of p.stoppedSessionIds) {
+        sessions = updateSessionSummary(sessions, id, (s) => ({
+          ...s,
+          runtimeState: 'idle',
+          lastTurnStatus: s.lastTurnStatus ?? 'interrupted',
+        }));
+        streamingBySession[id] = null;
+      }
+      return { ...state, sessions, streamingBySession };
     }
 
     default:

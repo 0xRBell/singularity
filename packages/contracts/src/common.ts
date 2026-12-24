@@ -48,6 +48,7 @@ export const WorkspaceSettingsSchema = z.object({
   tunnelProvider: z.enum(['none', 'cloudflare', 'tailscale', 'ngrok']).default('none'),
   tunnelConfig: z.record(z.string(), z.unknown()).default({}),
   userAgentsEnabled: z.boolean().default(true),
+  codeSpawnPause: z.number().int().min(1).max(100).default(8),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

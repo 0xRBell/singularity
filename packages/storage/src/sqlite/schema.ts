@@ -36,6 +36,8 @@ export const providerProfilesTable = sqliteTable(
     argsJson: text('args_json').notNull(),
     defaultModel: text('default_model'),
     defaultReasoningLevel: text('default_reasoning_level'),
+    childDefaultModel: text('child_default_model'),
+    childDefaultReasoningLevel: text('child_default_reasoning_level'),
     envSecretRefsJson: text('env_secret_refs_json').notNull(),
     capabilitiesJson: text('capabilities_json').notNull(),
     modelCatalogJson: text('model_catalog_json').notNull().default('{}'),
@@ -378,11 +380,13 @@ export const codeSessionsTable = sqliteTable(
     pinnedPrRepo: text('pinned_pr_repo'),
     pinnedPrNumber: integer('pinned_pr_number'),
     checklistJson: text('checklist_json'),
+    unattendedSpawnCount: integer('unattended_spawn_count').notNull().default(0),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
     index('idx_code_sessions_workspace_status').on(table.workspaceId, table.status, table.updatedAt),
+    index('idx_code_sessions_parent').on(table.parentCodeSessionId, table.createdAt),
   ],
 );
 
@@ -493,6 +497,32 @@ export const codeMessagesTable = sqliteTable(
   },
   (table) => [
     index('idx_code_messages_session_created').on(table.codeSessionId, table.createdAt, table.id),
+    index('idx_code_messages_counterpart').on(table.counterpartCodeSessionId, table.createdAt),
+  ],
+);
+
+export const codeSessionPendingWakesTable = sqliteTable(
+  'code_session_pending_wakes',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    targetCodeSessionId: text('target_code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    sourceCodeSessionId: text('source_code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    codeMessageId: text('code_message_id').references(() => codeMessagesTable.id, {
+      onDelete: 'set null',
+    }),
+    payloadJson: text('payload_json').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_code_session_pending_wakes_target').on(table.targetCodeSessionId, table.createdAt),
   ],
 );
 

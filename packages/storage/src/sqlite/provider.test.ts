@@ -36,6 +36,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -147,6 +148,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -320,6 +322,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -411,6 +414,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -616,6 +620,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -703,6 +708,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -851,6 +857,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -973,6 +980,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -1070,7 +1078,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1142,6 +1150,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -1486,6 +1495,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -1590,7 +1600,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -1734,6 +1744,7 @@ describe('SqliteStorageProvider', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,
@@ -1971,6 +1982,7 @@ describe('SqliteStorageProvider', () => {
           tunnelProvider: 'none',
           tunnelConfig: {},
           userAgentsEnabled: true,
+          codeSpawnPause: 8,
         },
         initialized: true,
         createdAt: t0,
@@ -2307,7 +2319,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2476,6 +2488,179 @@ describe('SqliteStorageProvider', () => {
         ).toBe(0);
       } finally {
         await reopened.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades a v9 database to v10, lists subtrees, retrieves counterpart messages from one row, and persists spawn counts and pending wakes', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-v9-v10-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 9)) {
+        raw.exec(m.sql);
+        raw
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(m.version, m.name, now);
+      }
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, settings_json, created_at, updated_at)
+           VALUES ('ws_v9', 'V9 WS', '/tmp/v9', 'base', '{}', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, args_json, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_v9', 'ws_v9', 'fake', 'Fake', '[]', '{}', '{}', 'authenticated', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO code_sessions (id, workspace_id, title, slug, provider_profile_id, created_at, updated_at)
+           VALUES ('cs_v9', 'ws_v9', 'Existing V9 Session', 'existing-v9', 'prof_v9', ?, ?)`,
+        )
+        .run(now, now);
+
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+        const existing = await upgraded.repos.codeSessions.getById('cs_v9');
+        expect(existing?.unattendedSpawnCount).toBe(0);
+        expect(existing?.childCount).toBe(0);
+
+        const profile = await upgraded.repos.providerProfiles.getById('prof_v9');
+        expect(profile?.childDefaultModel).toBeNull();
+        await upgraded.repos.providerProfiles.upsert({
+          ...profile!,
+          childDefaultModel: 'child-model',
+          childDefaultReasoningLevel: 'high',
+          updatedAt: now,
+        });
+        expect((await upgraded.repos.providerProfiles.getById('prof_v9'))?.childDefaultModel).toBe(
+          'child-model',
+        );
+
+        const child = await upgraded.repos.codeSessions.upsert({
+          id: 'cs_v9_child',
+          workspaceId: 'ws_v9',
+          parentCodeSessionId: 'cs_v9',
+          title: 'Child',
+          slug: 'child',
+          lifecycle: 'collaborative',
+          providerProfileId: 'prof_v9',
+          model: null,
+          effort: null,
+          autonomyPolicy: 'code_loose',
+          codeMode: 'off',
+          status: 'active',
+          briefJson: '{"goal":"child"}',
+          linkedConversationId: null,
+          linkedBotId: null,
+          unattendedSpawnCount: 0,
+          childCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const grandchild = await upgraded.repos.codeSessions.upsert({
+          id: 'cs_v9_grandchild',
+          workspaceId: 'ws_v9',
+          parentCodeSessionId: child.id,
+          title: 'Grandchild',
+          slug: 'grandchild',
+          lifecycle: 'collaborative',
+          providerProfileId: 'prof_v9',
+          model: null,
+          effort: null,
+          autonomyPolicy: 'code_loose',
+          codeMode: 'off',
+          status: 'archived',
+          briefJson: '{"goal":"grandchild"}',
+          linkedConversationId: null,
+          linkedBotId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        expect((await upgraded.repos.codeSessions.getById('cs_v9'))?.childCount).toBe(1);
+        expect((await upgraded.repos.codeSessions.listChildren('cs_v9')).map((s) => s.id)).toEqual([
+          'cs_v9_child',
+        ]);
+        expect(
+          (await upgraded.repos.codeSessions.listSubtree('cs_v9')).map((s) => s.id),
+        ).toEqual(['cs_v9', 'cs_v9_child']);
+        expect(
+          (await upgraded.repos.codeSessions.listSubtree('cs_v9', { includeArchived: true })).map(
+            (s) => s.id,
+          ),
+        ).toEqual(['cs_v9', 'cs_v9_child', 'cs_v9_grandchild']);
+        expect((await upgraded.repos.codeSessions.getRoot(grandchild.id))?.id).toBe('cs_v9');
+
+        await upgraded.repos.codeMessages.upsert({
+          id: 'cmsg_counterpart',
+          workspaceId: 'ws_v9',
+          codeSessionId: 'cs_v9',
+          counterpartCodeSessionId: 'cs_v9_child',
+          authorKind: 'provider',
+          authorId: null,
+          turnId: 'turn_parent',
+          status: 'completed',
+          contentMd: 'Please implement storage',
+          blocks: [],
+          createdAt: now,
+        });
+        const parentTranscript = await upgraded.repos.codeMessages.listByCodeSession('cs_v9');
+        const childTranscript = await upgraded.repos.codeMessages.listByCodeSession('cs_v9_child');
+        expect(parentTranscript.messages.map((m) => m.id)).toEqual(['cmsg_counterpart']);
+        expect(childTranscript.messages.map((m) => m.id)).toEqual(['cmsg_counterpart']);
+
+        expect(await upgraded.repos.codeSessions.incrementUnattendedSpawnCount('cs_v9', 3)).toBe(3);
+        expect((await upgraded.repos.codeSessions.getById('cs_v9'))?.unattendedSpawnCount).toBe(3);
+        await upgraded.repos.codeSessions.resetUnattendedSpawnCount('cs_v9');
+        expect((await upgraded.repos.codeSessions.getById('cs_v9'))?.unattendedSpawnCount).toBe(0);
+
+        await upgraded.repos.codeSessionPendingWakes.insert({
+          id: 'csw_1',
+          workspaceId: 'ws_v9',
+          targetCodeSessionId: 'cs_v9',
+          sourceCodeSessionId: 'cs_v9_child',
+          kind: 'child_completed',
+          codeMessageId: null,
+          payloadJson: JSON.stringify({
+            summary: 'done',
+            branch: 'singularity/child',
+            pullRequestUrl: null,
+            remainingWork: '',
+          }),
+          createdAt: now,
+        });
+        expect(
+          (await upgraded.repos.codeSessionPendingWakes.listByTarget('cs_v9')).map((w) => w.id),
+        ).toEqual(['csw_1']);
+        expect(await upgraded.repos.codeSessionPendingWakes.deleteByIds(['csw_1'])).toBe(1);
+        expect(await upgraded.repos.codeSessionPendingWakes.listByTarget('cs_v9')).toEqual([]);
+      } finally {
+        await upgraded.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

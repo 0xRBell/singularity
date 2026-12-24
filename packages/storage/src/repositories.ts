@@ -37,10 +37,18 @@ export interface WorkspaceRepository {
   upsert(workspace: Workspace): Promise<Workspace>;
 }
 
+export type ProviderProfileWrite = Omit<
+  ProviderProfile,
+  'childDefaultModel' | 'childDefaultReasoningLevel'
+> & {
+  childDefaultModel?: string | null;
+  childDefaultReasoningLevel?: string | null;
+};
+
 export interface ProviderProfileRepository {
   list(workspaceId: string): Promise<ProviderProfile[]>;
   getById(id: string): Promise<ProviderProfile | null>;
-  upsert(profile: ProviderProfile): Promise<ProviderProfile>;
+  upsert(profile: ProviderProfileWrite): Promise<ProviderProfile>;
   delete(id: string): Promise<void>;
 }
 
@@ -197,6 +205,11 @@ export type ClaimWriterLocksResult =
       };
     };
 
+export type CodeSessionWrite = Omit<CodeSession, 'unattendedSpawnCount' | 'childCount'> & {
+  unattendedSpawnCount?: number;
+  childCount?: number;
+};
+
 export interface CodeSessionRepository {
   list(
     workspaceId: string,
@@ -208,7 +221,7 @@ export interface CodeSessionRepository {
     },
   ): Promise<CodeSession[]>;
   getById(id: string): Promise<CodeSession | null>;
-  upsert(session: CodeSession): Promise<CodeSession>;
+  upsert(session: CodeSessionWrite): Promise<CodeSession>;
   setChecklist(codeSessionId: string, checklist: Checklist | null): Promise<void>;
   finalizeInFlightChecklists(workspaceId: string, nowIso: string): Promise<number>;
   delete(id: string): Promise<void>;
@@ -221,6 +234,39 @@ export interface CodeSessionRepository {
   claimWriterLocks(codeSessionId: string, worktreeIds: string[]): Promise<ClaimWriterLocksResult>;
   releaseWriterLocks(codeSessionId: string): Promise<number>;
   releaseAllWriterLocks(workspaceId: string): Promise<number>;
+  listChildren(
+    parentCodeSessionId: string,
+    opts?: { includeArchived?: boolean },
+  ): Promise<CodeSession[]>;
+  listSubtree(
+    rootCodeSessionId: string,
+    opts?: { includeArchived?: boolean },
+  ): Promise<CodeSession[]>;
+  getRoot(codeSessionId: string): Promise<CodeSession | null>;
+  countChildren(parentCodeSessionId: string): Promise<number>;
+  incrementUnattendedSpawnCount(rootCodeSessionId: string, by: number): Promise<number>;
+  resetUnattendedSpawnCount(rootCodeSessionId: string): Promise<void>;
+}
+
+export type CodeSessionPendingWakeKind = 'message' | 'child_completed' | 'child_failed';
+
+export interface CodeSessionPendingWake {
+  id: string;
+  workspaceId: string;
+  targetCodeSessionId: string;
+  sourceCodeSessionId: string;
+  kind: CodeSessionPendingWakeKind;
+  codeMessageId: string | null;
+  payloadJson: string;
+  createdAt: string;
+}
+
+export interface CodeSessionPendingWakeRepository {
+  insert(wake: CodeSessionPendingWake): Promise<CodeSessionPendingWake>;
+  listByTarget(targetCodeSessionId: string): Promise<CodeSessionPendingWake[]>;
+  listByWorkspace(workspaceId: string): Promise<CodeSessionPendingWake[]>;
+  deleteByIds(ids: string[]): Promise<number>;
+  deleteByTarget(targetCodeSessionId: string): Promise<number>;
 }
 
 export interface PullRequestBindingRecord {
@@ -335,6 +381,7 @@ export interface StorageRepositories {
   codeSessions: CodeSessionRepository;
   pullRequestBindings: PullRequestBindingRepository;
   codeMessages: CodeMessageRepository;
+  codeSessionPendingWakes: CodeSessionPendingWakeRepository;
 }
 
 export interface StorageProvider {

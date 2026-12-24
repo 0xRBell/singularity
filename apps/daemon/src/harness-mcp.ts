@@ -1476,6 +1476,53 @@ export class HarnessMcpServer {
       throw new Error(`Code Session not found: ${codeSessionId}`);
     }
 
+    const root =
+      (await this.options.storage.repos.codeSessions.getRoot(codeSessionId)) ??
+      snapshot.codeSession;
+    if (root.linkedBotId !== session.botId) {
+      throw new Error(
+        `Not authorized to read Code Session "${codeSessionId}": Bots may only read trees they launched.`,
+      );
+    }
+
+    const children = await this.options.storage.repos.codeSessions.listChildren(codeSessionId);
+    const childSummaries = await Promise.all(
+      children.map(async (child) => {
+        const detail = await this.codeSessionOrchestrator!.getCodeSession(
+          session.workspaceId,
+          child.id,
+        );
+        return {
+          id: child.id,
+          title: child.title,
+          runtimeState: this.codeSessionOrchestrator!.getRuntimeState(child.id),
+          prStatus: detail?.primaryPullRequest ?? null,
+        };
+      }),
+    );
+    const { messages } = await this.options.storage.repos.codeMessages.listByCodeSession(
+      codeSessionId,
+      { limit: 50 },
+    );
+    const latestCounterpartMessages = messages
+      .filter((message) => message.counterpartCodeSessionId)
+      .slice(-10)
+      .map((message) => ({
+        id: message.id,
+        fromId: message.codeSessionId,
+        toId: message.counterpartCodeSessionId,
+        contentMd: message.contentMd,
+        createdAt: message.createdAt,
+      }));
+    let brief: unknown = null;
+    if (snapshot.codeSession.briefJson) {
+      try {
+        brief = JSON.parse(snapshot.codeSession.briefJson);
+      } catch {
+        brief = null;
+      }
+    }
+
     return {
       codeSessionId: snapshot.codeSession.id,
       title: snapshot.codeSession.title,
@@ -1483,6 +1530,10 @@ export class HarnessMcpServer {
       runtimeState: snapshot.runtimeState,
       linkedBotId: snapshot.codeSession.linkedBotId,
       linkedConversationId: snapshot.codeSession.linkedConversationId,
+      parentCodeSessionId: snapshot.codeSession.parentCodeSessionId,
+      brief,
+      children: childSummaries,
+      latestCounterpartMessages,
       worktrees: snapshot.worktrees,
       pullRequestBindings: snapshot.pullRequestBindings,
       pinnedPullRequest: snapshot.pinnedPullRequest,

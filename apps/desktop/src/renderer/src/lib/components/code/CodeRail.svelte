@@ -21,6 +21,11 @@
     getPullRequestGlanceIconKey,
     getPullRequestGlanceLabel,
   } from '$lib/pull-request-glance';
+  import {
+    flattenCodeSessionRail,
+    parentGlancePullRequest,
+    treePullRequestBindings,
+  } from '$lib/code-session-tree';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { extractExistingProjectId } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -33,6 +38,7 @@
   let registering = $state(false);
   let registerError = $state<string | null>(null);
   let expandedArchivedByProject = $state<Record<string, boolean>>({});
+  let expandedTreeIds = $state<Record<string, boolean>>({});
   let deletingProjectId = $state<string | null>(null);
 
   let openPrSessionId = $state<string | null>(null);
@@ -132,6 +138,17 @@
       ...expandedArchivedByProject,
       [projectId]: !expandedArchivedByProject[projectId],
     };
+  }
+
+  function toggleTree(sessionId: string): void {
+    expandedTreeIds = {
+      ...expandedTreeIds,
+      [sessionId]: !expandedTreeIds[sessionId],
+    };
+  }
+
+  function expandedIdSet(): Set<string> {
+    return new Set(Object.entries(expandedTreeIds).filter(([, open]) => open).map(([id]) => id));
   }
 
   function runtimeDotClass(runtimeState: 'idle' | 'running' | 'waiting_approval'): string {
@@ -363,6 +380,16 @@
         {@const activeList = codeSessionsStore.activeSessionsForProject(project.id)}
         {@const archivedList = codeSessionsStore.archivedSessionsForProject(project.id)}
         {@const archivedOpen = Boolean(expandedArchivedByProject[project.id])}
+        {@const activeRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
+          projectId: project.id,
+          archived: false,
+          expandedIds: expandedIdSet(),
+        })}
+        {@const archivedRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
+          projectId: project.id,
+          archived: true,
+          expandedIds: expandedIdSet(),
+        })}
         <div class="space-y-0.5">
           <div class="group flex items-center justify-between gap-1 px-2.5 py-1">
             <span class="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-base-content/85">
@@ -404,8 +431,8 @@
               <span>New Session</span>
             </button>
           {:else}
-            {#each activeList as session (session.id)}
-              {@render sessionRow(session, project.id, false)}
+            {#each activeRows as row (row.session.id)}
+              {@render sessionRow(row.session, project.id, false, row)}
             {/each}
           {/if}
 
@@ -431,8 +458,8 @@
 
               {#if archivedOpen}
                 <div class="mt-0.5 space-y-0.5 pl-3">
-                  {#each archivedList as session (session.id)}
-                    {@render sessionRow(session, project.id, true)}
+                  {#each archivedRows as row (row.session.id)}
+                    {@render sessionRow(row.session, project.id, true, row)}
                   {/each}
                 </div>
               {/if}
@@ -444,14 +471,21 @@
   {/if}
 </div>
 
-{#snippet sessionRow(session: CodeSessionSummary, projectId: string, isArchived: boolean)}
+{#snippet sessionRow(
+  session: CodeSessionSummary,
+  projectId: string,
+  isArchived: boolean,
+  row: { depth: number; childCount: number; expanded: boolean; parentBadge: string | null },
+)}
   {@const selected =
     uiStore.activeView === 'chat' &&
     uiStore.activeSurface === 'code' &&
     uiStore.selectedCodeSessionId === session.id}
   {@const pendingCount = isArchived ? 0 : approvalsStore.pendingForCodeSession(session.id).length}
-  {@const primaryPr = session.primaryPullRequest ?? null}
-  {@const extraPrCount = primaryPr ? formatPrExtraCount(session.pullRequestBindings?.length ?? 0) : null}
+  {@const primaryPr = parentGlancePullRequest(session, codeSessionsStore.sessions)}
+  {@const extraPrCount = primaryPr
+    ? formatPrExtraCount(treePullRequestBindings(session, codeSessionsStore.sessions).length)
+    : null}
   {@const prLabel = primaryPr ? getPullRequestGlanceLabel(primaryPr.glance) : null}
   {@const prColor = primaryPr ? getPullRequestGlanceColorClass(primaryPr.glance) : ''}
   {@const prIconKey = primaryPr ? getPullRequestGlanceIconKey(primaryPr.glance) : null}
@@ -468,17 +502,42 @@
     onfocusin={(e) => openDisclosureFor(session.id, e.currentTarget as HTMLElement)}
     onfocusout={(e) => handleFocusOut(session.id, e)}
   >
+    <div
+      class="flex w-full items-center gap-0.5 rounded-xl {selected
+        ? isArchived
+          ? 'bg-base-300/80'
+          : 'bg-base-300/90'
+        : ''}"
+      style:padding-left="{8 + row.depth * 12}px"
+    >
+      {#if row.childCount > 0}
+        <button
+          type="button"
+          class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-content/45 hover:text-base-content"
+          aria-label={row.expanded ? 'Collapse children' : 'Expand children'}
+          aria-expanded={row.expanded}
+          onclick={() => toggleTree(session.id)}
+        >
+          {#if row.expanded}
+            <ChevronDown class="h-3 w-3" />
+          {:else}
+            <ChevronRight class="h-3 w-3" />
+          {/if}
+        </button>
+      {:else}
+        <span class="inline-block w-5 shrink-0"></span>
+      {/if}
     <button
       type="button"
       aria-label={accessibleLabel}
       onclick={() => handleSelectSession(session.id, projectId)}
       onkeydown={(e) => handleRowKeydown(session.id, e)}
-      class="flex w-full items-center justify-between gap-2 rounded-xl px-4 text-left transition-colors {isArchived
+      class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl px-2 text-left transition-colors {isArchived
         ? 'py-1 text-[12px]'
         : 'py-1.5 text-[12.5px]'} {selected
         ? isArchived
-          ? 'bg-base-300/80 font-medium text-base-content/90'
-          : 'bg-base-300/90 font-medium text-base-content'
+          ? 'font-medium text-base-content/90'
+          : 'font-medium text-base-content'
         : isArchived
           ? 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'
           : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
@@ -490,6 +549,9 @@
             : runtimeDotClass(session.runtimeState)}"
         ></span>
         <span class="truncate">{session.title}</span>
+        {#if row.parentBadge}
+          <span class="truncate text-[10px] text-base-content/40">{row.parentBadge}</span>
+        {/if}
       </span>
 
       <span class="flex shrink-0 items-center gap-1.5">
@@ -523,6 +585,7 @@
         {/if}
       </span>
     </button>
+    </div>
 
     {#if openPrSessionId === session.id && openAnchorRect}
       <CodeSessionPrDisclosure

@@ -391,6 +391,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,

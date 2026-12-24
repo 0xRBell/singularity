@@ -20,6 +20,7 @@
     X,
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
+  import { childrenOf } from '$lib/code-session-tree';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -65,6 +66,8 @@
   let prDraft = $state(false);
   let prPushFirst = $state(true);
   let submittingPr = $state(false);
+  let combiningPr = $state(false);
+  let combineError = $state<string | null>(null);
 
   let selectedMount = $derived(
     session.mounts.find((m) => m.worktreeId === selectedWorktreeId) ?? session.mounts[0] ?? null,
@@ -92,6 +95,7 @@
   let mountProject = $derived(
     codeSessionsStore.projects.find((p) => p.id === mountProjectId) ?? null,
   );
+  let childSessions = $derived(childrenOf(codeSessionsStore.sessions, session.id, 'active'));
 
   // Keep selectedWorktreeId valid when session or mounts change
   $effect(() => {
@@ -198,6 +202,21 @@
 
   async function handleRefreshPr(): Promise<void> {
     await codeSessionsStore.refreshPrStatus(session.id, true);
+  }
+
+  async function handleCombinePr(): Promise<void> {
+    if (combiningPr || childSessions.length === 0) return;
+    combiningPr = true;
+    combineError = null;
+    try {
+      await codeSessionsStore.combinePullRequest(session.id, {
+        childSessionIds: childSessions.map((child) => child.id),
+      });
+    } catch (err) {
+      combineError = err instanceof Error ? err.message : 'Failed to combine Pull Requests';
+    } finally {
+      combiningPr = false;
+    }
   }
 
   async function handlePushBranch(): Promise<void> {
@@ -570,7 +589,20 @@
           <GitPullRequest class="h-3 w-3" />
           {selectedPr?.state === 'OPEN' ? 'Update PR' : 'Open PR'}
         </Button>
+        {#if childSessions.length > 0}
+          <Button
+            variant="secondary"
+            size="xs"
+            disabled={combiningPr}
+            onclick={() => void handleCombinePr()}
+          >
+            {combiningPr ? 'Combining...' : 'Combine PRs'}
+          </Button>
+        {/if}
       </div>
+      {#if combineError}
+        <div class="mt-1.5 text-[10.5px] text-error">{combineError}</div>
+      {/if}
 
       {#if gitActionError}
         <div class="mt-1.5 text-[10.5px] text-error">{gitActionError}</div>

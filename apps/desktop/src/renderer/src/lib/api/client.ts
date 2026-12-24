@@ -25,9 +25,13 @@ import type {
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
   CapabilityReview,
+  CodeSession,
+  CodeSessionMountDetail,
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
   CodeSessionSummary,
+  CombinePullRequestInput,
+  CombinePullRequestResponse,
   ContinueTraceInput,
   ContinueTraceResponse,
   ConversationKind,
@@ -46,6 +50,7 @@ import type {
   FetchPluginCatalogInput,
   FileTreeResponse,
   GetCodeSessionResponse,
+  GetCodeSessionTreeResponse,
   GetRulesResult,
   GlobalSearchResponse,
   ImportMcpJsonInput,
@@ -81,6 +86,7 @@ import type {
   SecretMetadata,
   SendCodeMessageInput,
   SendCodeMessageResponse,
+  SpawnChildSpec,
   SendMessageResponse,
   ServiceDetailResponse,
   ServiceLogsResponse,
@@ -1125,6 +1131,49 @@ export class DaemonClient {
 
   getCodeSession(id: string): Promise<GetCodeSessionResponse> {
     return this.request<GetCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`);
+  }
+
+  getCodeSessionTree(
+    id: string,
+    opts?: { includeArchived?: boolean },
+  ): Promise<GetCodeSessionTreeResponse> {
+    const qs = opts?.includeArchived ? '?includeArchived=true' : '';
+    return this.request<GetCodeSessionTreeResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/tree${qs}`,
+    );
+  }
+
+  spawnManualChild(
+    parentId: string,
+    input: SpawnChildSpec,
+  ): Promise<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }> {
+    return this.request<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }>(
+      `/code-sessions/${encodeURIComponent(parentId)}/children`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  stopCodeSessionChildren(id: string): Promise<{ stoppedSessionIds: string[] }> {
+    return this.request<{ stoppedSessionIds: string[] }>(
+      `/code-sessions/${encodeURIComponent(id)}/stop-children`,
+      { method: 'POST' },
+    );
+  }
+
+  combineCodeSessionPullRequest(
+    id: string,
+    input: CombinePullRequestInput,
+  ): Promise<CombinePullRequestResponse> {
+    return this.request<CombinePullRequestResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/combine-pr`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
   }
 
   updateCodeSession(

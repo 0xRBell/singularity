@@ -68,6 +68,10 @@ export const WsEventTypeSchema = z.enum([
   'code_session.handoff',
   'code_session.pr_updated',
   'code_session.pull_requests_updated',
+  'code_session.child_spawned',
+  'code_session.counterpart_message',
+  'code_session.spawn_paused',
+  'code_session.children_stopped',
   'user_layer.updated',
 ]);
 export type WsEventType = z.infer<typeof WsEventTypeSchema>;
@@ -447,6 +451,37 @@ export type CodeSessionPullRequestsUpdatedPayload = z.infer<
   typeof CodeSessionPullRequestsUpdatedPayloadSchema
 >;
 
+export const CodeSessionChildSpawnedPayloadSchema = z.object({
+  parentCodeSessionId: z.string().min(1),
+  child: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema),
+});
+export type CodeSessionChildSpawnedPayload = z.infer<typeof CodeSessionChildSpawnedPayloadSchema>;
+
+export const CodeSessionCounterpartMessagePayloadSchema = z.object({
+  fromCodeSessionId: z.string().min(1),
+  toCodeSessionId: z.string().min(1),
+  message: CodeMessageSchema,
+});
+export type CodeSessionCounterpartMessagePayload = z.infer<
+  typeof CodeSessionCounterpartMessagePayloadSchema
+>;
+
+export const CodeSessionSpawnPausedPayloadSchema = z.object({
+  rootCodeSessionId: z.string().min(1),
+  approvalId: z.string().min(1),
+  unattendedSpawnCount: z.number().int().min(0),
+});
+export type CodeSessionSpawnPausedPayload = z.infer<typeof CodeSessionSpawnPausedPayloadSchema>;
+
+export const CodeSessionChildrenStoppedPayloadSchema = z.object({
+  codeSessionId: z.string().min(1),
+  stoppedSessionIds: z.array(z.string().min(1)),
+});
+export type CodeSessionChildrenStoppedPayload = z.infer<
+  typeof CodeSessionChildrenStoppedPayloadSchema
+>;
+
 export const UserLayerUpdatedPayloadSchema = z.object({
   workspaceId: z.string().min(1),
   enabled: z.boolean(),
@@ -520,6 +555,10 @@ export interface WsEventPayloadMap {
   'code_session.handoff': CodeSessionHandoffPayload;
   'code_session.pr_updated': CodeSessionPrUpdatedPayload;
   'code_session.pull_requests_updated': CodeSessionPullRequestsUpdatedPayload;
+  'code_session.child_spawned': CodeSessionChildSpawnedPayload;
+  'code_session.counterpart_message': CodeSessionCounterpartMessagePayload;
+  'code_session.spawn_paused': CodeSessionSpawnPausedPayload;
+  'code_session.children_stopped': CodeSessionChildrenStoppedPayload;
   'user_layer.updated': UserLayerUpdatedPayload;
 }
 

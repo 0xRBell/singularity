@@ -4,9 +4,11 @@ import type {
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
   CodeSessionSummary,
+  CombinePullRequestInput,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   ListProjectBranchesResponse,
+  SpawnChildSpec,
   ProjectWithWorktrees,
   PullRequestIdentityInput,
   ReopenCodeSessionResponse,
@@ -354,6 +356,51 @@ class CodeSessionsStore {
       ...this.streamingBySession,
       [id]: null,
     };
+  }
+
+  async spawnManualChild(parentId: string, input: SpawnChildSpec): Promise<string> {
+    const res = await daemonClient.spawnManualChild(parentId, input);
+    const summary: CodeSessionSummary = {
+      ...res.child,
+      mounts: res.mounts,
+      runtimeState: 'running',
+      lastTurnStatus: null,
+      pendingApprovalCount: 0,
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
+    };
+    this.sessions = upsertCodeSessionInList(this.sessions, summary);
+    const parent = this.getSession(parentId);
+    if (parent) {
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...parent,
+        childCount: (parent.childCount ?? 0) + 1,
+      });
+    }
+    return res.child.id;
+  }
+
+  async stopChildren(id: string): Promise<string[]> {
+    const res = await daemonClient.stopCodeSessionChildren(id);
+    for (const childId of res.stoppedSessionIds) {
+      const existing = this.getSession(childId);
+      if (!existing) continue;
+      this.sessions = upsertCodeSessionInList(this.sessions, {
+        ...existing,
+        runtimeState: 'idle',
+        lastTurnStatus: existing.lastTurnStatus ?? 'interrupted',
+      });
+      this.streamingBySession = {
+        ...this.streamingBySession,
+        [childId]: null,
+      };
+    }
+    return res.stoppedSessionIds;
+  }
+
+  async combinePullRequest(id: string, input: CombinePullRequestInput): Promise<void> {
+    await daemonClient.combineCodeSessionPullRequest(id, input);
   }
 
   async updateSession(

@@ -17,6 +17,7 @@ import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
 import { CodeGitMcpServer } from './code/code-git-mcp.js';
+import { CodeSessionMcpServer } from './code/code-session-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 import { GitWorktreeService } from './code/git-worktree.js';
 import { HarnessMcpServer } from './harness-mcp.js';
@@ -79,6 +80,7 @@ export interface RunningDaemon {
   readonly codeSessionOrchestrator: CodeSessionOrchestrator;
   readonly gitWorktree: GitWorktreeService;
   readonly harnessMcp: HarnessMcpServer;
+  readonly codeSessionMcp: CodeSessionMcpServer;
   readonly pluginManager: PluginManager;
   readonly routineEngine: RoutineEngine;
   readonly routineScheduler: RoutineScheduler;
@@ -95,6 +97,7 @@ export interface DaemonRuntimeContext {
   codeSessionOrchestrator: CodeSessionOrchestrator;
   gitWorktree: GitWorktreeService;
   harnessMcp: HarnessMcpServer;
+  codeSessionMcp: CodeSessionMcpServer;
   pluginManager: PluginManager;
   routineEngine: RoutineEngine;
   routineScheduler: RoutineScheduler;
@@ -176,6 +179,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
 
   const gitWorktree = options.gitWorktree ?? new GitWorktreeService();
   const codeGitMcp = new CodeGitMcpServer();
+  const codeSessionMcp = new CodeSessionMcpServer();
   const codeSessionOrchestrator = new CodeSessionOrchestrator({
     storage: options.storage,
     wsHub,
@@ -184,6 +188,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     pluginManager,
     gitWorktree,
     codeGitMcp,
+    codeSessionMcp,
     isolator: options.isolator,
     appInternalRoot,
     sessionIdleTtlMs: options.sessionIdleTtlMs,
@@ -191,6 +196,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   });
   codeSessionOrchestratorRef = codeSessionOrchestrator;
   codeGitMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
+  codeSessionMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
 
   harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
   orchestrator.setCodeSessionOrchestrator(codeSessionOrchestrator);
@@ -447,6 +453,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     createApprovalRoutes({
       storage: options.storage,
       approvalGate,
+      codeSessionOrchestrator,
     }),
   );
 
@@ -550,6 +557,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
 
   app.route('/internal/mcp/harness', harnessMcp.createRoutes());
   app.route('/internal/mcp/code-git', codeGitMcp.createRoutes());
+  app.route('/internal/mcp/code-session', codeSessionMcp.createRoutes());
   app.route('/internal/services', serviceManager.createInternalEventRoutes());
 
   return {
@@ -560,6 +568,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     codeSessionOrchestrator,
     gitWorktree,
     harnessMcp,
+    codeSessionMcp,
     pluginManager,
     routineEngine,
     routineScheduler,
@@ -584,6 +593,7 @@ export async function startDaemonServer(
     codeSessionOrchestrator,
     gitWorktree,
     harnessMcp,
+    codeSessionMcp,
     pluginManager,
     routineEngine,
     routineScheduler,
@@ -668,6 +678,7 @@ export async function startDaemonServer(
     codeSessionOrchestrator,
     gitWorktree,
     harnessMcp,
+    codeSessionMcp,
     pluginManager,
     routineEngine,
     routineScheduler,

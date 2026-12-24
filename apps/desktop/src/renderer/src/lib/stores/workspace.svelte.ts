@@ -8,6 +8,7 @@ import type {
   ProviderUpdatedPayload,
   SystemHealth,
   UpdateBotInput,
+  UpdateProviderProfileInput,
   Workspace,
   WorkspaceSettings,
   WsEventEnvelope,
@@ -107,6 +108,15 @@ class WorkspaceStore {
   async createProfile(input: CreateProviderProfileInput): Promise<ProviderProfile> {
     const profile = await daemonClient.createProviderProfile(input);
     this.profiles = [...this.profiles, profile];
+    return profile;
+  }
+
+  async updateProfile(
+    id: string,
+    patch: UpdateProviderProfileInput,
+  ): Promise<ProviderProfile> {
+    const profile = await daemonClient.updateProviderProfile(id, patch);
+    this.profiles = this.profiles.map((p) => (p.id === id ? profile : p));
     return profile;
   }
 

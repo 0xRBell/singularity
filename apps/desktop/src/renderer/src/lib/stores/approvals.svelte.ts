@@ -1,4 +1,9 @@
-import type { Approval, ApprovalDecision, WsEventEnvelope } from '@singularity/contracts';
+import type {
+  Approval,
+  ApprovalDecision,
+  EditedSplitPayload,
+  WsEventEnvelope,
+} from '@singularity/contracts';
 import { DaemonApiError, daemonClient } from '../api/client';
 import {
   applyApprovalWsEvent,
@@ -43,10 +48,19 @@ class ApprovalsStore {
     return filterPendingApprovalsForCodeSession(this.approvals, codeSessionId);
   }
 
-  async resolve(id: string, decision: ApprovalDecision, note?: string): Promise<Approval> {
+  async resolve(
+    id: string,
+    decision: ApprovalDecision,
+    note?: string,
+    editedSplit?: EditedSplitPayload,
+  ): Promise<Approval> {
     this.resolvingIds = { ...this.resolvingIds, [id]: true };
     try {
-      const updated = await daemonClient.resolveApproval(id, { decision, note });
+      const updated = await daemonClient.resolveApproval(id, {
+        decision,
+        note,
+        ...(editedSplit ? { editedSplit } : {}),
+      });
       this.approvals = upsertApprovalInList(this.approvals, updated);
       return updated;
     } catch (err) {

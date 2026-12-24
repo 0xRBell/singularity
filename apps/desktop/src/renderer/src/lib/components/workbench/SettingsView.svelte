@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check, Power, RotateCw } from '@lucide/svelte';
+  import { clampCodeSpawnPause } from '$lib/code-session-tree';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -16,6 +17,7 @@
   let name = $state('');
   let baseSystemPrompt = $state('');
   let maxAutonomousHops = $state(6);
+  let codeSpawnPause = $state(8);
   let isolationGlobalEnabled = $state(true);
   let keepDaemonOnQuit = $state(true);
   let launchAtLogin = $state(false);
@@ -33,6 +35,7 @@
       name = ws.name;
       baseSystemPrompt = ws.baseSystemPrompt;
       maxAutonomousHops = ws.maxAutonomousHops;
+      codeSpawnPause = ws.settings.codeSpawnPause ?? 8;
       isolationGlobalEnabled = ws.isolationGlobalEnabled;
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
@@ -70,6 +73,7 @@
         settings: {
           keepDaemonOnQuit,
           launchAtLogin,
+          codeSpawnPause: clampCodeSpawnPause(codeSpawnPause),
         },
       });
       if (window.singularity?.setLaunchAtLogin) {
@@ -186,6 +190,26 @@
             min="1"
             max="50"
             bind:value={maxAutonomousHops}
+            class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
+          />
+        </div>
+
+        <div>
+          <label
+            class="block text-[12px] font-medium text-base-content/80"
+            for="settings-code-spawn-pause"
+          >
+            Code Session spawn pause
+          </label>
+          <p class="mt-0.5 text-[11px] text-base-content/50">
+            Pause autonomous child spawning after this many unattended children on a root tree.
+          </p>
+          <input
+            id="settings-code-spawn-pause"
+            type="number"
+            min="1"
+            max="100"
+            bind:value={codeSpawnPause}
             class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
           />
         </div>

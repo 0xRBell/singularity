@@ -1,11 +1,11 @@
 # Orchestration (Phase 7)
 
 **One-liner:** Native tree orchestration over **Code Sessions**—every **Code Session** can spawn 1–12 children with snapshot **Briefs**, coordinate them wave-by-wave, and keep its own managed **Worktree**; Singularity owns the tree, isolation, wake, and delivery while each provider owns its own live turn. A **Bot** launches and steers a root and can read the tree; the **Bot** is not a parent.
-**Status:** Ready
+**Status:** Implemented
 **Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)) implemented; SIN-3 ([11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md)); SIN-6 ([12-session-checklists.md](./12-session-checklists.md)); SIN-9 ([12-chat-linked-code-sessions.md](./12-chat-linked-code-sessions.md)).
 **References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0006](../docs/adr/0006-children-receive-a-brief.md), [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md), [ADR-0010](../docs/adr/0010-unlink-code-session-from-conversation.md), [ADR-0011](../docs/adr/0011-one-code-session-type.md), [ADR-0012](../docs/adr/0012-children-start-in-auto.md), [ADR-0013](../docs/adr/0013-parent-pull-request-rollup.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), Linear `SIN-11`. Provider-native subagents stay SIN-7 and are out of this spec.
 
-This spec supersedes the Phase 6 fence in [07-code-sessions.md](./07-code-sessions.md) that forbade child **Code Sessions**, **Briefs**, `spawn_code_session`, `message_code_session`, nested rail rows, and `codeSpawnPause`. It also supersedes the SIN-3 fence that forbade parent **Pull Request** display rollup. Latest applied SQLite migration is v9 (`0009_session_checklists`). Phase 7 storage is migration v10.
+This spec supersedes the Phase 6 fence in [07-code-sessions.md](./07-code-sessions.md) that forbade child **Code Sessions**, **Briefs**, `spawn_code_session`, `message_code_session`, nested rail rows, and `codeSpawnPause`. It also supersedes the SIN-3 fence that forbade parent **Pull Request** display rollup. Latest applied SQLite migration is v10 (`0010_code_session_tree`).
 
 ---
 

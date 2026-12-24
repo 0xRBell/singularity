@@ -70,6 +70,7 @@ describe('GitWorktreeService & /projects routes', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: now,

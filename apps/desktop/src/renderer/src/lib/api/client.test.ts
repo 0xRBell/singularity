@@ -79,6 +79,7 @@ describe('DaemonClient REST', () => {
         tunnelProvider: 'none',
         tunnelConfig: {},
         userAgentsEnabled: true,
+        codeSpawnPause: 8,
       },
       initialized: true,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -666,6 +667,105 @@ describe('DaemonClient Projects & Code Sessions', () => {
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/pr-status?refresh=1',
     );
     expect(pr.ghAvailable).toBe(false);
+  });
+
+  it('calls Code Session tree, manual child, stop-children, and combine-pr endpoints', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ root: { id: 'cs_1', children: [] } }))
+      .mockResolvedValueOnce(
+        jsonResponse({ child: { id: 'cs_child' }, mounts: [], turnId: 'turn_1' }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ stoppedSessionIds: ['cs_child'] }))
+      .mockResolvedValueOnce(jsonResponse({ turnId: 'turn_2', worktreeId: 'wt_1' }));
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+    await client.getCodeSessionTree('cs_1');
+    await client.spawnManualChild('cs_1', {
+      title: 'api',
+      brief: {
+        goal: 'Build API',
+        owns: ['src/api'],
+        constraints: [],
+        acceptanceCheck: 'tests pass',
+        sharedDecisions: [],
+      },
+    });
+    await client.stopCodeSessionChildren('cs_1');
+    await client.combineCodeSessionPullRequest('cs_1', { childSessionIds: ['cs_child'] });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/tree',
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/children',
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/stop-children',
+    );
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/combine-pr',
+    );
+  });
+
+  it('patches Workspace codeSpawnPause and Provider Profile child defaults', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 'ws_1',
+          name: 'Singularity',
+          rootPath: '/tmp/Singularity',
+          baseSystemPrompt: 'Base prompt',
+          maxAutonomousHops: 6,
+          isolationGlobalEnabled: true,
+          settings: {
+            keepDaemonOnQuit: true,
+            launchAtLogin: true,
+            webhookPort: 43020,
+            tunnelProvider: 'none',
+            tunnelConfig: {},
+            userAgentsEnabled: true,
+            codeSpawnPause: 12,
+          },
+          initialized: true,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 'prof_1',
+          workspaceId: 'ws_1',
+          driverId: 'claude',
+          name: 'Claude',
+          commandOverride: null,
+          args: [],
+          defaultModel: 'claude-sonnet-4',
+          defaultReasoningLevel: 'medium',
+          childDefaultModel: 'claude-haiku-4',
+          childDefaultReasoningLevel: 'low',
+          envSecretRefs: {},
+          capabilities: {},
+          authStatus: 'unknown',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }),
+      );
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+    const settings = await client.updateSettings({ codeSpawnPause: 12 });
+    expect(settings.codeSpawnPause).toBe(12);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      settings: { codeSpawnPause: 12 },
+    });
+
+    const profile = await client.updateProviderProfile('prof_1', {
+      childDefaultModel: 'claude-haiku-4',
+      childDefaultReasoningLevel: 'low',
+    });
+    expect(profile.childDefaultModel).toBe('claude-haiku-4');
+    expect(profile.childDefaultReasoningLevel).toBe('low');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/providers/profiles/prof_1',
+    );
   });
 
   it('calls Pull Request binding refresh, bind, unbind, pin, and unpin endpoints', async () => {

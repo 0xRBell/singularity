@@ -8,6 +8,7 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import SplitApprovalCard from '$lib/components/code/SplitApprovalCard.svelte';
 
   interface Props {
     approval: Approval;
@@ -15,6 +16,7 @@
   }
 
   let { approval, inline = false }: Props = $props();
+  let isSplit = $derived(approval.category === 'code_split');
 
   let note = $state('');
   let showNote = $state(false);
@@ -47,6 +49,8 @@
     connector_outbound: 'Connector Outbound',
     plugin_install: 'Plugin Install',
     project_register: 'Register Project',
+    code_split: 'Split Code Session',
+    code_spawn_continue: 'Continue Spawning',
   };
 
   let payloadPreview = $derived.by(() => {
@@ -84,6 +88,9 @@
   }
 </script>
 
+{#if isSplit}
+  <SplitApprovalCard {approval} {inline} />
+{:else}
 <div
   class="floating-panel rounded-2xl border bg-base-200/90 p-4 transition-all {approval.status === 'pending'
     ? 'border-warning/35'
@@ -240,3 +247,4 @@
     </div>
   {/if}
 </div>
+{/if}
