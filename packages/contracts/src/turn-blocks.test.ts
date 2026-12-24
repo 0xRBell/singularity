@@ -12,6 +12,7 @@ import {
   extractFinalResponseMd,
   finalizeInFlightBlocks,
   stripTrailingErrorBlocks,
+  upsertCompactionBlock,
 } from './turn-blocks.js';
 
 describe('turn-blocks contracts and helpers', () => {
@@ -32,6 +33,12 @@ describe('turn-blocks contracts and helpers', () => {
         status: 'cancelled',
       }),
     ).toMatchObject({ kind: 'tool_call', status: 'cancelled' });
+    expect(
+      MessageBlockSchema.parse({
+        kind: 'compaction',
+        status: 'running',
+      }),
+    ).toEqual({ kind: 'compaction', status: 'running' });
     expect(
       MessageBlockSchema.parse({
         kind: 'delegation',
@@ -201,6 +208,24 @@ describe('turn-blocks contracts and helpers', () => {
     const unchanged = finalizeInFlightBlocks(settled, 'cancelled');
     expect(unchanged).toEqual(settled);
     expect(unchanged).not.toBe(settled);
+
+    const compacting: MessageBlock[] = [{ kind: 'compaction', status: 'running' }];
+    expect(finalizeInFlightBlocks(compacting, 'cancelled')).toEqual([
+      { kind: 'compaction', status: 'cancelled' },
+    ]);
+  });
+
+  it('upserts compaction blocks in place', () => {
+    const blocks: MessageBlock[] = [];
+    upsertCompactionBlock(blocks, { kind: 'compaction', status: 'running' });
+    upsertCompactionBlock(blocks, {
+      kind: 'compaction',
+      status: 'completed',
+      summary: 'Kept the plan',
+    });
+    expect(blocks).toEqual([
+      { kind: 'compaction', status: 'completed', summary: 'Kept the plan' },
+    ]);
   });
 
   it('stripTrailingErrorBlocks removes only trailing error blocks', () => {

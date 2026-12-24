@@ -7,6 +7,7 @@ import {
   finalizeChecklistInFlight,
   finalizeInFlightBlocks,
   isChecklistResolved,
+  upsertCompactionBlock,
   type AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   ArchiveCodeSessionResponse,
@@ -2485,6 +2486,38 @@ export class CodeSessionOrchestrator {
       return { ...block };
     }
 
+    if (
+      event.type === 'compaction.started' ||
+      event.type === 'compaction.completed' ||
+      event.type === 'compaction.failed' ||
+      event.type === 'compaction.cancelled'
+    ) {
+      const previous = [...blocks]
+        .reverse()
+        .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction');
+      return upsertCompactionBlock(blocks, {
+        kind: 'compaction',
+        status:
+          event.type === 'compaction.started'
+            ? 'running'
+            : event.type === 'compaction.completed'
+              ? 'completed'
+              : event.type === 'compaction.failed'
+                ? 'failed'
+                : 'cancelled',
+        ...(event.type === 'compaction.completed' && event.summary
+          ? { summary: this.redactText(event.summary) }
+          : previous?.summary
+            ? { summary: previous.summary }
+            : {}),
+        ...(event.type === 'compaction.failed' && event.error
+          ? { error: this.redactText(event.error) }
+          : previous?.error
+            ? { error: previous.error }
+            : {}),
+      });
+    }
+
     return null;
   }
 
@@ -2745,6 +2778,8 @@ export class CodeSessionOrchestrator {
                     } else {
                       mutableMessage.blocks.push(block);
                     }
+                  } else if (block.kind === 'compaction') {
+                    upsertCompactionBlock(mutableMessage.blocks, block);
                   } else {
                     mutableMessage.blocks.push(block);
                   }

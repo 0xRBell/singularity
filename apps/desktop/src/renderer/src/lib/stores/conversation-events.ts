@@ -100,6 +100,17 @@ export function mergeMessageBlock(
     return [...blocks, incoming];
   }
 
+  if (incoming.kind === 'compaction') {
+    const idx = [...blocks]
+      .map((block, index) => ({ block, index }))
+      .reverse()
+      .find(({ block }) => block.kind === 'compaction')?.index;
+    if (idx !== undefined) {
+      return blocks.map((block, index) => (index === idx ? incoming : block));
+    }
+    return [...blocks, incoming];
+  }
+
   if (incoming.kind === 'handoff') {
     const exists = blocks.some(
       (b) =>

@@ -9,6 +9,7 @@ import type {
   ProviderModelCatalog,
   ProviderProfile,
 } from '@singularity/contracts';
+import { ACP_CLIENT_CAPABILITIES } from './compaction.js';
 import {
   extractModelCatalog,
   extractSessionModeCatalog,
@@ -593,10 +594,7 @@ export class BaseAcpDriver implements ProviderDriver {
         {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientInfo: { name: 'singularity', version: '0.1.0' },
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-            terminal: false,
-          },
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         },
         { timeoutMs },
       );
@@ -699,10 +697,7 @@ export class BaseAcpDriver implements ProviderDriver {
         {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientInfo: { name: 'singularity', version: '0.1.0' },
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-            terminal: false,
-          },
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         },
         { timeoutMs },
       );
@@ -747,10 +742,7 @@ export class BaseAcpDriver implements ProviderDriver {
         {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientInfo: { name: 'singularity', version: '0.1.0' },
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-            terminal: false,
-          },
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         },
         { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
       );
@@ -906,10 +898,7 @@ export class BaseAcpDriver implements ProviderDriver {
         {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientInfo: { name: 'singularity', version: '0.1.0' },
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-            terminal: false,
-          },
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         },
         { timeoutMs: params.initializeTimeoutMs ?? 15_000 },
       );

@@ -112,6 +112,12 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     projectName: z.string().optional(),
     branch: z.string().nullable().optional(),
   }),
+  z.object({
+    kind: z.literal('compaction'),
+    status: z.enum(['running', 'completed', 'failed', 'cancelled']),
+    summary: z.string().optional(),
+    error: z.string().optional(),
+  }),
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 

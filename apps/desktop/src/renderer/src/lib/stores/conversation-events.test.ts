@@ -64,6 +64,19 @@ describe('mergeMessageBlock', () => {
       steps: [{ title: 'Inspect', status: 'completed' }],
     });
   });
+
+  it('updates compaction blocks in place', () => {
+    let blocks: MessageBlock[] = [];
+    blocks = mergeMessageBlock(blocks, { kind: 'compaction', status: 'running' });
+    blocks = mergeMessageBlock(blocks, {
+      kind: 'compaction',
+      status: 'completed',
+      summary: 'Kept the plan',
+    });
+    expect(blocks).toEqual([
+      { kind: 'compaction', status: 'completed', summary: 'Kept the plan' },
+    ]);
+  });
 });
 
 describe('applyConversationWsEvent', () => {

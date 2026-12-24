@@ -70,9 +70,27 @@
   );
 
   let hasWorkRail = $derived(timeline.workSteps.length > 0);
+  let compactionBlock = $derived(
+    [...blocks]
+      .reverse()
+      .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction') ??
+      null,
+  );
+  let compactionBannerText = $derived.by(() => {
+    if (!compactionBlock) return null;
+    if (compactionBlock.status === 'running') return 'Compacting conversation…';
+    if (compactionBlock.status === 'completed') return 'Conversation compacted';
+    if (compactionBlock.status === 'failed') {
+      return compactionBlock.error?.trim()
+        ? `Compaction failed: ${compactionBlock.error.trim()}`
+        : 'Compaction failed';
+    }
+    return 'Compaction cancelled';
+  });
   let showLiveStatusRow = $derived(
     status === 'streaming' &&
       Boolean(timeline.activeStatusLabel) &&
+      timeline.activeStatusLabel !== 'Compacting conversation…' &&
       (!timeline.finalResponseMd || timeline.activeStatusLabel !== 'Working…'),
   );
 
@@ -274,6 +292,22 @@
 {/snippet}
 
 <div class="turn-timeline min-w-0">
+  {#if compactionBlock && compactionBannerText}
+    <div
+      class="mb-2.5 flex items-center gap-2 rounded-xl border border-base-content/8 bg-base-200/70 px-3 py-2 text-[12px] text-base-content/70"
+      data-testid="turn-compaction-banner"
+    >
+      {#if compactionBlock.status === 'running'}
+        <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
+      {:else if compactionBlock.status === 'failed'}
+        <AlertCircle class="h-3.5 w-3.5 shrink-0 text-error" />
+      {:else}
+        <Check class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
+      {/if}
+      <span class="min-w-0 truncate">{compactionBannerText}</span>
+    </div>
+  {/if}
+
   {#if hasWorkRail}
     <div
       class="border-l-2 border-[var(--work-rail-border)] {compact

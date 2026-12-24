@@ -10,6 +10,7 @@ import {
   createExecutionIsolator,
   detectSeatbeltDenial,
   HARD_DENIED_SYSTEM_LITERALS,
+  isGrokCompactionPath,
   isHardDeniedPath,
   MacOsSeatbeltIsolator,
   NoopIsolator,
@@ -1103,6 +1104,100 @@ describe('ExecutionIsolator & Path ACL', () => {
         } finally {
           probe.cleanup?.();
         }
+      }
+    }
+  });
+
+  it('allows Grok compaction transcript reads and writes while keeping other ~/.grok paths denied', async () => {
+    const { policy: botPolicy } = makeTempWorkspace();
+    const grokHome = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-grok-home-'));
+    tempDirs.push(grokHome);
+    const previousGrokHome = process.env.GROK_HOME;
+    process.env.GROK_HOME = grokHome;
+
+    try {
+      const compactionDir = path.join(
+        grokHome,
+        'agent-host',
+        'projects',
+        'Users-ryan-worktree',
+        'agent-transcripts',
+        'conv-1',
+        'compaction',
+      );
+      const subagentCompactionDir = path.join(
+        grokHome,
+        'agent-host',
+        'projects',
+        'Users-ryan-worktree',
+        'agent-transcripts',
+        'conv-1',
+        'subagents',
+        'sub-1',
+        'compaction',
+      );
+      fs.mkdirSync(compactionDir, { recursive: true });
+      fs.mkdirSync(subagentCompactionDir, { recursive: true });
+
+      const segmentPath = path.join(compactionDir, 'segment_000.md');
+      const indexPath = path.join(compactionDir, 'INDEX.md');
+      const subagentSegmentPath = path.join(subagentCompactionDir, 'segment_000.md');
+      const transcriptPath = path.join(
+        grokHome,
+        'agent-host',
+        'projects',
+        'Users-ryan-worktree',
+        'agent-transcripts',
+        'conv-1',
+        'conv-1.jsonl',
+      );
+      const configPath = path.join(grokHome, 'config.toml');
+
+      const managedWritable = path.join(
+        botPolicy.appInternalRoot,
+        'worktrees',
+        'proj_1',
+        'feat-compact',
+      );
+      fs.mkdirSync(managedWritable, { recursive: true });
+      const codePolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [managedWritable],
+        readOnlyWorktreePaths: [],
+      });
+
+      expect(isGrokCompactionPath(segmentPath)).toBe(true);
+      expect(isGrokCompactionPath(indexPath)).toBe(true);
+      expect(isGrokCompactionPath(subagentSegmentPath)).toBe(true);
+      expect(isGrokCompactionPath(transcriptPath)).toBe(false);
+      expect(isGrokCompactionPath(configPath)).toBe(false);
+
+      for (const policy of [botPolicy, codePolicy]) {
+        expect(checkPathAccess(segmentPath, 'write', policy).allowed).toBe(true);
+        expect(checkPathAccess(segmentPath, 'read', policy).allowed).toBe(true);
+        expect(checkPathAccess(indexPath, 'write', policy).allowed).toBe(true);
+        expect(checkPathAccess(subagentSegmentPath, 'write', policy).allowed).toBe(true);
+        expect(checkPathAccess(transcriptPath, 'write', policy).allowed).toBe(false);
+        expect(checkPathAccess(configPath, 'write', policy).allowed).toBe(false);
+      }
+
+      await writeGuardedTextFile({
+        targetPath: segmentPath,
+        baseDir: managedWritable,
+        content: 'compacted\n',
+        policy: codePolicy,
+      });
+      expect(fs.readFileSync(segmentPath, 'utf8')).toBe('compacted\n');
+
+      const profile = buildSeatbeltProfile(codePolicy);
+      expect(profile).toContain('/agent-transcripts/[^/]+/compaction(/.*)?$');
+      expect(profile).toContain('/subagents/[^/]+/compaction(/.*)?$');
+    } finally {
+      if (previousGrokHome === undefined) {
+        delete process.env.GROK_HOME;
+      } else {
+        process.env.GROK_HOME = previousGrokHome;
       }
     }
   });

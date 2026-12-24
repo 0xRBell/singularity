@@ -9,6 +9,7 @@ import {
   isChecklistResolved,
   ProviderModelCatalogSchema,
   stripTrailingErrorBlocks,
+  upsertCompactionBlock,
   type Bot,
   type Checklist,
   type ChecklistItem,
@@ -4594,6 +4595,38 @@ export class TurnOrchestrator {
       };
       blocks.push(block);
       return { ...block };
+    }
+
+    if (
+      event.type === 'compaction.started' ||
+      event.type === 'compaction.completed' ||
+      event.type === 'compaction.failed' ||
+      event.type === 'compaction.cancelled'
+    ) {
+      const previous = [...blocks]
+        .reverse()
+        .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction');
+      return upsertCompactionBlock(blocks, {
+        kind: 'compaction',
+        status:
+          event.type === 'compaction.started'
+            ? 'running'
+            : event.type === 'compaction.completed'
+              ? 'completed'
+              : event.type === 'compaction.failed'
+                ? 'failed'
+                : 'cancelled',
+        ...(event.type === 'compaction.completed' && event.summary
+          ? { summary: this.redactText(event.summary) }
+          : previous?.summary
+            ? { summary: previous.summary }
+            : {}),
+        ...(event.type === 'compaction.failed' && event.error
+          ? { error: this.redactText(event.error) }
+          : previous?.error
+            ? { error: previous.error }
+            : {}),
+      });
     }
 
     return null;
