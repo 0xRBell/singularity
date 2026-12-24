@@ -15,7 +15,7 @@ This spec supersedes the Phase 6 fence in [07-code-sessions.md](./07-code-sessio
 - Do **NOT** add GitLab, Bitbucket, or other forge clients. Use whatever GitHub host `gh` already uses for that repo, including GitHub Enterprise. Do **NOT** add Enterprise setup UI.
 - Do **NOT** bind from chat URLs, transcript scraping, or GitHub webhooks. Do **NOT** parse `pull_request` events on webhook port `43020`.
 - Do **NOT** add `bind_pr` or any bind/unbind/pin harness or `singularity-code-git` tool. Agents auto-bind only by opening or updating a **Pull Request** through existing `open_pull_request` / human `POST .../pr`.
-- Do **NOT** add parent rollup of child **Code Session** **Pull Requests**. Nested Phase 7 rail rows, when they exist, show that child’s own bindings.
+- Do **NOT** move a **Pull Request Binding** off the **Code Session** that opened or updated it. Parent display rollup is specified in [08-orchestration.md](./08-orchestration.md) and [ADR-0013](../docs/adr/0013-parent-pull-request-rollup.md). Nested child rail rows still show that child’s own bindings.
 - Do **NOT** add an in-app **Pull Request** browser. Activating a listed **Pull Request** opens its GitHub URL with existing `window.singularity.openExternal`.
 - Do **NOT** poll `gh` while the desktop window is unfocused.
 - Do **NOT** store raw `gh` credentials, tokens, or full `statusCheckRollup` JSON in SQLite.

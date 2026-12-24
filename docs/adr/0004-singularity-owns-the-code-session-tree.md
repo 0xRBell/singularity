@@ -10,6 +10,6 @@
 
 ## Consequences
 
-- Parent and child **Code Sessions**, **Consults**, and the link from a **Bot** are Singularity records.
+- Parent and child **Code Sessions**, and the link from a **Bot**, are Singularity records. There is one **Code Session** type ([ADR-0011](./0011-one-code-session-type.md)).
 - The transcript belongs to Singularity, so a **Code Session** can later move to another **Provider Profile** with a **Session Handoff**. The live ACP **Session** still belongs to one provider subprocess.
 - Claude Code Mode saves tokens only on **Drivers** that implement it. v1 does not add a cross-provider script runner.

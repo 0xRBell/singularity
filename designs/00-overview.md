@@ -155,7 +155,7 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 | [`05-persistence-and-daemon-api.md`](./05-persistence-and-daemon-api.md) | Swappable Storage Repositories, SQLite (Drizzle/WAL/FTS5) schema, local HTTP/WS control plane |
 | [`06-ui-ux-design.md`](./06-ui-ux-design.md) | Electron + Svelte 5 + daisyUI v5 workbench, visual system, wireframes, key flows, Svelte 5 `llms.txt` setup |
 | [`07-code-sessions.md`](./07-code-sessions.md) | Phase 6: **Projects**, **Worktrees**, root **Code Sessions**, **Autonomy Policy**, pull-request status, and the **Bot** card |
-| [`08-orchestration.md`](./08-orchestration.md) | Phase 7: parent/child **Code Sessions**, **Briefs**, **Consults**, spawn **Approvals**, tree UX, and pull requests |
+| [`08-orchestration.md`](./08-orchestration.md) | Phase 7: parent/child **Code Sessions**, **Briefs**, spawn **Approvals**, nested tree UX, and parent **Pull Request** rollup |
 | [`09-attachments.md`](./09-attachments.md) | Human **Attachments** on **Direct Chat**, **Channel**, and **Thread** messages: storage, ACL, composer/timeline, and ACP delivery |
 | [`11-code-session-pr-bindings.md`](./11-code-session-pr-bindings.md) | SIN-3: **Pull Request Binding**, Code rail glance, and multi-**Pull Request** disclosure |
 
@@ -170,6 +170,6 @@ All platform-specific behavior sits behind small interfaces so macOS ships clean
 5. **Phase 4 — Routines, Services & Connectors**: Build cron/webhook/event **Routine** engine with deterministic pre-checks, optional tunnel ingress, always-on **Service** Process Supervisor with live logs, tray lifecycle/`launchd`, and initial **Connector** SDK.
 6. **Phase 5 — Polish & Hardening**: Keyboard-first `Cmd+K` palette, FTS5 global search, crash-recovery polish, performance profiling, and UX refinement.
 7. **Phase 6 — Code Sessions**: **Projects**, managed **Worktrees**, the Code surface, root **Code Sessions**, and **Bot** launch and steer of a root. Spec: [`07-code-sessions.md`](./07-code-sessions.md). Depends on Phases 1–3. Leave the parent/child schema seams in §10 of that doc. Do not implement [`08-orchestration.md`](./08-orchestration.md).
-8. **Phase 7 — Orchestration**: Parent/child **Code Sessions**, **Briefs**, **Consults**, split **Approvals**, nested tree UX, and per-child pull requests. Spec: [`08-orchestration.md`](./08-orchestration.md). Depends on Phase 6.
+8. **Phase 7 — Orchestration**: Parent/child **Code Sessions** of one type, **Briefs**, split **Approvals**, nested tree UX, and parent **Pull Request** rollup. Spec: [`08-orchestration.md`](./08-orchestration.md). Depends on Phase 6.
 
 Each of those two phases is a separate implementation input. Phase 6 is done when a person and a **Bot** can run a root **Code Session** on the Code surface. Phase 7 starts only after that surface already works.
