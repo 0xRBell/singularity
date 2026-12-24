@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import {
     FolderOpen,
-    OctagonX,
     PanelLeft,
     PanelRight,
     RefreshCw,
@@ -59,24 +58,6 @@
   let selectedCodeSession = $derived(
     codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
   );
-
-  let totalActiveTurns = $derived.by(() => {
-    let count = 0;
-    const seen = new Set<string>();
-    for (const [convId, list] of Object.entries(conversationsStore.activeTurnsByConversation)) {
-      if (list && list.length > 0) {
-        count += list.length;
-        seen.add(convId);
-      }
-    }
-    for (const [convId, single] of Object.entries(conversationsStore.activeTurnByConversation)) {
-      if (single && !seen.has(convId)) {
-        count += 1;
-      }
-    }
-    count += codeSessionsStore.activeTurnCount;
-    return count;
-  });
 
   let needsOnboarding = $derived(
     uiStore.connectionState === 'online' &&
@@ -479,18 +460,6 @@
           >
             <span class="inline-block h-1.5 w-1.5 rounded-full bg-error"></span>
             <span class="font-mono-tabular">{servicesStore.crashedCount} Crashed</span>
-          </button>
-        {/if}
-
-        {#if totalActiveTurns > 0}
-          <button
-            type="button"
-            onclick={handleStopAll}
-            class="floating-pill inline-flex items-center gap-1.5 rounded-full border border-error/30 bg-base-200/90 px-3 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/15"
-            title="Stop All Active Turns (Cmd+Shift+.)"
-          >
-            <OctagonX class="h-3.5 w-3.5" />
-            <span>Stop All</span>
           </button>
         {/if}
 
