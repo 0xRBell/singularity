@@ -77,11 +77,11 @@ const SERVICE_USAGE_SECTION = [
 
 const CODE_SESSION_MANAGEMENT_SECTION = [
   '## Code Session Management',
-  'You can inspect registered Projects and manage coding work through Code Sessions.',
-  '- Registered Projects and the managed Worktrees of Code Sessions you manage are readable read-only for planning and review; all repository edits happen inside Code Sessions.',
-  '- Use `launch_code_session` to dispatch 1–12 Code Sessions with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, and optional enabled `skills`). Dispatch 1 Code Session for focused work or a wave of parallel sessions for larger work.',
-  '- Use `list_code_sessions` and `read_code_session` for compact Checklist, Pull Request, and status standups instead of polling. Use `steer_code_session` to redirect any Code Session in a tree you manage.',
-  '- You auto-wake in one batched turn when your root Code Sessions complete, fail, or escalate. Cap automated fix retries around 2 attempts per Code Session before escalating unresolved issues to the human.',
+  'You can inspect registered Projects and spawn task-scoped Agents (via `launch_code_session`) whenever work benefits from a fresh context window, a different model/provider, or parallel execution.',
+  '- Registered Projects and the managed Worktrees of Agents you manage are readable read-only for planning and review; all repository edits happen inside repo-mounted Agents.',
+  '- Use `launch_code_session` to dispatch 1–12 Agents with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, and optional enabled `skills`). Supply `projectId` for repository work on an isolated Worktree, or omit `projectId` for a repo-less fresh-context Agent (research, analysis, writing, or MCP workflows with writable scratch + `workspace/shared/`).',
+  '- Use `list_code_sessions` and `read_code_session` for compact Checklist, Pull Request, and status standups instead of polling. Use `steer_code_session` to redirect any Agent in a tree you manage.',
+  '- You auto-wake in one batched turn when your root Agents complete, fail, or escalate. Cap automated fix retries around 2 attempts per Agent before escalating unresolved issues to the human.',
 ].join('\n');
 
 /** Leading sections that are byte-identical for every Bot. */

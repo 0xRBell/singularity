@@ -24,9 +24,7 @@ export const SpawnChildSpecSchema = z.object({
 });
 export type SpawnChildSpec = z.infer<typeof SpawnChildSpecSchema>;
 
-export const BotDispatchSessionSpecSchema = SpawnChildSpecSchema.extend({
-  projectId: z.string().min(1),
-});
+export const BotDispatchSessionSpecSchema = SpawnChildSpecSchema;
 export type BotDispatchSessionSpec = z.infer<typeof BotDispatchSessionSpecSchema>;
 
 export const BotDispatchInputSchema = z.object({

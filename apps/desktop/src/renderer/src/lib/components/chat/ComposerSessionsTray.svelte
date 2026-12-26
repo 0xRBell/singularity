@@ -160,15 +160,15 @@
         >
           <span class="text-[12px] font-medium text-base-content/70 tabular-nums">
             {projection.chip.activeCount}
-            {projection.chip.activeCount === 1 ? 'Code Session' : 'Code Sessions'}
+            {projection.chip.activeCount === 1 ? 'Agent' : 'Agents'}
           </span>
           <div class="flex items-center gap-0.5">
             <button
               type="button"
               onclick={() => uiStore.openSessionsInspector(null)}
               class="flex h-6 w-6 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content"
-              title="Open full Sessions panel in Right Rail"
-              aria-label="Open full Sessions panel"
+              title="Open full Agents panel in Right Rail"
+              aria-label="Open full Agents panel"
             >
               <PanelRight class="h-3.5 w-3.5" />
             </button>
@@ -177,7 +177,7 @@
               onclick={() => (expanded = false)}
               class="flex h-6 w-6 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content"
               title="Minimize"
-              aria-label="Minimize Code Sessions tray"
+              aria-label="Minimize Agents tray"
               data-testid="composer-sessions-tray-minimize"
             >
               <Minus class="h-3.5 w-3.5" />
@@ -236,7 +236,7 @@
                           </span>
                         {/if}
                       </span>
-                      {#if checklistLine || row.primaryBranch}
+                      {#if checklistLine || row.primaryBranch || row.session.mounts.length === 0}
                         <span class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/50">
                           {#if checklistLine}
                             <span class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate">
@@ -248,6 +248,8 @@
                               <GitBranch class="h-2.5 w-2.5 shrink-0 opacity-65" />
                               <span class="truncate">{row.primaryBranch}</span>
                             </span>
+                          {:else}
+                            <span class="truncate text-base-content/45">Fresh context</span>
                           {/if}
                         </span>
                       {/if}
@@ -345,7 +347,7 @@
       <span
         class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {chipDotClass(projection.chip.tone)}"
       ></span>
-      <span>Code Sessions</span>
+      <span>Agents</span>
       <span class="font-mono-tabular text-[11px] opacity-75">{projection.chip.activeCount}</span>
     </button>
   </div>

@@ -503,7 +503,8 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     });
     expect(dispatched.status).toBe('launched');
     if (dispatched.status !== 'launched') return;
-    const wt = await storage.repos.worktrees.getById(dispatched.sessions[0]!.worktreeId);
+    expect(dispatched.sessions[0]!.worktreeId).not.toBeNull();
+    const wt = await storage.repos.worktrees.getById(dispatched.sessions[0]!.worktreeId!);
     expect(wt).not.toBeNull();
 
     const emRoPaths = await turnOrchestrator.collectBotReadOnlyRepoPaths(ws.id, emBot.id);
@@ -1015,4 +1016,92 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     },
     15000,
   );
+
+  it('supports repo-less Agents (no projectId) for Bot dispatch, human creation with linkedConversationId, child spawning, and scratch cleanup', async () => {
+    await storage.repos.bots.upsert({
+      ...emBot,
+      autonomyPolicy: { mode: 'full_auto', rules: [] },
+    });
+
+    // Reject baseBranch when projectId is omitted
+    await expect(
+      botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
+        sessions: [
+          {
+            title: 'Bad branch without project',
+            baseBranch: 'main',
+            brief: makeBrief({ owns: [] }),
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    // Bot dispatches a repo-less fresh-context Agent
+    const dispatched = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
+      sessions: [
+        {
+          title: 'Eval suite placement',
+          brief: makeBrief({
+            goal: 'Compare eval harness placement trade-offs',
+            owns: [],
+            acceptanceCheck: 'Clear recommendation report',
+          }),
+        },
+      ],
+    });
+    expect(dispatched.status).toBe('launched');
+    if (dispatched.status !== 'launched') return;
+    const agent = dispatched.sessions[0]!;
+    expect(agent.projectId).toBeNull();
+    expect(agent.worktreeId).toBeNull();
+    expect(agent.branch).toBeNull();
+
+    await waitFor(
+      () =>
+        codeOrchestrator.getRuntimeState(agent.id) === 'idle' &&
+        (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Eval suite placement')) &&
+        !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
+    );
+
+    const agentSpawn = spawnedParams.find((p) => p.cwd.includes(path.join('agent-scratch', agent.id)));
+    expect(agentSpawn).toBeDefined();
+    expect(agentSpawn?.isolationPolicy?.writableWorktreePaths).toContain(
+      path.join(workspaceRoot, 'shared'),
+    );
+    expect(agentSpawn?.isolationPolicy?.readOnlyWorktreePaths).toContain(project.rootPath);
+    expect(agentSpawn?.systemPrompt?.text).toContain('## Agent Environment');
+
+    // Repo-less parent can spawn a repo-less child Agent
+    const childSpawn = await codeOrchestrator.spawnChildren(
+      ws.id,
+      agent.id,
+      { children: [{ title: 'Benchmark sub-check', brief: makeBrief({ owns: [] }) }] },
+      { caller: 'human', autonomous: false },
+    );
+    expect(childSpawn.status).toBe('spawned');
+    expect(childSpawn.children[0]?.worktreeId).toBeNull();
+    await waitFor(() => codeOrchestrator.getRuntimeState(childSpawn.children[0]!.id) === 'idle');
+
+    // Human creates a repo-less Agent linked to a conversation
+    const humanAgent = await codeOrchestrator.createCodeSession(
+      ws.id,
+      {
+        prompt: 'Draft release checklist',
+        title: 'Release checklist',
+        createWorktree: false,
+        linkedConversationId: engChannel.id,
+      },
+      { actorKind: 'human', actorId: 'local-owner' },
+    );
+    expect(humanAgent.mounts).toEqual([]);
+    expect(humanAgent.codeSession.linkedConversationId).toBe(engChannel.id);
+    expect(humanAgent.codeSession.linkedBotId).toBeNull();
+    await waitFor(() => codeOrchestrator.getRuntimeState(humanAgent.codeSession.id) === 'idle');
+
+    // Deleting repo-less Agent cleans up its scratch dir
+    const scratchPath = path.join(appInternalRoot, 'agent-scratch', humanAgent.codeSession.id);
+    expect(fs.existsSync(scratchPath)).toBe(true);
+    await codeOrchestrator.deleteCodeSession(ws.id, humanAgent.codeSession.id);
+    expect(fs.existsSync(scratchPath)).toBe(false);
+  });
 });

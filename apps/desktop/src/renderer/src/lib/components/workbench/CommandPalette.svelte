@@ -195,8 +195,8 @@
       actions.unshift({
         id: 'action:new-code-session',
         section: 'actions',
-        label: 'New Code Session',
-        subtitle: 'Start a durable Code Session on a registered Project',
+        label: 'New Agent',
+        subtitle: 'Start a fresh-context Agent (with or without a Project)',
         shortcut: '⌘N',
         iconKind: 'new_bot',
         run: () => {
@@ -361,7 +361,7 @@
         id: 'action:stop-all',
         section: 'actions',
         label: 'Stop All',
-        subtitle: 'Cancel all active Bot and Code Session turns',
+        subtitle: 'Cancel all active Bot and Agent turns',
         shortcut: '⌘⇧.',
         iconKind: 'stop_all',
         run: () => onStopAll(),
@@ -386,7 +386,7 @@
         hit,
       }));
       if (codeSessionItems.length > 0) {
-        out.push({ id: 'code_sessions', title: 'Code Sessions', items: codeSessionItems });
+        out.push({ id: 'code_sessions', title: 'Agents', items: codeSessionItems });
       }
 
       const projectItems: PaletteItem[] = buildProjectSearchHits(
@@ -490,7 +490,7 @@
     if (codeSessionHits.length > 0) {
       out.push({
         id: 'code_sessions',
-        title: 'Code Sessions',
+        title: 'Agents',
         items: codeSessionHits.map((hit) => ({
           id: `code_session:${hit.id}`,
           section: 'code_sessions',
@@ -992,7 +992,7 @@
                           {item.hit.title}
                         </span>
                         <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
-                          {item.hit.status === 'archived' ? 'Archived' : 'Code Session'}
+                          {item.hit.status === 'archived' ? 'Archived' : 'Agent'}
                         </span>
                       </div>
                     </div>

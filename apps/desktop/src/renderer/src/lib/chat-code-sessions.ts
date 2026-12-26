@@ -221,12 +221,12 @@ export function formatChatCodeSessionsChipLabel(counts: {
   }
 
   if (segments.length === 0) {
-    return `${activeCount} Code Session${activeCount === 1 ? '' : 's'}`;
+    return `${activeCount} Agent${activeCount === 1 ? '' : 's'}`;
   }
 
   const head = segments.slice(0, 2).join(' · ');
   if (idleCount > 0 && segments.length === 1) {
-    return `${head} · ${activeCount} sessions`;
+    return `${head} · ${activeCount} agents`;
   }
   if (idleCount > 0 && segments.length >= 2) {
     return `${head} (+${idleCount})`;
@@ -491,7 +491,7 @@ export function projectChatCodeSessions(
       pulsing: tone === 'accent',
       label,
       threadCountLabel,
-      ariaLabel: `Linked Code Sessions: ${label}`,
+      ariaLabel: `Agents: ${label}`,
       activeCount,
       archivedCount,
       waitingApprovalsTotal,

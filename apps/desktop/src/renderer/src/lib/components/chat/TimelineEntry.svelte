@@ -246,7 +246,7 @@
               type="button"
               onclick={() => openReferencedCodeSession(ref.codeSessionId)}
               class="group/ref inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/8 bg-base-200/85 px-2.5 py-1 text-left text-[11.5px] text-base-content/80 transition-colors hover:border-primary/35 hover:bg-base-200 hover:text-base-content"
-              title="Open Code Session"
+              title="Open Agent"
               data-testid="message-code-session-ref"
             >
               <Code2 class="h-3 w-3 shrink-0 text-primary/80" />

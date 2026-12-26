@@ -334,7 +334,7 @@
   {@const refTooltip = alreadyReferenced
     ? 'Already referenced in composer'
     : atReferenceLimit
-      ? 'Maximum 10 Code Session References per message'
+      ? 'Maximum 10 Agent References per message'
       : 'Reference in composer'}
   {@const busyAction = busyActionBySession[session.id]}
   {@const fallbackProjectName =
@@ -342,7 +342,7 @@
   {@const branchLabel =
     session.mounts.length > 0
       ? (row.primaryBranch ?? row.primaryProjectName ?? fallbackProjectName ?? 'HEAD')
-      : null}
+      : 'Fresh context'}
   {@const canUnlink =
     conversationKind !== 'direct_chat' && session.linkedConversationId !== null}
   {@const canArchive = !isArchived && !row.canStop && conversationKind === 'direct_chat'}
@@ -513,8 +513,8 @@
             type="button"
             disabled={Boolean(busyAction)}
             onclick={() => void handleStop(session.id)}
-            title="Stop Code Session"
-            aria-label="Stop Code Session"
+            title="Stop Agent"
+            aria-label="Stop Agent"
             class="panel-session-action-btn flex h-6 items-center justify-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-error/85 transition-colors hover:bg-error/12 hover:text-error disabled:opacity-45"
           >
             {#if busyAction === 'stop'}
@@ -547,8 +547,8 @@
             type="button"
             disabled={Boolean(busyAction)}
             onclick={() => void handleArchive(session.id, session.title, false)}
-            title="Archive Code Session"
-            aria-label="Archive Code Session"
+            title="Archive Agent"
+            aria-label="Archive Agent"
             class="panel-session-action-btn flex h-6 items-center justify-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-base-content/60 transition-colors hover:bg-base-300/80 hover:text-base-content disabled:opacity-45"
           >
             {#if busyAction === 'archive'}
@@ -616,7 +616,7 @@
           </button>
         {/if}
         <span class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
-          Code Sessions{scopeHeading ? ` · ${scopeHeading}` : ''}
+          Agents{scopeHeading ? ` · ${scopeHeading}` : ''}
         </span>
       </div>
       <span class="font-mono-tabular shrink-0 text-[11px] font-medium text-base-content/50">
@@ -681,9 +681,9 @@
     {#if projection.activeRows.length === 0}
       <div class="rounded-xl border border-base-content/7 bg-base-100/60 p-4 text-[12px] leading-relaxed text-base-content/50">
         {#if conversationKind === 'direct_chat' && effectiveBot}
-          No active Code Sessions for <span class="font-mono-tabular text-base-content/75">@{effectiveBot.slug}</span> yet.
+          No active Agents for <span class="font-mono-tabular text-base-content/75">@{effectiveBot.slug}</span> yet.
         {:else}
-          No active Code Sessions linked to this conversation yet.
+          No active Agents linked to this conversation yet.
         {/if}
       </div>
     {:else if projection.hasOriginGroups}

@@ -1260,4 +1260,68 @@ describe('ExecutionIsolator & Path ACL', () => {
       }
     }
   });
+
+  it('isolates repo-less Agents to scratchDir + workspace/shared RW and registered Projects RO while denying Bot private dirs and daemon secrets', () => {
+    const { root, policy } = makeTempWorkspace();
+    const scratchDir = path.join(policy.appInternalRoot, 'agent-scratch', 'cs_repoless_1');
+    const sharedDir = policy.sharedDir;
+    const projectDir = path.join(root, 'registered-repo');
+    const botPrivateSecret = path.join(policy.botPrivateDir, 'secret.txt');
+    const tokenPath = path.join(policy.appInternalRoot, 'daemon.token');
+    fs.mkdirSync(scratchDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'README.md'), 'repo-readme\n', 'utf8');
+    fs.writeFileSync(botPrivateSecret, 'bot-private-secret\n', 'utf8');
+    fs.writeFileSync(tokenPath, 'daemon-secret\n', 'utf8');
+
+    const agentPolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: policy.workspaceRoot,
+      appInternalRoot: policy.appInternalRoot,
+      writableWorktreePaths: [scratchDir, sharedDir],
+      readOnlyWorktreePaths: [projectDir],
+    });
+
+    expect(checkPathAccess(path.join(scratchDir, 'notes.md'), 'write', agentPolicy).allowed).toBe(true);
+    expect(checkPathAccess(path.join(sharedDir, 'report.md'), 'write', agentPolicy).allowed).toBe(true);
+    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'read', agentPolicy).allowed).toBe(true);
+    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'write', agentPolicy).allowed).toBe(false);
+    expect(checkPathAccess(botPrivateSecret, 'read', agentPolicy).allowed).toBe(false);
+    expect(checkPathAccess(tokenPath, 'read', agentPolicy).allowed).toBe(false);
+
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      const realScratch = fs.realpathSync(scratchDir);
+      const realShared = fs.realpathSync(sharedDir);
+      const realProjectReadme = fs.realpathSync(path.join(projectDir, 'README.md'));
+      const realBotPrivate = fs.realpathSync(botPrivateSecret);
+      const realToken = fs.realpathSync(tokenPath);
+
+      const okProbe = isolator.wrapSpawn(
+        '/bin/sh',
+        [
+          '-c',
+          `echo ok > "${path.join(realScratch, 'out.txt')}" && echo shared > "${path.join(realShared, 'report.md')}" && cat "${realProjectReadme}"`,
+        ],
+        agentPolicy,
+      );
+      try {
+        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe('repo-readme\n');
+      } finally {
+        okProbe.cleanup?.();
+      }
+
+      for (const cmd of [
+        `echo mut >> "${realProjectReadme}"`,
+        `cat "${realBotPrivate}"`,
+        `cat "${realToken}"`,
+      ]) {
+        const denyProbe = isolator.wrapSpawn('/bin/sh', ['-c', cmd], agentPolicy);
+        try {
+          expect(() => execFileSync(denyProbe.command, denyProbe.args, { stdio: 'pipe' })).toThrow();
+        } finally {
+          denyProbe.cleanup?.();
+        }
+      }
+    }
+  });
 });

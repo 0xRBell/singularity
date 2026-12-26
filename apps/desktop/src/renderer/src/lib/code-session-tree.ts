@@ -114,19 +114,37 @@ function sessionMountedOnProject(session: CodeSessionSummary, projectId: string)
   return session.mounts.some((mount) => mount.worktree.projectId === projectId);
 }
 
+function isConversationManaged(
+  session: CodeSessionSummary,
+  byId: ReadonlyMap<string, CodeSessionSummary>,
+): boolean {
+  let cursor: CodeSessionSummary | undefined = session;
+  const visited = new Set<string>();
+  while (cursor) {
+    if (cursor.linkedBotId || cursor.linkedConversationId) return true;
+    if (!cursor.parentCodeSessionId || visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    cursor = byId.get(cursor.parentCodeSessionId);
+  }
+  return false;
+}
+
 export function flattenCodeSessionRail(
   sessions: readonly CodeSessionSummary[],
   opts: {
     projectId: string;
     archived: boolean;
     expandedIds: ReadonlySet<string>;
+    excludeConversationManaged?: boolean;
   },
 ): CodeSessionRailRow[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const status = opts.archived ? 'archived' : 'active';
-  const inProject = sessions.filter(
-    (session) => session.status === status && sessionMountedOnProject(session, opts.projectId),
-  );
+  const eligible = (session: CodeSessionSummary): boolean =>
+    session.status === status &&
+    sessionMountedOnProject(session, opts.projectId) &&
+    (!opts.excludeConversationManaged || !isConversationManaged(session, byId));
+  const inProject = sessions.filter(eligible);
 
   const isTopLevel = (session: CodeSessionSummary): boolean => {
     if (!session.parentCodeSessionId) return true;
@@ -134,14 +152,12 @@ export function flattenCodeSessionRail(
     if (!parent) return true;
     if (!opts.archived && parent.status === 'archived') return true;
     if (opts.archived && parent.status === 'active') return true;
-    return parent.status !== status || !sessionMountedOnProject(parent, opts.projectId);
+    return !eligible(parent);
   };
 
   const rows: CodeSessionRailRow[] = [];
   const walk = (session: CodeSessionSummary, depth: number) => {
-    const kids = childrenOf(sessions, session.id, status).filter((child) =>
-      sessionMountedOnProject(child, opts.projectId),
-    );
+    const kids = childrenOf(sessions, session.id, status).filter(eligible);
     const expanded = kids.length > 0 && opts.expandedIds.has(session.id);
     const parent =
       session.parentCodeSessionId != null ? byId.get(session.parentCodeSessionId) : undefined;
@@ -338,12 +354,12 @@ export function validateSplitSpecs(
   options: { requireProject: boolean },
 ): SplitSpecValidationResult {
   if (children.length === 0) {
-    return { valid: false, reason: 'Add at least one Code Session to launch.' };
+    return { valid: false, reason: 'Add at least one Agent to launch.' };
   }
   for (let i = 0; i < children.length; i += 1) {
     const child = children[i]!;
     if (!child.title.trim()) {
-      return { valid: false, reason: `Session #${i + 1} needs a title.` };
+      return { valid: false, reason: `Agent #${i + 1} needs a title.` };
     }
     if (options.requireProject && !child.projectId?.trim()) {
       return { valid: false, reason: `"${child.title.trim()}" needs a Project.` };

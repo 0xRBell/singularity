@@ -260,8 +260,8 @@
           'new_code_session'
             ? 'bg-base-300/90 text-base-content'
             : 'text-base-content/45 hover:bg-base-300/70 hover:text-base-content'}"
-          title="New Code Session (Cmd+N)"
-          aria-label="New Code Session"
+          title="New Agent (Cmd+N)"
+          aria-label="New Agent"
         >
           <SquarePen class="h-3 w-3" />
         </button>
@@ -351,19 +351,20 @@
   {:else}
     <div class="space-y-3">
       {#each codeSessionsStore.projects as project (project.id)}
-        {@const activeList = codeSessionsStore.activeSessionsForProject(project.id)}
-        {@const archivedList = codeSessionsStore.archivedSessionsForProject(project.id)}
         {@const archivedOpen = Boolean(expandedArchivedByProject[project.id])}
         {@const activeRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
           projectId: project.id,
           archived: false,
           expandedIds: expandedIdSet(),
+          excludeConversationManaged: true,
         })}
         {@const archivedRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
           projectId: project.id,
           archived: true,
           expandedIds: expandedIdSet(),
+          excludeConversationManaged: true,
         })}
+        {@const anyActiveOnProject = codeSessionsStore.activeSessionsForProject(project.id).length}
         <div class="space-y-0.5">
           <div class="group flex items-center justify-between gap-1 px-2 py-1">
             <span class="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-base-content/85">
@@ -371,7 +372,7 @@
               <span class="truncate" title={project.rootPath}>{project.name}</span>
             </span>
             <div class="flex shrink-0 items-center gap-0.5">
-              {#if activeList.length === 0}
+              {#if anyActiveOnProject === 0}
                 <button
                   type="button"
                   disabled={deletingProjectId === project.id}
@@ -387,22 +388,22 @@
                 type="button"
                 onclick={() => uiStore.openNewCodeSession(project.id)}
                 class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-                title="New Code Session in {project.name}"
-                aria-label="New Code Session in {project.name}"
+                title="New Agent in {project.name}"
+                aria-label="New Agent in {project.name}"
               >
                 <Plus class="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          {#if activeList.length === 0}
+          {#if activeRows.length === 0}
             <button
               type="button"
               onclick={() => uiStore.openNewCodeSession(project.id)}
               class="flex w-full items-center gap-2 rounded-xl px-4 py-1.5 text-left text-[12px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
             >
               <Plus class="h-3 w-3" />
-              <span>New Code Session</span>
+              <span>New Agent</span>
             </button>
           {:else}
             {#each activeRows as row (row.session.id)}
@@ -410,7 +411,7 @@
             {/each}
           {/if}
 
-          {#if archivedList.length > 0}
+          {#if archivedRows.length > 0}
             <div>
               <button
                 type="button"
@@ -426,7 +427,7 @@
                 <Archive class="h-3 w-3 shrink-0 opacity-75" />
                 <span>Archived</span>
                 <span class="font-mono-tabular ml-auto text-[10px] opacity-70">
-                  {archivedList.length}
+                  {archivedRows.length}
                 </span>
               </button>
 

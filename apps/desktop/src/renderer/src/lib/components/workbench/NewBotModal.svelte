@@ -710,7 +710,7 @@
           {#if implementorDefaultsOpen}
             <div class="space-y-3 border-t border-base-content/6 px-3.5 pt-3 pb-3.5">
               <p class="text-[11px] leading-snug text-base-content/50">
-                Optional defaults used when this Bot dispatches Code Sessions. Leave blank to inherit the Bot’s or Provider Profile’s defaults.
+                Optional defaults used when this Bot dispatches Agents. Leave blank to inherit the Bot’s or Provider Profile’s defaults.
               </p>
 
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

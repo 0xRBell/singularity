@@ -54,7 +54,7 @@
   });
 
   let overlapWarnings = $derived(detectSplitOwnsOverlap(children));
-  let validation = $derived(validateSplitSpecs(children, { requireProject: isDispatch }));
+  let validation = $derived(validateSplitSpecs(children, { requireProject: false }));
   let isResolving = $derived(Boolean(approvalsStore.resolvingIds[approval.id]));
 
   function resolveProfileForChild(child: SpawnChildSpec): ProviderProfile | null {
@@ -173,7 +173,7 @@
         <div class="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-base-content/65">
           <span>
             {isPending ? 'Approval Required' : 'Approval'} ·
-            {isDispatch ? 'Dispatch Code Sessions' : 'Split Code Session'}
+            {isDispatch ? 'Dispatch Agents' : 'Split Agent'}
           </span>
           {#if bot && !inline}
             <span class="font-mono-tabular text-[11px] text-base-content/45">@{bot.slug}</span>
@@ -220,16 +220,16 @@
       {@const reasoningLevels = reasoningLevelsForChild(child, profile)}
       {@const selectedSkills = child.brief.skills ?? []}
       {@const unavailableSkills = selectedSkills.filter((name) => !enabledSkillNames.has(name))}
-      {@const missingProject = isDispatch && !child.projectId?.trim()}
+      {@const hasProject = Boolean(child.projectId?.trim())}
       <div class="rounded-xl border border-base-content/8 bg-base-100/70 p-3">
         <div class="flex items-center justify-between gap-2">
           <input
             value={child.title}
             disabled={!isPending}
             oninput={(e) => updateChild(index, { title: e.currentTarget.value })}
-            placeholder="Code Session title"
+            placeholder="Agent title"
             class="input input-xs h-7 flex-1 rounded-lg bg-base-200 text-[12.5px] font-medium"
-            aria-label="Session title"
+            aria-label="Agent title"
           />
           {#if isPending}
             <button
@@ -248,17 +248,18 @@
           <select
             value={child.projectId ?? ''}
             disabled={!isPending}
-            onchange={(e) =>
+            onchange={(e) => {
+              const nextProjectId = e.currentTarget.value || undefined;
               updateChild(index, {
-                projectId: e.currentTarget.value || undefined,
-              })}
-            class="select select-xs h-7 rounded-lg bg-base-200 text-[11px] {missingProject
-              ? 'border-warning/60'
-              : ''}"
+                projectId: nextProjectId,
+                ...(!nextProjectId ? { baseBranch: undefined, branch: undefined } : {}),
+              });
+            }}
+            class="select select-xs h-7 rounded-lg bg-base-200 text-[11px]"
             aria-label="Project"
           >
             <option value="">
-              {isDispatch ? 'Select Project (required)…' : 'Parent Project'}
+              {isDispatch ? 'No repository (fresh context)' : 'Parent Project / Fresh context'}
             </option>
             {#each codeSessionsStore.projects as project (project.id)}
               <option value={project.id}>{project.name}</option>
@@ -267,24 +268,24 @@
 
           <input
             value={child.baseBranch ?? ''}
-            disabled={!isPending}
+            disabled={!isPending || (isDispatch && !hasProject)}
             oninput={(e) =>
               updateChild(index, {
                 baseBranch: e.currentTarget.value.trim() || undefined,
               })}
-            placeholder="Base branch (optional)"
+            placeholder={isDispatch && !hasProject ? 'No repo mounted' : 'Base branch (optional)'}
             aria-label="Base branch"
             class="input input-xs font-mono-tabular h-7 rounded-lg bg-base-200 text-[11px]"
           />
 
           <input
             value={child.branch ?? ''}
-            disabled={!isPending}
+            disabled={!isPending || (isDispatch && !hasProject)}
             oninput={(e) =>
               updateChild(index, {
                 branch: e.currentTarget.value.trim() || undefined,
               })}
-            placeholder="Target branch (optional)"
+            placeholder={isDispatch && !hasProject ? 'No repo mounted' : 'Target branch (optional)'}
             aria-label="Target branch"
             class="input input-xs font-mono-tabular h-7 rounded-lg bg-base-200 text-[11px]"
           />

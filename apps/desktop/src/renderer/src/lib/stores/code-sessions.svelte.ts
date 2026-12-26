@@ -193,7 +193,9 @@ class CodeSessionsStore {
       [res.codeSession.id]: false,
     };
     // Ensure project worktrees list includes any newly created managed worktree
-    void this.refreshProjectWorktrees(input.projectId).catch(() => {});
+    if (input.projectId) {
+      void this.refreshProjectWorktrees(input.projectId).catch(() => {});
+    }
     return res;
   }
 

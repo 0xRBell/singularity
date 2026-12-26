@@ -48,6 +48,7 @@
       ? (conversationsStore.findById(uiStore.sessionsScopeConversationId) ?? selectedConversation)
       : selectedConversation,
   );
+  let hasWorktreeMounts = $derived(Boolean(selectedCodeSession && selectedCodeSession.mounts.length > 0));
   let hasConversationTabContext = $derived(
     Boolean(
       isCodeInspector &&
@@ -232,7 +233,7 @@
   class="floating-panel flex h-full w-[312px] xl:w-[348px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
 >
   {#if isCodeInspector && selectedCodeSession}
-    {#if hasConversationTabContext}
+    {#if hasConversationTabContext && hasWorktreeMounts}
       <div class="mb-3 flex items-center gap-1.5">
         <div
           class="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
@@ -257,7 +258,7 @@
               ? 'bg-base-300/90 text-base-content'
               : 'text-base-content/55 hover:text-base-content'}"
           >
-            <span>Sessions</span>
+            <span>Agents</span>
             {#if sessionsProjection.chip.visible}
               <span
                 class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===
@@ -293,7 +294,25 @@
       {:else}
         <WorktreeInspector session={selectedCodeSession} />
       {/if}
-    {:else}
+    {:else if hasConversationTabContext && !hasWorktreeMounts}
+      <div class="mb-2.5 flex items-center justify-between gap-2">
+        <div class="truncate text-[12px] font-semibold text-base-content">Agents</div>
+        <button
+          type="button"
+          onclick={() => uiStore.closeInspector()}
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          title="Close Inspector (Cmd+\)"
+          aria-label="Close Inspector"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <ConversationCodeSessionsPanel
+        conversation={sessionsScopedConversation}
+        bot={sessionsScopedBot}
+        parentConversationKind={sessionsScopedParent?.kind ?? null}
+      />
+    {:else if hasWorktreeMounts}
       <div class="mb-2.5 flex items-center justify-between gap-2">
         <div class="truncate text-[12px] font-semibold text-base-content">Worktree Inspector</div>
         <button
@@ -307,6 +326,20 @@
         </button>
       </div>
       <WorktreeInspector session={selectedCodeSession} />
+    {:else}
+      <div class="mb-2.5 flex items-center justify-between gap-2">
+        <div class="truncate text-[12px] font-semibold text-base-content">Workspace Files</div>
+        <button
+          type="button"
+          onclick={() => uiStore.closeInspector()}
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          title="Close Inspector (Cmd+\)"
+          aria-label="Close Inspector"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <FileBrowser />
     {/if}
   {:else}
   <div class="mb-3 flex items-center gap-1.5">
@@ -321,7 +354,7 @@
           ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
-        <span>Sessions</span>
+        <span>Agents</span>
         {#if sessionsProjection.chip.visible}
           <span
             class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===

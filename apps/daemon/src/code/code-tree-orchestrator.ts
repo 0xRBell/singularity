@@ -35,7 +35,7 @@ export interface SpawnChildrenResult {
     id: string;
     title: string;
     branch: string | null;
-    worktreeId: string;
+    worktreeId: string | null;
     turnId: string | null;
   }>;
   overlapWarnings: string[];
@@ -591,7 +591,7 @@ export class CodeTreeOrchestrator {
     const parentProject = await this.resolveParentProject(parent);
     for (const child of children) {
       const brief = CodeBriefSchema.parse(child.brief);
-      const projectId = child.projectId ?? brief.projectId ?? parentProject.id;
+      const projectId = child.projectId ?? brief.projectId ?? parentProject?.id;
       if (child.projectId && brief.projectId && child.projectId !== brief.projectId) {
         throw new CodeSessionError(
           400,
@@ -599,9 +599,18 @@ export class CodeTreeOrchestrator {
           'SpawnChildSpec.projectId must match brief.projectId',
         );
       }
-      const project = await this.host.storage.repos.projects.getById(projectId);
-      if (!project || project.workspaceId !== workspaceId) {
-        throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
+      if (!projectId && (child.baseBranch || brief.baseBranch || child.branch)) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_STATE',
+          'baseBranch and branch require a projectId',
+        );
+      }
+      if (projectId) {
+        const project = await this.host.storage.repos.projects.getById(projectId);
+        if (!project || project.workspaceId !== workspaceId) {
+          throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
+        }
       }
       if (this.host.validateBriefSkills && brief.skills && brief.skills.length > 0) {
         await this.host.validateBriefSkills(workspaceId, brief.skills);
@@ -618,7 +627,7 @@ export class CodeTreeOrchestrator {
       id: string;
       title: string;
       branch: string | null;
-      worktreeId: string;
+      worktreeId: string | null;
       turnId: string | null;
     }>
   > {
@@ -626,7 +635,7 @@ export class CodeTreeOrchestrator {
       id: string;
       title: string;
       branch: string | null;
-      worktreeId: string;
+      worktreeId: string | null;
       turnId: string | null;
     }> = [];
     for (const spec of children) {
@@ -643,14 +652,16 @@ export class CodeTreeOrchestrator {
     id: string;
     title: string;
     branch: string | null;
-    worktreeId: string;
+    worktreeId: string | null;
     turnId: string | null;
   }> {
     const brief = CodeBriefSchema.parse(spec.brief);
     const parentProject = await this.resolveParentProject(parent);
-    const projectId = spec.projectId ?? brief.projectId ?? parentProject.id;
-    const project = await this.host.storage.repos.projects.getById(projectId);
-    if (!project || project.workspaceId !== workspaceId) {
+    const projectId = spec.projectId ?? brief.projectId ?? parentProject?.id;
+    const project = projectId
+      ? await this.host.storage.repos.projects.getById(projectId)
+      : null;
+    if (projectId && (!project || project.workspaceId !== workspaceId)) {
       throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
     }
 
@@ -665,66 +676,68 @@ export class CodeTreeOrchestrator {
         ? spec.effort.trim()
         : (profile.childDefaultReasoningLevel ?? profile.defaultReasoningLevel ?? null);
 
-    const parentMounts = await this.host.hydrateMounts(parent.id);
-    const parentDefault = selectDefaultWorktree(parentMounts);
-    const baseBranch = spec.baseBranch ?? brief.baseBranch;
-    let resolvedBase = baseBranch;
-    if (!resolvedBase) {
-      if (!parentDefault) {
-        throw new CodeSessionError(
-          409,
-          'PARENT_HEAD_UNAVAILABLE',
-          'Parent Default Worktree is missing',
-        );
-      }
-      const head = await this.host.gitWorktree.getCurrentBranch(parentDefault.path);
-      if (!head) {
-        throw new CodeSessionError(
-          409,
-          'PARENT_HEAD_UNAVAILABLE',
-          'Parent Default Worktree HEAD is missing or detached',
-        );
-      }
-      resolvedBase = head;
-    }
-
     const slug = deriveCodeSessionSlug(spec.title);
-    const intendedBranch = spec.branch?.trim() || `singularity/${slug}`;
-    const existingWorktrees = await this.host.gitWorktree.listGitWorktrees(project.rootPath);
-    const checkedOut = existingWorktrees.find((wt) => wt.branch === intendedBranch);
-    if (checkedOut) {
-      throw new CodeSessionError(
-        409,
-        'BRANCH_CHECKED_OUT',
-        `Branch ${intendedBranch} is already checked out in another Worktree`,
-      );
-    }
-
     const now = new Date().toISOString();
     const childId = `cs_${crypto.randomUUID()}`;
-    const created = await this.host.gitWorktree.createManagedWorktree({
-      project,
-      appInternalRoot: this.host.appInternalRoot,
-      slug,
-      baseBranch: resolvedBase,
-      ...(spec.branch?.trim() ? { explicitBranch: spec.branch.trim() } : {}),
-    });
-    if (created.reusedExisting) {
-      throw new CodeSessionError(
-        409,
-        'BRANCH_CHECKED_OUT',
-        `Branch ${created.branch} is already checked out in another Worktree`,
+    let createdWorktree: { path: string; branch: string | null } | null = null;
+
+    if (project) {
+      const parentMounts = await this.host.hydrateMounts(parent.id);
+      const parentDefault = selectDefaultWorktree(parentMounts);
+      const baseBranch = spec.baseBranch ?? brief.baseBranch;
+      let resolvedBase = baseBranch;
+      if (!resolvedBase) {
+        if (parentDefault && parentDefault.projectId === project.id) {
+          const head = await this.host.gitWorktree.getCurrentBranch(parentDefault.path);
+          if (!head) {
+            throw new CodeSessionError(
+              409,
+              'PARENT_HEAD_UNAVAILABLE',
+              'Parent Default Worktree HEAD is missing or detached',
+            );
+          }
+          resolvedBase = head;
+        } else {
+          resolvedBase = project.defaultBranch;
+        }
+      }
+
+      const intendedBranch = spec.branch?.trim() || `singularity/${slug}`;
+      const existingWorktrees = await this.host.gitWorktree.listGitWorktrees(project.rootPath);
+      const checkedOut = existingWorktrees.find((wt) => wt.branch === intendedBranch);
+      if (checkedOut) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${intendedBranch} is already checked out in another Worktree`,
+        );
+      }
+
+      const created = await this.host.gitWorktree.createManagedWorktree({
+        project,
+        appInternalRoot: this.host.appInternalRoot,
+        slug,
+        baseBranch: resolvedBase,
+        ...(spec.branch?.trim() ? { explicitBranch: spec.branch.trim() } : {}),
+      });
+      if (created.reusedExisting) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      const reusedCheckout = existingWorktrees.find(
+        (wt) => wt.branch === created.branch || wt.path === created.path,
       );
-    }
-    const reusedCheckout = existingWorktrees.find(
-      (wt) => wt.branch === created.branch || wt.path === created.path,
-    );
-    if (reusedCheckout) {
-      throw new CodeSessionError(
-        409,
-        'BRANCH_CHECKED_OUT',
-        `Branch ${created.branch} is already checked out in another Worktree`,
-      );
+      if (reusedCheckout) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      createdWorktree = { path: created.path, branch: created.branch };
     }
 
     const child: CodeSession = {
@@ -751,23 +764,26 @@ export class CodeTreeOrchestrator {
     };
     await this.host.storage.repos.codeSessions.upsert(child);
 
-    const worktree = await this.host.storage.repos.worktrees.upsert({
-      id: `wt_${crypto.randomUUID()}`,
-      workspaceId,
-      projectId: project.id,
-      origin: 'managed',
-      path: created.path,
-      branch: created.branch,
-      createdByCodeSessionId: child.id,
-      createdAt: now,
-    });
-    await this.host.storage.repos.codeSessions.upsertMount({
-      workspaceId,
-      codeSessionId: child.id,
-      worktreeId: worktree.id,
-      role: 'reader',
-      mountedAt: now,
-    });
+    let worktree: Worktree | null = null;
+    if (project && createdWorktree) {
+      worktree = await this.host.storage.repos.worktrees.upsert({
+        id: `wt_${crypto.randomUUID()}`,
+        workspaceId,
+        projectId: project.id,
+        origin: 'managed',
+        path: createdWorktree.path,
+        branch: createdWorktree.branch,
+        createdByCodeSessionId: child.id,
+        createdAt: now,
+      });
+      await this.host.storage.repos.codeSessions.upsertMount({
+        workspaceId,
+        codeSessionId: child.id,
+        worktreeId: worktree.id,
+        role: 'reader',
+        mountedAt: now,
+      });
+    }
 
     const mounts = await this.host.hydrateMounts(child.id);
     this.host.wsHub.broadcast(workspaceId, 'code_session.created', {
@@ -805,8 +821,8 @@ export class CodeTreeOrchestrator {
     return {
       id: child.id,
       title: child.title,
-      branch: created.branch,
-      worktreeId: worktree.id,
+      branch: worktree?.branch ?? null,
+      worktreeId: worktree?.id ?? null,
       turnId: started.turnId,
     };
   }
@@ -824,17 +840,14 @@ export class CodeTreeOrchestrator {
     return profile;
   }
 
-  private async resolveParentProject(parent: CodeSession): Promise<Project> {
+  private async resolveParentProject(parent: CodeSession): Promise<Project | null> {
     const mounts = await this.host.hydrateMounts(parent.id);
     const defaultWt = selectDefaultWorktree(mounts);
     if (!defaultWt) {
-      throw new CodeSessionError(409, 'INVALID_STATE', 'Parent Code Session has no Default Worktree');
+      return null;
     }
     const project = await this.host.storage.repos.projects.getById(defaultWt.projectId);
-    if (!project) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${defaultWt.projectId}`);
-    }
-    return project;
+    return project ?? null;
   }
 
   private async requireSession(workspaceId: string, codeSessionId: string): Promise<CodeSession> {

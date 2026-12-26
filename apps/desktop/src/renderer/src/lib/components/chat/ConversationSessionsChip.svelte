@@ -195,7 +195,7 @@
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Code Sessions"
+        aria-label="Agents"
         data-testid="conversation-sessions-sheet"
         class="floating-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[70dvh] flex-col overflow-hidden rounded-t-2xl border-t border-base-content/10 bg-base-200/98 backdrop-blur-md"
       >
@@ -203,7 +203,7 @@
           class="flex shrink-0 items-center justify-between gap-2 border-b border-base-content/7 px-3.5 py-2"
         >
           <span class="text-[11px] font-semibold tracking-wider text-base-content/50 uppercase">
-            Code Sessions
+            Agents
           </span>
           <div class="flex items-center gap-2">
             <span class="font-mono-tabular text-[11px] font-medium text-base-content/55">
@@ -212,7 +212,7 @@
             <button
               type="button"
               onclick={() => closeSheet(true)}
-              aria-label="Close Code Sessions"
+              aria-label="Close Agents"
               class="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-base-content/55 hover:bg-base-300/70 hover:text-base-content"
             >
               <X class="h-4 w-4" />

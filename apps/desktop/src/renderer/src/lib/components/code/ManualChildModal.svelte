@@ -67,7 +67,7 @@
       onspawned?.(childId);
       onclose();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to spawn child Code Session';
+      errorMsg = err instanceof Error ? err.message : 'Failed to spawn child Agent';
     } finally {
       saving = false;
     }
@@ -81,7 +81,7 @@
       onsubmit={handleSubmit}
     >
       <div class="flex items-center justify-between gap-2 px-4 pt-4">
-        <h2 class="text-[14px] font-semibold text-base-content">Spawn child Code Session</h2>
+        <h2 class="text-[14px] font-semibold text-base-content">Spawn child Agent</h2>
         <button
           type="button"
           class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 hover:bg-base-300"

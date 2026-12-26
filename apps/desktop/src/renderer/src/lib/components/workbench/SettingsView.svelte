@@ -202,7 +202,7 @@
             class="block text-[12px] font-medium text-base-content/80"
             for="settings-code-spawn-pause"
           >
-            Code Session spawn pause
+            Agent spawn pause
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
             Pause autonomous child spawning or full-auto Bot dispatches after this many unattended sessions.

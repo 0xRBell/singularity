@@ -353,4 +353,40 @@ describe('code session tree helpers', () => {
     expect(fallbackEdited.children[0]?.model).toBeUndefined();
     expect(fallbackEdited.children[0]?.effort).toBeUndefined();
   });
+
+  it('excludes Bot-managed and conversation-linked Agents (and their descendants) from Left Rail Projects when excludeConversationManaged is true', () => {
+    const humanRoot = makeSummary({
+      id: 'cs_human_root',
+      title: 'Human Repo Work',
+      linkedBotId: null,
+      linkedConversationId: null,
+    });
+    const botRoot = makeSummary({
+      id: 'cs_bot_root',
+      title: 'Bot Managed Slice',
+      linkedBotId: 'bot_em',
+      linkedConversationId: 'conv_em',
+    });
+    const botChild = makeSummary({
+      id: 'cs_bot_child',
+      parentCodeSessionId: 'cs_bot_root',
+      title: 'Bot Child Slice',
+      linkedBotId: null,
+      linkedConversationId: null,
+    });
+    const convHuman = makeSummary({
+      id: 'cs_conv_human',
+      title: 'Chat Tab Agent',
+      linkedBotId: null,
+      linkedConversationId: 'conv_em',
+    });
+
+    const filtered = flattenCodeSessionRail([humanRoot, botRoot, botChild, convHuman], {
+      projectId: 'proj_1',
+      archived: false,
+      expandedIds: new Set(['cs_bot_root']),
+      excludeConversationManaged: true,
+    });
+    expect(filtered.map((r) => r.session.id)).toEqual(['cs_human_root']);
+  });
 });

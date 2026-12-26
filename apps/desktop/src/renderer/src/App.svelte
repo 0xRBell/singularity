@@ -75,7 +75,7 @@
   let isChatView = $derived(
     (uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot)) ||
       (uiStore.activeView === 'code_session' && Boolean(selectedCodeSession)) ||
-      (uiStore.activeView === 'new_code_session' && codeSessionsStore.projects.length > 0),
+      uiStore.activeView === 'new_code_session',
   );
 
   let isConversationTabView = $derived.by(() => {
@@ -625,35 +625,11 @@
             session={selectedCodeSession}
             embeddedInTabBar={hasWorkspaceTabBar}
           />
-        {:else if codeSessionsStore.projects.length > 0}
-          <NewCodeSessionView />
         {:else}
-          <div
-            class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
-          >
-            <h2 class="text-[24px] font-normal tracking-tight text-base-content">
-              No Projects registered
-            </h2>
-            <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
-              Add a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
-            </p>
-          </div>
+          <NewCodeSessionView />
         {/if}
       {:else if uiStore.activeView === 'new_code_session'}
-        {#if codeSessionsStore.projects.length > 0}
-          <NewCodeSessionView />
-        {:else}
-          <div
-            class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
-          >
-            <h2 class="text-[24px] font-normal tracking-tight text-base-content">
-              No Projects registered
-            </h2>
-            <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
-              Add a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
-            </p>
-          </div>
-        {/if}
+        <NewCodeSessionView />
       {:else if selectedConversation || selectedBot}
         <ConversationView
           conversation={selectedConversation}

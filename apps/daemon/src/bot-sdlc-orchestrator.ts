@@ -50,9 +50,9 @@ export interface BotSdlcOrchestratorOptions {
 export interface LaunchedDispatchedSession {
   id: string;
   title: string;
-  projectId: string;
+  projectId: string | null;
   branch: string | null;
-  worktreeId: string;
+  worktreeId: string | null;
   turnId: string;
 }
 
@@ -714,7 +714,8 @@ export class BotSdlcOrchestrator {
     for (const spec of sessions) {
       const validSpec = BotDispatchSessionSpecSchema.parse(spec);
       const brief = CodeBriefSchema.parse(validSpec.brief);
-      if (brief.projectId && brief.projectId !== validSpec.projectId) {
+      const resolvedProjectId = validSpec.projectId ?? brief.projectId;
+      if (validSpec.projectId && brief.projectId && brief.projectId !== validSpec.projectId) {
         throw new CodeSessionError(
           400,
           'INVALID_STATE',
@@ -722,12 +723,12 @@ export class BotSdlcOrchestrator {
         );
       }
 
-      const project = await this.options.storage.repos.projects.getById(validSpec.projectId);
-      if (!project || project.workspaceId !== workspaceId) {
+      const baseBranch = validSpec.baseBranch ?? brief.baseBranch;
+      if (!resolvedProjectId && (baseBranch || validSpec.branch)) {
         throw new CodeSessionError(
           400,
           'INVALID_STATE',
-          `Project is not registered: ${validSpec.projectId}`,
+          'baseBranch and branch require a projectId',
         );
       }
 
@@ -744,7 +745,19 @@ export class BotSdlcOrchestrator {
         throw new CodeSessionError(400, 'INVALID_STATE', `Driver not found: ${profile.driverId}`);
       }
 
-      const baseBranch = validSpec.baseBranch ?? brief.baseBranch;
+      if (!resolvedProjectId) {
+        continue;
+      }
+
+      const project = await this.options.storage.repos.projects.getById(resolvedProjectId);
+      if (!project || project.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_STATE',
+          `Project is not registered: ${resolvedProjectId}`,
+        );
+      }
+
       if (baseBranch) {
         const exists = await this.options.gitWorktree.refExists(project.rootPath, baseBranch);
         if (!exists) {
@@ -858,7 +871,7 @@ export class BotSdlcOrchestrator {
         workspaceId,
         {
           title: spec.title,
-          projectId: spec.projectId,
+          projectId: spec.projectId ?? spec.brief.projectId,
           baseBranch: spec.baseBranch ?? spec.brief.baseBranch,
           branch: spec.branch,
           providerProfileId: profile.id,

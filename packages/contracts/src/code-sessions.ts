@@ -547,7 +547,7 @@ export const GetCodeSessionTreeResponseSchema = z.object({
 export type GetCodeSessionTreeResponse = z.infer<typeof GetCodeSessionTreeResponseSchema>;
 
 export const CreateCodeSessionInputSchema = z.object({
-  projectId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   prompt: z.string().trim().min(1, 'Prompt cannot be empty'),
   title: z.string().trim().min(1).max(120).optional(),
   providerProfileId: z.string().min(1).optional(),
@@ -559,6 +559,7 @@ export const CreateCodeSessionInputSchema = z.object({
   baseBranch: z.string().trim().min(1).optional(),
   branch: z.string().trim().min(1).optional(),
   worktreeId: z.string().min(1).optional(),
+  linkedConversationId: z.string().min(1).nullable().optional(),
 });
 export type CreateCodeSessionInput = z.infer<typeof CreateCodeSessionInputSchema>;
 

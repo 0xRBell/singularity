@@ -1632,11 +1632,17 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(validDispatch.sessions[0]?.branch).toBe('singularity/auth-api');
 
     expect(BotDispatchInputSchema.safeParse({ sessions: [] }).success).toBe(false);
-    expect(
-      BotDispatchInputSchema.safeParse({
-        sessions: [{ title: 'Missing project', brief }],
-      }).success,
-    ).toBe(false);
+    // Repo-less Agents (no projectId) are allowed for research, analysis, writing, and MCP tasks
+    const repoLessDispatch = BotDispatchInputSchema.parse({
+      sessions: [{ title: 'Research competitor pricing', brief }],
+    });
+    expect(repoLessDispatch.sessions[0]?.projectId).toBeUndefined();
+    const repoLessHumanCreate = CreateCodeSessionInputSchema.parse({
+      prompt: 'Audit our onboarding spec',
+      linkedConversationId: 'conv_1',
+    });
+    expect(repoLessHumanCreate.projectId).toBeUndefined();
+    expect(repoLessHumanCreate.linkedConversationId).toBe('conv_1');
     expect(
       BotDispatchInputSchema.safeParse({
         sessions: Array.from({ length: 13 }, (_, idx) => ({

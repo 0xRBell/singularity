@@ -612,11 +612,15 @@ export class CodeSessionOrchestrator {
     );
   }
 
+  private getAgentScratchDir(codeSessionId: string): string {
+    return path.join(this.appInternalRoot, 'agent-scratch', codeSessionId);
+  }
+
   public async createDispatchedRootSession(
     workspaceId: string,
     params: {
       title: string;
-      projectId: string;
+      projectId?: string;
       baseBranch?: string;
       branch?: string;
       providerProfileId: string;
@@ -627,8 +631,10 @@ export class CodeSessionOrchestrator {
       linkedConversationId: string;
     },
   ): Promise<LaunchedDispatchedSession> {
-    const project = await this.options.storage.repos.projects.getById(params.projectId);
-    if (!project || project.workspaceId !== workspaceId) {
+    const project = params.projectId
+      ? await this.options.storage.repos.projects.getById(params.projectId)
+      : null;
+    if (params.projectId && (!project || project.workspaceId !== workspaceId)) {
       throw new CodeSessionError(
         400,
         'INVALID_STATE',
@@ -656,43 +662,50 @@ export class CodeSessionOrchestrator {
         : [];
 
     const slug = deriveCodeSessionSlug(params.title);
-    const existingWorktrees = await this.options.gitWorktree.listGitWorktrees(project.rootPath);
-    if (params.branch?.trim()) {
-      const checkedOut = existingWorktrees.find((wt) => wt.branch === params.branch!.trim());
-      if (checkedOut) {
+    const now = new Date().toISOString();
+    const codeSessionId = `cs_${crypto.randomUUID()}`;
+    let createdWorktree: { path: string; branch: string | null } | null = null;
+
+    if (project) {
+      const existingWorktrees = await this.options.gitWorktree.listGitWorktrees(project.rootPath);
+      if (params.branch?.trim()) {
+        const checkedOut = existingWorktrees.find((wt) => wt.branch === params.branch!.trim());
+        if (checkedOut) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Branch ${params.branch.trim()} is already checked out in another Worktree`,
+          );
+        }
+      }
+
+      const created = await this.options.gitWorktree.createManagedWorktree({
+        project,
+        appInternalRoot: this.appInternalRoot,
+        slug,
+        baseBranch: params.baseBranch,
+        explicitBranch: params.branch?.trim() || undefined,
+      });
+      if (created.reusedExisting) {
         throw new CodeSessionError(
           409,
           'BRANCH_CHECKED_OUT',
-          `Branch ${params.branch.trim()} is already checked out in another Worktree`,
+          `Branch ${created.branch} is already checked out in another Worktree`,
         );
       }
-    }
-
-    const now = new Date().toISOString();
-    const codeSessionId = `cs_${crypto.randomUUID()}`;
-    const created = await this.options.gitWorktree.createManagedWorktree({
-      project,
-      appInternalRoot: this.appInternalRoot,
-      slug,
-      baseBranch: params.baseBranch,
-      explicitBranch: params.branch?.trim() || undefined,
-    });
-    if (created.reusedExisting) {
-      throw new CodeSessionError(
-        409,
-        'BRANCH_CHECKED_OUT',
-        `Branch ${created.branch} is already checked out in another Worktree`,
+      const reusedCheckout = existingWorktrees.find(
+        (wt) => wt.branch === created.branch || wt.path === created.path,
       );
-    }
-    const reusedCheckout = existingWorktrees.find(
-      (wt) => wt.branch === created.branch || wt.path === created.path,
-    );
-    if (reusedCheckout) {
-      throw new CodeSessionError(
-        409,
-        'BRANCH_CHECKED_OUT',
-        `Branch ${created.branch} is already checked out in another Worktree`,
-      );
+      if (reusedCheckout) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      createdWorktree = { path: created.path, branch: created.branch };
+    } else {
+      await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
 
     const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode
@@ -723,23 +736,26 @@ export class CodeSessionOrchestrator {
     };
     await this.options.storage.repos.codeSessions.upsert(codeSession);
 
-    const worktree = await this.options.storage.repos.worktrees.upsert({
-      id: `wt_${crypto.randomUUID()}`,
-      workspaceId,
-      projectId: project.id,
-      origin: 'managed',
-      path: created.path,
-      branch: created.branch,
-      createdByCodeSessionId: codeSession.id,
-      createdAt: now,
-    });
-    await this.options.storage.repos.codeSessions.upsertMount({
-      workspaceId,
-      codeSessionId: codeSession.id,
-      worktreeId: worktree.id,
-      role: 'reader',
-      mountedAt: now,
-    });
+    let worktree: Worktree | null = null;
+    if (project && createdWorktree) {
+      worktree = await this.options.storage.repos.worktrees.upsert({
+        id: `wt_${crypto.randomUUID()}`,
+        workspaceId,
+        projectId: project.id,
+        origin: 'managed',
+        path: createdWorktree.path,
+        branch: createdWorktree.branch,
+        createdByCodeSessionId: codeSession.id,
+        createdAt: now,
+      });
+      await this.options.storage.repos.codeSessions.upsertMount({
+        workspaceId,
+        codeSessionId: codeSession.id,
+        worktreeId: worktree.id,
+        role: 'reader',
+        mountedAt: now,
+      });
+    }
 
     const mounts = await this.hydrateMounts(codeSession.id);
     this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
@@ -752,7 +768,7 @@ export class CodeSessionOrchestrator {
       codeSession.id,
       {
         contentMd: formatBriefOpeningContext(params.brief, resolvedSkills),
-        writeWorktreeIds: [worktree.id],
+        writeWorktreeIds: worktree ? [worktree.id] : [],
       },
       {
         authorKind: 'bot',
@@ -763,9 +779,9 @@ export class CodeSessionOrchestrator {
     return {
       id: codeSession.id,
       title: codeSession.title,
-      projectId: project.id,
-      branch: worktree.branch,
-      worktreeId: worktree.id,
+      projectId: project?.id ?? null,
+      branch: worktree?.branch ?? null,
+      worktreeId: worktree?.id ?? null,
       turnId: sent.turnId,
     };
   }
@@ -1035,8 +1051,8 @@ export class CodeSessionOrchestrator {
   }
 
   private computeMountFingerprint(
-    writableWorktrees: Worktree[],
-    readOnlyWorktrees: Worktree[],
+    writablePaths: string[],
+    readOnlyPaths: string[],
     readOnlyExtraPaths: string[] = [],
   ): string {
     const safeReal = (p: string): string => {
@@ -1046,8 +1062,8 @@ export class CodeSessionOrchestrator {
         return path.resolve(p);
       }
     };
-    const writable = writableWorktrees.map((wt) => safeReal(wt.path)).sort();
-    const readOnly = readOnlyWorktrees.map((wt) => safeReal(wt.path)).sort();
+    const writable = writablePaths.map((p) => safeReal(p)).sort();
+    const readOnly = readOnlyPaths.map((p) => safeReal(p)).sort();
     const extraReadOnly = readOnlyExtraPaths.map((p) => safeReal(p)).sort();
     return JSON.stringify({
       epoch: this.warmSessionEpoch,
@@ -1405,9 +1421,35 @@ export class CodeSessionOrchestrator {
       linkedConversationId?: string | null;
     },
   ): Promise<CreateCodeSessionResponse> {
-    const project = await this.options.storage.repos.projects.getById(input.projectId);
-    if (!project || project.workspaceId !== workspaceId) {
+    const project = input.projectId
+      ? await this.options.storage.repos.projects.getById(input.projectId)
+      : null;
+    if (input.projectId && (!project || project.workspaceId !== workspaceId)) {
       throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
+    }
+    if (!project && !input.worktreeId && (input.baseBranch || input.branch)) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'baseBranch and branch require a projectId',
+      );
+    }
+
+    const requestedLinkedConvId =
+      opts?.linkedConversationId !== undefined
+        ? opts.linkedConversationId
+        : (input.linkedConversationId ?? null);
+    if (requestedLinkedConvId) {
+      const linkedConv = await this.options.storage.repos.conversations.getById(
+        requestedLinkedConvId,
+      );
+      if (!linkedConv || linkedConv.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          404,
+          'NOT_FOUND',
+          `Conversation not found: ${requestedLinkedConvId}`,
+        );
+      }
     }
 
     let profile: ProviderProfile | null = null;
@@ -1457,16 +1499,16 @@ export class CodeSessionOrchestrator {
     const now = new Date().toISOString();
     const codeSessionId = `cs_${crypto.randomUUID()}`;
 
-    let initialWorktree: Worktree;
+    let initialWorktree: Worktree | null = null;
     if (input.worktreeId) {
       const wt = await this.options.storage.repos.worktrees.getById(input.worktreeId);
       if (!wt || wt.workspaceId !== workspaceId) {
         throw new CodeSessionError(404, 'NOT_FOUND', `Worktree not found: ${input.worktreeId}`);
       }
       initialWorktree = wt;
-    } else if (input.createWorktree === false) {
+    } else if (project && input.createWorktree === false) {
       initialWorktree = await this.ensurePrimaryWorktreeForProject(workspaceId, project);
-    } else {
+    } else if (project) {
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
@@ -1505,6 +1547,8 @@ export class CodeSessionOrchestrator {
             createdAt: now,
           } satisfies Worktree);
       }
+    } else {
+      await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
 
     const codeSession: CodeSession = {
@@ -1521,7 +1565,7 @@ export class CodeSessionOrchestrator {
       codeMode: initialCodeMode,
       status: 'active',
       briefJson: null,
-      linkedConversationId: opts?.linkedConversationId ?? null,
+      linkedConversationId: requestedLinkedConvId,
       linkedBotId: opts?.linkedBotId ?? null,
       createdAt: now,
       updatedAt: now,
@@ -1529,20 +1573,22 @@ export class CodeSessionOrchestrator {
 
     await this.options.storage.repos.codeSessions.upsert(codeSession);
 
-    // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
-    const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
-    if (!persistedWt) {
-      initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
-    }
+    if (initialWorktree) {
+      // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
+      const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
+      if (!persistedWt) {
+        initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
+      }
 
-    const mount: CodeSessionMount = {
-      workspaceId,
-      codeSessionId: codeSession.id,
-      worktreeId: initialWorktree.id,
-      role: 'reader',
-      mountedAt: now,
-    };
-    await this.options.storage.repos.codeSessions.upsertMount(mount);
+      const mount: CodeSessionMount = {
+        workspaceId,
+        codeSessionId: codeSession.id,
+        worktreeId: initialWorktree.id,
+        role: 'reader',
+        mountedAt: now,
+      };
+      await this.options.storage.repos.codeSessions.upsertMount(mount);
+    }
 
     const mounts = await this.hydrateMounts(codeSession.id);
     this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
@@ -1556,7 +1602,7 @@ export class CodeSessionOrchestrator {
       codeSession.id,
       {
         contentMd: input.prompt,
-        writeWorktreeIds: [initialWorktree.id],
+        writeWorktreeIds: initialWorktree ? [initialWorktree.id] : [],
       },
       {
         authorKind: opts?.actorKind ?? 'human',
@@ -2095,6 +2141,11 @@ export class CodeSessionOrchestrator {
     writableWorktrees: Worktree[],
     readOnlyWorktrees: Worktree[],
     codeSession?: CodeSession,
+    repoLessContext?: {
+      scratchDir: string;
+      sharedDir: string | null;
+      registeredProjects: Project[];
+    },
   ): Promise<string | undefined> {
     const sections: string[] = [];
 
@@ -2179,6 +2230,22 @@ export class CodeSessionOrchestrator {
 
     if (repoSections.length > 0) {
       sections.push(['## Repository Instructions', ...repoSections].join('\n\n'));
+    } else if (repoLessContext) {
+      const envLines = [
+        '## Agent Environment',
+        'You are running as a repo-less fresh-context Agent (no git Worktree mounted).',
+        `- Scratch working directory (read-write): "${repoLessContext.scratchDir}"`,
+      ];
+      if (repoLessContext.sharedDir) {
+        envLines.push(`- Workspace shared directory (read-write): "${repoLessContext.sharedDir}"`);
+      }
+      if (repoLessContext.registeredProjects.length > 0) {
+        envLines.push('Registered Projects available read-only:');
+        for (const project of repoLessContext.registeredProjects) {
+          envLines.push(`- ${project.name}: "${project.rootPath}"`);
+        }
+      }
+      sections.push(envLines.join('\n'));
     }
 
     sections.push(ORCHESTRATION_PROTOCOL);
@@ -2357,14 +2424,39 @@ export class CodeSessionOrchestrator {
       }
       const policyReadOnlyWorktreePaths = Array.from(policyReadOnlyPathSet);
 
-      const primaryCwd = writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path;
-      if (!primaryCwd) {
-        throw new Error('Code Session has no mounted worktrees');
-      }
-
       const ws =
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
+
+      const isRepoLess = writableWorktrees.length === 0 && readOnlyWorktrees.length === 0;
+      let primaryCwd: string;
+      let effectiveWritablePaths: string[];
+      let effectiveReadOnlyPaths: string[];
+      let effectivePolicyReadOnlyPaths: string[];
+      let repoLessContext:
+        | { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] }
+        | undefined;
+
+      if (isRepoLess) {
+        const scratchDir = this.getAgentScratchDir(codeSessionId);
+        await fs.promises.mkdir(scratchDir, { recursive: true });
+        let sharedDir: string | null = null;
+        if (ws?.rootPath) {
+          sharedDir = path.join(ws.rootPath, 'shared');
+          await fs.promises.mkdir(sharedDir, { recursive: true });
+        }
+        const registeredProjects = await this.options.storage.repos.projects.list(workspaceId);
+        primaryCwd = scratchDir;
+        effectiveWritablePaths = [scratchDir, ...(sharedDir ? [sharedDir] : [])];
+        effectiveReadOnlyPaths = registeredProjects.map((p) => p.rootPath);
+        effectivePolicyReadOnlyPaths = effectiveReadOnlyPaths;
+        repoLessContext = { scratchDir, sharedDir, registeredProjects };
+      } else {
+        primaryCwd = (writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path)!;
+        effectiveWritablePaths = writableWorktrees.map((wt) => wt.path);
+        effectiveReadOnlyPaths = readOnlyWorktrees.map((wt) => wt.path);
+        effectivePolicyReadOnlyPaths = policyReadOnlyWorktreePaths;
+      }
 
       const [
         systemPromptText,
@@ -2381,6 +2473,7 @@ export class CodeSessionOrchestrator {
           writableWorktrees,
           readOnlyWorktrees,
           codeSession,
+          repoLessContext,
         ),
         this.resolveWorkspaceMcpServers(workspaceId, profile),
         this.options.pluginManager
@@ -2415,10 +2508,14 @@ export class CodeSessionOrchestrator {
           ),
         ),
       );
-      const codeGitToken = this.getOrIssueCodeGitToken(workspaceId, codeSessionId);
       const codeSessionToken = this.getOrIssueCodeSessionToken(workspaceId, codeSessionId);
       const mcpServers = [
-        ...this.buildCodeGitMcpServers(codeGitToken, profile),
+        ...(!isRepoLess
+          ? this.buildCodeGitMcpServers(
+              this.getOrIssueCodeGitToken(workspaceId, codeSessionId),
+              profile,
+            )
+          : []),
         ...this.buildCodeSessionMcpServers(codeSessionToken, profile),
         ...workspaceMcpServers,
       ];
@@ -2426,8 +2523,8 @@ export class CodeSessionOrchestrator {
       const isolationPolicy = buildCodeSessionIsolationPolicy({
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
-        writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
-        readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+        writableWorktreePaths: effectiveWritablePaths,
+        readOnlyWorktreePaths: effectiveReadOnlyPaths,
         gitMetadataWritePaths,
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
       });
@@ -2536,8 +2633,8 @@ export class CodeSessionOrchestrator {
           cwd: primaryCwd,
           defaultBranchesByWorktree,
           currentBranchesByWorktree,
-          writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
-          readOnlyWorktreePaths: policyReadOnlyWorktreePaths,
+          writableWorktreePaths: effectiveWritablePaths,
+          readOnlyWorktreePaths: effectivePolicyReadOnlyPaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
           workspaceRoot: ws?.rootPath ?? '',
           appInternalRoot: this.appInternalRoot,
@@ -2563,8 +2660,8 @@ export class CodeSessionOrchestrator {
       });
 
       const mountFingerprint = this.computeMountFingerprint(
-        writableWorktrees,
-        readOnlyWorktrees,
+        effectiveWritablePaths,
+        effectiveReadOnlyPaths,
         readOnlyExtraPaths,
       );
       const previousFingerprint = this.sessionMountFingerprint.get(codeSessionId);
@@ -4028,6 +4125,10 @@ export class CodeSessionOrchestrator {
         await this.options.storage.repos.worktrees.delete(entry.worktree.id);
       }
     }
+
+    await fs.promises
+      .rm(this.getAgentScratchDir(codeSession.id), { recursive: true, force: true })
+      .catch(() => undefined);
 
     this.runtimeStates.delete(codeSession.id);
     this.pendingHandoffs.delete(codeSession.id);

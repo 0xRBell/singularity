@@ -124,7 +124,7 @@
     if (pid) {
       return codeSessionsStore.projects.find((p) => p.id === pid)?.name ?? 'Project';
     }
-    return 'Code';
+    return 'Fresh context';
   });
 
   let activeProfile = $derived(
@@ -523,7 +523,7 @@
             type="button"
             onclick={startTitleEdit}
             class="group inline-flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-base-200/75"
-            title="Click to rename Code Session"
+            title="Click to rename Agent"
           >
             <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
               {session.title}
@@ -549,8 +549,8 @@
             type="button"
             onclick={() => (sessionMenuOpen = !sessionMenuOpen)}
             class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200 hover:text-base-content"
-            title="Code Session actions"
-            aria-label="Code Session actions"
+            title="Agent actions"
+            aria-label="Agent actions"
             aria-haspopup="menu"
             aria-expanded={sessionMenuOpen}
           >
@@ -671,7 +671,7 @@
         </div>
       {:else if messages.length === 0 && !showStreamingBubble}
         <div class="py-16 text-center text-[13px] text-base-content/50">
-          No messages in this Code Session yet.
+          No messages in this Agent yet.
         </div>
       {:else}
         {#each messages as msg (msg.id)}
@@ -863,7 +863,7 @@
               <button
                 type="button"
                 class="flex h-6 w-6 items-center justify-center rounded-md text-base-content/50 hover:bg-base-300/70 hover:text-base-content"
-                aria-label="Spawn child Code Session"
+                aria-label="Spawn child Agent"
                 onclick={() => (manualChildOpen = true)}
               >
                 <Plus class="h-3.5 w-3.5" />
@@ -917,7 +917,7 @@
         >
           <div class="min-w-0">
             <div class="text-[13px] font-semibold text-base-content">
-              This Code Session is archived
+              This Agent is archived
             </div>
             <p class="mt-0.5 text-[12px] text-base-content/50">
               Reopen to restore the transcript and recreate managed Worktrees for existing branches.
@@ -960,7 +960,7 @@
             : workspaceStore.bots.length > 0
               ? 'Ask for a change, or @bot to consult a Bot…'
               : 'Ask for a change…'}
-          ariaLabel="Prompt Code Session"
+          ariaLabel="Prompt Agent"
           showMentionTrigger={workspaceStore.bots.length > 0}
           mentionTriggerTitle="Consult a Bot (@)"
           onSend={() => void handleSend()}

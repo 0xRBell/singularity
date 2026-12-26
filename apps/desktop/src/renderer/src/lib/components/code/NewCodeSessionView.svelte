@@ -65,7 +65,28 @@
   let branchSearchEl = $state<HTMLInputElement | null>(null);
   let manualPathEl = $state<HTMLInputElement | null>(null);
 
+  let isConversationTabNew = $derived(
+    Boolean(
+      uiStore.activeTabContextKey &&
+        !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+        uiStore.selectedConversationId,
+    ),
+  );
+  let repoLessSelected = $state(false);
+  let lastNewContextKey = '';
+
+  $effect(() => {
+    const key = `${uiStore.activeTabContextKey ?? ''}:${uiStore.selectedProjectId ?? ''}`;
+    if (key !== lastNewContextKey) {
+      lastNewContextKey = key;
+      repoLessSelected =
+        (isConversationTabNew && !uiStore.selectedProjectId) ||
+        codeSessionsStore.projects.length === 0;
+    }
+  });
+
   let selectedProject = $derived.by(() => {
+    if (repoLessSelected) return null;
     if (uiStore.selectedProjectId) {
       const match = codeSessionsStore.projects.find((p) => p.id === uiStore.selectedProjectId);
       if (match) return match;
@@ -174,8 +195,21 @@
   }
 
   function selectProject(projectId: string): void {
+    repoLessSelected = false;
     uiStore.selectedProjectId = projectId;
     projectMenuOpen = false;
+    showManualRegister = false;
+    registerError = null;
+    queueMicrotask(() => composerRef?.focus());
+  }
+
+  function selectRepoLess(): void {
+    repoLessSelected = true;
+    uiStore.selectedProjectId = null;
+    selectedBranch = '';
+    selectedWorktreeId = '';
+    projectMenuOpen = false;
+    projectSearch = '';
     showManualRegister = false;
     registerError = null;
     queueMicrotask(() => composerRef?.focus());
@@ -284,37 +318,42 @@
 
   async function handleSubmit(): Promise<void> {
     const cleanPrompt = prompt.trim();
-    if (!cleanPrompt || !selectedProjectId || submitting) return;
+    if (!cleanPrompt || submitting) return;
 
     submitting = true;
     errorMsg = null;
     closePopovers();
     try {
+      const hostConversationId =
+        isConversationTabNew && uiStore.selectedConversationId
+          ? uiStore.selectedConversationId
+          : null;
       const res = await codeSessionsStore.createSession({
-        projectId: selectedProjectId,
+        ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         prompt: cleanPrompt,
         ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { effort: selectedReasoningLevel } : {}),
         autonomyPolicy,
         ...(supportsCodeMode ? { codeMode } : {}),
-        createWorktree,
-        ...(createWorktree && effectiveBaseBranch ? { baseBranch: effectiveBaseBranch } : {}),
-        ...(!createWorktree && effectiveWorktree ? { worktreeId: effectiveWorktree.id } : {}),
+        ...(selectedProjectId
+          ? {
+              createWorktree,
+              ...(createWorktree && effectiveBaseBranch ? { baseBranch: effectiveBaseBranch } : {}),
+              ...(!createWorktree && effectiveWorktree ? { worktreeId: effectiveWorktree.id } : {}),
+            }
+          : { createWorktree: false }),
+        ...(hostConversationId ? { linkedConversationId: hostConversationId } : {}),
       });
       composerRef?.resetAfterSend();
-      if (
-        uiStore.activeTabContextKey &&
-        !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
-        uiStore.selectedConversationId
-      ) {
+      if (hostConversationId) {
         uiStore.openCodeSessionTab(res.codeSession.id, {
-          conversationId: uiStore.selectedConversationId,
+          conversationId: hostConversationId,
           botId: uiStore.selectedBotId,
-          projectId: selectedProjectId,
+          projectId: selectedProjectId || null,
         });
       } else {
-        uiStore.selectCodeSession(res.codeSession.id, selectedProjectId);
+        uiStore.selectCodeSession(res.codeSession.id, selectedProjectId || null);
       }
       void codeSessionsStore.openSession(res.codeSession.id).catch(() => {});
     } catch (err) {
@@ -322,7 +361,7 @@
       if (lock) {
         errorMsg = `Worktree is currently locked by "${lock.lockedByTitle}". Enable Worktree isolation or wait for that turn to finish.`;
       } else {
-        errorMsg = err instanceof Error ? err.message : 'Failed to start Code Session';
+        errorMsg = err instanceof Error ? err.message : 'Failed to start Agent';
       }
     } finally {
       submitting = false;
@@ -338,7 +377,7 @@
     <div class="flex w-full max-w-[680px] flex-col items-center">
       <!-- Centered Hero Heading -->
       <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
-        What are we building?
+        {selectedProject ? 'What are we building?' : 'What should this Agent work on?'}
       </h1>
 
       {#if selectedProject}
@@ -348,6 +387,12 @@
         >
           <FolderGit2 class="h-3.5 w-3.5 shrink-0 opacity-65" />
           <span class="font-mono-tabular truncate">{formatShortPath(selectedProject.rootPath)}</span>
+        </div>
+      {:else}
+        <div
+          class="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-0.5 text-[12px] text-base-content/45"
+        >
+          <span>Fresh context · scratch + workspace/shared</span>
         </div>
       {/if}
 
@@ -387,7 +432,7 @@
                 class="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/85 transition-colors hover:bg-base-200/75 hover:text-base-content disabled:opacity-50"
               >
                 <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-primary/80" />
-                <span class="truncate">{selectedProject?.name ?? 'Select Project'}</span>
+                <span class="truncate">{selectedProject?.name ?? 'No repository'}</span>
                 <ChevronDown
                   class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {projectMenuOpen
                     ? 'rotate-180'
@@ -417,6 +462,25 @@
                   {/if}
 
                   <div class="max-h-60 overflow-y-auto p-1.5">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={!selectedProject}
+                      onclick={selectRepoLess}
+                      class="mb-1 flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors {!selectedProject
+                        ? 'bg-primary/15 font-medium text-base-content'
+                        : 'text-base-content/80 hover:bg-base-300/65'}"
+                    >
+                      <span class="min-w-0">
+                        <span class="block truncate">No repository (fresh context)</span>
+                        <span class="block truncate text-[10px] text-base-content/45">
+                          Research, writing, analysis, or MCP workflows
+                        </span>
+                      </span>
+                      {#if !selectedProject}
+                        <Check class="h-3.5 w-3.5 shrink-0 text-primary" />
+                      {/if}
+                    </button>
                     {#if filteredProjects.length === 0}
                       <div class="px-3 py-3 text-center text-[12px] text-base-content/50">
                         No Projects match "{projectSearch.trim()}".
@@ -507,10 +571,11 @@
               {/if}
             </div>
 
-            <span class="text-base-content/20 select-none">/</span>
+            {#if selectedProject}
+              <span class="text-base-content/20 select-none">/</span>
 
-            <!-- Branch / Existing Worktree Picker -->
-            <div bind:this={branchMenuRoot} class="relative min-w-0">
+              <!-- Branch / Existing Worktree Picker -->
+              <div bind:this={branchMenuRoot} class="relative min-w-0">
               {#if createWorktree}
                 <button
                   type="button"
@@ -711,24 +776,27 @@
                   </span>
                 </span>
               {/if}
-            </div>
+              </div>
+            {/if}
           </div>
 
           <!-- Worktree Isolation Checkbox -->
-          <label
-            class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content select-none"
-            title={createWorktree
-              ? 'Creates an isolated managed Worktree on a new branch; cleaned up when archived'
-              : 'Works directly in an existing Worktree without creating a new one'}
-          >
-            <input
-              type="checkbox"
-              bind:checked={createWorktree}
-              disabled={submitting}
-              class="checkbox checkbox-xs checkbox-primary rounded"
-            />
-            <span>Worktree</span>
-          </label>
+          {#if selectedProject}
+            <label
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content select-none"
+              title={createWorktree
+                ? 'Creates an isolated managed Worktree on a new branch; cleaned up when archived'
+                : 'Works directly in an existing Worktree without creating a new one'}
+            >
+              <input
+                type="checkbox"
+                bind:checked={createWorktree}
+                disabled={submitting}
+                class="checkbox checkbox-xs checkbox-primary rounded"
+              />
+              <span>Worktree</span>
+            </label>
+          {/if}
         </div>
 
         <!-- Nested Inner Floating Composer Card -->
@@ -740,14 +808,14 @@
           rows={3}
           skills={availableSkills}
           mentionBots={workspaceStore.bots}
-          disabled={submitting || !selectedProject}
+          disabled={submitting}
           autofocus={true}
           placeholder={selectedProject
             ? workspaceStore.bots.length > 0
               ? `Ask for a change in ${selectedProject.name}, or @bot to consult a Bot…`
               : `Ask for a change in ${selectedProject.name}…`
-            : 'Ask for a change…'}
-          ariaLabel="Opening prompt for Code Session"
+            : 'Describe the task for this Agent…'}
+          ariaLabel="Opening prompt for Agent"
           showMentionTrigger={workspaceStore.bots.length > 0}
           mentionTriggerTitle="Consult a Bot (@)"
           onSend={() => void handleSubmit()}
@@ -819,11 +887,11 @@
 
             <button
               type="button"
-              disabled={!prompt.trim() || !selectedProject || submitting}
+              disabled={!prompt.trim() || submitting}
               onclick={handleSubmit}
               class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
-              title="Start Session"
-              aria-label="Start Session"
+              title="Start Agent"
+              aria-label="Start Agent"
             >
               {#if submitting}
                 <span class="loading loading-spinner loading-xs"></span>

@@ -544,8 +544,8 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
 
   afterEach(async () => {
     await daemon.close();
-    storage.close();
-    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    await storage.close();
+    await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   async function resolveApprovalViaRest(

@@ -267,7 +267,7 @@ describe('projectChatCodeSessions', () => {
     expect(neutralRes.chip.tone).toBe('neutral');
     expect(neutralRes.chip.pulsing).toBe(false);
     expect(neutralRes.chip.threadCountLabel).toBe('1');
-    expect(neutralRes.chip.label).toBe('1 Code Session');
+    expect(neutralRes.chip.label).toBe('1 Agent');
   });
 
   it('respects approvalsHydrated semantics for pendingApprovalCount', () => {
@@ -343,7 +343,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 1,
       }),
-    ).toBe('1 Code Session');
+    ).toBe('1 Agent');
 
     expect(
       formatChatCodeSessionsChipLabel({
@@ -354,7 +354,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 3,
       }),
-    ).toBe('3 Code Sessions');
+    ).toBe('3 Agents');
 
     // 2 running + 5 idle = 7 active sessions
     expect(
@@ -366,7 +366,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 5,
       }),
-    ).toBe('2 running · 7 sessions');
+    ).toBe('2 running · 7 agents');
 
     // 1 approval + 2 running + 2 idle
     expect(
