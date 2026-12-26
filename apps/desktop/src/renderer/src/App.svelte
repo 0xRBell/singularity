@@ -300,6 +300,9 @@
         if (deletedProjectId && uiStore.selectedProjectId === deletedProjectId) {
           uiStore.selectedProjectId = null;
         }
+        if (event.type === 'project.deleted') {
+          uiStore.pruneCollapsedProjects(new Set(codeSessionsStore.projects.map((p) => p.id)));
+        }
         uiStore.pruneCodeSessionTabs(
           new Set(codeSessionsStore.sessions.map((s) => s.id)),
         );
