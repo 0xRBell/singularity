@@ -5,7 +5,7 @@
 **One-liner:** Persist and display a live, agent-maintained **Checklist** docked above the Composer across **Code Sessions**, **Direct Chats**, **Channels**, and **Threads**—providers own item content and progress via native ACP `plan` updates (plus Driver-side normalization of raw checklist tool calls); Singularity owns persistence, lifecycle transitions, **Session Handoff** carry-over, and human read-only presentation/dismissal.
 **Status:** Implemented
 **Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), [11-chat-ui-and-chunked-responses.md](./11-chat-ui-and-chunked-responses.md), [ADR-0014](../../docs/adr/0014-interleaved-turn-blocks.md), [ADR-0015](../../docs/adr/0015-native-acp-agent-driven-checklists.md).
-**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0006](../../docs/adr/0006-children-receive-a-brief.md), [ADR-0015](../../docs/adr/0015-native-acp-agent-driven-checklists.md), [06-ui-ux-design.md](../06-ui-ux-design.md), Linear `SIN-6`.
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0006](../../docs/adr/0006-children-receive-a-brief.md), [ADR-0015](../../docs/adr/0015-native-acp-agent-driven-checklists.md), [06-ui-ux-design.md](./06-ui-ux-design.md), Linear `SIN-6`.
 
 ---
 
@@ -139,7 +139,7 @@ No REST endpoint exists for creating, editing, or toggling individual **Checklis
 - **`packages/contracts/src/turn-blocks.ts` (`finalizeInFlightBlocks`)**: Extend in place for `{ kind: 'plan' }` blocks instead of adding a parallel block finalizer.
 - **`packages/acp/src/handoff.ts` (`buildHandoffContextPack`)**: Extend with `checklist?: Checklist | null` and export `formatChecklistForHandoff` so `CodeSessionOrchestrator.buildCodeSessionHandoffContext` reuses the exact same formatter.
 - **`apps/desktop/src/renderer/src/lib/stores/conversation-events.ts` & `code-session-events.ts`**: Extend existing pure WS event reducers rather than adding a new store.
-- **`apps/desktop/src/renderer/src/lib/components/chat/ConversationView.svelte` queued-turns card styling**: Match the floating rounded container aesthetic (`border-base-content/8 bg-base-200/85`, `.font-mono-tabular`, `1px` hairlines) defined in [06-ui-ux-design.md](../06-ui-ux-design.md).
+- **`apps/desktop/src/renderer/src/lib/components/chat/ConversationView.svelte` queued-turns card styling**: Match the floating rounded container aesthetic (`border-base-content/8 bg-base-200/85`, `.font-mono-tabular`, `1px` hairlines) defined in [06-ui-ux-design.md](./06-ui-ux-design.md).
 
 ### Packages & Files
 
@@ -180,7 +180,7 @@ No REST endpoint exists for creating, editing, or toggling individual **Checklis
 
 ### UI Surface (`ChecklistStrip.svelte` `(new)`)
 
-Follow [06-ui-ux-design.md](../06-ui-ux-design.md) tokens (`bg-base-200/85`, `border-base-content/8`, `rounded-2xl` default / `rounded-xl` compact, `.font-mono-tabular`, `1.5px` `@lucide/svelte` icons, both `singularity-light` and `singularity-dark`, pure Svelte 5 runes, zero `{@html}`).
+Follow [06-ui-ux-design.md](./06-ui-ux-design.md) tokens (`bg-base-200/85`, `border-base-content/8`, `rounded-2xl` default / `rounded-xl` compact, `.font-mono-tabular`, `1.5px` `@lucide/svelte` icons, both `singularity-light` and `singularity-dark`, pure Svelte 5 runes, zero `{@html}`).
 
 - **Placement**:
   - `ConversationView.svelte`: inside `composerBox()` directly above `{#if queuedTurns.length > 0}`. Update `isEmptyHero` so `Boolean(conversation?.checklist)` exits empty hero.
