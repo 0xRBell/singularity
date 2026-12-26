@@ -12,6 +12,7 @@
   } from '@lucide/svelte';
   import { projectChatCodeSessions } from '$lib/chat-code-sessions';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
+  import { isStandaloneTreeContextKey } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -46,6 +47,14 @@
     uiStore.sessionsScopeConversationId
       ? (conversationsStore.findById(uiStore.sessionsScopeConversationId) ?? selectedConversation)
       : selectedConversation,
+  );
+  let hasConversationTabContext = $derived(
+    Boolean(
+      isCodeInspector &&
+        uiStore.activeTabContextKey &&
+        !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+        sessionsScopedConversation,
+    ),
   );
   let sessionsScopedParent = $derived(
     sessionsScopedConversation?.parentConversationId
@@ -223,19 +232,82 @@
   class="floating-panel flex h-full w-[312px] xl:w-[348px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
 >
   {#if isCodeInspector && selectedCodeSession}
-    <div class="mb-2.5 flex items-center justify-between gap-2">
-      <div class="truncate text-[12px] font-semibold text-base-content">Worktree Inspector</div>
-      <button
-        type="button"
-        onclick={() => uiStore.closeInspector()}
-        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-        title="Close Inspector (Cmd+\)"
-        aria-label="Close Inspector"
-      >
-        <X class="h-3.5 w-3.5" />
-      </button>
-    </div>
-    <WorktreeInspector session={selectedCodeSession} />
+    {#if hasConversationTabContext}
+      <div class="mb-3 flex items-center gap-1.5">
+        <div
+          class="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
+        >
+          <button
+            type="button"
+            onclick={() => uiStore.setCodeInspectorTab('worktree')}
+            data-testid="code-inspector-tab-worktree"
+            class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.codeInspectorTab ===
+            'worktree'
+              ? 'bg-base-300/90 text-base-content'
+              : 'text-base-content/55 hover:text-base-content'}"
+          >
+            <span>Worktree</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => uiStore.setCodeInspectorTab('sessions')}
+            data-testid="code-inspector-tab-sessions"
+            class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.codeInspectorTab ===
+            'sessions'
+              ? 'bg-base-300/90 text-base-content'
+              : 'text-base-content/55 hover:text-base-content'}"
+          >
+            <span>Sessions</span>
+            {#if sessionsProjection.chip.visible}
+              <span
+                class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===
+                'warn'
+                  ? 'bg-warning'
+                  : sessionsProjection.chip.tone === 'accent'
+                    ? 'bg-primary animate-pulse'
+                    : sessionsProjection.chip.tone === 'err'
+                      ? 'bg-error'
+                      : 'bg-base-content/40'}"
+              ></span>
+            {/if}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onclick={() => uiStore.closeInspector()}
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          title="Close Inspector (Cmd+\)"
+          aria-label="Close Inspector"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {#if uiStore.codeInspectorTab === 'sessions'}
+        <ConversationCodeSessionsPanel
+          conversation={sessionsScopedConversation}
+          bot={sessionsScopedBot}
+          parentConversationKind={sessionsScopedParent?.kind ?? null}
+        />
+      {:else}
+        <WorktreeInspector session={selectedCodeSession} />
+      {/if}
+    {:else}
+      <div class="mb-2.5 flex items-center justify-between gap-2">
+        <div class="truncate text-[12px] font-semibold text-base-content">Worktree Inspector</div>
+        <button
+          type="button"
+          onclick={() => uiStore.closeInspector()}
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
+          title="Close Inspector (Cmd+\)"
+          aria-label="Close Inspector"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <WorktreeInspector session={selectedCodeSession} />
+    {/if}
   {:else}
   <div class="mb-3 flex items-center gap-1.5">
     <div

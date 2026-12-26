@@ -1,13 +1,19 @@
 import type { WsConnectionState } from '../api/client';
 import {
+  closeTabInList,
+  isStandaloneTreeContextKey,
   loadTeamCollapsed,
+  openTabInList,
+  pruneCodeSessionTabsMap,
   saveTeamCollapsed,
+  standaloneTreeContextKey,
+  type CodeInspectorTab,
   type InspectorTab,
   type MainView,
   type ReturnContext,
 } from '../workbench-state';
 
-export type { InspectorTab, MainView, ReturnContext };
+export type { CodeInspectorTab, InspectorTab, MainView, ReturnContext };
 export type DaemonConnectionState = 'connecting' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
 
@@ -50,8 +56,11 @@ class UiStore {
   leftRailTeamCollapsed = $state<boolean>(loadInitialTeamCollapsed());
   inspectorOpen = $state(false);
   inspectorTab = $state<InspectorTab>('details');
+  codeInspectorTab = $state<CodeInspectorTab>('worktree');
   inspectorDismissedForVisit = $state(false);
   sessionsScopeConversationId = $state<string | null>(null);
+  openCodeSessionTabsByContext = $state<Record<string, string[]>>({});
+  activeTabContextKey = $state<string | null>(null);
   returnContext = $state<ReturnContext | null>(null);
   selectedBotId = $state<string | null>(null);
   selectedConversationId = $state<string | null>(null);
@@ -224,6 +233,8 @@ class UiStore {
     }
     this.selectedBotId = botId;
     this.selectedConversationId = conversationId;
+    this.selectedCodeSessionId = null;
+    this.activeTabContextKey = conversationId;
     this.activeView = 'chat';
     this.returnContext = null;
     this.returnInspectorState = null;
@@ -240,9 +251,147 @@ class UiStore {
     }
     this.selectedBotId = null;
     this.selectedConversationId = conversationId;
+    this.selectedCodeSessionId = null;
+    this.activeTabContextKey = conversationId;
     this.activeView = 'chat';
     this.returnContext = null;
     this.returnInspectorState = null;
+  }
+
+  getOpenCodeSessionTabs(contextKey: string | null | undefined): string[] {
+    if (!contextKey) return [];
+    return this.openCodeSessionTabsByContext[contextKey] ?? [];
+  }
+
+  openCodeSessionTab(
+    codeSessionId: string,
+    opts: {
+      conversationId: string;
+      botId?: string | null;
+      projectId?: string | null;
+      keepInspectorOnSessions?: boolean;
+    },
+  ): void {
+    const existing = this.openCodeSessionTabsByContext[opts.conversationId] ?? [];
+    const nextTabs = openTabInList(existing, codeSessionId);
+    if (nextTabs.length !== existing.length) {
+      this.openCodeSessionTabsByContext = {
+        ...this.openCodeSessionTabsByContext,
+        [opts.conversationId]: nextTabs,
+      };
+    }
+    this.selectedConversationId = opts.conversationId;
+    this.selectedBotId = opts.botId ?? null;
+    this.activeTabContextKey = opts.conversationId;
+    this.selectedCodeSessionId = codeSessionId;
+    if (opts.projectId !== undefined) {
+      this.selectedProjectId = opts.projectId;
+    }
+    this.activeView = 'code_session';
+    this.returnContext = null;
+    this.returnInspectorState = null;
+    this.sessionsScopeConversationId = null;
+
+    if (
+      opts.keepInspectorOnSessions &&
+      this.inspectorOpen &&
+      (this.inspectorTab === 'sessions' || this.codeInspectorTab === 'sessions')
+    ) {
+      this.codeInspectorTab = 'sessions';
+    } else {
+      this.codeInspectorTab = 'worktree';
+    }
+  }
+
+  openStandaloneTreeTab(
+    rootCodeSessionId: string,
+    targetCodeSessionId: string,
+    projectId?: string | null,
+  ): void {
+    const key = standaloneTreeContextKey(rootCodeSessionId);
+    if (targetCodeSessionId !== rootCodeSessionId) {
+      const existing = this.openCodeSessionTabsByContext[key] ?? [];
+      const nextTabs = openTabInList(existing, targetCodeSessionId);
+      if (nextTabs.length !== existing.length) {
+        this.openCodeSessionTabsByContext = {
+          ...this.openCodeSessionTabsByContext,
+          [key]: nextTabs,
+        };
+      }
+    }
+    this.activeTabContextKey = key;
+    this.selectedCodeSessionId = targetCodeSessionId;
+    if (projectId !== undefined) {
+      this.selectedProjectId = projectId;
+    }
+    this.activeView = 'code_session';
+    this.codeInspectorTab = 'worktree';
+    this.returnContext = null;
+    this.returnInspectorState = null;
+  }
+
+  activateConversationTab(): void {
+    this.activeView = 'chat';
+    this.selectedCodeSessionId = null;
+    this.returnContext = null;
+    this.returnInspectorState = null;
+    if (this.codeInspectorTab === 'sessions' && this.inspectorOpen) {
+      this.inspectorTab = 'sessions';
+    }
+  }
+
+  closeCodeSessionTab(contextKey: string, codeSessionId: string): { nextCodeSessionId: string | null } {
+    const existing = this.openCodeSessionTabsByContext[contextKey] ?? [];
+    const activeId = this.activeView === 'code_session' ? this.selectedCodeSessionId : null;
+    const { nextTabs, nextActiveSessionId } = closeTabInList(existing, codeSessionId, activeId);
+
+    const nextMap = { ...this.openCodeSessionTabsByContext };
+    if (nextTabs.length > 0) {
+      nextMap[contextKey] = nextTabs;
+    } else {
+      delete nextMap[contextKey];
+    }
+    this.openCodeSessionTabsByContext = nextMap;
+
+    if (
+      this.activeTabContextKey === contextKey &&
+      this.activeView === 'code_session' &&
+      this.selectedCodeSessionId === codeSessionId
+    ) {
+      if (nextActiveSessionId) {
+        this.selectedCodeSessionId = nextActiveSessionId;
+      } else if (isStandaloneTreeContextKey(contextKey)) {
+        this.selectedCodeSessionId = contextKey.slice('tree:'.length);
+      } else {
+        this.activateConversationTab();
+      }
+    }
+
+    return { nextCodeSessionId: nextActiveSessionId };
+  }
+
+  openNewCodeSessionFromTabStrip(contextKey: string, projectId?: string | null): void {
+    this.activeTabContextKey = contextKey;
+    this.activeView = 'new_code_session';
+    this.selectedCodeSessionId = null;
+    this.returnContext = null;
+    this.returnInspectorState = null;
+    if (projectId !== undefined) {
+      this.selectedProjectId = projectId;
+    }
+  }
+
+  pruneCodeSessionTabs(validSessionIds: ReadonlySet<string>): void {
+    const nextMap = pruneCodeSessionTabsMap(this.openCodeSessionTabsByContext, validSessionIds);
+    this.openCodeSessionTabsByContext = nextMap;
+
+    if (
+      this.activeTabContextKey &&
+      isStandaloneTreeContextKey(this.activeTabContextKey) &&
+      !validSessionIds.has(this.activeTabContextKey.slice('tree:'.length))
+    ) {
+      this.activeTabContextKey = null;
+    }
   }
 
   selectCodeSession(
@@ -256,16 +405,20 @@ class UiStore {
     }
     if (codeSessionId) {
       this.activeView = 'code_session';
+      this.codeInspectorTab = 'worktree';
       if (options?.returnContext !== undefined) {
+        this.activeTabContextKey = null;
         this.returnContext = options.returnContext;
         this.returnInspectorState = options.returnContext
           ? { open: this.inspectorOpen, tab: this.inspectorTab }
           : null;
       } else if (!options?.preserveReturnContext) {
+        this.activeTabContextKey = null;
         this.returnContext = null;
         this.returnInspectorState = null;
       }
     } else {
+      this.activeTabContextKey = null;
       this.activeView = 'new_code_session';
       this.returnContext = null;
       this.returnInspectorState = null;
@@ -273,6 +426,7 @@ class UiStore {
   }
 
   openNewCodeSession(projectId?: string | null): void {
+    this.activeTabContextKey = null;
     this.activeView = 'new_code_session';
     this.selectedCodeSessionId = null;
     this.returnContext = null;
@@ -326,6 +480,20 @@ class UiStore {
     if (this.sessionsScopeConversationId && ids.has(this.sessionsScopeConversationId)) {
       this.sessionsScopeConversationId = null;
     }
+    if (this.activeTabContextKey && ids.has(this.activeTabContextKey)) {
+      this.activeTabContextKey = null;
+    }
+    const nextTabs = { ...this.openCodeSessionTabsByContext };
+    let tabsChanged = false;
+    for (const id of ids) {
+      if (id in nextTabs) {
+        delete nextTabs[id];
+        tabsChanged = true;
+      }
+    }
+    if (tabsChanged) {
+      this.openCodeSessionTabsByContext = nextTabs;
+    }
     if (
       this.returnContext &&
       ((this.returnContext.conversationId && ids.has(this.returnContext.conversationId)) ||
@@ -376,6 +544,19 @@ class UiStore {
     this.sessionsScopeConversationId = scopeConversationId;
     this.inspectorOpen = true;
     this.inspectorTab = 'sessions';
+    if (
+      this.activeView === 'code_session' &&
+      this.activeTabContextKey &&
+      !isStandaloneTreeContextKey(this.activeTabContextKey)
+    ) {
+      this.codeInspectorTab = 'sessions';
+    }
+    this.inspectorDismissedForVisit = false;
+  }
+
+  setCodeInspectorTab(tab: CodeInspectorTab): void {
+    this.codeInspectorTab = tab;
+    this.inspectorOpen = true;
     this.inspectorDismissedForVisit = false;
   }
 
@@ -397,6 +578,9 @@ class UiStore {
 
   setView(view: MainView): void {
     this.activeView = view;
+    if (view !== 'code_session' && view !== 'new_code_session' && view !== 'chat') {
+      this.activeTabContextKey = null;
+    }
     if (view !== 'code_session') {
       this.returnContext = null;
       this.returnInspectorState = null;

@@ -106,6 +106,9 @@
 
   let referencedSessionIds = $derived(uiStore.getReferencedCodeSessionIds(conversation?.id));
   let referencedSet = $derived(new Set(referencedSessionIds));
+  let openTabSet = $derived(
+    new Set(conversation?.id ? uiStore.getOpenCodeSessionTabs(conversation.id) : []),
+  );
   let atReferenceLimit = $derived(referencedSessionIds.length >= 10);
   let botsById = $derived(new Map(workspaceStore.bots.map((b) => [b.id, b])));
   let projectsById = $derived(new Map(codeSessionsStore.projects.map((p) => [p.id, p])));
@@ -171,7 +174,16 @@
   }
 
   function openSessionCanvas(sessionId: string, projectId: string | null): void {
-    uiStore.selectCodeSession(sessionId, projectId, { returnContext });
+    if (conversation && conversation.kind !== 'thread') {
+      uiStore.openCodeSessionTab(sessionId, {
+        conversationId: conversation.id,
+        botId: effectiveDirectBotId,
+        projectId,
+        keepInspectorOnSessions: !compactSheet,
+      });
+    } else {
+      uiStore.selectCodeSession(sessionId, projectId, { returnContext });
+    }
     void codeSessionsStore.openSession(sessionId).catch(() => {});
     onNavigate?.();
   }
@@ -335,9 +347,14 @@
     conversationKind !== 'direct_chat' && session.linkedConversationId !== null}
   {@const canArchive = !isArchived && !row.canStop && conversationKind === 'direct_chat'}
   {@const childrenOpen = row.childRows.length > 0 && isChildrenExpanded(row)}
+  {@const isActiveTab =
+    uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === session.id}
+  {@const isOpenInStrip = openTabSet.has(session.id)}
 
   <div
-    class="group relative rounded-xl border border-base-content/7 bg-base-100/75 transition-colors hover:border-base-content/14 hover:bg-base-100"
+    class="group relative rounded-xl border transition-colors {isActiveTab
+      ? 'border-primary/40 bg-primary/6'
+      : 'border-base-content/7 bg-base-100/75 hover:border-base-content/14 hover:bg-base-100'}"
     data-testid="conversation-code-session-card"
     data-session-id={session.id}
   >
@@ -364,6 +381,13 @@
           >
             {session.title}
           </span>
+          {#if isOpenInStrip && !isActiveTab}
+            <span
+              class="shrink-0 rounded-md bg-base-300/80 px-1.5 py-0.5 text-[9.5px] font-medium text-base-content/55"
+            >
+              Tab
+            </span>
+          {/if}
         </span>
 
         {#if primaryPr && prIconKey && prLabel}

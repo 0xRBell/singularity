@@ -25,6 +25,83 @@ export type MainView =
 
 export type InspectorTab = 'sessions' | 'details' | 'thread' | 'files';
 
+export type CodeInspectorTab = 'worktree' | 'sessions';
+
+export function standaloneTreeContextKey(rootCodeSessionId: string): string {
+  return `tree:${rootCodeSessionId}`;
+}
+
+export function isStandaloneTreeContextKey(key: string | null | undefined): boolean {
+  return Boolean(key && key.startsWith('tree:'));
+}
+
+export function openTabInList(tabs: readonly string[], sessionId: string): string[] {
+  if (!sessionId || tabs.includes(sessionId)) return [...tabs];
+  return [...tabs, sessionId];
+}
+
+export function closeTabInList(
+  tabs: readonly string[],
+  sessionId: string,
+  activeSessionId: string | null,
+): { nextTabs: string[]; nextActiveSessionId: string | null } {
+  const index = tabs.indexOf(sessionId);
+  if (index === -1) {
+    return { nextTabs: [...tabs], nextActiveSessionId: activeSessionId };
+  }
+  const nextTabs = tabs.filter((id) => id !== sessionId);
+  if (activeSessionId !== sessionId) {
+    return { nextTabs, nextActiveSessionId: activeSessionId };
+  }
+  const nextActiveSessionId =
+    index > 0 ? (nextTabs[index - 1] ?? null) : (nextTabs[0] ?? null);
+  return { nextTabs, nextActiveSessionId };
+}
+
+export function pruneCodeSessionTabsMap(
+  tabsByContext: Readonly<Record<string, readonly string[]>>,
+  validSessionIds: ReadonlySet<string>,
+): Record<string, string[]> {
+  const next: Record<string, string[]> = {};
+  for (const [key, tabs] of Object.entries(tabsByContext)) {
+    if (isStandaloneTreeContextKey(key)) {
+      const rootId = key.slice('tree:'.length);
+      if (!validSessionIds.has(rootId)) continue;
+    }
+    const kept = tabs.filter((id) => validSessionIds.has(id));
+    if (kept.length > 0) {
+      next[key] = kept;
+    }
+  }
+  return next;
+}
+
+export function resolveStandaloneTreeRootId(
+  sessionId: string | null | undefined,
+  sessions: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId' | 'status'>[],
+): string | null {
+  if (!sessionId) return null;
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  let current = byId.get(sessionId);
+  if (!current) return null;
+
+  const visited = new Set<string>([current.id]);
+  while (current.parentCodeSessionId) {
+    if (visited.has(current.parentCodeSessionId)) break;
+    const parent = byId.get(current.parentCodeSessionId);
+    if (!parent) break;
+    visited.add(parent.id);
+    current = parent;
+  }
+
+  const rootId = current.id;
+  if (rootId !== sessionId) return rootId;
+  const hasActiveChild = sessions.some(
+    (s) => s.parentCodeSessionId === rootId && s.status === 'active',
+  );
+  return hasActiveChild ? rootId : null;
+}
+
 export interface ReturnContext {
   kind: 'bot' | 'channel' | 'thread';
   botId?: string | null;

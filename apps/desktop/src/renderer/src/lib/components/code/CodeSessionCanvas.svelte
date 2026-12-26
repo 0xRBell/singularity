@@ -34,6 +34,10 @@
     getPullRequestGlanceColorClass,
     getPullRequestGlanceLabel,
   } from '$lib/pull-request-glance';
+  import {
+    isStandaloneTreeContextKey,
+    resolveStandaloneTreeRootId,
+  } from '$lib/workbench-state';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractCodePromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -60,9 +64,10 @@
 
   interface Props {
     session: CodeSessionSummary;
+    embeddedInTabBar?: boolean;
   }
 
-  let { session }: Props = $props();
+  let { session, embeddedInTabBar = false }: Props = $props();
 
   let composerText = $state('');
   let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
@@ -304,7 +309,25 @@
   async function openCounterpart(targetId: string): Promise<void> {
     const target = codeSessionsStore.getSession(targetId);
     const projectId = target?.mounts[0]?.worktree.projectId ?? null;
-    uiStore.selectCodeSession(targetId, projectId, { preserveReturnContext: true });
+    if (
+      uiStore.activeTabContextKey &&
+      !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+      uiStore.selectedConversationId
+    ) {
+      uiStore.openCodeSessionTab(targetId, {
+        conversationId: uiStore.selectedConversationId,
+        botId: uiStore.selectedBotId,
+        projectId,
+        keepInspectorOnSessions: uiStore.codeInspectorTab === 'sessions',
+      });
+    } else {
+      const rootId = resolveStandaloneTreeRootId(session.id, codeSessionsStore.sessions);
+      if (rootId) {
+        uiStore.openStandaloneTreeTab(rootId, targetId, projectId);
+      } else {
+        uiStore.selectCodeSession(targetId, projectId, { preserveReturnContext: true });
+      }
+    }
     await codeSessionsStore.openSession(targetId).catch(() => {});
   }
 
@@ -428,17 +451,21 @@
 
 <div class="ambient-glow-subtle relative flex h-full min-h-0 min-w-0 flex-col">
   <!-- Whisper-quiet top context strip integrated with single hidden-inset titlebar -->
-  <header class="flex min-h-13 min-w-0 shrink-0 items-stretch border-b border-base-content/6">
-    {#if !uiStore.leftRailOpen}
+  <header
+    class="flex min-w-0 shrink-0 items-stretch border-b border-base-content/6 {embeddedInTabBar
+      ? 'min-h-10 bg-base-100/40'
+      : 'min-h-13'}"
+  >
+    {#if !embeddedInTabBar && !uiStore.leftRailOpen}
       <div class="w-48 shrink-0"></div>
     {/if}
     <div
-      class="titlebar-drag flex min-w-0 flex-1 items-center gap-2 py-2.5 {uiStore.leftRailOpen
-        ? 'pl-6'
-        : ''}"
+      class="flex min-w-0 flex-1 items-center gap-2 {embeddedInTabBar
+        ? 'px-5 py-1.5'
+        : `titlebar-drag py-2.5 ${uiStore.leftRailOpen ? 'pl-6' : ''}`}"
     >
       <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-2">
-        {#if uiStore.returnContext}
+        {#if uiStore.returnContext && !embeddedInTabBar}
           <button
             type="button"
             onclick={() => void handleNavigateBack()}
@@ -569,7 +596,9 @@
         </div>
       </div>
     </div>
-    <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+    {#if !embeddedInTabBar}
+      <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+    {/if}
   </header>
 
   <!-- Transcript Timeline -->

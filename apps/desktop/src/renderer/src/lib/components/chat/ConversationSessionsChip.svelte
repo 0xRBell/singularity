@@ -63,11 +63,13 @@
 
   let desktopActive = $derived(
     uiStore.inspectorOpen &&
-      uiStore.inspectorTab === 'sessions' &&
-      (variant === 'thread'
-        ? uiStore.sessionsScopeConversationId === conversation.id
-        : !uiStore.sessionsScopeConversationId ||
-          uiStore.sessionsScopeConversationId === conversation.id),
+      (uiStore.activeView === 'code_session'
+        ? uiStore.codeInspectorTab === 'sessions'
+        : uiStore.inspectorTab === 'sessions' &&
+          (variant === 'thread'
+            ? uiStore.sessionsScopeConversationId === conversation.id
+            : !uiStore.sessionsScopeConversationId ||
+              uiStore.sessionsScopeConversationId === conversation.id)),
   );
 
   let expanded = $derived(isNarrowViewport ? sheetOpen : desktopActive);

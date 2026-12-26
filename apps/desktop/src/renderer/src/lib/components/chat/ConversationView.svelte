@@ -36,6 +36,7 @@
   import ChecklistStrip from './ChecklistStrip.svelte';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import Composer from './Composer.svelte';
+  import ComposerSessionsTray from './ComposerSessionsTray.svelte';
   import ConversationSessionsChip from './ConversationSessionsChip.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
   import TimelineEntry from './TimelineEntry.svelte';
@@ -43,9 +44,10 @@
   interface Props {
     conversation: Conversation | null;
     bot?: Bot | null;
+    hideHeader?: boolean;
   }
 
-  let { conversation, bot = null }: Props = $props();
+  let { conversation, bot = null, hideHeader = false }: Props = $props();
 
   let composerText = $state('');
   let lastContextKey = '';
@@ -523,6 +525,16 @@
       </div>
     {/if}
 
+    {#if conversation}
+      <ComposerSessionsTray
+        {conversation}
+        bot={activeBot}
+        directChatBotId={conversation.kind === 'direct_chat'
+          ? (activeBot?.id ?? conversation.defaultResponderBotId ?? null)
+          : null}
+      />
+    {/if}
+
     <Composer
       bind:this={composerRef}
       bind:value={composerText}
@@ -653,7 +665,7 @@
     ? 'ambient-glow-hero'
     : 'ambient-glow-subtle'}"
 >
-  {#if !isEmptyHero}
+  {#if !isEmptyHero && !hideHeader}
     <!-- Whisper-quiet context header once the conversation has messages -->
     <header class="flex min-h-13 min-w-0 shrink-0 items-stretch">
       {#if !uiStore.leftRailOpen}
@@ -964,21 +976,21 @@
       </div>
     </div>
 
-    {#if !pinnedToBottom && messages.length > 0}
-      <div class="pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
-        <button
-          type="button"
-          onclick={scrollToBottom}
-          class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-base-content/10 bg-base-200/95 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300"
-        >
-          <ArrowDown class="h-3 w-3" />
-          Jump to latest
-        </button>
-      </div>
-    {/if}
-
     <!-- Bottom-anchored floating composer -->
-    <div class="shrink-0 px-4 pt-1 pb-5 sm:px-6">
+    <div class="relative shrink-0 px-4 pt-1 pb-5 sm:px-6">
+      {#if !pinnedToBottom && messages.length > 0}
+        <div class="pointer-events-none absolute inset-x-0 -top-9 z-10 flex justify-center">
+          <button
+            type="button"
+            onclick={scrollToBottom}
+            class="floating-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-base-content/10 bg-base-200/95 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300"
+          >
+            <ArrowDown class="h-3 w-3" />
+            Jump to latest
+          </button>
+        </div>
+      {/if}
+
       <div class="mx-auto w-full max-w-[740px]">
         {@render composerBox()}
       </div>

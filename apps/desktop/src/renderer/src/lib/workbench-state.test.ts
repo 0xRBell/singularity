@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   applyStarterInstructions,
   buildReturnContextForConversation,
+  closeTabInList,
   computeCollapsedTeamIndicator,
   ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
+  isStandaloneTreeContextKey,
   loadTeamCollapsed,
+  openTabInList,
+  pruneCodeSessionTabsMap,
+  resolveStandaloneTreeRootId,
   saveTeamCollapsed,
   shouldAutoOpenSessionsInspector,
+  standaloneTreeContextKey,
   TEAM_COLLAPSED_STORAGE_KEY,
 } from './workbench-state';
 
@@ -294,5 +300,66 @@ describe('Engineering Manager starter instructions snippet', () => {
     // Must not use forbidden _Avoid_ terms from GLOSSARY.md
     expect(ENGINEERING_MANAGER_STARTER_INSTRUCTIONS).not.toMatch(/Managed Session/i);
     expect(ENGINEERING_MANAGER_STARTER_INSTRUCTIONS).not.toMatch(/\bOrchestrator\b/i);
+  });
+});
+
+describe('workspace Code Session tab strip state helpers', () => {
+  it('opens tabs idempotently and closes active tabs cleanly with adjacent fallback to anchor', () => {
+    let tabs = openTabInList([], 'cs_1');
+    tabs = openTabInList(tabs, 'cs_2');
+    tabs = openTabInList(tabs, 'cs_3');
+    tabs = openTabInList(tabs, 'cs_2');
+    expect(tabs).toEqual(['cs_1', 'cs_2', 'cs_3']);
+
+    // Closing an inactive tab keeps active selection intact
+    const closeInactive = closeTabInList(tabs, 'cs_3', 'cs_2');
+    expect(closeInactive).toEqual({ nextTabs: ['cs_1', 'cs_2'], nextActiveSessionId: 'cs_2' });
+
+    // Closing the active middle/last tab falls back to previous tab
+    const closeActiveLast = closeTabInList(closeInactive.nextTabs, 'cs_2', 'cs_2');
+    expect(closeActiveLast).toEqual({ nextTabs: ['cs_1'], nextActiveSessionId: 'cs_1' });
+
+    // Closing the first tab while active picks the next remaining tab
+    const closeActiveFirst = closeTabInList(['cs_1', 'cs_2'], 'cs_1', 'cs_1');
+    expect(closeActiveFirst).toEqual({ nextTabs: ['cs_2'], nextActiveSessionId: 'cs_2' });
+
+    // Closing the last remaining tab returns null (returns to pinned anchor tab)
+    const closeLast = closeTabInList(['cs_1'], 'cs_1', 'cs_1');
+    expect(closeLast).toEqual({ nextTabs: [], nextActiveSessionId: null });
+  });
+
+  it('prunes deleted Code Sessions and drops standalone tree contexts whose root was deleted', () => {
+    const pruned = pruneCodeSessionTabsMap(
+      {
+        conv_em: ['cs_1', 'cs_deleted', 'cs_2'],
+        conv_empty: ['cs_deleted'],
+        [standaloneTreeContextKey('cs_root_gone')]: ['cs_child_1'],
+        [standaloneTreeContextKey('cs_root_alive')]: ['cs_child_alive', 'cs_deleted'],
+      },
+      new Set(['cs_1', 'cs_2', 'cs_root_alive', 'cs_child_alive']),
+    );
+    expect(pruned).toEqual({
+      conv_em: ['cs_1', 'cs_2'],
+      [standaloneTreeContextKey('cs_root_alive')]: ['cs_child_alive'],
+    });
+    expect(isStandaloneTreeContextKey(standaloneTreeContextKey('cs_root_alive'))).toBe(true);
+    expect(isStandaloneTreeContextKey('conv_em')).toBe(false);
+  });
+
+  it('resolves standalone tree root only when viewing a child or a root with active children', () => {
+    const sessions = [
+      { id: 'cs_solo', parentCodeSessionId: null, status: 'active' as const },
+      { id: 'cs_root', parentCodeSessionId: null, status: 'active' as const },
+      { id: 'cs_child', parentCodeSessionId: 'cs_root', status: 'active' as const },
+      { id: 'cs_grandchild', parentCodeSessionId: 'cs_child', status: 'active' as const },
+      { id: 'cs_root_arch_child', parentCodeSessionId: null, status: 'active' as const },
+      { id: 'cs_arch_child', parentCodeSessionId: 'cs_root_arch_child', status: 'archived' as const },
+    ];
+
+    expect(resolveStandaloneTreeRootId('cs_solo', sessions)).toBeNull();
+    expect(resolveStandaloneTreeRootId('cs_root_arch_child', sessions)).toBeNull();
+    expect(resolveStandaloneTreeRootId('cs_root', sessions)).toBe('cs_root');
+    expect(resolveStandaloneTreeRootId('cs_child', sessions)).toBe('cs_root');
+    expect(resolveStandaloneTreeRootId('cs_grandchild', sessions)).toBe('cs_root');
   });
 });

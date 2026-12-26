@@ -277,7 +277,9 @@
         {#if conversationsStore.channels.length > 0}
           {#each conversationsStore.channels as channel (channel.id)}
             {@const active =
-              uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id}
+              (uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id) ||
+              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+                uiStore.activeTabContextKey === channel.id)}
             {@const running = conversationsStore.getActiveTurns(channel.id).length}
             <button
               type="button"
@@ -308,7 +310,12 @@
           </button>
         {:else}
           {#each workspaceStore.bots as bot (bot.id)}
-            {@const active = uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id}
+            {@const active =
+              (uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id) ||
+              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+                uiStore.selectedBotId === bot.id &&
+                Boolean(uiStore.activeTabContextKey) &&
+                !uiStore.activeTabContextKey?.startsWith('tree:'))}
             {@const status = conversationsStore.botStatuses[bot.id] ?? 'idle'}
             <div
               class="group flex items-center gap-1 rounded-xl transition-colors {active

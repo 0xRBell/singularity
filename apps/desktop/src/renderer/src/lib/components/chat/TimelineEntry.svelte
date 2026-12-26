@@ -119,12 +119,20 @@
     const directBot = directBotId
       ? (workspaceStore.bots.find((b) => b.id === directBotId) ?? null)
       : null;
-    const returnContext = buildReturnContextForConversation({
-      conversation: conv,
-      bot: directBot,
-      parentConversation: parentConv,
-    });
-    uiStore.selectCodeSession(codeSessionId, projectId, { returnContext });
+    if (conv && conv.kind !== 'thread') {
+      uiStore.openCodeSessionTab(codeSessionId, {
+        conversationId: conv.id,
+        botId: conv.kind === 'direct_chat' ? directBotId : null,
+        projectId,
+      });
+    } else {
+      const returnContext = buildReturnContextForConversation({
+        conversation: conv,
+        bot: directBot,
+        parentConversation: parentConv,
+      });
+      uiStore.selectCodeSession(codeSessionId, projectId, { returnContext });
+    }
     await codeSessionsStore.openSession(codeSessionId).catch(() => {});
   }
   let canResume = $derived(

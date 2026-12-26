@@ -10,7 +10,11 @@
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
-  import { shouldAutoOpenSessionsInspector } from '$lib/workbench-state';
+  import {
+    isStandaloneTreeContextKey,
+    resolveStandaloneTreeRootId,
+    shouldAutoOpenSessionsInspector,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -35,6 +39,7 @@
   import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import SettingsView from '$lib/components/workbench/SettingsView.svelte';
+  import WorkspaceTabBar from '$lib/components/workbench/WorkspaceTabBar.svelte';
 
   let selectedConversation = $derived(
     uiStore.selectedConversationId
@@ -72,6 +77,47 @@
       (uiStore.activeView === 'code_session' && Boolean(selectedCodeSession)) ||
       (uiStore.activeView === 'new_code_session' && codeSessionsStore.projects.length > 0),
   );
+
+  let isConversationTabView = $derived.by(() => {
+    if (!selectedConversation && !selectedBot) return false;
+    if (uiStore.activeView === 'chat') {
+      const openTabs = selectedConversation
+        ? uiStore.getOpenCodeSessionTabs(selectedConversation.id)
+        : [];
+      const convMsgs = selectedConversation
+        ? (conversationsStore.messagesByConversation[selectedConversation.id] ?? [])
+        : [];
+      const hasLinkedSession = Boolean(
+        codeSessionsStore.sessions.some(
+          (s) =>
+            s.status === 'active' &&
+            ((selectedConversation && s.linkedConversationId === selectedConversation.id) ||
+              (selectedBot && s.linkedBotId === selectedBot.id)),
+        ),
+      );
+      return openTabs.length > 0 || convMsgs.length > 0 || hasLinkedSession;
+    }
+    if (uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') {
+      return Boolean(
+        selectedConversation &&
+          uiStore.activeTabContextKey === selectedConversation.id &&
+          !isStandaloneTreeContextKey(uiStore.activeTabContextKey),
+      );
+    }
+    return false;
+  });
+
+  let standaloneTabRoot = $derived.by(() => {
+    if (isConversationTabView) return null;
+    if (uiStore.activeView !== 'code_session' || !selectedCodeSession) return null;
+    const rootId = resolveStandaloneTreeRootId(
+      selectedCodeSession.id,
+      codeSessionsStore.sessions,
+    );
+    return rootId ? (codeSessionsStore.getSession(rootId) ?? null) : null;
+  });
+
+  let hasWorkspaceTabBar = $derived(isConversationTabView || Boolean(standaloneTabRoot));
   // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
   // the old header padding, and grow when status pills sit beside the toggle.
   let topRightChromeWidth = $state(0);
@@ -249,18 +295,29 @@
         }
       }
 
-      if (event.type === 'project.deleted') {
+      if (event.type === 'project.deleted' || event.type === 'code_session.deleted') {
         const deletedProjectId = (event.payload as { projectId?: string } | null)?.projectId;
         if (deletedProjectId && uiStore.selectedProjectId === deletedProjectId) {
           uiStore.selectedProjectId = null;
         }
+        uiStore.pruneCodeSessionTabs(
+          new Set(codeSessionsStore.sessions.map((s) => s.id)),
+        );
         if (
           hadSelectedCodeSession &&
           uiStore.selectedCodeSessionId &&
           !codeSessionsStore.getSession(uiStore.selectedCodeSessionId)
         ) {
+          const tabKey = uiStore.activeTabContextKey;
           uiStore.selectedCodeSessionId = null;
-          if (uiStore.activeView === 'code_session') {
+          if (tabKey && !isStandaloneTreeContextKey(tabKey)) {
+            const remaining = uiStore.getOpenCodeSessionTabs(tabKey);
+            if (remaining.length > 0) {
+              uiStore.selectedCodeSessionId = remaining[0]!;
+            } else {
+              uiStore.activateConversationTab();
+            }
+          } else if (uiStore.activeView === 'code_session') {
             uiStore.setView(
               codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
             );
@@ -542,6 +599,14 @@
         </div>
       </div>
 
+      {#if hasWorkspaceTabBar}
+        <WorkspaceTabBar
+          conversation={isConversationTabView ? selectedConversation : null}
+          bot={isConversationTabView ? selectedBot : null}
+          standaloneRoot={standaloneTabRoot}
+        />
+      {/if}
+
       {#if uiStore.activeView === 'approvals'}
         <ApprovalsInbox />
       {:else if uiStore.activeView === 'routines'}
@@ -556,7 +621,10 @@
         <SettingsView />
       {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
-          <CodeSessionCanvas session={selectedCodeSession} />
+          <CodeSessionCanvas
+            session={selectedCodeSession}
+            embeddedInTabBar={hasWorkspaceTabBar}
+          />
         {:else if codeSessionsStore.projects.length > 0}
           <NewCodeSessionView />
         {:else}
@@ -587,7 +655,11 @@
           </div>
         {/if}
       {:else if selectedConversation || selectedBot}
-        <ConversationView conversation={selectedConversation} bot={selectedBot} />
+        <ConversationView
+          conversation={selectedConversation}
+          bot={selectedBot}
+          hideHeader={isConversationTabView}
+        />
       {:else}
         <div
           class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"

@@ -20,6 +20,7 @@
     resolveEffectiveBaseBranch,
     resolveEffectiveWorktree,
   } from '$lib/code-session-draft';
+  import { isStandaloneTreeContextKey } from '$lib/workbench-state';
   import { extractExistingProjectId, extractLockConflict } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
@@ -302,7 +303,19 @@
         ...(!createWorktree && effectiveWorktree ? { worktreeId: effectiveWorktree.id } : {}),
       });
       composerRef?.resetAfterSend();
-      uiStore.selectCodeSession(res.codeSession.id, selectedProjectId);
+      if (
+        uiStore.activeTabContextKey &&
+        !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+        uiStore.selectedConversationId
+      ) {
+        uiStore.openCodeSessionTab(res.codeSession.id, {
+          conversationId: uiStore.selectedConversationId,
+          botId: uiStore.selectedBotId,
+          projectId: selectedProjectId,
+        });
+      } else {
+        uiStore.selectCodeSession(res.codeSession.id, selectedProjectId);
+      }
       void codeSessionsStore.openSession(res.codeSession.id).catch(() => {});
     } catch (err) {
       const lock = extractLockConflict(err);
