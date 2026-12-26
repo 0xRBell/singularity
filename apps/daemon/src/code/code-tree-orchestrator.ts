@@ -6,6 +6,7 @@ import {
   type CodeMessage,
   type CodeSession,
   type CodeSessionMountDetail,
+  type CodeSessionTurnInitiator,
   type CombinePullRequestInput,
   type EditedSplitPayload,
   type Project,
@@ -60,7 +61,12 @@ export interface CodeTreeHost {
     workspaceId: string,
     codeSessionId: string,
     message: CodeMessage,
+    opts?: { initiator?: CodeSessionTurnInitiator; preserveInitiator?: boolean },
   ): Promise<{ turnId: string }>;
+  validateBriefSkills?(
+    workspaceId: string,
+    skillNames: readonly string[],
+  ): Promise<Array<{ name: string; path: string }>>;
   stopTurn(workspaceId: string, codeSessionId: string): Promise<unknown>;
   archiveSingleSession(
     workspaceId: string,
@@ -302,7 +308,12 @@ export class CodeTreeOrchestrator {
       return { messageId: message.id, delivered: 'queued' };
     }
 
-    await this.host.startTurnWithExistingMessage(workspaceId, target.id, message);
+    await this.host.startTurnWithExistingMessage(
+      workspaceId,
+      target.id,
+      message,
+      isParentToChild ? { initiator: 'parent' } : { preserveInitiator: true },
+    );
     return { messageId: message.id, delivered: 'triggered' };
   }
 
@@ -373,7 +384,15 @@ export class CodeTreeOrchestrator {
         createdAt: now,
       };
       await this.host.storage.repos.codeMessages.upsert(message);
-      await this.host.startTurnWithExistingMessage(workspaceId, target.id, message);
+      const fromParent =
+        target.parentCodeSessionId !== null &&
+        wakes.some((w) => w.sourceCodeSessionId === target.parentCodeSessionId);
+      await this.host.startTurnWithExistingMessage(
+        workspaceId,
+        target.id,
+        message,
+        fromParent ? { initiator: 'parent' } : { preserveInitiator: true },
+      );
       await this.host.storage.repos.codeSessionPendingWakes.deleteByIds(wakes.map((w) => w.id));
     } finally {
       this.delivering.delete(targetCodeSessionId);
@@ -518,7 +537,9 @@ export class CodeTreeOrchestrator {
       createdAt: new Date().toISOString(),
     };
     await this.host.storage.repos.codeMessages.upsert(message);
-    const sent = await this.host.startTurnWithExistingMessage(workspaceId, parent.id, message);
+    const sent = await this.host.startTurnWithExistingMessage(workspaceId, parent.id, message, {
+      initiator: 'human',
+    });
     return { turnId: sent.turnId, worktreeId: defaultWt.id };
   }
 
@@ -582,6 +603,9 @@ export class CodeTreeOrchestrator {
       if (!project || project.workspaceId !== workspaceId) {
         throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
       }
+      if (this.host.validateBriefSkills && brief.skills && brief.skills.length > 0) {
+        await this.host.validateBriefSkills(workspaceId, brief.skills);
+      }
     }
   }
 
@@ -633,12 +657,12 @@ export class CodeTreeOrchestrator {
     const profile = await this.resolveChildProfile(workspaceId, parent, spec.providerProfileId);
     const driverSupportsCodeMode = Boolean(profile.capabilities.supportsCodeMode);
     const model =
-      spec.model !== undefined
-        ? spec.model
+      spec.model != null && spec.model.trim() !== ''
+        ? spec.model.trim()
         : (profile.childDefaultModel ?? profile.defaultModel ?? null);
     const effort =
-      spec.effort !== undefined
-        ? spec.effort
+      spec.effort != null && spec.effort.trim() !== ''
+        ? spec.effort.trim()
         : (profile.childDefaultReasoningLevel ?? profile.defaultReasoningLevel ?? null);
 
     const parentMounts = await this.host.hydrateMounts(parent.id);
@@ -665,7 +689,7 @@ export class CodeTreeOrchestrator {
     }
 
     const slug = deriveCodeSessionSlug(spec.title);
-    const intendedBranch = `singularity/${slug}`;
+    const intendedBranch = spec.branch?.trim() || `singularity/${slug}`;
     const existingWorktrees = await this.host.gitWorktree.listGitWorktrees(project.rootPath);
     const checkedOut = existingWorktrees.find((wt) => wt.branch === intendedBranch);
     if (checkedOut) {
@@ -683,6 +707,7 @@ export class CodeTreeOrchestrator {
       appInternalRoot: this.host.appInternalRoot,
       slug,
       baseBranch: resolvedBase,
+      ...(spec.branch?.trim() ? { explicitBranch: spec.branch.trim() } : {}),
     });
     if (created.reusedExisting) {
       throw new CodeSessionError(
@@ -718,6 +743,7 @@ export class CodeTreeOrchestrator {
       briefJson: JSON.stringify(brief),
       linkedConversationId: null,
       linkedBotId: parent.linkedBotId,
+      lastTurnInitiator: 'parent',
       unattendedSpawnCount: 0,
       childCount: 0,
       createdAt: now,
@@ -754,6 +780,10 @@ export class CodeTreeOrchestrator {
       mounts,
     });
 
+    const resolvedSkills =
+      this.host.validateBriefSkills && brief.skills && brief.skills.length > 0
+        ? await this.host.validateBriefSkills(workspaceId, brief.skills)
+        : [];
     const opening: CodeMessage = {
       id: `cmsg_${crypto.randomUUID()}`,
       workspaceId,
@@ -763,12 +793,14 @@ export class CodeTreeOrchestrator {
       authorId: parent.id,
       turnId: null,
       status: 'completed',
-      contentMd: formatBriefOpeningContext(brief),
+      contentMd: formatBriefOpeningContext(brief, resolvedSkills),
       blocks: [],
       createdAt: now,
     };
     await this.host.storage.repos.codeMessages.upsert(opening);
-    const started = await this.host.startTurnWithExistingMessage(workspaceId, child.id, opening);
+    const started = await this.host.startTurnWithExistingMessage(workspaceId, child.id, opening, {
+      initiator: 'parent',
+    });
 
     return {
       id: child.id,

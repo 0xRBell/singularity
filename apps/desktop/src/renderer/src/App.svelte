@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { CodeSessionCreatedPayload } from '@singularity/contracts';
   import {
     FolderOpen,
     PanelLeft,
@@ -9,6 +10,7 @@
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
+  import { shouldAutoOpenSessionsInspector } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -66,10 +68,9 @@
   );
 
   let isChatView = $derived(
-    uiStore.activeView === 'chat' &&
-      (uiStore.activeSurface === 'code'
-        ? Boolean(selectedCodeSession) || codeSessionsStore.projects.length > 0
-        : Boolean(selectedConversation || selectedBot)),
+    (uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot)) ||
+      (uiStore.activeView === 'code_session' && Boolean(selectedCodeSession)) ||
+      (uiStore.activeView === 'new_code_session' && codeSessionsStore.projects.length > 0),
   );
   // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
   // the old header padding, and grow when status pills sit beside the toggle.
@@ -227,6 +228,27 @@
         }
       }
 
+      if (event.type === 'code_session.created') {
+        const created = (event.payload as CodeSessionCreatedPayload | null)?.codeSession;
+        const isNarrow =
+          typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches;
+        if (
+          created &&
+          shouldAutoOpenSessionsInspector({
+            session: created,
+            activeView: uiStore.activeView,
+            selectedConversationId: selectedConversation?.id ?? uiStore.selectedConversationId,
+            selectedBotId: selectedBot?.id ?? uiStore.selectedBotId,
+            inspectorOpen: uiStore.inspectorOpen,
+            inspectorTab: uiStore.inspectorTab,
+            dismissedForVisit: uiStore.inspectorDismissedForVisit,
+            isNarrowViewport: isNarrow,
+          })
+        ) {
+          uiStore.openSessionsInspector(null);
+        }
+      }
+
       if (event.type === 'project.deleted') {
         const deletedProjectId = (event.payload as { projectId?: string } | null)?.projectId;
         if (deletedProjectId && uiStore.selectedProjectId === deletedProjectId) {
@@ -238,6 +260,11 @@
           !codeSessionsStore.getSession(uiStore.selectedCodeSessionId)
         ) {
           uiStore.selectedCodeSessionId = null;
+          if (uiStore.activeView === 'code_session') {
+            uiStore.setView(
+              codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
+            );
+          }
         }
       }
     });
@@ -318,6 +345,20 @@
       return;
     }
 
+    if (lowerKey === 'n' && !e.shiftKey && !e.altKey) {
+      if (
+        canUseWorkbench &&
+        !uiStore.commandPaletteOpen &&
+        !uiStore.newBotModalOpen &&
+        !uiStore.newChannelModalOpen &&
+        codeSessionsStore.projects.length > 0
+      ) {
+        e.preventDefault();
+        uiStore.openNewCodeSession();
+      }
+      return;
+    }
+
     if (e.key === '\\' && !e.shiftKey && !e.altKey) {
       if (canUseWorkbench) {
         e.preventDefault();
@@ -392,7 +433,16 @@
     </main>
   {:else}
     {#if uiStore.leftRailOpen}
-      <div class="flex h-full shrink-0 p-2.5 pr-0">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
+        aria-hidden="true"
+        onclick={() => uiStore.toggleLeftRail()}
+      ></div>
+      <div
+        class="flex h-full shrink-0 p-2.5 pr-0 max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:z-40 max-sm:pr-2.5"
+      >
         <LeftRail />
       </div>
     {:else}
@@ -504,7 +554,7 @@
         <ProvidersView />
       {:else if uiStore.activeView === 'settings'}
         <SettingsView />
-      {:else if uiStore.activeSurface === 'code'}
+      {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
           <CodeSessionCanvas session={selectedCodeSession} />
         {:else if codeSessionsStore.projects.length > 0}
@@ -517,7 +567,22 @@
               No Projects registered
             </h2>
             <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
-              Register a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
+              Add a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
+            </p>
+          </div>
+        {/if}
+      {:else if uiStore.activeView === 'new_code_session'}
+        {#if codeSessionsStore.projects.length > 0}
+          <NewCodeSessionView />
+        {:else}
+          <div
+            class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
+          >
+            <h2 class="text-[24px] font-normal tracking-tight text-base-content">
+              No Projects registered
+            </h2>
+            <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
+              Add a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
             </p>
           </div>
         {/if}
@@ -543,7 +608,16 @@
     </main>
 
     {#if uiStore.inspectorOpen}
-      <div class="flex h-full shrink-0 p-2.5 pl-0">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
+        aria-hidden="true"
+        onclick={() => uiStore.closeInspector()}
+      ></div>
+      <div
+        class="flex h-full shrink-0 p-2.5 pl-0 max-sm:fixed max-sm:inset-y-0 max-sm:right-0 max-sm:z-40 max-sm:pl-2.5"
+      >
         <RightInspector />
       </div>
     {/if}

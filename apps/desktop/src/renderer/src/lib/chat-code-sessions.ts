@@ -1,10 +1,18 @@
-import type {
-  Approval,
-  CodeSessionMountDetail,
-  CodeSessionSummary,
-  Conversation,
+import {
+  summarizeChecklistProgress,
+  type Approval,
+  type ChecklistProgressSummary,
+  type CodeSessionMountDetail,
+  type CodeSessionSummary,
+  type Conversation,
+  type PullRequestBinding,
 } from '@singularity/contracts';
-import { descendantSignal } from './code-session-tree';
+import {
+  childrenOf,
+  descendantSignal,
+  parentGlancePullRequest,
+  treePullRequestBindings,
+} from './code-session-tree';
 
 export type ChatCodeSessionAttentionState =
   | 'waiting_approval'
@@ -16,6 +24,18 @@ export type ChatCodeSessionAttentionState =
 export type ChatCodeSessionsChipTone = 'warn' | 'accent' | 'err' | 'neutral';
 
 export type BotAttributionMode = 'always' | 'mismatch_only';
+
+export interface ChatCodeSessionChildViewModel {
+  session: CodeSessionSummary;
+  depth: number;
+  attentionState: ChatCodeSessionAttentionState;
+  pendingApprovalCount: number;
+  primaryBranch: string | null;
+  primaryProjectId: string | null;
+  checklistProgress: ChecklistProgressSummary | null;
+  statusLabel: string | null;
+  primaryPullRequest: PullRequestBinding | null;
+}
 
 export interface ChatCodeSessionRowViewModel {
   session: CodeSessionSummary;
@@ -30,6 +50,11 @@ export interface ChatCodeSessionRowViewModel {
   statusLabel: string | null;
   descendantCount: number;
   descendantRunningCount: number;
+  checklistProgress: ChecklistProgressSummary | null;
+  primaryPullRequest: PullRequestBinding | null;
+  totalPullRequestCount: number;
+  childRows: ChatCodeSessionChildViewModel[];
+  childrenExpandedByDefault: boolean;
 }
 
 export interface ChatCodeSessionsChipViewModel {
@@ -50,6 +75,9 @@ export interface ChatCodeSessionsChipViewModel {
 
 export interface ChatCodeSessionsProjection {
   activeRows: ChatCodeSessionRowViewModel[];
+  thisChatRows: ChatCodeSessionRowViewModel[];
+  fromChannelsRows: ChatCodeSessionRowViewModel[];
+  hasOriginGroups: boolean;
   attentionGroup: ChatCodeSessionRowViewModel[];
   idleGroup: ChatCodeSessionRowViewModel[];
   archivedRows: ChatCodeSessionRowViewModel[];
@@ -147,6 +175,20 @@ function getDefaultMount(
   return mounts.find((m) => m.worktree.origin === 'managed') ?? mounts[0] ?? null;
 }
 
+export function formatChecklistProgressLine(
+  progress: ChecklistProgressSummary | null | undefined,
+): string | null {
+  if (!progress || progress.total <= 0) return null;
+  const base = `${progress.completed}/${progress.total}`;
+  if (progress.currentStepTitle) {
+    return `${base} · ${progress.currentStepTitle}`;
+  }
+  if (progress.completed === progress.total) {
+    return `${base} · Complete`;
+  }
+  return base;
+}
+
 export function formatChatCodeSessionsChipLabel(counts: {
   activeCount: number;
   waitingApprovalsTotal: number;
@@ -192,6 +234,40 @@ export function formatChatCodeSessionsChipLabel(counts: {
   return head;
 }
 
+function buildChildRows(
+  rootId: string,
+  sessions: readonly CodeSessionSummary[],
+  approvals?: readonly Approval[],
+  approvalsHydrated?: boolean,
+): ChatCodeSessionChildViewModel[] {
+  const out: ChatCodeSessionChildViewModel[] = [];
+  const walk = (parentId: string, depth: number) => {
+    for (const child of childrenOf(sessions, parentId, 'active')) {
+      const pendingApprovalCount = computePendingApprovalCount(
+        child,
+        approvals,
+        approvalsHydrated,
+      );
+      const attentionState = getChatCodeSessionAttentionState(child, pendingApprovalCount);
+      const defaultMount = getDefaultMount(child.mounts);
+      out.push({
+        session: child,
+        depth,
+        attentionState,
+        pendingApprovalCount,
+        primaryBranch: defaultMount?.worktree.branch ?? null,
+        primaryProjectId: defaultMount?.worktree.projectId ?? null,
+        checklistProgress: summarizeChecklistProgress(child.checklist),
+        statusLabel: ATTENTION_STATUS_LABELS[attentionState],
+        primaryPullRequest: child.primaryPullRequest ?? null,
+      });
+      walk(child.id, depth + 1);
+    }
+  };
+  walk(rootId, 1);
+  return out;
+}
+
 function buildRow(
   session: CodeSessionSummary,
   options: {
@@ -202,6 +278,7 @@ function buildRow(
     sessions?: readonly CodeSessionSummary[];
   },
 ): ChatCodeSessionRowViewModel {
+  const allSessions = options.sessions ?? [];
   const pendingApprovalCount = computePendingApprovalCount(
     session,
     options.approvals,
@@ -212,7 +289,25 @@ function buildRow(
   const canStop =
     session.status === 'active' &&
     (attentionState === 'running' || attentionState === 'waiting_approval');
-  const descendants = descendantSignal(options.sessions ?? [], session.id);
+  const descendants = descendantSignal(allSessions, session.id);
+  const childRows = buildChildRows(
+    session.id,
+    allSessions,
+    options.approvals,
+    options.approvalsHydrated,
+  );
+  const childrenExpandedByDefault = childRows.some(
+    (child) =>
+      child.attentionState === 'running' || child.attentionState === 'waiting_approval',
+  );
+  const primaryPullRequest =
+    allSessions.length > 0
+      ? parentGlancePullRequest(session, allSessions)
+      : (session.primaryPullRequest ?? null);
+  const totalPullRequestCount =
+    allSessions.length > 0
+      ? treePullRequestBindings(session, allSessions).length
+      : (session.pullRequestBindings?.length ?? 0);
 
   return {
     session,
@@ -234,7 +329,27 @@ function buildRow(
         : ATTENTION_STATUS_LABELS[attentionState],
     descendantCount: descendants.count,
     descendantRunningCount: descendants.running,
+    checklistProgress: summarizeChecklistProgress(session.checklist),
+    primaryPullRequest,
+    totalPullRequestCount,
+    childRows,
+    childrenExpandedByDefault,
   };
+}
+
+function matchesConversationScope(
+  session: CodeSessionSummary,
+  options: ProjectChatCodeSessionsOptions,
+): boolean {
+  if (session.parentCodeSessionId !== null) return false;
+  if (options.conversationKind === 'direct_chat' && options.directChatBotId) {
+    return (
+      session.linkedBotId === options.directChatBotId ||
+      (Boolean(options.conversationId) &&
+        session.linkedConversationId === options.conversationId)
+    );
+  }
+  return Boolean(options.conversationId) && session.linkedConversationId === options.conversationId;
 }
 
 export function projectChatCodeSessions(
@@ -245,11 +360,7 @@ export function projectChatCodeSessions(
     options.parentConversationKind,
   );
 
-  const rootLinked = options.sessions.filter(
-    (s) =>
-      s.linkedConversationId === options.conversationId &&
-      s.parentCodeSessionId === null,
-  );
+  const rootLinked = options.sessions.filter((s) => matchesConversationScope(s, options));
 
   const activeRows = rootLinked
     .filter((s) => s.status === 'active')
@@ -287,6 +398,29 @@ export function projectChatCodeSessions(
       if (updatedDiff !== 0) return updatedDiff;
       return a.session.id.localeCompare(b.session.id);
     });
+
+  const thisChatRows =
+    options.conversationKind === 'direct_chat'
+      ? activeRows.filter(
+          (row) =>
+            Boolean(options.conversationId) &&
+            row.session.linkedConversationId === options.conversationId,
+        )
+      : activeRows;
+
+  const fromChannelsRows =
+    options.conversationKind === 'direct_chat'
+      ? activeRows.filter(
+          (row) =>
+            !options.conversationId ||
+            row.session.linkedConversationId !== options.conversationId,
+        )
+      : [];
+
+  const hasOriginGroups =
+    options.conversationKind === 'direct_chat' &&
+    thisChatRows.length > 0 &&
+    fromChannelsRows.length > 0;
 
   const attentionGroup = activeRows.filter((r) => r.attentionState !== 'idle');
   const idleGroup = activeRows.filter((r) => r.attentionState === 'idle');
@@ -343,6 +477,9 @@ export function projectChatCodeSessions(
 
   return {
     activeRows,
+    thisChatRows,
+    fromChannelsRows,
+    hasOriginGroups,
     attentionGroup,
     idleGroup,
     archivedRows,

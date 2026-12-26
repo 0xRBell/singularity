@@ -1,7 +1,11 @@
 <script lang="ts">
   import type { AutonomyMode, BotAvatar, PolicyRule } from '@singularity/contracts';
-  import { Check, ChevronDown, Copy, Trash2, X } from '@lucide/svelte';
+  import { Check, ChevronDown, ChevronRight, ClipboardList, Copy, Trash2, X } from '@lucide/svelte';
   import { pickDefaultHorizonVariant, resolveHorizonVariantId } from '$lib/avatars';
+  import {
+    applyStarterInstructions,
+    ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
+  } from '$lib/workbench-state';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
@@ -29,6 +33,10 @@
   let profileId = $state('');
   let defaultModel = $state('');
   let defaultReasoningLevel = $state('');
+  let defaultCodeProviderProfileId = $state('');
+  let defaultCodeModel = $state('');
+  let defaultCodeReasoningLevel = $state('');
+  let implementorDefaultsOpen = $state(false);
   let modelDropdownOpen = $state(false);
   let modelDropdownEl = $state<HTMLDivElement | null>(null);
   let autonomyMode = $state<AutonomyMode>('workspace_auto');
@@ -76,6 +84,50 @@
   let reasoningLabel = $derived(selectedProfile?.modelCatalog?.reasoningLabel || 'Default Reasoning');
   let appBasePrompt = $derived(workspaceStore.workspace?.baseSystemPrompt?.trim() ?? '');
 
+  let effectiveCodeProfile = $derived(
+    (defaultCodeProviderProfileId
+      ? workspaceStore.profiles.find((p) => p.id === defaultCodeProviderProfileId)
+      : null) ?? selectedProfile,
+  );
+  let availableCodeModels = $derived(effectiveCodeProfile?.modelCatalog?.models ?? []);
+  let selectedCodeModelOption = $derived(
+    defaultCodeModel
+      ? (availableCodeModels.find((m) => m.id === defaultCodeModel) ?? null)
+      : effectiveCodeProfile?.modelCatalog?.currentModelId
+        ? (availableCodeModels.find(
+            (m) => m.id === effectiveCodeProfile?.modelCatalog?.currentModelId,
+          ) ?? null)
+        : null,
+  );
+  let availableCodeReasoningLevels = $derived.by(() => {
+    if (selectedCodeModelOption) {
+      if (selectedCodeModelOption.supportsReasoning === false) {
+        return [];
+      }
+      if (
+        selectedCodeModelOption.reasoningLevels &&
+        selectedCodeModelOption.reasoningLevels.length > 0
+      ) {
+        return selectedCodeModelOption.reasoningLevels;
+      }
+    }
+    return effectiveCodeProfile?.modelCatalog?.reasoningLevels ?? [];
+  });
+  let implementorDefaultsSummary = $derived.by(() => {
+    const parts: string[] = [];
+    if (defaultCodeProviderProfileId) {
+      const prof = workspaceStore.profiles.find((p) => p.id === defaultCodeProviderProfileId);
+      parts.push(prof?.name ?? defaultCodeProviderProfileId);
+    }
+    if (defaultCodeModel) {
+      parts.push(selectedCodeModelOption?.name ?? defaultCodeModel);
+    }
+    if (defaultCodeReasoningLevel) {
+      parts.push(defaultCodeReasoningLevel);
+    }
+    return parts.join(' · ');
+  });
+
   // Hydrate form fields when opening for a specific Bot (or fresh Create)
   $effect(() => {
     const key = editingBot?.id ?? '__new__';
@@ -100,6 +152,14 @@
       profileId = editingBot.defaultProviderProfileId;
       defaultModel = editingBot.defaultModel ?? '';
       defaultReasoningLevel = editingBot.defaultReasoningLevel ?? '';
+      defaultCodeProviderProfileId = editingBot.defaultCodeProviderProfileId ?? '';
+      defaultCodeModel = editingBot.defaultCodeModel ?? '';
+      defaultCodeReasoningLevel = editingBot.defaultCodeReasoningLevel ?? '';
+      implementorDefaultsOpen = Boolean(
+        editingBot.defaultCodeProviderProfileId ||
+          editingBot.defaultCodeModel ||
+          editingBot.defaultCodeReasoningLevel,
+      );
       modelDropdownOpen = false;
       autonomyMode = editingBot.autonomyPolicy.mode;
       policyRules = [...editingBot.autonomyPolicy.rules];
@@ -117,6 +177,10 @@
       profileId = fallback?.id ?? '';
       defaultModel = '';
       defaultReasoningLevel = '';
+      defaultCodeProviderProfileId = '';
+      defaultCodeModel = '';
+      defaultCodeReasoningLevel = '';
+      implementorDefaultsOpen = false;
       modelDropdownOpen = false;
       autonomyMode = 'workspace_auto';
       policyRules = [];
@@ -196,6 +260,36 @@
     }
   }
 
+  function handleCodeProfileChange(nextProfileId: string): void {
+    defaultCodeProviderProfileId = nextProfileId;
+    const nextProf =
+      (nextProfileId ? workspaceStore.profiles.find((p) => p.id === nextProfileId) : null) ??
+      selectedProfile;
+    const nextModels = nextProf?.modelCatalog?.models ?? [];
+    if (
+      defaultCodeModel &&
+      nextModels.length > 0 &&
+      !nextModels.some((m) => m.id === defaultCodeModel)
+    ) {
+      defaultCodeModel = '';
+    }
+    const nextReasoning = nextProf?.modelCatalog?.reasoningLevels ?? [];
+    if (
+      defaultCodeReasoningLevel &&
+      nextReasoning.length > 0 &&
+      !nextReasoning.some((r) => r.id === defaultCodeReasoningLevel)
+    ) {
+      defaultCodeReasoningLevel = '';
+    }
+  }
+
+  function applyEngineeringManagerStarter(): void {
+    instructions = applyStarterInstructions(
+      instructions,
+      ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
+    );
+  }
+
   function copyBasePromptIntoInstructions(): void {
     if (!appBasePrompt) return;
     instructions = instructions.trim()
@@ -236,6 +330,9 @@
           defaultProviderProfileId: profileId,
           defaultModel: defaultModel.trim() || null,
           defaultReasoningLevel: defaultReasoningLevel.trim() || null,
+          defaultCodeProviderProfileId: defaultCodeProviderProfileId.trim() || null,
+          defaultCodeModel: defaultCodeModel.trim() || null,
+          defaultCodeReasoningLevel: defaultCodeReasoningLevel.trim() || null,
           instructions: instructions.trim(),
           overrideBasePrompt,
           isolationEnabled,
@@ -261,6 +358,9 @@
           defaultProviderProfileId: profileId,
           defaultModel: defaultModel.trim() || null,
           defaultReasoningLevel: defaultReasoningLevel.trim() || null,
+          defaultCodeProviderProfileId: defaultCodeProviderProfileId.trim() || null,
+          defaultCodeModel: defaultCodeModel.trim() || null,
+          defaultCodeReasoningLevel: defaultCodeReasoningLevel.trim() || null,
           instructions: instructions.trim(),
           overrideBasePrompt,
           isolationEnabled,
@@ -586,6 +686,123 @@
           {autonomyDescriptions[autonomyMode]}
         </p>
 
+        <!-- Collapsible Implementor Defaults for dispatched Code Sessions -->
+        <div class="rounded-2xl border border-base-content/7 bg-base-100/70">
+          <button
+            type="button"
+            onclick={() => (implementorDefaultsOpen = !implementorDefaultsOpen)}
+            aria-expanded={implementorDefaultsOpen}
+            class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] font-medium text-base-content/80 transition-colors hover:text-base-content"
+          >
+            <span class="flex items-center gap-1.5">
+              {#if implementorDefaultsOpen}
+                <ChevronDown class="h-3.5 w-3.5 text-base-content/50" />
+              {:else}
+                <ChevronRight class="h-3.5 w-3.5 text-base-content/50" />
+              {/if}
+              <span>Implementor Defaults</span>
+            </span>
+            <span class="font-mono-tabular truncate text-[11px] font-normal text-base-content/45">
+              {implementorDefaultsSummary || 'Optional'}
+            </span>
+          </button>
+
+          {#if implementorDefaultsOpen}
+            <div class="space-y-3 border-t border-base-content/6 px-3.5 pt-3 pb-3.5">
+              <p class="text-[11px] leading-snug text-base-content/50">
+                Optional defaults used when this Bot dispatches Code Sessions. Leave blank to inherit the Bot’s or Provider Profile’s defaults.
+              </p>
+
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    class="block text-[11.5px] font-medium text-base-content/75"
+                    for="modal-bot-code-profile"
+                  >
+                    Code Provider Profile
+                  </label>
+                  <select
+                    id="modal-bot-code-profile"
+                    value={defaultCodeProviderProfileId}
+                    onchange={(e) =>
+                      handleCodeProfileChange((e.currentTarget as HTMLSelectElement).value)}
+                    class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/75 text-[12px]"
+                  >
+                    <option value="">Use Bot’s Provider Profile</option>
+                    {#each workspaceStore.profiles as profile (profile.id)}
+                      <option value={profile.id}>{profile.name}</option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    class="block text-[11.5px] font-medium text-base-content/75"
+                    for="modal-bot-code-model"
+                  >
+                    Code Model
+                  </label>
+                  {#if availableCodeModels.length > 0}
+                    <select
+                      id="modal-bot-code-model"
+                      bind:value={defaultCodeModel}
+                      class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/75 text-[12px]"
+                    >
+                      <option value="">Profile default</option>
+                      {#if defaultCodeModel && !availableCodeModels.some((m) => m.id === defaultCodeModel)}
+                        <option value={defaultCodeModel}>{defaultCodeModel}</option>
+                      {/if}
+                      {#each availableCodeModels as m (m.id)}
+                        <option value={m.id}>{m.name}</option>
+                      {/each}
+                    </select>
+                  {:else}
+                    <input
+                      id="modal-bot-code-model"
+                      type="text"
+                      bind:value={defaultCodeModel}
+                      placeholder="Profile default (optional)"
+                      class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-200/75 text-[12px]"
+                    />
+                  {/if}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  class="block text-[11.5px] font-medium text-base-content/75"
+                  for="modal-bot-code-reasoning"
+                >
+                  Code Reasoning
+                </label>
+                {#if availableCodeReasoningLevels.length > 0}
+                  <select
+                    id="modal-bot-code-reasoning"
+                    bind:value={defaultCodeReasoningLevel}
+                    class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/75 text-[12px]"
+                  >
+                    <option value="">Profile default</option>
+                    {#if defaultCodeReasoningLevel && !availableCodeReasoningLevels.some((r) => r.id === defaultCodeReasoningLevel)}
+                      <option value={defaultCodeReasoningLevel}>{defaultCodeReasoningLevel}</option>
+                    {/if}
+                    {#each availableCodeReasoningLevels as level (level.id)}
+                      <option value={level.id}>{level.name}</option>
+                    {/each}
+                  </select>
+                {:else}
+                  <input
+                    id="modal-bot-code-reasoning"
+                    type="text"
+                    bind:value={defaultCodeReasoningLevel}
+                    placeholder="Profile default (optional)"
+                    class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-200/75 text-[12px]"
+                  />
+                {/if}
+              </div>
+            </div>
+          {/if}
+        </div>
+
         {#if isEditMode && policyRules.length > 0}
           <div class="space-y-2 rounded-2xl bg-base-100/70 p-3 text-[11px]">
             <div class="font-medium text-base-content/75">
@@ -621,7 +838,7 @@
         {/if}
 
         <div>
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <label
               class="block text-[12px] font-medium text-base-content/80"
               for="modal-bot-instructions"
@@ -630,16 +847,28 @@
                 ? 'Bot Instructions (Replaces App Base Prompt)'
                 : 'Bot Instructions'}
             </label>
-            {#if overrideBasePrompt && appBasePrompt}
+            <div class="flex items-center gap-2.5">
               <button
                 type="button"
-                onclick={copyBasePromptIntoInstructions}
-                class="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                onclick={applyEngineeringManagerStarter}
+                data-testid="insert-em-starter-btn"
+                class="inline-flex items-center gap-1 text-[11px] font-medium text-base-content/60 transition-colors hover:text-primary"
+                title="Insert editable Engineering Manager markdown instructions"
               >
-                <Copy class="h-3 w-3" />
-                Copy App Base Prompt
+                <ClipboardList class="h-3 w-3" />
+                Engineering Manager starter
               </button>
-            {/if}
+              {#if overrideBasePrompt && appBasePrompt}
+                <button
+                  type="button"
+                  onclick={copyBasePromptIntoInstructions}
+                  class="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                >
+                  <Copy class="h-3 w-3" />
+                  Copy App Base Prompt
+                </button>
+              {/if}
+            </div>
           </div>
           <textarea
             id="modal-bot-instructions"

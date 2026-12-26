@@ -961,3 +961,95 @@ describe('applyConversationChecklistUpdate', () => {
     expect(cleared[1]).toBe(initial[1]);
   });
 });
+
+describe('bot autonomous cycle WS events', () => {
+  it('upserts bot.cycle_limit_reached by botId and clears on bot.cycle_resumed or bot.cycle_dismissed', () => {
+    let state = emptyState();
+
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-12-26T10:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'bot.cycle_limit_reached',
+      payload: {
+        conversationId: 'chan_eng',
+        botId: 'bot_em',
+        botSlug: 'em',
+        cycleCount: 6,
+        cycleLimit: 6,
+        pendingWakeCount: 1,
+        sessionTitles: ['Fix auth'],
+      },
+    });
+    expect(state.pausedBotCyclesByConversation?.chan_eng).toHaveLength(1);
+    expect(state.pausedBotCyclesByConversation?.chan_eng?.[0]?.pendingWakeCount).toBe(1);
+
+    // Second wake for same bot updates in place rather than duplicating
+    state = applyConversationWsEvent(state, {
+      seq: 2,
+      ts: '2026-12-26T10:01:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'bot.cycle_limit_reached',
+      payload: {
+        conversationId: 'chan_eng',
+        botId: 'bot_em',
+        botSlug: 'em',
+        cycleCount: 6,
+        cycleLimit: 6,
+        pendingWakeCount: 2,
+        sessionTitles: ['Fix auth', 'Add tests'],
+      },
+    });
+    expect(state.pausedBotCyclesByConversation?.chan_eng).toHaveLength(1);
+    expect(state.pausedBotCyclesByConversation?.chan_eng?.[0]?.pendingWakeCount).toBe(2);
+
+    // Another bot in the same channel is tracked independently
+    state = applyConversationWsEvent(state, {
+      seq: 3,
+      ts: '2026-12-26T10:02:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'bot.cycle_limit_reached',
+      payload: {
+        conversationId: 'chan_eng',
+        botId: 'bot_qa',
+        botSlug: 'qa',
+        cycleCount: 6,
+        cycleLimit: 6,
+        pendingWakeCount: 1,
+        sessionTitles: ['Verify login'],
+      },
+    });
+    expect(state.pausedBotCyclesByConversation?.chan_eng?.map((c) => c.botId)).toEqual([
+      'bot_em',
+      'bot_qa',
+    ]);
+
+    state = applyConversationWsEvent(state, {
+      seq: 4,
+      ts: '2026-12-26T10:03:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'bot.cycle_resumed',
+      payload: {
+        conversationId: 'chan_eng',
+        botId: 'bot_em',
+        deliveredCount: 2,
+      },
+    });
+    expect(state.pausedBotCyclesByConversation?.chan_eng?.map((c) => c.botId)).toEqual([
+      'bot_qa',
+    ]);
+
+    state = applyConversationWsEvent(state, {
+      seq: 5,
+      ts: '2026-12-26T10:04:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'bot.cycle_dismissed',
+      payload: {
+        conversationId: 'chan_eng',
+        botId: 'bot_qa',
+        dismissedCount: 1,
+      },
+    });
+    expect(state.pausedBotCyclesByConversation?.chan_eng).toEqual([]);
+  });
+});

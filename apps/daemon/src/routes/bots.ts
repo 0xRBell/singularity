@@ -94,6 +94,14 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     if (!profile || profile.workspaceId !== workspaceId) {
       return c.json({ error: 'Default provider profile not found' }, 400);
     }
+    if (body.data.defaultCodeProviderProfileId) {
+      const codeProfile = await options.storage.repos.providerProfiles.getById(
+        body.data.defaultCodeProviderProfileId,
+      );
+      if (!codeProfile || codeProfile.workspaceId !== workspaceId) {
+        return c.json({ error: 'Default Code Session provider profile not found' }, 400);
+      }
+    }
 
     const now = new Date().toISOString();
     const bot: Bot = {
@@ -106,6 +114,9 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
       defaultProviderProfileId: body.data.defaultProviderProfileId,
       defaultModel: body.data.defaultModel ?? null,
       defaultReasoningLevel: body.data.defaultReasoningLevel ?? null,
+      defaultCodeProviderProfileId: body.data.defaultCodeProviderProfileId ?? null,
+      defaultCodeModel: body.data.defaultCodeModel ?? null,
+      defaultCodeReasoningLevel: body.data.defaultCodeReasoningLevel ?? null,
       instructions: body.data.instructions ?? '',
       overrideBasePrompt: body.data.overrideBasePrompt ?? false,
       autonomyPolicy: body.data.autonomyPolicy ?? AutonomyPolicySchema.parse({}),
@@ -157,6 +168,14 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
         return c.json({ error: 'Default provider profile not found' }, 400);
       }
     }
+    if (body.data.defaultCodeProviderProfileId) {
+      const codeProfile = await options.storage.repos.providerProfiles.getById(
+        body.data.defaultCodeProviderProfileId,
+      );
+      if (!codeProfile || codeProfile.workspaceId !== existing.workspaceId) {
+        return c.json({ error: 'Default Code Session provider profile not found' }, 400);
+      }
+    }
 
     const updated: Bot = {
       ...existing,
@@ -174,6 +193,18 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
         body.data.defaultReasoningLevel !== undefined
           ? body.data.defaultReasoningLevel
           : (existing.defaultReasoningLevel ?? null),
+      defaultCodeProviderProfileId:
+        body.data.defaultCodeProviderProfileId !== undefined
+          ? body.data.defaultCodeProviderProfileId
+          : (existing.defaultCodeProviderProfileId ?? null),
+      defaultCodeModel:
+        body.data.defaultCodeModel !== undefined
+          ? body.data.defaultCodeModel
+          : (existing.defaultCodeModel ?? null),
+      defaultCodeReasoningLevel:
+        body.data.defaultCodeReasoningLevel !== undefined
+          ? body.data.defaultCodeReasoningLevel
+          : (existing.defaultCodeReasoningLevel ?? null),
       instructions: body.data.instructions ?? existing.instructions,
       overrideBasePrompt: body.data.overrideBasePrompt ?? existing.overrideBasePrompt,
       autonomyPolicy: body.data.autonomyPolicy ?? existing.autonomyPolicy,

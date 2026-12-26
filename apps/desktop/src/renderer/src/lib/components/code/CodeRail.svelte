@@ -2,7 +2,6 @@
   import type { CodeSessionSummary } from '@singularity/contracts';
   import {
     Archive,
-    Bell,
     ChevronDown,
     ChevronRight,
     FolderGit2,
@@ -30,6 +29,8 @@
   import { extractExistingProjectId } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import CodeSessionPrDisclosure from './CodeSessionPrDisclosure.svelte';
 
@@ -51,6 +52,7 @@
   let openPrSession = $derived(
     openPrSessionId ? codeSessionsStore.getSession(openPrSessionId) : null,
   );
+  let botsById = $derived(new Map(workspaceStore.bots.map((b) => [b.id, b])));
 
   function cancelCloseTimer(): void {
     if (closeTimer) {
@@ -97,7 +99,11 @@
   function handleFocusOut(sessionId: string, e: FocusEvent): void {
     const nextTarget = e.relatedTarget as Node | null;
     const rowEl = rowWrapperEls.get(sessionId);
-    if (nextTarget && ((rowEl && rowEl.contains(nextTarget)) || (disclosureEl && disclosureEl.contains(nextTarget)))) {
+    if (
+      nextTarget &&
+      ((rowEl && rowEl.contains(nextTarget)) ||
+        (disclosureEl && disclosureEl.contains(nextTarget)))
+    ) {
       return;
     }
     if (openPrSessionId === sessionId) {
@@ -178,7 +184,7 @@
           ? `Already registered as "${existing.name}".`
           : 'This repository is already registered.';
       } else {
-        registerError = err instanceof Error ? err.message : 'Failed to register project';
+        registerError = err instanceof Error ? err.message : 'Failed to register Project';
       }
     } finally {
       registering = false;
@@ -225,65 +231,41 @@
         prunedSessionIds.includes(uiStore.selectedCodeSessionId)
       ) {
         uiStore.selectedCodeSessionId = null;
+        if (uiStore.activeView === 'code_session') {
+          uiStore.setView(
+            codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
+          );
+        }
       }
     } catch (err) {
-      registerError = err instanceof Error ? err.message : 'Failed to remove project';
+      registerError = err instanceof Error ? err.message : 'Failed to remove Project';
     } finally {
       deletingProjectId = null;
     }
   }
 </script>
 
-<!-- Primary Code surface shortcuts -->
-<div class="space-y-0.5 px-2.5 pb-3">
-  {#if codeSessionsStore.projects.length > 0}
-    {@const isNewDraft =
-      uiStore.activeView === 'chat' &&
-      uiStore.activeSurface === 'code' &&
-      !uiStore.selectedCodeSessionId}
-    <button
-      type="button"
-      onclick={() => uiStore.openNewCodeSession()}
-      class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors {isNewDraft
-        ? 'bg-base-300/90 font-medium text-base-content'
-        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
-    >
-      <SquarePen class="h-4 w-4 shrink-0 opacity-75" />
-      <span>New Session</span>
-    </button>
-  {/if}
-
-  <button
-    type="button"
-    onclick={() => uiStore.setView('approvals')}
-    class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {uiStore.activeView ===
-    'approvals'
-      ? 'bg-base-300/90 font-medium text-base-content'
-      : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
-  >
-    <span class="flex items-center gap-2.5">
-      <Bell class="h-4 w-4 shrink-0 opacity-75" />
-      <span>Approvals</span>
-    </span>
-    {#if approvalsStore.pendingCount > 0}
-      <span
-        class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
-      >
-        {approvalsStore.pendingCount}
-      </span>
-    {/if}
-  </button>
-</div>
-
-<div class="mx-3.5 h-px bg-base-content/6"></div>
-
 <!-- Projects & Code Sessions tree -->
-<div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-3">
-  <div class="flex items-center justify-between px-2.5 pb-0.5">
-    <span class="text-[11px] font-medium tracking-wide text-base-content/40 uppercase">
+<section class="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2.5 py-2.5" aria-label="Projects">
+  <div class="flex items-center justify-between px-1.5 pb-0.5">
+    <span class="text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
       Projects
     </span>
     <div class="flex items-center gap-0.5">
+      {#if codeSessionsStore.projects.length > 0}
+        <button
+          type="button"
+          onclick={() => uiStore.openNewCodeSession()}
+          class="flex h-5 w-5 items-center justify-center rounded-md transition-colors {uiStore.activeView ===
+          'new_code_session'
+            ? 'bg-base-300/90 text-base-content'
+            : 'text-base-content/45 hover:bg-base-300/70 hover:text-base-content'}"
+          title="New Code Session (Cmd+N)"
+          aria-label="New Code Session"
+        >
+          <SquarePen class="h-3 w-3" />
+        </button>
+      {/if}
       {#if window.singularity?.selectDirectory}
         <button
           type="button"
@@ -303,8 +285,8 @@
         disabled={registering}
         onclick={handleRegisterClick}
         class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-45"
-        title="Register git repository"
-        aria-label="Register Project"
+        title="Add Project"
+        aria-label="Add Project"
       >
         <Plus class="h-3.5 w-3.5" />
       </button>
@@ -335,7 +317,12 @@
         >
           Cancel
         </Button>
-        <Button type="submit" variant="primary" size="xs" disabled={registering || !manualPath.trim()}>
+        <Button
+          type="submit"
+          variant="primary"
+          size="xs"
+          disabled={registering || !manualPath.trim()}
+        >
           {registering ? 'Adding...' : 'Add'}
         </Button>
       </div>
@@ -352,28 +339,15 @@
   {/if}
 
   {#if codeSessionsStore.projects.length === 0}
-    <div class="mx-1 rounded-xl border border-base-content/7 bg-base-100/60 p-3.5 text-center">
-      <div
-        class="mx-auto flex h-8 w-8 items-center justify-center rounded-xl bg-base-200 text-base-content/45"
-      >
-        <FolderGit2 class="h-4 w-4" />
-      </div>
-      <p class="mt-2 text-[12px] font-medium text-base-content/80">No Projects yet</p>
-      <p class="mt-1 text-[11px] leading-snug text-base-content/45">
-        Register a local git repository to start a Code Session.
-      </p>
-      <div class="mt-3">
-        <Button
-          variant="secondary"
-          size="xs"
-          disabled={registering}
-          onclick={handleRegisterClick}
-        >
-          <FolderPlus class="h-3 w-3" />
-          {registering ? 'Registering...' : 'Register Project'}
-        </Button>
-      </div>
-    </div>
+    <button
+      type="button"
+      disabled={registering}
+      onclick={handleRegisterClick}
+      class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-base-content/50 transition-colors hover:bg-base-300/45 hover:text-base-content/85 disabled:opacity-45"
+    >
+      <Plus class="h-3.5 w-3.5 shrink-0" />
+      <span>{registering ? 'Adding Project...' : 'Add Project'}</span>
+    </button>
   {:else}
     <div class="space-y-3">
       {#each codeSessionsStore.projects as project (project.id)}
@@ -391,7 +365,7 @@
           expandedIds: expandedIdSet(),
         })}
         <div class="space-y-0.5">
-          <div class="group flex items-center justify-between gap-1 px-2.5 py-1">
+          <div class="group flex items-center justify-between gap-1 px-2 py-1">
             <span class="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-base-content/85">
               <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
               <span class="truncate" title={project.rootPath}>{project.name}</span>
@@ -413,8 +387,8 @@
                 type="button"
                 onclick={() => uiStore.openNewCodeSession(project.id)}
                 class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-                title="New Session in {project.name}"
-                aria-label="New Session in {project.name}"
+                title="New Code Session in {project.name}"
+                aria-label="New Code Session in {project.name}"
               >
                 <Plus class="h-3.5 w-3.5" />
               </button>
@@ -428,7 +402,7 @@
               class="flex w-full items-center gap-2 rounded-xl px-4 py-1.5 text-left text-[12px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
             >
               <Plus class="h-3 w-3" />
-              <span>New Session</span>
+              <span>New Code Session</span>
             </button>
           {:else}
             {#each activeRows as row (row.session.id)}
@@ -469,7 +443,7 @@
       {/each}
     </div>
   {/if}
-</div>
+</section>
 
 {#snippet sessionRow(
   session: CodeSessionSummary,
@@ -478,9 +452,7 @@
   row: { depth: number; childCount: number; expanded: boolean; parentBadge: string | null },
 )}
   {@const selected =
-    uiStore.activeView === 'chat' &&
-    uiStore.activeSurface === 'code' &&
-    uiStore.selectedCodeSessionId === session.id}
+    uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === session.id}
   {@const pendingCount = isArchived ? 0 : approvalsStore.pendingForCodeSession(session.id).length}
   {@const primaryPr = parentGlancePullRequest(session, codeSessionsStore.sessions)}
   {@const extraPrCount = primaryPr
@@ -489,6 +461,8 @@
   {@const prLabel = primaryPr ? getPullRequestGlanceLabel(primaryPr.glance) : null}
   {@const prColor = primaryPr ? getPullRequestGlanceColorClass(primaryPr.glance) : ''}
   {@const prIconKey = primaryPr ? getPullRequestGlanceIconKey(primaryPr.glance) : null}
+  {@const linkedBot =
+    row.depth === 0 && session.linkedBotId ? (botsById.get(session.linkedBotId) ?? null) : null}
   {@const accessibleLabel = primaryPr && prLabel
     ? `${session.title}, Pull Request ${prLabel}${extraPrCount ? `, ${extraPrCount} more` : ''}`
     : session.title}
@@ -508,7 +482,7 @@
           ? 'bg-base-300/80'
           : 'bg-base-300/90'
         : ''}"
-      style:padding-left="{8 + row.depth * 12}px"
+      style:padding-left="{6 + row.depth * 12}px"
     >
       {#if row.childCount > 0}
         <button
@@ -525,66 +499,81 @@
           {/if}
         </button>
       {:else}
-        <span class="inline-block w-5 shrink-0"></span>
+        <span class="inline-block w-4 shrink-0"></span>
       {/if}
-    <button
-      type="button"
-      aria-label={accessibleLabel}
-      onclick={() => handleSelectSession(session.id, projectId)}
-      onkeydown={(e) => handleRowKeydown(session.id, e)}
-      class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl px-2 text-left transition-colors {isArchived
-        ? 'py-1 text-[12px]'
-        : 'py-1.5 text-[12.5px]'} {selected
-        ? isArchived
-          ? 'font-medium text-base-content/90'
-          : 'font-medium text-base-content'
-        : isArchived
-          ? 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'
-          : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
-    >
-      <span class="flex min-w-0 items-center gap-2">
-        <span
-          class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {isArchived
-            ? 'bg-base-content/25'
-            : runtimeDotClass(session.runtimeState)}"
-        ></span>
-        <span class="truncate">{session.title}</span>
-        {#if row.parentBadge}
-          <span class="truncate text-[10px] text-base-content/40">{row.parentBadge}</span>
-        {/if}
-      </span>
+      <button
+        type="button"
+        aria-label={accessibleLabel}
+        onclick={() => handleSelectSession(session.id, projectId)}
+        onkeydown={(e) => handleRowKeydown(session.id, e)}
+        class="flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-xl px-1.5 text-left transition-colors {isArchived
+          ? 'py-1 text-[12px]'
+          : 'py-1.5 text-[12.5px]'} {selected
+          ? isArchived
+            ? 'font-medium text-base-content/90'
+            : 'font-medium text-base-content'
+          : isArchived
+            ? 'text-base-content/50 hover:bg-base-300/45 hover:text-base-content/80'
+            : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
+      >
+        <span class="flex min-w-0 items-center gap-1.5">
+          <span
+            class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {isArchived
+              ? 'bg-base-content/25'
+              : runtimeDotClass(session.runtimeState)}"
+          ></span>
+          <span class="truncate">{session.title}</span>
+          {#if row.parentBadge}
+            <span class="truncate text-[10px] text-base-content/40">{row.parentBadge}</span>
+          {/if}
+        </span>
 
-      <span class="flex shrink-0 items-center gap-1.5">
-        {#if primaryPr && prIconKey && prLabel}
-          <span
-            class="inline-flex items-center gap-0.5 {prColor}"
-            title="PR #{primaryPr.number}: {prLabel}"
-          >
-            {#if prIconKey === 'draft'}
-              <GitPullRequestDraft class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {:else if prIconKey === 'merged'}
-              <GitMerge class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {:else if prIconKey === 'closed'}
-              <GitPullRequestClosed class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {:else}
-              <GitPullRequest class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {/if}
-            {#if extraPrCount}
-              <span class="font-mono-tabular text-[10px] text-base-content/45">
-                {extraPrCount}
-              </span>
-            {/if}
-          </span>
-        {/if}
-        {#if pendingCount > 0}
-          <span
-            class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
-          >
-            {pendingCount}
-          </span>
-        {/if}
-      </span>
-    </button>
+        <span class="flex shrink-0 items-center gap-1">
+          {#if linkedBot}
+            <span
+              class="inline-flex shrink-0 opacity-75"
+              title="Managed by @{linkedBot.slug}"
+            >
+              <BotAvatar
+                avatar={linkedBot.avatar}
+                name={linkedBot.name}
+                seed={linkedBot.id}
+                size="xs"
+                showStatusBadge={false}
+                class="!h-4 !w-4"
+              />
+            </span>
+          {/if}
+          {#if primaryPr && prIconKey && prLabel}
+            <span
+              class="inline-flex items-center gap-0.5 {prColor}"
+              title="Pull Request #{primaryPr.number}: {prLabel}"
+            >
+              {#if prIconKey === 'draft'}
+                <GitPullRequestDraft class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {:else if prIconKey === 'merged'}
+                <GitMerge class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {:else if prIconKey === 'closed'}
+                <GitPullRequestClosed class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {:else}
+                <GitPullRequest class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {/if}
+              {#if extraPrCount}
+                <span class="font-mono-tabular text-[10px] text-base-content/45">
+                  {extraPrCount}
+                </span>
+              {/if}
+            </span>
+          {/if}
+          {#if pendingCount > 0}
+            <span
+              class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+            >
+              {pendingCount}
+            </span>
+          {/if}
+        </span>
+      </button>
     </div>
 
     {#if openPrSessionId === session.id && openAnchorRect}

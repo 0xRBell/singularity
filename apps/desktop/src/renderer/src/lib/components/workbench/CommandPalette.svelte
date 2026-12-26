@@ -191,6 +191,20 @@
       },
     ];
 
+    if (codeSessionsStore.projects.length > 0) {
+      actions.unshift({
+        id: 'action:new-code-session',
+        section: 'actions',
+        label: 'New Code Session',
+        subtitle: 'Start a durable Code Session on a registered Project',
+        shortcut: '⌘N',
+        iconKind: 'new_bot',
+        run: () => {
+          uiStore.openNewCodeSession();
+        },
+      });
+    }
+
     if (uiStore.selectedBotId) {
       const currentBot = workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId);
       if (currentBot) {
@@ -338,7 +352,7 @@
         id: 'action:toggle-inspector',
         section: 'actions',
         label: uiStore.inspectorOpen ? 'Hide Right Inspector' : 'Show Right Inspector',
-        subtitle: 'Toggle Details, Thread, and Workspace Files drawer',
+        subtitle: 'Toggle Sessions, Details, Thread, and Workspace Files drawer',
         shortcut: '⌘\\',
         iconKind: 'inspector',
         run: () => uiStore.toggleInspector(),

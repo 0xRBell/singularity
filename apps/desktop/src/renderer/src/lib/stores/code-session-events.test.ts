@@ -824,7 +824,7 @@ describe('applyCodeSessionWsEvent', () => {
 });
 
 describe('shouldShowApproveAlways', () => {
-  it('omits Approve Always on Code Session provider approvals and project_register approvals', () => {
+  it('omits Approve Always on Code Session provider approvals, project_register, code_split, and code_dispatch approvals', () => {
     expect(shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'shell' })).toBe(
       false,
     );
@@ -833,6 +833,19 @@ describe('shouldShowApproveAlways', () => {
     ).toBe(false);
     expect(
       shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'project_register' }),
+    ).toBe(false);
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'code_dispatch' }),
+    ).toBe(false);
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: 'cs_1', category: 'code_split' }),
+    ).toBe(false);
+    expect(
+      shouldShowApproveAlways({
+        botId: 'bot_1',
+        codeSessionId: null,
+        category: 'code_spawn_continue',
+      }),
     ).toBe(false);
   });
 

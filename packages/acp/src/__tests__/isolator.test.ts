@@ -1201,4 +1201,63 @@ describe('ExecutionIsolator & Path ACL', () => {
       }
     }
   });
+
+  it('allows Bot-mode seatbelt profiles to traverse and read managed Worktrees under appInternalRoot while denying writes and daemon secrets', () => {
+    const { policy } = makeTempWorkspace();
+    const managedWorktree = path.join(policy.appInternalRoot, 'worktrees', 'proj_1', 'feat-auth');
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    const readmePath = path.join(managedWorktree, 'README.md');
+    const tokenPath = path.join(policy.appInternalRoot, 'daemon.token');
+    fs.writeFileSync(readmePath, 'managed-worktree-ok\n', 'utf8');
+    fs.writeFileSync(tokenPath, 'top-secret-token\n', 'utf8');
+
+    const botPolicy: IsolationPolicy = {
+      ...policy,
+      readOnlyWorktreePaths: [managedWorktree],
+    };
+
+    const realInternal = fs.realpathSync(policy.appInternalRoot);
+    const realWorktreesDir = fs.realpathSync(path.join(policy.appInternalRoot, 'worktrees'));
+    const realProjDir = fs.realpathSync(path.join(policy.appInternalRoot, 'worktrees', 'proj_1'));
+    const realManagedWorktree = fs.realpathSync(managedWorktree);
+
+    const profileText = buildSeatbeltProfile(botPolicy);
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realInternal}"))`);
+    expect(profileText).toContain(`(allow file-read-metadata (literal "${realInternal}"))`);
+    expect(profileText).toContain(`(allow file-read-metadata (literal "${realWorktreesDir}"))`);
+    expect(profileText).toContain(`(allow file-read-metadata (literal "${realProjDir}"))`);
+    expect(profileText).toContain(`(allow file-read* (subpath "${realManagedWorktree}"))`);
+    expect(profileText).toContain(`(deny file-write* (subpath "${realManagedWorktree}"))`);
+
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      const realReadme = fs.realpathSync(readmePath);
+      const realToken = fs.realpathSync(tokenPath);
+      const readProbe = isolator.wrapSpawn('/bin/cat', [realReadme], botPolicy);
+      try {
+        const out = execFileSync(readProbe.command, readProbe.args, { encoding: 'utf8' });
+        expect(out).toBe('managed-worktree-ok\n');
+      } finally {
+        readProbe.cleanup?.();
+      }
+
+      const secretProbe = isolator.wrapSpawn('/bin/cat', [realToken], botPolicy);
+      try {
+        expect(() => execFileSync(secretProbe.command, secretProbe.args, { stdio: 'pipe' })).toThrow();
+      } finally {
+        secretProbe.cleanup?.();
+      }
+
+      const writeProbe = isolator.wrapSpawn(
+        '/bin/sh',
+        ['-c', `echo bad >> "${realReadme}"`],
+        botPolicy,
+      );
+      try {
+        expect(() => execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' })).toThrow();
+      } finally {
+        writeProbe.cleanup?.();
+      }
+    }
+  });
 });

@@ -15,7 +15,9 @@ import {
   type Checklist,
   type ChecklistItem,
   CodeAutonomyPolicy,
+  type CodeBrief,
   CodeMessage,
+  type CodeMode,
   CodeSession,
   CodeSessionMount,
   CodeSessionMountDetail,
@@ -25,6 +27,7 @@ import {
   CodeSessionStatus,
   CodeSessionSummary,
   CodeSessionTreeNode,
+  type CodeSessionTurnInitiator,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   DeleteCodeSessionResponse,
@@ -77,6 +80,11 @@ import {
 import { resolveHttpMcpProxyPath } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
+import type {
+  BotSdlcOrchestrator,
+  LaunchedDispatchedSession,
+  MessageManagerResult,
+} from '../bot-sdlc-orchestrator.js';
 import { parseBotMentions } from '../mentions.js';
 import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
@@ -464,6 +472,7 @@ export class CodeSessionOrchestrator {
   private readonly codeSessionTokensBySession = new Map<string, string>();
   private daemonBaseUrl: string | null = null;
   private botConsultRunner?: BotConsultRunner;
+  private botSdlcOrchestrator?: BotSdlcOrchestrator;
   private readonly tree: CodeTreeOrchestrator;
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
@@ -502,8 +511,10 @@ export class CodeSessionOrchestrator {
       isTurnActive: (codeSessionId) =>
         this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId),
       hydrateMounts: (codeSessionId) => this.hydrateMounts(codeSessionId),
-      startTurnWithExistingMessage: (workspaceId, codeSessionId, message) =>
-        this.startTurnWithExistingMessage(workspaceId, codeSessionId, message),
+      startTurnWithExistingMessage: (workspaceId, codeSessionId, message, opts) =>
+        this.startTurnWithExistingMessage(workspaceId, codeSessionId, message, opts),
+      validateBriefSkills: (workspaceId, skillNames) =>
+        this.resolveBriefSkills(workspaceId, skillNames),
       stopTurn: (workspaceId, codeSessionId) => this.stopTurn(workspaceId, codeSessionId),
       archiveSingleSession: (workspaceId, codeSession, opts) =>
         this.archiveSingleSession(workspaceId, codeSession, opts),
@@ -532,6 +543,231 @@ export class CodeSessionOrchestrator {
 
   public setBotConsultRunner(runner: BotConsultRunner): void {
     this.botConsultRunner = runner;
+  }
+
+  public setBotSdlcOrchestrator(orchestrator: BotSdlcOrchestrator): void {
+    this.botSdlcOrchestrator = orchestrator;
+  }
+
+  public hasDriver(driverId: string): boolean {
+    return Boolean(this.options.runtime.getDriver(driverId));
+  }
+
+  public async resolveBriefSkills(
+    workspaceId: string,
+    skillNames: readonly string[],
+  ): Promise<Array<{ name: string; path: string }>> {
+    const unique = Array.from(new Set(skillNames.map((s) => s.trim()).filter(Boolean)));
+    if (unique.length === 0) return [];
+    const discovered = this.options.pluginManager
+      ? await this.options.pluginManager.listSkills(workspaceId)
+      : [];
+    const enabledByName = new Map<string, { name: string; path: string }>();
+    for (const skill of discovered) {
+      if (!skill.enabled || skill.shadowedBy) continue;
+      if (!enabledByName.has(skill.name)) {
+        enabledByName.set(skill.name, { name: skill.name, path: skill.path });
+      }
+    }
+    const resolved: Array<{ name: string; path: string }> = [];
+    for (const name of unique) {
+      const match = enabledByName.get(name);
+      if (!match) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_SKILL',
+          `Unknown or disabled Skill in Brief: "${name}"`,
+        );
+      }
+      resolved.push(match);
+    }
+    return resolved;
+  }
+
+  public async messageManager(
+    workspaceId: string,
+    codeSessionId: string,
+    contentMd: string,
+    kind: 'escalation' | 'update' = 'escalation',
+  ): Promise<MessageManagerResult> {
+    if (!this.botSdlcOrchestrator) {
+      const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!session || session.workspaceId !== workspaceId) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+      }
+      if (session.parentCodeSessionId !== null || !session.linkedBotId) {
+        throw new CodeSessionError(
+          403,
+          'FORBIDDEN',
+          'message_manager is only allowed on a Bot-managed root Code Session',
+        );
+      }
+      throw new CodeSessionError(500, 'INTERNAL', 'BotSdlcOrchestrator is not configured');
+    }
+    return this.botSdlcOrchestrator.handleMessageManager(
+      workspaceId,
+      codeSessionId,
+      contentMd,
+      kind,
+    );
+  }
+
+  public async createDispatchedRootSession(
+    workspaceId: string,
+    params: {
+      title: string;
+      projectId: string;
+      baseBranch?: string;
+      branch?: string;
+      providerProfileId: string;
+      model: string | null;
+      effort: string | null;
+      brief: CodeBrief;
+      linkedBotId: string;
+      linkedConversationId: string;
+    },
+  ): Promise<LaunchedDispatchedSession> {
+    const project = await this.options.storage.repos.projects.getById(params.projectId);
+    if (!project || project.workspaceId !== workspaceId) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        `Project is not registered: ${params.projectId}`,
+      );
+    }
+    const profile = await this.options.storage.repos.providerProfiles.getById(
+      params.providerProfileId,
+    );
+    if (!profile || profile.workspaceId !== workspaceId) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        `Provider profile not found: ${params.providerProfileId}`,
+      );
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new CodeSessionError(400, 'INVALID_STATE', `Driver not found: ${profile.driverId}`);
+    }
+
+    const resolvedSkills =
+      params.brief.skills && params.brief.skills.length > 0
+        ? await this.resolveBriefSkills(workspaceId, params.brief.skills)
+        : [];
+
+    const slug = deriveCodeSessionSlug(params.title);
+    const existingWorktrees = await this.options.gitWorktree.listGitWorktrees(project.rootPath);
+    if (params.branch?.trim()) {
+      const checkedOut = existingWorktrees.find((wt) => wt.branch === params.branch!.trim());
+      if (checkedOut) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${params.branch.trim()} is already checked out in another Worktree`,
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    const codeSessionId = `cs_${crypto.randomUUID()}`;
+    const created = await this.options.gitWorktree.createManagedWorktree({
+      project,
+      appInternalRoot: this.appInternalRoot,
+      slug,
+      baseBranch: params.baseBranch,
+      explicitBranch: params.branch?.trim() || undefined,
+    });
+    if (created.reusedExisting) {
+      throw new CodeSessionError(
+        409,
+        'BRANCH_CHECKED_OUT',
+        `Branch ${created.branch} is already checked out in another Worktree`,
+      );
+    }
+    const reusedCheckout = existingWorktrees.find(
+      (wt) => wt.branch === created.branch || wt.path === created.path,
+    );
+    if (reusedCheckout) {
+      throw new CodeSessionError(
+        409,
+        'BRANCH_CHECKED_OUT',
+        `Branch ${created.branch} is already checked out in another Worktree`,
+      );
+    }
+
+    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode
+      ? 'off'
+      : 'unsupported';
+
+    const codeSession: CodeSession = {
+      id: codeSessionId,
+      workspaceId,
+      parentCodeSessionId: null,
+      title: params.title,
+      slug,
+      lifecycle: 'collaborative',
+      providerProfileId: profile.id,
+      model: params.model,
+      effort: params.effort,
+      autonomyPolicy: 'code_loose',
+      codeMode: initialCodeMode,
+      status: 'active',
+      briefJson: JSON.stringify(params.brief),
+      linkedConversationId: params.linkedConversationId,
+      linkedBotId: params.linkedBotId,
+      lastTurnInitiator: 'bot',
+      unattendedSpawnCount: 0,
+      childCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.options.storage.repos.codeSessions.upsert(codeSession);
+
+    const worktree = await this.options.storage.repos.worktrees.upsert({
+      id: `wt_${crypto.randomUUID()}`,
+      workspaceId,
+      projectId: project.id,
+      origin: 'managed',
+      path: created.path,
+      branch: created.branch,
+      createdByCodeSessionId: codeSession.id,
+      createdAt: now,
+    });
+    await this.options.storage.repos.codeSessions.upsertMount({
+      workspaceId,
+      codeSessionId: codeSession.id,
+      worktreeId: worktree.id,
+      role: 'reader',
+      mountedAt: now,
+    });
+
+    const mounts = await this.hydrateMounts(codeSession.id);
+    this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
+      codeSession,
+      mounts,
+    });
+
+    const sent = await this.sendMessage(
+      workspaceId,
+      codeSession.id,
+      {
+        contentMd: formatBriefOpeningContext(params.brief, resolvedSkills),
+        writeWorktreeIds: [worktree.id],
+      },
+      {
+        authorKind: 'bot',
+        authorId: params.linkedBotId,
+      },
+    );
+
+    return {
+      id: codeSession.id,
+      title: codeSession.title,
+      projectId: project.id,
+      branch: worktree.branch,
+      worktreeId: worktree.id,
+      turnId: sent.turnId,
+    };
   }
 
   public setDaemonBaseUrl(url: string): void {
@@ -1588,6 +1824,13 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
+        const initiator: CodeSessionTurnInitiator =
+          opts?.authorKind === 'bot' ? 'bot' : 'human';
+        await this.options.storage.repos.codeSessions.setLastTurnInitiator(
+          codeSessionId,
+          initiator,
+        );
+        codeSession.lastTurnInitiator = initiator;
         const nowMs = Date.now();
         const userMessage: CodeMessage = {
           id: `cmsg_${crypto.randomUUID()}`,
@@ -1683,6 +1926,7 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     codeSessionId: string,
     message: CodeMessage,
+    opts?: { initiator?: CodeSessionTurnInitiator; preserveInitiator?: boolean },
   ): Promise<{ turnId: string }> {
     if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
       throw new CodeSessionError(
@@ -1731,6 +1975,14 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
+        if (!opts?.preserveInitiator) {
+          const initiator = opts?.initiator ?? 'parent';
+          await this.options.storage.repos.codeSessions.setLastTurnInitiator(
+            codeSessionId,
+            initiator,
+          );
+          codeSession.lastTurnInitiator = initiator;
+        }
         const nowMs = Date.now();
         const turnId = `cturn_${crypto.randomUUID()}`;
         const providerMessage: CodeMessage = {
@@ -1944,7 +2196,25 @@ export class CodeSessionOrchestrator {
 
     const brief = parseStoredBrief(codeSession?.briefJson);
     if (brief) {
-      sections.push(formatBriefOpeningContext(brief));
+      let resolvedSkills: Array<{ name: string; path: string }> = [];
+      if (brief.skills && brief.skills.length > 0 && this.options.pluginManager) {
+        try {
+          const discovered = await this.options.pluginManager.listSkills(workspaceId);
+          const enabledByName = new Map<string, { name: string; path: string }>();
+          for (const skill of discovered) {
+            if (!skill.enabled || skill.shadowedBy) continue;
+            if (!enabledByName.has(skill.name)) {
+              enabledByName.set(skill.name, { name: skill.name, path: skill.path });
+            }
+          }
+          resolvedSkills = brief.skills
+            .map((name) => enabledByName.get(name))
+            .filter((s): s is { name: string; path: string } => Boolean(s));
+        } catch {
+          resolvedSkills = [];
+        }
+      }
+      sections.push(formatBriefOpeningContext(brief, resolvedSkills));
     }
 
     if (sections.length === 0) {
@@ -1976,6 +2246,8 @@ export class CodeSessionOrchestrator {
     const { activeTurn, userMessage, writeWorktreeIdSet } = params;
     const { workspaceId, codeSessionId, turnId } = activeTurn;
     let mutableMessage: CodeMessage = { ...params.providerMessage, blocks: [] };
+    let settledOutcome: 'completed' | 'failed' | 'interrupted' = 'completed';
+    let failureError: string | null = null;
     let poolAcquired = false;
     let lastCheckpointMs = Date.now();
     let pendingFlush = false;
@@ -2358,6 +2630,7 @@ export class CodeSessionOrchestrator {
 
       if (activeTurn.cancelled) {
         await flushChecklistUpdates();
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
         return;
       }
@@ -2425,6 +2698,7 @@ export class CodeSessionOrchestrator {
 
       const terminal = driverTerminal as DriverTerminalState;
       if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(
           activeTurn,
           mutableMessage,
@@ -2434,6 +2708,8 @@ export class CodeSessionOrchestrator {
       }
 
       if (terminal?.kind === 'failed') {
+        settledOutcome = 'failed';
+        failureError = terminal.error;
         await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
         return;
       }
@@ -2450,6 +2726,8 @@ export class CodeSessionOrchestrator {
         blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
         status: 'completed',
       };
+      mutableMessage = completed;
+      settledOutcome = 'completed';
       await this.options.storage.repos.codeMessages.upsert(completed);
       this.options.wsHub.broadcast(workspaceId, 'code_session.turn_completed', {
         codeSessionId,
@@ -2467,9 +2745,12 @@ export class CodeSessionOrchestrator {
       clearCheckpointTimer();
       await flushChecklistUpdates();
       if (activeTurn.cancelled) {
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
       } else {
         const message = this.redactText(err instanceof Error ? err.message : String(err));
+        settledOutcome = 'failed';
+        failureError = message;
         await this.finalizeTurnFailed(activeTurn, mutableMessage, message);
       }
     } finally {
@@ -2486,20 +2767,34 @@ export class CodeSessionOrchestrator {
       if (latest) {
         await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
       }
-      const outcome = activeTurn.cancelled
-        ? 'interrupted'
-        : mutableMessage.status === 'failed'
-          ? 'failed'
-          : 'completed';
+      const outcome = activeTurn.cancelled ? 'interrupted' : settledOutcome;
+      const summaryText =
+        outcome === 'failed' && failureError
+          ? failureError.slice(0, 400)
+          : mutableMessage.contentMd.slice(0, 400) || outcome;
       try {
-        await this.tree.onTurnSettled(
-          workspaceId,
-          codeSessionId,
-          outcome,
-          mutableMessage.contentMd.slice(0, 400) || outcome,
-        );
+        await this.tree.onTurnSettled(workspaceId, codeSessionId, outcome, summaryText);
       } catch {
         // Wake delivery must not block turn settlement.
+      }
+      if (
+        latest &&
+        !latest.parentCodeSessionId &&
+        latest.linkedBotId &&
+        latest.lastTurnInitiator === 'bot' &&
+        (outcome === 'completed' || outcome === 'failed') &&
+        this.botSdlcOrchestrator
+      ) {
+        try {
+          await this.botSdlcOrchestrator.onRootTurnSettled(
+            workspaceId,
+            latest,
+            outcome,
+            summaryText,
+          );
+        } catch {
+          // Bot wake delivery must not block turn settlement.
+        }
       }
       activeTurn.resolveSettled();
     }

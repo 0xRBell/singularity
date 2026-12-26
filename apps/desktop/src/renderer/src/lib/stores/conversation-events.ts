@@ -3,6 +3,10 @@ import {
   finalizeInFlightBlocks,
   stripTrailingErrorBlocks,
   type Approval,
+  type BotCycleDismissedPayload,
+  type BotCycleLimitReachedPayload,
+  type BotCyclePausedState,
+  type BotCycleResumedPayload,
   type Checklist,
   type Conversation,
   type Message,
@@ -41,6 +45,7 @@ export interface ConversationEventState {
   activeTurnsByConversation?: Record<string, ActiveTurnInfo[]>;
   queuedTurnsByConversation?: Record<string, QueuedTurnSummary[]>;
   pausedTracesByConversation?: Record<string, TraceHopLimitReachedPayload[]>;
+  pausedBotCyclesByConversation?: Record<string, BotCyclePausedState[]>;
   interruptionReasonByMessage?: Record<string, string | undefined>;
 }
 
@@ -636,6 +641,53 @@ export function applyConversationWsEvent(
         pausedTracesByConversation: {
           ...map,
           [p.conversationId]: existing.filter((item) => item.traceId !== p.traceId),
+        },
+      };
+    }
+
+    case 'bot.cycle_limit_reached': {
+      const p = event.payload as BotCycleLimitReachedPayload;
+      if (!p?.conversationId || !p?.botId) return state;
+      const map = state.pausedBotCyclesByConversation ?? {};
+      const existing = map[p.conversationId] ?? [];
+      const idx = existing.findIndex((item) => item.botId === p.botId);
+      const nextList =
+        idx >= 0 ? existing.map((item, i) => (i === idx ? p : item)) : [...existing, p];
+      return {
+        ...state,
+        pausedBotCyclesByConversation: {
+          ...map,
+          [p.conversationId]: nextList,
+        },
+      };
+    }
+
+    case 'bot.cycle_resumed': {
+      const p = event.payload as BotCycleResumedPayload;
+      if (!p?.conversationId || !p?.botId) return state;
+      const map = state.pausedBotCyclesByConversation ?? {};
+      const existing = map[p.conversationId];
+      if (!existing) return state;
+      return {
+        ...state,
+        pausedBotCyclesByConversation: {
+          ...map,
+          [p.conversationId]: existing.filter((item) => item.botId !== p.botId),
+        },
+      };
+    }
+
+    case 'bot.cycle_dismissed': {
+      const p = event.payload as BotCycleDismissedPayload;
+      if (!p?.conversationId || !p?.botId) return state;
+      const map = state.pausedBotCyclesByConversation ?? {};
+      const existing = map[p.conversationId];
+      if (!existing) return state;
+      return {
+        ...state,
+        pausedBotCyclesByConversation: {
+          ...map,
+          [p.conversationId]: existing.filter((item) => item.botId !== p.botId),
         },
       };
     }

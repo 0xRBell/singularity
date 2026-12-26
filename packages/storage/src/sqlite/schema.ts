@@ -62,6 +62,9 @@ export const botsTable = sqliteTable(
     defaultProviderProfileId: text('default_provider_profile_id').notNull(),
     defaultModel: text('default_model'),
     defaultReasoningLevel: text('default_reasoning_level'),
+    defaultCodeProviderProfileId: text('default_code_provider_profile_id'),
+    defaultCodeModel: text('default_code_model'),
+    defaultCodeReasoningLevel: text('default_code_reasoning_level'),
     instructions: text('instructions').notNull(),
     overrideBasePrompt: integer('override_base_prompt', { mode: 'boolean' })
       .notNull()
@@ -380,6 +383,7 @@ export const codeSessionsTable = sqliteTable(
     pinnedPrRepo: text('pinned_pr_repo'),
     pinnedPrNumber: integer('pinned_pr_number'),
     checklistJson: text('checklist_json'),
+    lastTurnInitiator: text('last_turn_initiator'),
     unattendedSpawnCount: integer('unattended_spawn_count').notNull().default(0),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -523,6 +527,54 @@ export const codeSessionPendingWakesTable = sqliteTable(
   },
   (table) => [
     index('idx_code_session_pending_wakes_target').on(table.targetCodeSessionId, table.createdAt),
+  ],
+);
+
+export const botPendingWakesTable = sqliteTable(
+  'bot_pending_wakes',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id')
+      .notNull()
+      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    sourceCodeSessionId: text('source_code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_bot_pending_wakes_target').on(table.botId, table.conversationId, table.createdAt),
+  ],
+);
+
+export const botAutonomousStateTable = sqliteTable(
+  'bot_autonomous_state',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id')
+      .notNull()
+      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    cycleCount: integer('cycle_count').notNull().default(0),
+    cyclePaused: integer('cycle_paused', { mode: 'boolean' }).notNull().default(false),
+    unattendedDispatchCount: integer('unattended_dispatch_count').notNull().default(0),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.botId, table.conversationId] }),
+    index('idx_bot_autonomous_state_conv').on(table.workspaceId, table.conversationId),
   ],
 );
 

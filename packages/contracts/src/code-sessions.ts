@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import { ApprovalSchema } from './approvals.js';
-import { ChecklistSchema } from './checklists.js';
+import { ChecklistSchema, type Checklist } from './checklists.js';
 import { MessageBlockSchema, MessageStatusSchema } from './conversations.js';
 
 export {
+  BotDispatchInputSchema,
+  BotDispatchSessionSpecSchema,
   CodeBriefSchema,
   EditedSplitPayloadSchema,
   SpawnChildSpecSchema,
   SpawnCodeSessionInputSchema,
+  type BotDispatchInput,
+  type BotDispatchSessionSpec,
   type CodeBrief,
   type EditedSplitPayload,
   type SpawnChildSpec,
@@ -69,6 +73,67 @@ export type CodeSessionRuntimeState = z.infer<typeof CodeSessionRuntimeStateSche
 export const CodeSessionLastTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
 export type CodeSessionLastTurnStatus = z.infer<typeof CodeSessionLastTurnStatusSchema>;
 
+export const CodeSessionTurnInitiatorSchema = z.enum(['human', 'bot', 'parent']);
+export type CodeSessionTurnInitiator = z.infer<typeof CodeSessionTurnInitiatorSchema>;
+
+export const ChecklistProgressSummarySchema = z.object({
+  total: z.number().int().min(0),
+  completed: z.number().int().min(0),
+  inProgress: z.number().int().min(0),
+  currentStepTitle: z.string().nullable(),
+});
+export type ChecklistProgressSummary = z.infer<typeof ChecklistProgressSummarySchema>;
+
+export function summarizeChecklistProgress(
+  checklist: Checklist | null | undefined,
+): ChecklistProgressSummary | null {
+  if (!checklist || checklist.items.length === 0) return null;
+  let completed = 0;
+  let inProgress = 0;
+  let currentStepTitle: string | null = null;
+  for (const item of checklist.items) {
+    if (item.status === 'completed') completed += 1;
+    else if (item.status === 'in_progress') {
+      inProgress += 1;
+      if (currentStepTitle === null) currentStepTitle = item.title;
+    }
+  }
+  return {
+    total: checklist.items.length,
+    completed,
+    inProgress,
+    currentStepTitle,
+  };
+}
+
+export const BotCyclePausedStateSchema = z.object({
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  botSlug: z.string().min(1),
+  cycleCount: z.number().int().min(0),
+  cycleLimit: z.number().int().min(1),
+  pendingWakeCount: z.number().int().min(0),
+  sessionTitles: z.array(z.string()),
+});
+export type BotCyclePausedState = z.infer<typeof BotCyclePausedStateSchema>;
+
+export const ListBotCyclesResponseSchema = z.object({
+  pausedCycles: z.array(BotCyclePausedStateSchema),
+});
+export type ListBotCyclesResponse = z.infer<typeof ListBotCyclesResponseSchema>;
+
+export const ContinueBotCycleResponseSchema = z.object({
+  ok: z.literal(true),
+  deliveredCount: z.number().int().min(0),
+});
+export type ContinueBotCycleResponse = z.infer<typeof ContinueBotCycleResponseSchema>;
+
+export const DismissBotCycleResponseSchema = z.object({
+  ok: z.literal(true),
+  dismissedCount: z.number().int().min(0),
+});
+export type DismissBotCycleResponse = z.infer<typeof DismissBotCycleResponseSchema>;
+
 export const CodeSessionMountRoleSchema = z.enum(['writer', 'reader']);
 export type CodeSessionMountRole = z.infer<typeof CodeSessionMountRoleSchema>;
 
@@ -89,6 +154,7 @@ export const CodeSessionSchema = z.object({
   linkedConversationId: z.string().min(1).nullable().default(null),
   linkedBotId: z.string().min(1).nullable().default(null),
   checklist: ChecklistSchema.nullable().optional(),
+  lastTurnInitiator: CodeSessionTurnInitiatorSchema.nullable().default(null).optional(),
   unattendedSpawnCount: z.number().int().min(0).default(0).optional(),
   childCount: z.number().int().min(0).default(0).optional(),
   createdAt: z.string().datetime(),

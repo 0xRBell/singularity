@@ -10,6 +10,7 @@ import type {
   CodeSessionLastTurnStatus,
   CodeSessionMount,
   CodeSessionStatus,
+  CodeSessionTurnInitiator,
   Conversation,
   ConversationKind,
   ConversationMember,
@@ -223,6 +224,10 @@ export interface CodeSessionRepository {
   getById(id: string): Promise<CodeSession | null>;
   upsert(session: CodeSessionWrite): Promise<CodeSession>;
   setChecklist(codeSessionId: string, checklist: Checklist | null): Promise<void>;
+  setLastTurnInitiator(
+    codeSessionId: string,
+    initiator: CodeSessionTurnInitiator | null,
+  ): Promise<void>;
   finalizeInFlightChecklists(workspaceId: string, nowIso: string): Promise<number>;
   delete(id: string): Promise<void>;
   listMounts(codeSessionId: string): Promise<CodeSessionMount[]>;
@@ -267,6 +272,65 @@ export interface CodeSessionPendingWakeRepository {
   listByWorkspace(workspaceId: string): Promise<CodeSessionPendingWake[]>;
   deleteByIds(ids: string[]): Promise<number>;
   deleteByTarget(targetCodeSessionId: string): Promise<number>;
+}
+
+export type BotPendingWakeKind = 'completed' | 'failed' | 'escalation';
+
+export interface BotPendingWake {
+  id: string;
+  workspaceId: string;
+  botId: string;
+  conversationId: string;
+  sourceCodeSessionId: string;
+  kind: BotPendingWakeKind;
+  payloadJson: string;
+  createdAt: string;
+}
+
+export interface BotPendingWakeRepository {
+  insert(wake: BotPendingWake): Promise<BotPendingWake>;
+  listByTarget(botId: string, conversationId: string): Promise<BotPendingWake[]>;
+  listByWorkspace(workspaceId: string): Promise<BotPendingWake[]>;
+  deleteByIds(ids: string[]): Promise<number>;
+  deleteByTarget(botId: string, conversationId: string): Promise<number>;
+}
+
+export interface BotAutonomousState {
+  workspaceId: string;
+  botId: string;
+  conversationId: string;
+  cycleCount: number;
+  cyclePaused: boolean;
+  unattendedDispatchCount: number;
+  updatedAt: string;
+}
+
+export interface BotAutonomousStateRepository {
+  get(botId: string, conversationId: string): Promise<BotAutonomousState | null>;
+  listPausedByConversation(
+    workspaceId: string,
+    conversationId: string,
+  ): Promise<BotAutonomousState[]>;
+  listPausedByWorkspace(workspaceId: string): Promise<BotAutonomousState[]>;
+  incrementCycleCount(
+    workspaceId: string,
+    botId: string,
+    conversationId: string,
+  ): Promise<BotAutonomousState>;
+  setCyclePaused(
+    workspaceId: string,
+    botId: string,
+    conversationId: string,
+    paused: boolean,
+  ): Promise<BotAutonomousState>;
+  incrementUnattendedDispatchCount(
+    workspaceId: string,
+    botId: string,
+    conversationId: string,
+    by: number,
+  ): Promise<BotAutonomousState>;
+  reset(botId: string, conversationId: string): Promise<void>;
+  resetForConversation(workspaceId: string, conversationId: string): Promise<number>;
 }
 
 export interface PullRequestBindingRecord {
@@ -382,6 +446,8 @@ export interface StorageRepositories {
   pullRequestBindings: PullRequestBindingRepository;
   codeMessages: CodeMessageRepository;
   codeSessionPendingWakes: CodeSessionPendingWakeRepository;
+  botPendingWakes: BotPendingWakeRepository;
+  botAutonomousState: BotAutonomousStateRepository;
 }
 
 export interface StorageProvider {

@@ -52,6 +52,7 @@ import {
   inspectCodeLooseShellCommand,
   type ApprovalGate,
 } from './approval-gate.js';
+import type { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
 import type {
   BotConsultRunParams,
   BotConsultRunResult,
@@ -277,6 +278,7 @@ export class TurnOrchestrator {
   private readonly appInternalRoot: string;
   private daemonBaseUrl: string | null = null;
   private codeSessionOrchestrator?: CodeSessionOrchestrator;
+  private botSdlcOrchestrator?: BotSdlcOrchestrator;
 
   constructor(private readonly options: TurnOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
@@ -577,6 +579,154 @@ export class TurnOrchestrator {
     this.codeSessionOrchestrator = codeSessionOrchestrator;
   }
 
+  public setBotSdlcOrchestrator(botSdlcOrchestrator: BotSdlcOrchestrator): void {
+    this.botSdlcOrchestrator = botSdlcOrchestrator;
+  }
+
+  public isBotSessionBusy(
+    workspaceId: string,
+    botId: string,
+    conversationId: string,
+  ): boolean {
+    for (const kind of ['direct_chat', 'channel', 'thread'] as const) {
+      const key = makeSessionKey(workspaceId, botId, kind, conversationId);
+      if (
+        this.activeTurnBySession.has(key) ||
+        (this.queuedTurnsBySession.get(key)?.length ?? 0) > 0
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public async ensureDirectChatForBot(workspaceId: string, bot: Bot): Promise<Conversation> {
+    return this.ensureDirectChat(workspaceId, bot);
+  }
+
+  public async appendSystemNote(
+    workspaceId: string,
+    conversationId: string,
+    contentMd: string,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const noteMessage: Message = {
+      id: `msg_${crypto.randomUUID()}`,
+      workspaceId,
+      conversationId,
+      actor: { kind: 'service', id: 'singularity', displayName: 'Singularity' },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd,
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.options.storage.repos.messages.upsert(noteMessage);
+    this.options.wsHub.broadcast(workspaceId, 'message.created', {
+      conversationId,
+      message: noteMessage,
+    });
+  }
+
+  public async triggerBotWakeTurn(params: {
+    workspaceId: string;
+    bot: Bot;
+    conversation: Conversation;
+    promptText: string;
+  }): Promise<{ turnId: string; assistantMessageId: string; queued: boolean }> {
+    const profileId =
+      (params.conversation.kind === 'direct_chat'
+        ? params.conversation.selectedProviderProfileId
+        : null) ?? params.bot.defaultProviderProfileId;
+    const profile = await this.options.storage.repos.providerProfiles.getById(profileId);
+    if (!profile || profile.workspaceId !== params.workspaceId) {
+      throw new Error(`Provider profile not found: ${profileId}`);
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new Error(`Driver not found: ${profile.driverId}`);
+    }
+
+    const ws = await this.resolveWorkspace(params.workspaceId);
+    const traceId = `trace_${crypto.randomUUID()}`;
+    this.ensureTraceBudget(
+      traceId,
+      params.workspaceId,
+      params.conversation.id,
+      ws?.maxAutonomousHops ?? 6,
+    );
+
+    const dispatched = await this.dispatchBotTurn({
+      workspaceId: params.workspaceId,
+      conversation: params.conversation,
+      bot: params.bot,
+      profile,
+      driver,
+      model:
+        params.conversation.kind === 'direct_chat'
+          ? (params.conversation.selectedModelId ?? undefined)
+          : undefined,
+      reasoningLevel:
+        params.conversation.kind === 'direct_chat'
+          ? (params.conversation.selectedReasoningLevel ?? undefined)
+          : undefined,
+      promptText: params.promptText,
+      traceId,
+      hopCount: 0,
+      mode: 'queue',
+    });
+
+    return {
+      turnId: dispatched.turnId,
+      assistantMessageId: dispatched.assistantMessage.id,
+      queued: dispatched.queued,
+    };
+  }
+
+  public async collectBotReadOnlyRepoPaths(
+    workspaceId: string,
+    botId: string,
+  ): Promise<string[]> {
+    const paths = new Set<string>();
+    const [projects, sessions, allMounts, allWorktrees] = await Promise.all([
+      this.options.storage.repos.projects.list(workspaceId),
+      this.options.storage.repos.codeSessions.list(workspaceId, { status: 'active' }),
+      this.options.storage.repos.codeSessions.listMountsByWorkspace(workspaceId),
+      this.options.storage.repos.worktrees.listByWorkspace(workspaceId),
+    ]);
+    for (const project of projects) {
+      if (project.rootPath) paths.add(project.rootPath);
+    }
+
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
+    const ownedSessionIds = new Set<string>();
+    for (const session of sessions) {
+      let cur: typeof session | undefined = session;
+      const visited = new Set<string>();
+      while (cur && cur.parentCodeSessionId && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        cur = sessionById.get(cur.parentCodeSessionId);
+      }
+      if ((cur?.linkedBotId ?? session.linkedBotId) === botId) {
+        ownedSessionIds.add(session.id);
+      }
+    }
+
+    const worktreeById = new Map(allWorktrees.map((w) => [w.id, w]));
+    for (const mount of allMounts) {
+      if (!ownedSessionIds.has(mount.codeSessionId)) continue;
+      const wt = worktreeById.get(mount.worktreeId);
+      if (wt?.path) paths.add(wt.path);
+    }
+
+    return Array.from(paths).sort();
+  }
+
   public async sendHumanMessage(params: {
     workspaceId: string;
     actorId: string;
@@ -694,6 +844,17 @@ export class TurnOrchestrator {
       conversationId: params.conversation.id,
       message: userMessage,
     });
+    if (this.botSdlcOrchestrator) {
+      await this.botSdlcOrchestrator
+        .onHumanConversationActivity(params.workspaceId, params.conversation.id, {
+          excludeBotIds: new Set(resolvedTargets.map((t) => t.bot.id)),
+        })
+        .catch(() => undefined);
+    } else {
+      await this.options.storage.repos.botAutonomousState
+        .resetForConversation(params.workspaceId, params.conversation.id)
+        .catch(() => undefined);
+    }
     void this.options.pluginManager
       ?.runHooks(
         params.workspaceId,
@@ -861,6 +1022,17 @@ export class TurnOrchestrator {
       conversationId: params.conversation.id,
       message: userMessage,
     });
+    if (this.botSdlcOrchestrator) {
+      await this.botSdlcOrchestrator
+        .onHumanConversationActivity(params.workspaceId, params.conversation.id, {
+          excludeBotIds: new Set([params.bot.id]),
+        })
+        .catch(() => undefined);
+    } else {
+      await this.options.storage.repos.botAutonomousState
+        .resetForConversation(params.workspaceId, params.conversation.id)
+        .catch(() => undefined);
+    }
     void this.options.pluginManager
       ?.runHooks(
         params.workspaceId,
@@ -1517,12 +1689,14 @@ export class TurnOrchestrator {
       this.explicitIsolator ??
       createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
     const promptCtx = await this.buildPromptContext(ws, workspaceId, bot);
+    const registeredProjects = await this.options.storage.repos.projects.list(workspaceId);
     const systemPromptParts = composeSystemPromptParts({
       workspace: ws,
       bot,
       conversation: directChat,
       peerBots: allBots,
       enabledSkills: promptCtx.enabledSkills,
+      registeredProjects,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
       userRules: promptCtx.userRules,
@@ -3730,6 +3904,10 @@ export class TurnOrchestrator {
       if (nextJob && !nextJob.activeTurn.cancelled) {
         this.activeTurnBySession.set(sessionKey, nextJob.activeTurn);
         void this.executeTurn(nextJob);
+      } else if (this.botSdlcOrchestrator) {
+        void this.botSdlcOrchestrator
+          .deliverPendingWakes(workspaceId, bot.id, conversation.id)
+          .catch(() => undefined);
       }
 
       if (completedForMentions && !job.suppressAutoMentions) {
@@ -3902,8 +4080,12 @@ export class TurnOrchestrator {
     const warmEpochStale =
       Boolean(warmEntry) &&
       this.sessionSpawnEpoch.get(params.sessionKey) !== requiredEpoch;
+    const automaticRepoRoPaths = await this.collectBotReadOnlyRepoPaths(
+      params.workspaceId,
+      params.bot.id,
+    );
     const requestedRoPaths = Array.from(
-      new Set((params.readOnlyWorktreePaths ?? []).filter(Boolean)),
+      new Set([...(params.readOnlyWorktreePaths ?? []), ...automaticRepoRoPaths].filter(Boolean)),
     ).sort();
     const userLayerRoPaths = this.options.pluginManager
       ? await this.options.pluginManager.getReadOnlyUserLayerPaths(params.workspaceId)
@@ -3952,16 +4134,18 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(params.workspace?.isolationGlobalEnabled && params.bot.isolationEnabled),
       );
-    const [promptCtx, effectiveMcpServers, providerEnv, channelMemberBots] = await Promise.all([
-      this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
-      this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
-      this.resolveProviderEnv(params.workspaceId, params.profile),
-      params.conversation.kind === 'channel'
-        ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
-        : params.conversation.kind === 'thread'
-          ? this.resolveThreadMemberBots(params.workspaceId, params.conversation)
-          : Promise.resolve(undefined),
-    ]);
+    const [promptCtx, effectiveMcpServers, providerEnv, channelMemberBots, registeredProjects] =
+      await Promise.all([
+        this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
+        this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
+        this.resolveProviderEnv(params.workspaceId, params.profile),
+        params.conversation.kind === 'channel'
+          ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
+          : params.conversation.kind === 'thread'
+            ? this.resolveThreadMemberBots(params.workspaceId, params.conversation)
+            : Promise.resolve(undefined),
+        this.options.storage.repos.projects.list(params.workspaceId),
+      ]);
     const systemPromptParts = composeSystemPromptParts({
       workspace: params.workspace,
       bot: params.bot,
@@ -3969,6 +4153,7 @@ export class TurnOrchestrator {
       peerBots: allBots,
       channelMemberBots,
       enabledSkills: promptCtx.enabledSkills,
+      registeredProjects,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
       userRules: promptCtx.userRules,
@@ -4262,7 +4447,14 @@ export class TurnOrchestrator {
     const otherBots = allBots.filter((b) => b.id !== bot.id);
     const botHomeDir = path.join(workspace.rootPath, 'bots', bot.slug);
     const writableWorktreePaths = worktreeAccess?.writableWorktreePaths ?? [];
-    const readOnlyWorktreePaths = worktreeAccess?.readOnlyWorktreePaths ?? [];
+    const writableSet = new Set(writableWorktreePaths);
+    const automaticRepoRoPaths = await this.collectBotReadOnlyRepoPaths(workspaceId, bot.id);
+    const readOnlyWorktreePaths = Array.from(
+      new Set([
+        ...(worktreeAccess?.readOnlyWorktreePaths ?? []),
+        ...automaticRepoRoPaths,
+      ]),
+    ).filter((p) => p && !writableSet.has(p));
     const readOnlyExtraPaths = this.options.pluginManager
       ? await this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
       : [];

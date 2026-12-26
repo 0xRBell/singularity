@@ -49,15 +49,15 @@ A working directory of a **Project** checked out at a single HEAD.
 _Avoid_: Workspace, checkout, working copy
 
 **Code Session**:
-Durable coding work executed by a **Provider Profile** and mounting any number of **Worktrees**. When launched by a **Bot**, it is linked to that **Bot** for steering and to the launching **Direct Chat**, **Channel**, or **Thread** for chat visibility (which can be unlinked without affecting the **Bot** link); it may also be a child of another **Code Session**.
-_Avoid_: Session, thread, chat, Consult, collaborative session
+Durable coding work executed by a **Provider Profile** and mounting any number of **Worktrees**. It may be a child of another **Code Session** or managed by a **Bot** (which can dispatch, steer, and wake on its outcomes, and link it to a **Direct Chat**, **Channel**, or **Thread** for visibility, which can be unlinked without affecting the **Bot** link).
+_Avoid_: Session, thread, chat, Consult, collaborative session, Managed Session
 
 **Code Session Reference**:
 A read-only pointer to a **Code Session** attached to a single message in a **Direct Chat**, **Channel**, or **Thread** so a **Bot** can inspect its context.
 _Avoid_: Link Code Session, linked session, pinned session
 
 **Brief**:
-The instructions a parent **Code Session** writes for one child **Code Session** when it spawns that child.
+The snapshot assignment a **Bot** or parent **Code Session** writes when dispatching or spawning a **Code Session**, specifying its goal, scope, constraints, acceptance check, and optional **Skills**.
 _Avoid_: Handoff, handoff doc, task, plan doc
 
 **Default Worktree**:

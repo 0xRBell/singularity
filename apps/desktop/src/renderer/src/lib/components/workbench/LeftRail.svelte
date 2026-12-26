@@ -18,7 +18,9 @@
     Server,
     Settings,
     Sun,
+    UserPlus,
   } from '@lucide/svelte';
+  import { computeCollapsedTeamIndicator } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -28,6 +30,14 @@
   import titlebarIcon from '../../../assets/titlebar-icon.png';
   import CodeRail from '$lib/components/code/CodeRail.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+
+  let createMenuOpen = $state(false);
+  let createMenuTriggerEl = $state<HTMLButtonElement | null>(null);
+  let createMenuPanelEl = $state<HTMLDivElement | null>(null);
+
+  let moreToolsOpen = $state(false);
+  let moreToolsTriggerEl = $state<HTMLButtonElement | null>(null);
+  let moreToolsPanelEl = $state<HTMLDivElement | null>(null);
 
   let connectionDotClass = $derived(
     uiStore.connectionState === 'online'
@@ -43,6 +53,29 @@
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
 
+  let collapsedTeamIndicator = $derived(
+    computeCollapsedTeamIndicator({
+      bots: workspaceStore.bots,
+      botStatuses: conversationsStore.botStatuses,
+      channelIds: conversationsStore.channels.map((c) => c.id),
+      activeTurnsByConversation: conversationsStore.activeTurnsByConversation,
+    }),
+  );
+
+  let servicesTooltip = $derived(
+    servicesStore.crashedCount > 0
+      ? `Services (${servicesStore.crashedCount} crashed)`
+      : servicesStore.runningCount > 0
+        ? `Services (${servicesStore.runningCount} running)`
+        : 'Services',
+  );
+
+  let routinesTooltip = $derived(
+    routinesStore.enabledCount > 0
+      ? `Routines (${routinesStore.enabledCount} enabled)`
+      : 'Routines',
+  );
+
   async function selectBot(bot: Bot): Promise<void> {
     const existing = conversationsStore.findDirectChatForBot(bot.id);
     uiStore.selectBotChat(bot.id, existing?.id ?? null);
@@ -54,7 +87,42 @@
     uiStore.selectChannel(channel.id);
     await conversationsStore.openConversation(channel.id);
   }
+
+  function handleWindowClick(e: MouseEvent): void {
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (
+      createMenuOpen &&
+      !createMenuTriggerEl?.contains(target) &&
+      !createMenuPanelEl?.contains(target)
+    ) {
+      createMenuOpen = false;
+    }
+    if (
+      moreToolsOpen &&
+      !moreToolsTriggerEl?.contains(target) &&
+      !moreToolsPanelEl?.contains(target)
+    ) {
+      moreToolsOpen = false;
+    }
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape') return;
+    if (createMenuOpen) {
+      e.preventDefault();
+      createMenuOpen = false;
+      queueMicrotask(() => createMenuTriggerEl?.focus());
+    }
+    if (moreToolsOpen) {
+      e.preventDefault();
+      moreToolsOpen = false;
+      queueMicrotask(() => moreToolsTriggerEl?.focus());
+    }
+  }
 </script>
+
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <aside
   class="floating-panel flex h-full w-[248px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 text-[13px]"
@@ -93,52 +161,15 @@
     </div>
   </div>
 
-  <!-- Compact segmented Bots | Code surface switch -->
+  <!-- Pinned Approvals Row -->
   <div class="px-2.5 pb-2.5">
-    <div
-      class="flex items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5 text-[12px]"
-      role="tablist"
-      aria-label="Workbench surface"
-    >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={uiStore.activeSurface === 'bots'}
-        onclick={() => uiStore.setSurface('bots')}
-        class="flex flex-1 items-center justify-center rounded-lg px-2 py-1 font-medium transition-colors {uiStore.activeSurface ===
-        'bots'
-          ? 'bg-base-300/90 text-base-content'
-          : 'text-base-content/55 hover:text-base-content'}"
-      >
-        Bots
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={uiStore.activeSurface === 'code'}
-        onclick={() => uiStore.setSurface('code')}
-        class="flex flex-1 items-center justify-center rounded-lg px-2 py-1 font-medium transition-colors {uiStore.activeSurface ===
-        'code'
-          ? 'bg-base-300/90 text-base-content'
-          : 'text-base-content/55 hover:text-base-content'}"
-      >
-        Code
-      </button>
-    </div>
-  </div>
-
-  {#if uiStore.activeSurface === 'code'}
-    <CodeRail />
-  {:else}
-  <!-- Primary compact workbench navigation -->
-  <div class="space-y-0.5 px-2.5 pb-3">
     <button
       type="button"
       onclick={() => uiStore.setView('approvals')}
       class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {uiStore.activeView ===
       'approvals'
         ? 'bg-base-300/90 font-medium text-base-content'
-        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+        : 'text-base-content/75 hover:bg-base-300/50 hover:text-base-content'}"
     >
       <span class="flex items-center gap-2.5">
         <Bell class="h-4 w-4 shrink-0 opacity-75" />
@@ -152,260 +183,302 @@
         </span>
       {/if}
     </button>
-
-    <button
-      type="button"
-      onclick={() => uiStore.setView('routines')}
-      class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {uiStore.activeView ===
-      'routines'
-        ? 'bg-base-300/90 font-medium text-base-content'
-        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
-    >
-      <span class="flex items-center gap-2.5">
-        <Clock class="h-4 w-4 shrink-0 opacity-75" />
-        <span>Routines</span>
-      </span>
-      {#if routinesStore.enabledCount > 0}
-        <span class="font-mono-tabular text-[11px] text-base-content/40">
-          {routinesStore.enabledCount}
-        </span>
-      {/if}
-    </button>
-
-    <button
-      type="button"
-      onclick={() => uiStore.setView('services')}
-      class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {uiStore.activeView ===
-      'services'
-        ? 'bg-base-300/90 font-medium text-base-content'
-        : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
-    >
-      <span class="flex items-center gap-2.5">
-        <Server class="h-4 w-4 shrink-0 opacity-75" />
-        <span>Services</span>
-      </span>
-      {#if servicesStore.crashedCount > 0}
-        <span
-          class="font-mono-tabular inline-flex items-center gap-1 rounded-full bg-error/15 px-1.5 py-0.5 text-[10px] font-semibold text-error"
-        >
-          {servicesStore.crashedCount}!
-        </span>
-      {:else if servicesStore.runningCount > 0}
-        <span class="flex items-center gap-1.5">
-          <span class="inline-block h-1.5 w-1.5 rounded-full bg-success"></span>
-          <span class="font-mono-tabular text-[11px] text-base-content/45">
-            {servicesStore.runningCount}
-          </span>
-        </span>
-      {/if}
-    </button>
-
-    <!-- Collapsible More menu for secondary admin views -->
-    <div>
-      <button
-        type="button"
-        aria-expanded={uiStore.leftRailMoreOpen}
-        onclick={() => uiStore.toggleLeftRailMore()}
-        class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {moreActive &&
-        !uiStore.leftRailMoreOpen
-          ? 'text-base-content font-medium'
-          : 'text-base-content/60 hover:bg-base-300/50 hover:text-base-content'}"
-      >
-        <span class="flex items-center gap-2.5">
-          <MoreHorizontal class="h-4 w-4 shrink-0 opacity-75" />
-          <span>More</span>
-        </span>
-        {#if uiStore.leftRailMoreOpen}
-          <ChevronDown class="h-3.5 w-3.5 opacity-50" />
-        {:else}
-          <ChevronRight class="h-3.5 w-3.5 opacity-50" />
-        {/if}
-      </button>
-
-      {#if uiStore.leftRailMoreOpen}
-        <div class="mt-0.5 space-y-0.5 pl-3">
-          <button
-            type="button"
-            onclick={() => uiStore.setView('plugins')}
-            class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition-colors {uiStore.activeView ===
-            'plugins'
-              ? 'bg-base-300/90 font-medium text-base-content'
-              : 'text-base-content/65 hover:bg-base-300/50 hover:text-base-content'}"
-          >
-            <Blocks class="h-3.5 w-3.5 shrink-0 opacity-75" />
-            <span>Plugins &amp; MCP</span>
-          </button>
-
-          <button
-            type="button"
-            onclick={() => uiStore.setView('providers')}
-            class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition-colors {uiStore.activeView ===
-            'providers'
-              ? 'bg-base-300/90 font-medium text-base-content'
-              : 'text-base-content/65 hover:bg-base-300/50 hover:text-base-content'}"
-          >
-            <Cpu class="h-3.5 w-3.5 shrink-0 opacity-75" />
-            <span>Providers</span>
-          </button>
-
-          <button
-            type="button"
-            onclick={() => uiStore.openFilesInspector()}
-            class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-base-content/65 transition-colors hover:bg-base-300/50 hover:text-base-content"
-          >
-            <span class="flex items-center gap-2.5">
-              <FolderOpen class="h-3.5 w-3.5 shrink-0 opacity-75" />
-              <span>Workspace Files</span>
-            </span>
-            {#if uiStore.inspectorOpen && uiStore.inspectorTab === 'files'}
-              <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
-            {/if}
-          </button>
-        </div>
-      {/if}
-    </div>
   </div>
 
   <div class="mx-3.5 h-px bg-base-content/6"></div>
 
-  <!-- Scrollable Channels & Bots lists -->
-  <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-2.5 py-3">
-    <div class="space-y-0.5">
-      <div class="flex items-center justify-between px-2.5 pb-1">
-        <span class="text-[11px] font-medium tracking-wide text-base-content/40">
-          Channels
+  <!-- Collapsible Bots & Channels Section -->
+  <section class="flex max-h-[38%] shrink-0 flex-col px-2.5 py-2.5" aria-label="Bots and Channels">
+    <div class="relative flex items-center justify-between gap-1 px-1.5 pb-1">
+      <button
+        type="button"
+        onclick={() => uiStore.toggleLeftRailTeamCollapsed()}
+        aria-expanded={!uiStore.leftRailTeamCollapsed}
+        data-testid="toggle-bots-channels"
+        class="flex min-w-0 flex-1 items-center gap-1 rounded-md py-0.5 text-left transition-colors hover:text-base-content"
+      >
+        {#if uiStore.leftRailTeamCollapsed}
+          <ChevronRight class="h-3 w-3 shrink-0 text-base-content/45" />
+        {:else}
+          <ChevronDown class="h-3 w-3 shrink-0 text-base-content/45" />
+        {/if}
+        <span class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
+          Bots &amp; Channels
         </span>
-        <button
-          type="button"
-          onclick={() => (uiStore.newChannelModalOpen = true)}
-          class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-          title="New Channel"
-          aria-label="New Channel"
-        >
-          <Plus class="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {#if conversationsStore.channels.length === 0}
-        <button
-          type="button"
-          onclick={() => (uiStore.newChannelModalOpen = true)}
-          class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>New Channel</span>
-        </button>
-      {:else}
-        {#each conversationsStore.channels as channel (channel.id)}
-          {@const active =
-            uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id}
-          {@const running = conversationsStore.getActiveTurns(channel.id).length}
-          <button
-            type="button"
-            onclick={() => selectChannel(channel)}
-            class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition-colors {active
-              ? 'bg-base-300/90 font-medium text-base-content'
-              : 'text-base-content/70 hover:bg-base-300/50 hover:text-base-content'}"
+        {#if uiStore.leftRailTeamCollapsed && collapsedTeamIndicator.tone !== 'none' && collapsedTeamIndicator.label}
+          <span
+            class="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium {collapsedTeamIndicator.tone ===
+            'warn'
+              ? 'bg-warning/15 text-warning'
+              : 'bg-primary/12 text-primary'}"
+            data-testid="collapsed-team-indicator"
           >
-            <span class="flex min-w-0 items-center gap-2">
-              <Hash class="h-3.5 w-3.5 shrink-0 opacity-55" />
-              <span class="truncate">{channel.title}</span>
-            </span>
-            {#if running > 0}
-              <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
-            {/if}
-          </button>
-        {/each}
-      {/if}
-    </div>
+            <span
+              class="inline-block h-1.5 w-1.5 rounded-full {collapsedTeamIndicator.tone === 'warn'
+                ? 'bg-warning'
+                : 'bg-primary animate-pulse'}"
+            ></span>
+            <span class="font-mono-tabular">{collapsedTeamIndicator.label}</span>
+          </span>
+        {/if}
+      </button>
 
-    <div class="space-y-0.5">
-      <div class="flex items-center justify-between px-2.5 pb-1">
-        <span class="text-[11px] font-medium tracking-wide text-base-content/40">
-          Bots
-        </span>
+      <div class="relative shrink-0">
         <button
+          bind:this={createMenuTriggerEl}
           type="button"
-          onclick={() => uiStore.openNewBotModal()}
+          onclick={() => (createMenuOpen = !createMenuOpen)}
+          aria-haspopup="menu"
+          aria-expanded={createMenuOpen}
+          title="New Bot or Channel"
+          aria-label="New Bot or Channel"
           class="flex h-5 w-5 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
-          title="New Bot"
-          aria-label="New Bot"
         >
           <Plus class="h-3.5 w-3.5" />
         </button>
-      </div>
 
-      {#if workspaceStore.bots.length === 0}
-        <button
-          type="button"
-          onclick={() => uiStore.openNewBotModal()}
-          class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>New Bot</span>
-        </button>
-      {:else}
-        {#each workspaceStore.bots as bot (bot.id)}
-          {@const active = uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id}
-          {@const status = conversationsStore.botStatuses[bot.id] ?? 'idle'}
+        {#if createMenuOpen}
           <div
-            class="group flex items-center gap-1 rounded-xl transition-colors {active
-              ? 'bg-base-300/90 font-medium text-base-content'
-              : 'text-base-content/75 hover:bg-base-300/50 hover:text-base-content'}"
+            bind:this={createMenuPanelEl}
+            role="menu"
+            class="floating-panel absolute top-full right-0 z-40 mt-1 w-40 overflow-hidden rounded-xl border border-base-content/10 bg-base-200 p-1"
           >
             <button
               type="button"
-              onclick={() => selectBot(bot)}
-              class="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-1.5 text-left"
+              role="menuitem"
+              onclick={() => {
+                createMenuOpen = false;
+                uiStore.openNewBotModal();
+              }}
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-base-content/80 transition-colors hover:bg-base-300/70 hover:text-base-content"
             >
-              <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="xl" />
-              <span class="truncate">{bot.name}</span>
+              <UserPlus class="h-3.5 w-3.5 shrink-0 opacity-70" />
+              <span>New Bot</span>
             </button>
             <button
               type="button"
-              onclick={(e) => {
-                e.stopPropagation();
-                uiStore.openEditBotModal(bot.id);
+              role="menuitem"
+              onclick={() => {
+                createMenuOpen = false;
+                uiStore.newChannelModalOpen = true;
               }}
-              class="mr-1.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-100/70 hover:text-base-content group-hover:inline-flex"
-              title="Edit @{bot.slug}"
-              aria-label="Edit @{bot.slug}"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-base-content/80 transition-colors hover:bg-base-300/70 hover:text-base-content"
             >
-              <Pencil class="h-3 w-3" />
+              <Hash class="h-3.5 w-3.5 shrink-0 opacity-70" />
+              <span>New Channel</span>
             </button>
           </div>
-        {/each}
-      {/if}
+        {/if}
+      </div>
     </div>
-  </div>
-  {/if}
 
-  <!-- Compact Workspace + Settings/Theme Footer -->
-  <div class="flex items-center justify-between gap-2 border-t border-base-content/6 px-3 py-2.5">
+    {#if !uiStore.leftRailTeamCollapsed}
+      <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto pt-0.5">
+        {#if conversationsStore.channels.length > 0}
+          {#each conversationsStore.channels as channel (channel.id)}
+            {@const active =
+              uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id}
+            {@const running = conversationsStore.getActiveTurns(channel.id).length}
+            <button
+              type="button"
+              onclick={() => selectChannel(channel)}
+              class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition-colors {active
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <Hash class="h-3.5 w-3.5 shrink-0 opacity-55" />
+                <span class="truncate">{channel.title}</span>
+              </span>
+              {#if running > 0}
+                <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
+              {/if}
+            </button>
+          {/each}
+        {/if}
+
+        {#if workspaceStore.bots.length === 0}
+          <button
+            type="button"
+            onclick={() => uiStore.openNewBotModal()}
+            class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-base-content/45 transition-colors hover:bg-base-300/45 hover:text-base-content/80"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>New Bot</span>
+          </button>
+        {:else}
+          {#each workspaceStore.bots as bot (bot.id)}
+            {@const active = uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id}
+            {@const status = conversationsStore.botStatuses[bot.id] ?? 'idle'}
+            <div
+              class="group flex items-center gap-1 rounded-xl transition-colors {active
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/75 hover:bg-base-300/50 hover:text-base-content'}"
+            >
+              <button
+                type="button"
+                onclick={() => selectBot(bot)}
+                class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left"
+              >
+                <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="sm" />
+                <span class="truncate">{bot.name}</span>
+              </button>
+              <button
+                type="button"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  uiStore.openEditBotModal(bot.id);
+                }}
+                class="mr-1.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-100/70 hover:text-base-content group-hover:inline-flex"
+                title="Edit @{bot.slug}"
+                aria-label="Edit @{bot.slug}"
+              >
+                <Pencil class="h-3 w-3" />
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+  </section>
+
+  <div class="mx-3.5 h-px bg-base-content/6"></div>
+
+  <!-- Main Scrollable Projects & Code Sessions Section -->
+  <CodeRail />
+
+  <!-- Compact Utility Footer -->
+  <div class="relative flex items-center justify-between gap-1.5 border-t border-base-content/6 px-2.5 py-2">
     <button
       type="button"
       onclick={() => uiStore.setView('settings')}
-      class="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-base-300/50"
-      title="Workspace Settings"
+      class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-base-300/50"
+      title="{workspaceStore.workspace?.name ?? 'Singularity'} · {uiStore.wsState === 'connected'
+        ? 'Local Online'
+        : `WS ${uiStore.wsState}`}"
     >
       <span class="relative flex h-2 w-2 shrink-0 items-center justify-center">
         <span class="inline-block h-2 w-2 rounded-full {connectionDotClass}"></span>
       </span>
-      <div class="min-w-0 flex-1">
-        <div class="truncate text-[12px] font-medium text-base-content/90">
-          {workspaceStore.workspace?.name ?? 'Singularity'}
-        </div>
-        <div class="font-mono-tabular truncate text-[10px] text-base-content/40">
-          {uiStore.wsState === 'connected' ? 'Local · Online' : `WS ${uiStore.wsState}`}
-        </div>
-      </div>
+      <span class="truncate text-[12px] font-medium text-base-content/85">
+        {workspaceStore.workspace?.name ?? 'Singularity'}
+      </span>
     </button>
 
     <div class="flex shrink-0 items-center gap-0.5">
       <button
         type="button"
+        onclick={() => uiStore.setView('routines')}
+        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
+        'routines'
+          ? 'bg-base-300 text-base-content'
+          : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
+        title={routinesTooltip}
+        aria-label="Routines"
+      >
+        <Clock class="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onclick={() => uiStore.setView('services')}
+        class="relative flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
+        'services'
+          ? 'bg-base-300 text-base-content'
+          : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
+        title={servicesTooltip}
+        aria-label="Services"
+      >
+        <Server class="h-3.5 w-3.5" />
+        {#if servicesStore.crashedCount > 0}
+          <span
+            class="absolute top-1 right-1 inline-block h-1.5 w-1.5 rounded-full bg-error ring-1 ring-base-200"
+          ></span>
+        {:else if servicesStore.runningCount > 0}
+          <span
+            class="absolute top-1 right-1 inline-block h-1.5 w-1.5 rounded-full bg-success ring-1 ring-base-200"
+          ></span>
+        {/if}
+      </button>
+
+      <div class="relative">
+        <button
+          bind:this={moreToolsTriggerEl}
+          type="button"
+          onclick={() => (moreToolsOpen = !moreToolsOpen)}
+          aria-haspopup="menu"
+          aria-expanded={moreToolsOpen}
+          class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {moreToolsOpen ||
+          moreActive
+            ? 'bg-base-300 text-base-content'
+            : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
+          title="More Tools"
+          aria-label="More Tools"
+        >
+          <MoreHorizontal class="h-3.5 w-3.5" />
+        </button>
+
+        {#if moreToolsOpen}
+          <div
+            bind:this={moreToolsPanelEl}
+            role="menu"
+            class="floating-panel absolute right-0 bottom-full z-40 mb-2 w-44 overflow-hidden rounded-xl border border-base-content/10 bg-base-200 p-1"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreToolsOpen = false;
+                uiStore.setView('plugins');
+              }}
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              'plugins'
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
+            >
+              <Blocks class="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>Plugins &amp; MCP</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreToolsOpen = false;
+                uiStore.setView('providers');
+              }}
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              'providers'
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
+            >
+              <Cpu class="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>Providers</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreToolsOpen = false;
+                uiStore.openFilesInspector();
+              }}
+              class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-base-content/75 transition-colors hover:bg-base-300/65 hover:text-base-content"
+            >
+              <span class="flex items-center gap-2">
+                <FolderOpen class="h-3.5 w-3.5 shrink-0 opacity-75" />
+                <span>Workspace Files</span>
+              </span>
+              {#if uiStore.inspectorOpen && uiStore.inspectorTab === 'files'}
+                <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+              {/if}
+            </button>
+          </div>
+        {/if}
+      </div>
+
+      <button
+        type="button"
         onclick={() => uiStore.setView('settings')}
-        class="flex h-7 w-7 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
+        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
         'settings'
           ? 'bg-base-300 text-base-content'
           : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
@@ -414,10 +487,11 @@
       >
         <Settings class="h-3.5 w-3.5" />
       </button>
+
       <button
         type="button"
         onclick={() => uiStore.toggleTheme()}
-        class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-300/70 hover:text-base-content"
+        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-300/70 hover:text-base-content"
         title={uiStore.theme === 'singularity-dark'
           ? 'Switch to Light Theme'
           : 'Switch to Dark Theme'}

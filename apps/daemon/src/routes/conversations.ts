@@ -11,6 +11,7 @@ import {
   type Conversation,
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
+import type { BotSdlcOrchestrator } from '../bot-sdlc-orchestrator.js';
 import type { TurnOrchestrator } from '../orchestrator.js';
 import type { ProviderRuntimeAdapter } from './providers.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
@@ -25,6 +26,7 @@ export interface ConversationRoutesOptions {
   storage: StorageProvider;
   runtime: ProviderRuntimeAdapter;
   orchestrator: TurnOrchestrator;
+  botSdlcOrchestrator?: BotSdlcOrchestrator;
 }
 
 export function createConversationRoutes(
@@ -645,6 +647,60 @@ export function createConversationRoutes(
     const traceId = c.req.param('traceId');
     options.orchestrator.stopTrace(conv.id, traceId);
     return c.json({ ok: true, traceId });
+  });
+
+  router.get('/:id/bot-cycles', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    const pausedCycles = options.botSdlcOrchestrator
+      ? await options.botSdlcOrchestrator.listPausedCycles(workspaceId, conv.id)
+      : [];
+    return c.json({ pausedCycles });
+  });
+
+  router.post('/:id/bot-cycles/:botId/continue', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may resume autonomous Bot cycles' }, 403);
+    }
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    const bot = await options.storage.repos.bots.getById(c.req.param('botId'));
+    if (!bot || bot.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+    if (!options.botSdlcOrchestrator) {
+      return c.json({ ok: true, deliveredCount: 0 });
+    }
+    const result = await options.botSdlcOrchestrator.continueCycle(workspaceId, conv.id, bot.id);
+    return c.json(result);
+  });
+
+  router.post('/:id/bot-cycles/:botId/dismiss', async (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may dismiss autonomous Bot cycles' }, 403);
+    }
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+    const bot = await options.storage.repos.bots.getById(c.req.param('botId'));
+    if (!bot || bot.workspaceId !== workspaceId) {
+      return c.json({ error: 'Bot not found' }, 404);
+    }
+    if (!options.botSdlcOrchestrator) {
+      return c.json({ ok: true, dismissedCount: 0 });
+    }
+    const result = await options.botSdlcOrchestrator.dismissCycle(workspaceId, conv.id, bot.id);
+    return c.json(result);
   });
 
   return router;

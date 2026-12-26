@@ -7,6 +7,13 @@ export interface SkillContextSummary {
   path: string;
 }
 
+export interface ProjectContextSummary {
+  id: string;
+  name: string;
+  rootPath: string;
+  defaultBranch: string;
+}
+
 export interface ComposeSystemPromptInput {
   workspace: Workspace | null;
   bot: Bot;
@@ -15,6 +22,8 @@ export interface ComposeSystemPromptInput {
   /** Peer Bots that are members of the active Channel or Thread (when applicable). */
   channelMemberBots?: Bot[];
   enabledSkills?: SkillContextSummary[];
+  /** Registered Projects in the Workspace (readable read-only by Bots). */
+  registeredProjects?: ProjectContextSummary[];
   /** Relative paths inside bots/<slug>/memory/ (excluding handoff-*.md), sorted. */
   memoryFiles?: string[];
   /** Optional capped contents of bots/<slug>/memory/MEMORY.md. */
@@ -66,11 +75,21 @@ const SERVICE_USAGE_SECTION = [
   '- To wake a `service_event` Routine, POST JSON to the `SINGULARITY_SERVICE_EVENT_URL` environment variable.',
 ].join('\n');
 
+const CODE_SESSION_MANAGEMENT_SECTION = [
+  '## Code Session Management',
+  'You can inspect registered Projects and manage coding work through Code Sessions.',
+  '- Registered Projects and the managed Worktrees of Code Sessions you manage are readable read-only for planning and review; all repository edits happen inside Code Sessions.',
+  '- Use `launch_code_session` to dispatch 1–12 Code Sessions with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, and optional enabled `skills`). Dispatch 1 Code Session for focused work or a wave of parallel sessions for larger work.',
+  '- Use `list_code_sessions` and `read_code_session` for compact Checklist, Pull Request, and status standups instead of polling. Use `steer_code_session` to redirect any Code Session in a tree you manage.',
+  '- You auto-wake in one batched turn when your root Code Sessions complete, fail, or escalate. Cap automated fix retries around 2 attempts per Code Session before escalating unresolved issues to the human.',
+].join('\n');
+
 /** Leading sections that are byte-identical for every Bot. */
 const SHARED_PROCEDURE_SECTIONS = [
   SKILL_USAGE_SECTION,
   ROUTINE_USAGE_SECTION,
   SERVICE_USAGE_SECTION,
+  CODE_SESSION_MANAGEMENT_SECTION,
 ];
 
 /**
@@ -89,6 +108,7 @@ export function composeSystemPromptParts(
     peerBots,
     channelMemberBots,
     enabledSkills,
+    registeredProjects,
     memoryFiles,
     memoryIndexContent,
     userRules,
@@ -240,6 +260,15 @@ export function composeSystemPromptParts(
     );
     for (const skill of enabledSkills) {
       dynamicLines.push(`- ${skill.name}: ${skill.description} (${skill.path})`);
+    }
+  }
+
+  if (registeredProjects && registeredProjects.length > 0) {
+    dynamicLines.push('Registered Projects (read-only inspection; edits via Code Sessions):');
+    for (const project of registeredProjects) {
+      dynamicLines.push(
+        `- ${project.name} (id: ${project.id}, branch: ${project.defaultBranch}, path: "${project.rootPath}")`,
+      );
     }
   }
 

@@ -467,12 +467,16 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   // Last-match-wins: explicitly grant read-only or read-write access to attached Code Session
   // Worktrees / Project roots (including managed worktrees under <appInternalRoot>/worktrees/...).
   const readOnlyWorktreeRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
+  const writableWorktreeRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [
+    ...readOnlyWorktreeRoots,
+    ...writableWorktreeRoots,
+  ]);
   for (const resolved of readOnlyWorktreeRoots) {
     lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
-  const writableWorktreeRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
   for (const resolved of writableWorktreeRoots) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }

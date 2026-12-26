@@ -5,6 +5,7 @@ import {
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from '../approval-gate.js';
+import type { BotSdlcOrchestrator } from '../bot-sdlc-orchestrator.js';
 import {
   CodeSessionError,
   type CodeSessionOrchestrator,
@@ -15,6 +16,7 @@ export interface ApprovalRoutesOptions {
   storage: StorageProvider;
   approvalGate: ApprovalGate;
   codeSessionOrchestrator?: CodeSessionOrchestrator;
+  botSdlcOrchestrator?: BotSdlcOrchestrator;
 }
 
 export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<DaemonAppEnv> {
@@ -44,81 +46,182 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
     return c.json({ approvals });
   });
 
+  const inFlightApprovals = new Set<string>();
+
   router.post('/:id/resolve', async (c) => {
     const body = await parseJsonBody(c, ResolveApprovalInputSchema);
     if (!body.ok) return body.response;
 
     const ctx = c.get('requestContext');
-    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
-    const existing = await options.storage.repos.approvals.getById(c.req.param('id'));
-    if (
-      existing &&
-      existing.workspaceId === workspaceId &&
-      existing.status === 'pending' &&
-      (existing.category === 'code_split' || existing.category === 'code_spawn_continue') &&
-      options.codeSessionOrchestrator
-    ) {
-      if (body.data.decision === 'approve_always') {
-        return c.json(
-          {
-            error:
-              'Approve Always is not supported for Code Session or Project registration approvals',
-          },
-          400,
-        );
-      }
-      try {
-        if (existing.category === 'code_split') {
-          await options.codeSessionOrchestrator.treeOrchestrator.resolveCodeSplit(
+    if (ctx.actor.kind !== 'human') {
+      return c.json({ error: 'Only human actors may resolve Approvals' }, 403);
+    }
+
+    const approvalId = c.req.param('id');
+    if (inFlightApprovals.has(approvalId)) {
+      return c.json({ error: 'Approval is currently being resolved' }, 409);
+    }
+
+    inFlightApprovals.add(approvalId);
+    try {
+      const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+      const existing = await options.storage.repos.approvals.getById(approvalId);
+      const isSpecialResolution =
+        Boolean(existing) &&
+        existing!.workspaceId === workspaceId &&
+        existing!.status === 'pending' &&
+        (existing!.category === 'code_dispatch' ||
+          existing!.category === 'code_split' ||
+          existing!.category === 'code_spawn_continue');
+
+      if (
+        existing &&
+        existing.workspaceId === workspaceId &&
+        existing.status === 'pending' &&
+        existing.category === 'code_dispatch' &&
+        options.botSdlcOrchestrator
+      ) {
+        if (body.data.decision === 'approve_always') {
+          return c.json(
+            {
+              error:
+                'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
+            },
+            400,
+          );
+        }
+        try {
+          await options.botSdlcOrchestrator.resolveCodeDispatch(
             workspaceId,
             existing.id,
             body.data.decision,
             body.data.editedSplit,
           );
-        } else {
-          await options.codeSessionOrchestrator.treeOrchestrator.resolveSpawnContinue(
+        } catch (err) {
+          if (err instanceof CodeSessionError) {
+            return c.json(err.toResponseBody(), err.status);
+          }
+          return c.json(
+            { error: err instanceof Error ? err.message : 'Failed to resolve dispatch Approval' },
+            500,
+          );
+        }
+      } else if (
+        existing &&
+        existing.workspaceId === workspaceId &&
+        existing.status === 'pending' &&
+        existing.category === 'code_spawn_continue' &&
+        (existing.payload.kind === 'bot_dispatch' ||
+          (existing.botId !== null && existing.codeSessionId === null)) &&
+        options.botSdlcOrchestrator
+      ) {
+        if (body.data.decision === 'approve_always') {
+          return c.json(
+            {
+              error:
+                'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
+            },
+            400,
+          );
+        }
+        try {
+          await options.botSdlcOrchestrator.resolveBotSpawnContinue(
             workspaceId,
             existing.id,
             body.data.decision,
           );
+        } catch (err) {
+          if (err instanceof CodeSessionError) {
+            return c.json(err.toResponseBody(), err.status);
+          }
+          return c.json(
+            {
+              error:
+                err instanceof Error ? err.message : 'Failed to resolve dispatch continue Approval',
+            },
+            500,
+          );
         }
-      } catch (err) {
-        if (err instanceof CodeSessionError) {
-          return c.json(err.toResponseBody(), err.status);
+      } else if (
+        existing &&
+        existing.workspaceId === workspaceId &&
+        existing.status === 'pending' &&
+        (existing.category === 'code_split' || existing.category === 'code_spawn_continue') &&
+        options.codeSessionOrchestrator
+      ) {
+        if (body.data.decision === 'approve_always') {
+          return c.json(
+            {
+              error:
+                'Approve Always is not supported for Code Session or Project registration approvals',
+            },
+            400,
+          );
         }
+        try {
+          if (existing.category === 'code_split') {
+            await options.codeSessionOrchestrator.treeOrchestrator.resolveCodeSplit(
+              workspaceId,
+              existing.id,
+              body.data.decision,
+              body.data.editedSplit,
+            );
+          } else {
+            await options.codeSessionOrchestrator.treeOrchestrator.resolveSpawnContinue(
+              workspaceId,
+              existing.id,
+              body.data.decision,
+            );
+          }
+        } catch (err) {
+          if (err instanceof CodeSessionError) {
+            return c.json(err.toResponseBody(), err.status);
+          }
+          return c.json(
+            { error: err instanceof Error ? err.message : 'Failed to resolve tree Approval' },
+            500,
+          );
+        }
+      }
+
+      const result = await options.approvalGate.resolveApproval(
+        approvalId,
+        body.data.decision,
+        ctx.actor.id,
+        body.data.note,
+        workspaceId,
+      );
+
+      if (result.status === 'not_found') {
+        return c.json({ error: 'Approval not found' }, 404);
+      }
+      if (result.status === 'already_resolved') {
         return c.json(
-          { error: err instanceof Error ? err.message : 'Failed to resolve tree Approval' },
-          500,
+          { error: 'Approval already resolved', approval: result.approval },
+          409,
         );
       }
-    } else if (existing?.codeSessionId && options.codeSessionOrchestrator) {
-      await options.codeSessionOrchestrator.treeOrchestrator.resetUnattendedCount(
-        existing.codeSessionId,
-      );
-    }
+      if (result.status === 'invalid_decision') {
+        return c.json({ error: result.error }, 400);
+      }
 
-    const result = await options.approvalGate.resolveApproval(
-      c.req.param('id'),
-      body.data.decision,
-      ctx.actor.id,
-      body.data.note,
-      workspaceId,
-    );
+      if (!isSpecialResolution) {
+        if (result.approval.codeSessionId && options.codeSessionOrchestrator) {
+          await options.codeSessionOrchestrator.treeOrchestrator.resetUnattendedCount(
+            result.approval.codeSessionId,
+          );
+        }
+        if (result.approval.conversationId && options.botSdlcOrchestrator) {
+          await options.botSdlcOrchestrator
+            .onHumanConversationActivity(workspaceId, result.approval.conversationId)
+            .catch(() => undefined);
+        }
+      }
 
-    if (result.status === 'not_found') {
-      return c.json({ error: 'Approval not found' }, 404);
+      return c.json({ approval: result.approval });
+    } finally {
+      inFlightApprovals.delete(approvalId);
     }
-    if (result.status === 'already_resolved') {
-      return c.json(
-        { error: 'Approval already resolved', approval: result.approval },
-        409,
-      );
-    }
-    if (result.status === 'invalid_decision') {
-      return c.json({ error: result.error }, 400);
-    }
-
-    return c.json({ approval: result.approval });
   });
 
   return router;

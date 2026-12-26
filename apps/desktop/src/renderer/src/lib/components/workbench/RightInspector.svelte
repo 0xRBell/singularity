@@ -3,15 +3,14 @@
     Blocks,
     Check,
     FileText,
-    FolderOpen,
     Hash,
-    Info,
     MessageSquare,
     Pencil,
     Shield,
     Users,
     X,
   } from '@lucide/svelte';
+  import { projectChatCodeSessions } from '$lib/chat-code-sessions';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -24,6 +23,7 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
+  import ConversationCodeSessionsPanel from './ConversationCodeSessionsPanel.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import ThreadView from './ThreadView.svelte';
 
@@ -34,9 +34,7 @@
     codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
   );
   let isCodeInspector = $derived(
-    uiStore.activeSurface === 'code' &&
-      uiStore.activeView === 'chat' &&
-      Boolean(selectedCodeSession),
+    uiStore.activeView === 'code_session' && Boolean(selectedCodeSession),
   );
   let selectedConversation = $derived(
     conversationsStore.findById(uiStore.selectedConversationId) ?? null,
@@ -44,10 +42,66 @@
   let activeThread = $derived(
     conversationsStore.findById(uiStore.activeThreadId) ?? null,
   );
+  let sessionsScopedConversation = $derived(
+    uiStore.sessionsScopeConversationId
+      ? (conversationsStore.findById(uiStore.sessionsScopeConversationId) ?? selectedConversation)
+      : selectedConversation,
+  );
+  let sessionsScopedParent = $derived(
+    sessionsScopedConversation?.parentConversationId
+      ? (conversationsStore.findById(sessionsScopedConversation.parentConversationId) ?? null)
+      : null,
+  );
+  let sessionsScopedBot = $derived(
+    sessionsScopedConversation?.kind === 'channel'
+      ? null
+      : sessionsScopedConversation?.kind === 'thread'
+        ? sessionsScopedParent?.kind === 'direct_chat' &&
+          sessionsScopedParent.defaultResponderBotId
+          ? (workspaceStore.bots.find(
+              (b) => b.id === sessionsScopedParent.defaultResponderBotId,
+            ) ?? null)
+          : null
+        : (selectedBot ??
+            (sessionsScopedConversation?.kind === 'direct_chat' &&
+            sessionsScopedConversation.defaultResponderBotId
+              ? (workspaceStore.bots.find(
+                  (b) => b.id === sessionsScopedConversation.defaultResponderBotId,
+                ) ?? null)
+              : null)),
+  );
+  let sessionsProjection = $derived(
+    projectChatCodeSessions({
+      conversationId: sessionsScopedConversation?.id ?? '',
+      conversationKind:
+        sessionsScopedConversation?.kind ?? (sessionsScopedBot ? 'direct_chat' : 'channel'),
+      parentConversationKind: sessionsScopedParent?.kind ?? null,
+      directChatBotId:
+        sessionsScopedConversation?.kind === 'direct_chat' ||
+        (!sessionsScopedConversation && sessionsScopedBot)
+          ? (sessionsScopedBot?.id ?? sessionsScopedConversation?.defaultResponderBotId ?? null)
+          : null,
+      sessions: codeSessionsStore.sessions,
+      approvals: approvalsStore.approvals,
+      approvalsHydrated: approvalsStore.hydrated,
+    }),
+  );
   let selectedBotProfile = $derived(
     selectedBot
       ? workspaceStore.profiles.find((p) => p.id === selectedBot.defaultProviderProfileId)
       : null,
+  );
+  let selectedBotCodeProfile = $derived(
+    selectedBot?.defaultCodeProviderProfileId
+      ? workspaceStore.profiles.find((p) => p.id === selectedBot.defaultCodeProviderProfileId)
+      : null,
+  );
+  let hasBotImplementorDefaults = $derived(
+    Boolean(
+      selectedBot?.defaultCodeProviderProfileId ||
+        selectedBot?.defaultCodeModel ||
+        selectedBot?.defaultCodeReasoningLevel,
+    ),
   );
   let channelMemberIds = $derived.by(() => {
     if (!selectedConversation || selectedConversation.kind !== 'channel') return new Set<string>();
@@ -166,14 +220,14 @@
 </script>
 
 <aside
-  class="floating-panel flex h-full w-[296px] xl:w-[336px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
+  class="floating-panel flex h-full w-[312px] xl:w-[348px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
 >
   {#if isCodeInspector && selectedCodeSession}
     <div class="mb-2.5 flex items-center justify-between gap-2">
       <div class="truncate text-[12px] font-semibold text-base-content">Worktree Inspector</div>
       <button
         type="button"
-        onclick={() => uiStore.toggleInspector()}
+        onclick={() => uiStore.closeInspector()}
         class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
         title="Close Inspector (Cmd+\)"
         aria-label="Close Inspector"
@@ -185,49 +239,68 @@
   {:else}
   <div class="mb-3 flex items-center gap-1.5">
     <div
-      class="flex flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
+      class="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
     >
       <button
         type="button"
+        onclick={() => uiStore.openSessionsInspector(null)}
+        class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.inspectorTab ===
+        'sessions'
+          ? 'bg-base-300/90 text-base-content'
+          : 'text-base-content/55 hover:text-base-content'}"
+      >
+        <span>Sessions</span>
+        {#if sessionsProjection.chip.visible}
+          <span
+            class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===
+            'warn'
+              ? 'bg-warning'
+              : sessionsProjection.chip.tone === 'accent'
+                ? 'bg-primary animate-pulse'
+                : sessionsProjection.chip.tone === 'err'
+                  ? 'bg-error'
+                  : 'bg-base-content/40'}"
+          ></span>
+        {/if}
+      </button>
+      <button
+        type="button"
         onclick={() => uiStore.setInspectorTab('details')}
-        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.inspectorTab ===
         'details'
           ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
-        <Info class="h-3 w-3" />
         <span>Details</span>
       </button>
       <button
         type="button"
         onclick={() => uiStore.setInspectorTab('thread')}
-        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.inspectorTab ===
         'thread'
           ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
-        <MessageSquare class="h-3 w-3" />
         <span>Thread</span>
         {#if activeThread}
-          <span class="inline-block h-1.5 w-1.5 rounded-full bg-primary"></span>
+          <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
         {/if}
       </button>
       <button
         type="button"
         onclick={() => uiStore.setInspectorTab('files')}
-        class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors {uiStore.inspectorTab ===
+        class="flex flex-auto items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors {uiStore.inspectorTab ===
         'files'
           ? 'bg-base-300/90 text-base-content'
           : 'text-base-content/55 hover:text-base-content'}"
       >
-        <FolderOpen class="h-3 w-3" />
         <span>Files</span>
       </button>
     </div>
 
     <button
       type="button"
-      onclick={() => uiStore.toggleInspector()}
+      onclick={() => uiStore.closeInspector()}
       class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
       title="Close Inspector (Cmd+\)"
       aria-label="Close Inspector"
@@ -236,7 +309,16 @@
     </button>
   </div>
 
-  {#if uiStore.inspectorTab === 'files'}
+  {#if uiStore.inspectorTab === 'sessions'}
+    <ConversationCodeSessionsPanel
+      conversation={sessionsScopedConversation}
+      bot={sessionsScopedBot}
+      parentConversationKind={sessionsScopedParent?.kind ?? null}
+      onBackToThread={sessionsScopedConversation?.kind === 'thread' && activeThread
+        ? () => uiStore.setInspectorTab('thread')
+        : undefined}
+    />
+  {:else if uiStore.inspectorTab === 'files'}
     <FileBrowser />
   {:else if uiStore.inspectorTab === 'thread'}
     {#if activeThread}
@@ -496,6 +578,50 @@
             <div class="flex items-center justify-between gap-2">
               <span class="text-base-content/50">Reasoning</span>
               <Badge tone="neutral">{selectedBot.defaultReasoningLevel}</Badge>
+            </div>
+          {/if}
+          {#if hasBotImplementorDefaults}
+            {@const effectiveCodeProf = selectedBotCodeProfile ?? selectedBotProfile}
+            {@const codeModelObj = selectedBot.defaultCodeModel
+              ? effectiveCodeProf?.modelCatalog?.models.find(
+                  (m) => m.id === selectedBot.defaultCodeModel,
+                )
+              : null}
+            <div class="space-y-1.5 border-t border-base-content/6 pt-2">
+              <div class="text-[10.5px] font-medium tracking-wide text-base-content/45 uppercase">
+                Implementor Defaults
+              </div>
+              {#if selectedBot.defaultCodeProviderProfileId}
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-base-content/50">Code Provider</span>
+                  <Badge tone="neutral">
+                    {selectedBotCodeProfile?.name ?? selectedBot.defaultCodeProviderProfileId}
+                  </Badge>
+                </div>
+              {/if}
+              {#if selectedBot.defaultCodeModel}
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-base-content/50">Code Model</span>
+                  <span class="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-base-content/80">
+                    <ModelIcon
+                      modelId={selectedBot.defaultCodeModel}
+                      modelName={codeModelObj?.name}
+                      driverId={effectiveCodeProf?.driverId}
+                      profileName={effectiveCodeProf?.name}
+                      class="h-3.5 w-3.5"
+                    />
+                    <span class="font-mono-tabular truncate">
+                      {codeModelObj?.name ?? selectedBot.defaultCodeModel}
+                    </span>
+                  </span>
+                </div>
+              {/if}
+              {#if selectedBot.defaultCodeReasoningLevel}
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-base-content/50">Code Reasoning</span>
+                  <Badge tone="neutral">{selectedBot.defaultCodeReasoningLevel}</Badge>
+                </div>
+              {/if}
             </div>
           {/if}
           <div class="flex items-center justify-between gap-2">

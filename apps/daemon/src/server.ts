@@ -16,6 +16,7 @@ import { RoutineEngine } from './automation/routine-engine.js';
 import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
+import { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
 import { CodeGitMcpServer } from './code/code-git-mcp.js';
 import { CodeSessionMcpServer } from './code/code-session-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
@@ -78,6 +79,7 @@ export interface RunningDaemon {
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
   readonly codeSessionOrchestrator: CodeSessionOrchestrator;
+  readonly botSdlcOrchestrator: BotSdlcOrchestrator;
   readonly gitWorktree: GitWorktreeService;
   readonly harnessMcp: HarnessMcpServer;
   readonly codeSessionMcp: CodeSessionMcpServer;
@@ -95,6 +97,7 @@ export interface DaemonRuntimeContext {
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
   codeSessionOrchestrator: CodeSessionOrchestrator;
+  botSdlcOrchestrator: BotSdlcOrchestrator;
   gitWorktree: GitWorktreeService;
   harnessMcp: HarnessMcpServer;
   codeSessionMcp: CodeSessionMcpServer;
@@ -198,8 +201,23 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   codeGitMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
   codeSessionMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
 
-  harnessMcp.setCodeSessionDependencies({ codeSessionOrchestrator, gitWorktree });
+  const botSdlcOrchestrator = new BotSdlcOrchestrator({
+    storage: options.storage,
+    gitWorktree,
+    approvalGate,
+    wsHub,
+    codeSessionOrchestrator,
+    conversationHost: orchestrator,
+  });
+
+  harnessMcp.setCodeSessionDependencies({
+    codeSessionOrchestrator,
+    botSdlcOrchestrator,
+    gitWorktree,
+  });
   orchestrator.setCodeSessionOrchestrator(codeSessionOrchestrator);
+  orchestrator.setBotSdlcOrchestrator(botSdlcOrchestrator);
+  codeSessionOrchestrator.setBotSdlcOrchestrator(botSdlcOrchestrator);
   codeSessionOrchestrator.setBotConsultRunner((params) =>
     orchestrator.runBotCodeSessionConsult(params),
   );
@@ -445,6 +463,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       storage: options.storage,
       runtime,
       orchestrator,
+      botSdlcOrchestrator,
     }),
   );
 
@@ -454,6 +473,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       storage: options.storage,
       approvalGate,
       codeSessionOrchestrator,
+      botSdlcOrchestrator,
     }),
   );
 
@@ -566,6 +586,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    botSdlcOrchestrator,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,
@@ -591,6 +612,7 @@ export async function startDaemonServer(
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    botSdlcOrchestrator,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,
@@ -676,6 +698,7 @@ export async function startDaemonServer(
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    botSdlcOrchestrator,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,

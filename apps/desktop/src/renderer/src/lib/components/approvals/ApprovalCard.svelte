@@ -16,7 +16,9 @@
   }
 
   let { approval, inline = false }: Props = $props();
-  let isSplit = $derived(approval.category === 'code_split');
+  let isSplit = $derived(
+    approval.category === 'code_split' || approval.category === 'code_dispatch',
+  );
 
   let note = $state('');
   let showNote = $state(false);
@@ -50,6 +52,7 @@
     plugin_install: 'Plugin Install',
     project_register: 'Register Project',
     code_split: 'Split Code Session',
+    code_dispatch: 'Dispatch Code Sessions',
     code_spawn_continue: 'Continue Spawning',
   };
 

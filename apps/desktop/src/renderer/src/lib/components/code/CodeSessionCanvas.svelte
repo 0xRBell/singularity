@@ -8,6 +8,7 @@
   import {
     AlertTriangle,
     Archive,
+    ArrowLeft,
     ArrowUp,
     Check,
     Code2,
@@ -41,6 +42,7 @@
     extractLockConflict,
   } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
@@ -302,8 +304,19 @@
   async function openCounterpart(targetId: string): Promise<void> {
     const target = codeSessionsStore.getSession(targetId);
     const projectId = target?.mounts[0]?.worktree.projectId ?? null;
-    uiStore.selectCodeSession(targetId, projectId);
+    uiStore.selectCodeSession(targetId, projectId, { preserveReturnContext: true });
     await codeSessionsStore.openSession(targetId).catch(() => {});
+  }
+
+  async function handleNavigateBack(): Promise<void> {
+    const ctx = uiStore.navigateBackFromCodeSession();
+    if (!ctx) return;
+    if (ctx.conversationId) {
+      await conversationsStore.openConversation(ctx.conversationId).catch(() => {});
+    }
+    if (ctx.kind === 'thread' && ctx.threadId) {
+      await conversationsStore.openConversation(ctx.threadId).catch(() => {});
+    }
   }
 
   async function handleArchive(forceDirty = false): Promise<void> {
@@ -347,7 +360,11 @@
       await codeSessionsStore.deleteSession(deletedId, forceDirty);
       dirtyDialog = null;
       if (uiStore.selectedCodeSessionId === deletedId) {
-        uiStore.selectCodeSession(null);
+        if (uiStore.returnContext) {
+          await handleNavigateBack();
+        } else {
+          uiStore.selectCodeSession(null);
+        }
       }
     } catch (err) {
       const dirty = extractDirtyWorktrees(err);
@@ -421,6 +438,20 @@
         : ''}"
     >
       <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-2">
+        {#if uiStore.returnContext}
+          <button
+            type="button"
+            onclick={() => void handleNavigateBack()}
+            data-testid="code-session-back-breadcrumb"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/65 transition-colors hover:bg-base-200/80 hover:text-base-content"
+            title="Back to {uiStore.returnContext.label}"
+          >
+            <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+            <span class="max-w-[10rem] truncate">Back to {uiStore.returnContext.label}</span>
+          </button>
+          <span class="h-3.5 w-px shrink-0 bg-base-content/12" aria-hidden="true"></span>
+        {/if}
+
         <span class="max-w-[9rem] shrink-0 truncate text-[13px] font-medium text-base-content/50">
           {projectName}
         </span>

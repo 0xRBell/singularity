@@ -1,9 +1,12 @@
 import type {
   Approval,
   Bot,
+  BotCyclePausedState,
+  ContinueBotCycleResponse,
   Conversation,
   CreateBotInput,
   CreateProviderProfileInput,
+  DismissBotCycleResponse,
   GenerateBotAvatarInput,
   GenerateBotAvatarResponse,
   Message,
@@ -648,6 +651,27 @@ export class DaemonClient {
   stopTrace(conversationId: string, traceId: string): Promise<{ ok: boolean; traceId: string }> {
     return this.request<{ ok: boolean; traceId: string }>(
       `/conversations/${encodeURIComponent(conversationId)}/traces/${encodeURIComponent(traceId)}/stop`,
+      { method: 'POST' },
+    );
+  }
+
+  async listBotCycles(conversationId: string): Promise<BotCyclePausedState[]> {
+    const raw = await this.request<unknown>(
+      `/conversations/${encodeURIComponent(conversationId)}/bot-cycles`,
+    );
+    return normalizeList<BotCyclePausedState>(raw, 'pausedCycles');
+  }
+
+  continueBotCycle(conversationId: string, botId: string): Promise<ContinueBotCycleResponse> {
+    return this.request<ContinueBotCycleResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/bot-cycles/${encodeURIComponent(botId)}/continue`,
+      { method: 'POST' },
+    );
+  }
+
+  dismissBotCycle(conversationId: string, botId: string): Promise<DismissBotCycleResponse> {
+    return this.request<DismissBotCycleResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/bot-cycles/${encodeURIComponent(botId)}/dismiss`,
       { method: 'POST' },
     );
   }

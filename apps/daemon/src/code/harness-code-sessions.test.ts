@@ -322,6 +322,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -683,22 +684,27 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
   });
 
   it('refuses launch_code_session on unknown projectId or raw path and instructs Bot to call register_project', async () => {
+    const sampleBrief = {
+      goal: 'Fix tests',
+      owns: ['src/**'],
+      constraints: [],
+      acceptanceCheck: 'pnpm test passes',
+      sharedDecisions: [],
+    };
     const unknownRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
-      projectId: 'proj_does_not_exist',
-      prompt: 'Fix tests',
+      sessions: [{ title: 'Fix tests', projectId: 'proj_does_not_exist', brief: sampleBrief }],
     });
     expect(unknownRes.isError).toBe(true);
     expect(unknownRes.text).toContain('register_project');
 
     const pathRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
-      projectId: repoPath,
-      prompt: 'Fix tests',
+      sessions: [{ title: 'Fix tests', projectId: repoPath, brief: sampleBrief }],
     });
     expect(pathRes.isError).toBe(true);
     expect(pathRes.text).toContain('register_project');
   });
 
-  it('launches non-blocking in code_default, rejects disallowed params, enforces steer ownership, and omits tool blocks on read', async () => {
+  it('launches via code_dispatch into code_loose, rejects disallowed params, enforces tree steer ownership, and omits tool blocks on read', async () => {
     // Register project via REST (human)
     const regRes = await fetch(`${daemon.url}/api/v1/projects`, {
       method: 'POST',
@@ -711,50 +717,66 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(regRes.status).toBe(201);
     const { project } = (await regRes.json()) as { project: Project };
 
-    // Reject autonomyPolicy: 'code_loose' on launch_code_session
+    const sampleBrief = {
+      goal: 'Implement feature X',
+      owns: ['src/**'],
+      constraints: ['Keep API stable'],
+      acceptanceCheck: 'Tests pass',
+      sharedDecisions: [],
+    };
+
+    // Reject autonomyPolicy: 'code_loose' on launch_code_session entry
     const badLaunch = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
-      projectId: project.id,
-      prompt: 'Attempt loose mode',
-      autonomyPolicy: 'code_loose',
+      sessions: [
+        {
+          title: 'Attempt loose mode',
+          projectId: project.id,
+          brief: sampleBrief,
+          autonomyPolicy: 'code_loose',
+        },
+      ],
     });
     expect(badLaunch.isError).toBe(true);
     expect(badLaunch.text).toContain('autonomyPolicy');
 
-    // Launch non-blocking with a gated turn
+    // Launch via workspace_auto Bot -> raises editable code_dispatch Approval
+    const launchRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
+      sessions: [
+        {
+          title: 'Feature X',
+          projectId: project.id,
+          brief: sampleBrief,
+        },
+      ],
+    });
+    expect(launchRes.isError).toBe(false);
+    expect(launchRes.json?.status).toBe('pending_approval');
+    const approvalId = String(launchRes.json?.approvalId);
+    expect(approvalId).toBeTruthy();
+
+    // Gate turn 1 and approve dispatch -> launches non-blocking in Auto (code_loose)
     const turn1Gate = createDeferred();
     turnGates.push(turn1Gate);
     const turn1Started = createDeferred();
     promptStarted.push(turn1Started.resolve);
     emitToolBlocksOnPrompt = true;
 
-    const launchRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
-      projectId: project.id,
-      prompt: 'Implement feature X',
-      title: 'Feature X',
-    });
-    expect(launchRes.isError).toBe(false);
-    expect(launchRes.json?.status).toBe('running');
-    const codeSessionId = String(launchRes.json?.codeSessionId);
-    const turnId1 = String(launchRes.json?.turnId);
-    expect(codeSessionId).toMatch(/^cs_/);
-    expect(turnId1).toBeTruthy();
+    const approveRes = await resolveApprovalViaRest(approvalId, 'approve_once');
+    expect(approveRes.status).toBe(200);
 
-    const launchedWorktrees = launchRes.json?.worktrees as Array<{
-      id: string;
-      path: string;
-      branch: string;
-      origin: string;
-      role: string;
-    }>;
-    expect(launchedWorktrees).toHaveLength(1);
-    expect(launchedWorktrees[0]?.origin).toBe('managed');
+    const sessionsAfterApprove = await storage.repos.codeSessions.list(workspaceId, {
+      linkedBotId: bot1Id,
+    });
+    expect(sessionsAfterApprove).toHaveLength(1);
+    const codeSessionId = sessionsAfterApprove[0]!.id;
+    expect(codeSessionId).toMatch(/^cs_/);
 
     // Verify returned BEFORE turn 1 finished
     expect(daemon.codeSessionOrchestrator.getRuntimeState(codeSessionId)).toBe('running');
     const storedSession = await storage.repos.codeSessions.getById(codeSessionId);
     expect(storedSession?.linkedBotId).toBe(bot1Id);
     expect(storedSession?.linkedConversationId).toBe(conv1Id);
-    expect(storedSession?.autonomyPolicy).toBe('code_default');
+    expect(storedSession?.autonomyPolicy).toBe('code_loose');
 
     // Wait for mock ACP turn 1 to actually start, confirm no singularity-harness MCP server
     await turn1Started.promise;
@@ -848,7 +870,6 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(steerRes.json?.codeSessionId).toBe(codeSessionId);
     expect(steerRes.json?.status).toBe('running');
     expect(steerRes.json?.turnId).toBeTruthy();
-    expect(steerRes.json?.turnId).not.toBe(turnId1);
 
     await turn2Started.promise;
     expect(daemon.codeSessionOrchestrator.getRuntimeState(codeSessionId)).toBe('running');
@@ -910,8 +931,8 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     expect(payload.worktrees[0]?.prStatus?.number).toBe(42);
     expect(Object.keys(payload)).not.toContain('blocks');
 
-    // Child Code Session (parentCodeSessionId !== null) MUST still be refused for steer,
-    // while read_code_session is allowed for a child in a tree the Bot launched
+    // Child Code Session in a tree the Bot manages is readable and steerable by the owning Bot,
+    // while cross-Bot steer remains refused
     const childSession: CodeSession = {
       ...storedSession!,
       id: 'cs_child_test',
@@ -921,12 +942,22 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     };
     await storage.repos.codeSessions.upsert(childSession);
 
-    const childSteer = await callHarnessMcp(daemon.url, bot1Token, 'steer_code_session', {
+    const crossChildSteer = await callHarnessMcp(daemon.url, bot2Token, 'steer_code_session', {
       codeSessionId: childSession.id,
       message: 'Should fail',
     });
-    expect(childSteer.isError).toBe(true);
-    expect(childSteer.text.toLowerCase()).toContain('not authorized');
+    expect(crossChildSteer.isError).toBe(true);
+    expect(crossChildSteer.text.toLowerCase()).toContain('not authorized');
+
+    const childSteer = await callHarnessMcp(daemon.url, bot1Token, 'steer_code_session', {
+      codeSessionId: childSession.id,
+      message: 'Owning bot follow-up on child',
+    });
+    expect(childSteer.isError).toBe(false);
+    await waitFor(
+      () => daemon.codeSessionOrchestrator.getRuntimeState(childSession.id),
+      (state) => state === 'idle',
+    );
 
     const childRead = await callHarnessMcp(daemon.url, bot1Token, 'read_code_session', {
       codeSessionId: childSession.id,
@@ -998,12 +1029,29 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     const { project } = (await regRes.json()) as { project: Project };
 
     const launchRes = await callHarnessMcp(daemon.url, bot1Token, 'launch_code_session', {
-      projectId: project.id,
-      prompt: 'Initial Bot-launched task',
-      title: 'Bot Linked Session',
+      sessions: [
+        {
+          title: 'Bot Linked Session',
+          projectId: project.id,
+          brief: {
+            goal: 'Initial Bot-launched task',
+            owns: ['src/**'],
+            constraints: [],
+            acceptanceCheck: 'Tests pass',
+            sharedDecisions: [],
+          },
+        },
+      ],
     });
     expect(launchRes.isError).toBe(false);
-    const codeSessionId = String(launchRes.json?.codeSessionId);
+    expect(launchRes.json?.status).toBe('pending_approval');
+    const approveRes = await resolveApprovalViaRest(String(launchRes.json?.approvalId), 'approve_once');
+    expect(approveRes.status).toBe(200);
+    const launchedSessions = await storage.repos.codeSessions.list(workspaceId, {
+      linkedBotId: bot1Id,
+    });
+    expect(launchedSessions).toHaveLength(1);
+    const codeSessionId = launchedSessions[0]!.id;
 
     await waitFor(
       () => daemon.codeSessionOrchestrator.getRuntimeState(codeSessionId),

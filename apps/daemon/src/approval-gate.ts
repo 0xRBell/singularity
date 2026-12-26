@@ -3124,11 +3124,15 @@ export class ApprovalGate {
       if (
         decision === 'approve_always' &&
         ((existing.codeSessionId !== null && existing.botId === null) ||
-          existing.category === 'project_register')
+          existing.category === 'project_register' ||
+          existing.category === 'code_dispatch' ||
+          existing.category === 'code_split' ||
+          existing.category === 'code_spawn_continue')
       ) {
         return {
           status: 'invalid_decision',
-          error: 'Approve Always is not supported for Code Session or Project registration approvals',
+          error:
+            'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
         };
       }
 
