@@ -1,18 +1,20 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Chat UI: Clearer Visual Design & Chunked Progress Responses
 
 **One-liner:** Singularity owns chronological turn-block persistence, deterministic step/status derivation, unified message rendering across all four desktop chat surfaces, GitHub PR link chips, and list-aware composing; **Drivers** continue emitting raw ACP `session/update` events unchanged.
 **Status:** Implemented
 **Depends on:** Core chat and **Code Session** pipelines (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`).
-**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0009](../docs/adr/0009-interleaved-turn-blocks.md), [06-ui-ux-design.md](./06-ui-ux-design.md), Linear `SIN-2`.
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0014](../../docs/adr/0014-interleaved-turn-blocks.md), [06-ui-ux-design.md](../06-ui-ux-design.md), Linear `SIN-2`.
 
 ---
 
 ## 1. Non-Goals & Scope Fence
 - Do **NOT** build a mobile UI or responsive mobile breakpoint (desktop enforces `minWidth: 960`; the narrowest chat surface is the `296–336px` **Thread** inspector).
-- Do **NOT** split a single **Bot** or **Code Session** turn into multiple separate `Message` or `CodeMessage` rows (`ADR-0009`).
+- Do **NOT** split a single **Bot** or **Code Session** turn into multiple separate `Message` or `CodeMessage` rows (`ADR-0014`).
 - Do **NOT** add an LLM summarizer call or require a custom prompt protocol to generate progress summaries (all step summaries and live status labels are derived deterministically from the ACP event stream).
-- Do **NOT** drop `contentMd` from `Message`, `CodeMessage`, or SQLite (`ADR-0009` retains `contentMd` as a derived projection for search, previews, legacy readers, and **Session Handoff**).
-- Do **NOT** implement chat **Attachments** upload or rendering (scoped separately in [09-attachments.md](./09-attachments.md)).
+- Do **NOT** drop `contentMd` from `Message`, `CodeMessage`, or SQLite (`ADR-0014` retains `contentMd` as a derived projection for search, previews, legacy readers, and **Session Handoff**).
+- Do **NOT** implement chat **Attachments** upload or rendering (scoped separately in [09-attachments.md](../09-attachments.md)).
 - Do **NOT** replace the Composer `<textarea>` with a `contenteditable` / WYSIWYG rich-text editor, and do **NOT** add a permanent keyboard-shortcut hint bar to the resting Composer.
 - Do **NOT** convert non-GitHub PR URLs (GitLab, Bitbucket) or bare `#123` / `owner/repo#123` tokens without a full GitHub PR URL into PR chips.
 - Do **NOT** add Shiki syntax highlighting to fenced code blocks in this spec.
@@ -23,7 +25,7 @@
 ## 2. Invariants & Security Boundaries
 Every rule below is a hard Pass/Fail invariant:
 
-1. **Chronological block persistence & `contentMd` projection (`ADR-0009`):** During every **Bot** and **Code Session** turn, every `message.delta` appends to the trailing `{ kind: 'text' }` block in `blocks` (or pushes a new `{ kind: 'text' }` block whenever a non-`'text'` block was pushed since the previous text delta), while continuing to maintain `contentMd` as the concatenated markdown projection. Legacy rows with `blocks` containing zero `'text'` blocks MUST remain valid and render gracefully (activity blocks above `contentMd`).
+1. **Chronological block persistence & `contentMd` projection (`ADR-0014`):** During every **Bot** and **Code Session** turn, every `message.delta` appends to the trailing `{ kind: 'text' }` block in `blocks` (or pushes a new `{ kind: 'text' }` block whenever a non-`'text'` block was pushed since the previous text delta), while continuing to maintain `contentMd` as the concatenated markdown projection. Legacy rows with `blocks` containing zero `'text'` blocks MUST remain valid and render gracefully (activity blocks above `contentMd`).
 2. **Zero orphaned in-progress state:** When a turn ends via cancellation (`turn.interrupted` / `code_session.turn_interrupted`), failure (`turn.failed` / `code_session.turn_failed`), or daemon boot crash recovery (`markInFlightInterrupted`), every `tool_call` block (and nested `delegation.toolCalls` item) with `status === 'running'` MUST transition to `'cancelled'` (on interruption/recovery) or `'failed'` (on failure). No completed, interrupted, or failed turn may render an active spinner or *"Working…"* indicator.
 3. **Structured turn failure without mutating `contentMd`:** On turn failure, `apps/daemon` MUST record the redacted error as a `{ kind: 'error', message }` block in `blocks` (and in the `turn.failed` / `code_session.turn_failed` payload) and MUST NOT append `\n\nError: ...` onto `contentMd`. Secrets remain redacted via existing daemon error redaction before persistence or broadcast.
 4. **Unified rendering across all four chat surfaces:** **Direct Chats**, **Channels**, **Threads** (`compact` mode in `RightInspector`), and **Code Sessions** (`CodeSessionCanvas`) MUST all render turn timelines through the shared `TurnTimeline.svelte` component and `MarkdownContent.svelte` (including human messages in `TimelineEntry.svelte`). All Svelte components MUST use Svelte 5 pure runes (`$state`, `$derived`, `$effect`, `$props`, `{@render}`) and zero `{@html}`.
@@ -37,7 +39,7 @@ Every rule below is a hard Pass/Fail invariant:
    - `Tab` / `Shift+Tab` indents/outdents by 2 spaces when the cursor is on a list line and no `@`/`/` autocomplete popup is open. When an autocomplete popup is open, `Tab` retains its existing accept-candidate behavior.
    - The contextual hint (`Shift+Enter · next item`) appears in the composer footer ONLY while the cursor is on a list line; it is hidden in the resting composer.
    - Auto-grow adjusts textarea height from `rows` up to 8 rows (scrolling internally beyond 8 rows) while keeping `SkillComposerMirror` height and `scrollTop` synchronized.
-7. **Visual craft & theme parity:** Both `singularity-light` and `singularity-dark` themes follow [06-ui-ux-design.md](./06-ui-ux-design.md): unboxed editorial prose for the final **Bot**/**Code Session** response, higher-contrast tonal human bubbles with subtle hairline borders, a distinct muted left work-rail grouping intermediate steps and active progress, and zero neon gradients, fake glassmorphism, or stacked badge clutter.
+7. **Visual craft & theme parity:** Both `singularity-light` and `singularity-dark` themes follow [06-ui-ux-design.md](../06-ui-ux-design.md): unboxed editorial prose for the final **Bot**/**Code Session** response, higher-contrast tonal human bubbles with subtle hairline borders, a distinct muted left work-rail grouping intermediate steps and active progress, and zero neon gradients, fake glassmorphism, or stacked badge clutter.
 
 ---
 
@@ -231,7 +233,7 @@ Composer footer when cursor is on a list line:
 - `(M5)` `buildTurnTimeline` groups silent tool bursts into deterministic 1-line summaries, derives dynamic `activeStatusLabel` (with *"Working…"* fallback), keeps `thought` blocks collapsed inside their step, folds > 4 completed steps, collapses steps by default in `compact` **Thread** mode, and handles legacy rows with zero `'text'` blocks.
 
 ### Manual / Visual Checks
-- Visually inspect rendered **Direct Chat**, **Channel**, **Thread** (`296–336px` Right Inspector), and **Code Session** views in both `singularity-light` and `singularity-dark` themes (via the `browser` subagent) against [06-ui-ux-design.md](./06-ui-ux-design.md):
+- Visually inspect rendered **Direct Chat**, **Channel**, **Thread** (`296–336px` Right Inspector), and **Code Session** views in both `singularity-light` and `singularity-dark` themes (via the `browser` subagent) against [06-ui-ux-design.md](../06-ui-ux-design.md):
   - Multi-step streaming turn shows dynamic live status row, discrete completed steps on the work rail, and unboxed final prose.
   - Cancelled and failed mid-turn states show zero orphaned spinners and clear terminal footers.
   - GitHub PR links render as compact clickable `#<number>` chips in both human and **Bot**/**Code Session** messages.

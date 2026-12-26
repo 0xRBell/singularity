@@ -84,7 +84,7 @@
     return filtered.length > 0 ? filtered : workspaceStore.bots;
   });
 
-  // Explicit responder indicator per designs/02-bots-collaboration-and-filesystem.md Section 2
+  // Explicit responder indicator per designs/archive/02-bots-collaboration-and-filesystem.md Section 2
   let expectedResponderBot = $derived.by(() => {
     const lastBotMsg = [...messages].reverse().find((m) => m.actor.kind === 'bot');
     if (lastBotMsg) {

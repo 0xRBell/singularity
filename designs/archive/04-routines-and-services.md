@@ -1,3 +1,5 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Routines, Deterministic Services & Autonomy Governance
 
 Singularity separates automation into two composable first-class primitives—**Routines** (triggers that execute deterministic checks or wake **Bots**) and **Services** (always-on supervised deterministic runtimes)—governed by per-**Bot** **Autonomy Policies** and a unified **Approval** Queue.

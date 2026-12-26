@@ -1,8 +1,10 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Bots, Multi-Bot Collaboration & Workspace Filesystem
 
 This document specifies how **Bots** are modeled, how human-to-bot and bot-to-bot collaboration works across **Direct Chats**, **Channels**, and **Threads**, how system prompts are layered, and how the **Workspace** filesystem enforces `home/private` boundaries through a toggleable isolation seam.
 
-Coding work on a repository is a **Code Session**, not a **Bot** turn. Phase 6 is [`07-code-sessions.md`](./07-code-sessions.md). Phase 7 nesting is [`08-orchestration.md`](./08-orchestration.md). Human **Attachments** on conversation messages are specified in [`09-attachments.md`](./09-attachments.md).
+Coding work on a repository is a **Code Session**, not a **Bot** turn. Phase 6 is [`07-code-sessions.md`](./07-code-sessions.md). Phase 7 nesting is [`08-orchestration.md`](./08-orchestration.md). Human **Attachments** on conversation messages are specified in [`09-attachments.md`](../09-attachments.md).
 
 ---
 

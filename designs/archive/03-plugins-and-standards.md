@@ -1,3 +1,5 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Plugins, Harness Standards & Credential Vault
 
 Singularity shares integrations at the app level across all **Bots** (with per-**Bot** enable/disable overrides) through a modular **Plugin** architecture in `packages/plugins`. Every standard agent-harness primitive—**MCP Servers**, **Skills**, `AGENTS.md` rules, Lifecycle Hooks, custom ACP **Drivers**, and external **Connectors**—plugs cleanly into one unified model.
@@ -6,7 +8,7 @@ Singularity shares integrations at the app level across all **Bots** (with per-*
 
 ## 1. Domain Boundaries
 
-Per [`GLOSSARY.md`](../GLOSSARY.md), four distinct primitives prevent overlap:
+Per [`GLOSSARY.md`](../../GLOSSARY.md), four distinct primitives prevent overlap:
 
 | Primitive | Role | Shared Scope |
 | --- | --- | --- |
@@ -128,7 +130,7 @@ Plugins and power users can attach deterministic **Lifecycle Hooks** to intercep
 
 | Hook Event | Trigger Point | Allowed Actions |
 | --- | --- | --- |
-| `before_turn` | Before sending a prompt to an ACP **Session** | Inject context note, rewrite metadata, or block. May read **Attachment** metadata; cannot strip ACP `image` or `resource_link` blocks ([`09-attachments.md`](./09-attachments.md)) |
+| `before_turn` | Before sending a prompt to an ACP **Session** | Inject context note, rewrite metadata, or block. May read **Attachment** metadata; cannot strip ACP `image` or `resource_link` blocks ([`09-attachments.md`](../09-attachments.md)) |
 | `after_turn` | After a **Bot** completes a turn | Log metrics, trigger follow-up event, post-process |
 | `before_tool` | When an ACP agent requests permission or calls a harness tool | Auto-approve, escalate to human **Approval**, or deny with reason |
 | `after_tool` | After tool completion | Audit, redact, or notify |

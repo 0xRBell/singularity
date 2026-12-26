@@ -1,9 +1,9 @@
 # Attachments in Direct Chats, Channels, and Threads
 
 **One-liner:** Human-uploaded chat **Attachments** stored as conversation-scoped files on the **Workspace** filesystem with SQLite metadata—Singularity owns ingest validation, ACL isolation, expiry cleanup, and multimodal ACP delivery; **Provider Profiles** receive `resource_link` paths and bounded `image` blocks per turn.
-**Status:** Ready
+**Status:** Not yet implemented
 **Depends on:** Phases 1–5 (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`). Independent of Phase 6/7 (**Code Sessions** / **Orchestration**)—can ship before or after them.
-**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0007](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [01-acp-and-providers.md](./01-acp-and-providers.md), [02-bots-collaboration-and-filesystem.md](./02-bots-collaboration-and-filesystem.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md).
+**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0007](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [01-acp-and-providers.md](./archive/01-acp-and-providers.md), [02-bots-collaboration-and-filesystem.md](./archive/02-bots-collaboration-and-filesystem.md), [05-persistence-and-daemon-api.md](./archive/05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md).
 
 ---
 

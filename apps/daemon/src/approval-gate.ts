@@ -2712,7 +2712,7 @@ export class ApprovalGate {
     }
 
     // Verified read-only operations inside permitted Workspace paths are auto-approved
-    // in both `ask` and `workspace_auto` per designs/04-routines-and-services.md Section 3.1.
+    // in both `ask` and `workspace_auto` per designs/archive/04-routines-and-services.md Section 3.1.
     if (payload.readOnly === true && payload.outsideWorkspace === false) {
       return 'allow';
     }

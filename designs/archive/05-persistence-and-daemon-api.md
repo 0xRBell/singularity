@@ -1,6 +1,8 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Swappable Persistence Layer & Daemon Control Plane API
 
-This document specifies Singularity's swappable Repository storage contracts (`packages/storage`), the default SQLite schema, and the local HTTP/WebSocket control plane API exposed by `apps/daemon` ([ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md)).
+This document specifies Singularity's swappable Repository storage contracts (`packages/storage`), the default SQLite schema, and the local HTTP/WebSocket control plane API exposed by `apps/daemon` ([ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md)).
 
 ---
 
@@ -25,7 +27,7 @@ export interface StorageRepositories {
   bots: BotRepository;
   conversations: ConversationRepository;   // Direct Chats, Channels, Threads
   messages: MessageRepository;             // Canonical message log + full-text search
-  attachments: AttachmentRepository;       // Attachment metadata; bytes live on the Workspace filesystem
+  // attachments: AttachmentRepository is not yet implemented. See ../09-attachments.md.
   sessions: SessionRepository;             // ACP session pointers & handoff records
   plugins: PluginRepository;               // Installed Plugins, MCP Servers, Connectors
   routines: RoutineRepository;             // Routine definitions & RoutineRun history
@@ -73,9 +75,9 @@ Every table carries `workspace_id` (future multi-user seam), ISO-8601 UTC timest
 | `conversations` | `id`, `workspace_id`, `kind` (`direct_chat` \| `channel` \| `thread`), `title`, `topic`, `parent_conversation_id`, `parent_message_id`, `default_responder_bot_id`, `archived_at`, `created_at` | Unified table for **Direct Chats**, **Channels**, and **Threads** |
 | `conversation_members` | `conversation_id`, `actor_kind`, `actor_id`, `role`, `joined_at` | **Channel** / **Direct Chat** membership (ready for multi-human members later) |
 | `messages` | `id`, `workspace_id`, `conversation_id`, `actor_kind`, `actor_id`, `turn_id`, `provider_profile_id`, `status` (`streaming` \| `completed` \| `interrupted` \| `failed`), `content_md`, `blocks_json`, `trace_id`, `hop_count`, `parent_delegation_id`, `created_at` | Indexed on `(conversation_id, created_at)` and `trace_id`; `blocks_json` stores normalized thoughts, tool calls, diffs, and delegation refs. **Attachments** are a separate table, not a `blocks_json` kind |
-| `attachments` | `id`, `workspace_id`, `conversation_id`, `message_id?`, `filename`, `mime_type`, `byte_size`, `created_at`, `expires_at?` | Metadata for human **Attachments**. Bytes live at `conversations/<conversationId>/attachments/<attachmentId>/<safeFilename>`. `message_id` is null while staged. See [`09-attachments.md`](./09-attachments.md) |
-| `attachment_deliveries` | `attachment_id`, `bot_id`, `delivered_at` | Records which **Bot** has already received an **Attachment**, so a later turn can deliver unseen files |
-| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search. The indexed document also includes bound **Attachment** filenames |
+| `attachments` | not yet implemented | Planned metadata for human **Attachments**. See [`09-attachments.md`](../09-attachments.md). The live schema is `packages/storage`. |
+| `attachment_deliveries` | not yet implemented | Planned delivery tracking for **Attachments**. See [`09-attachments.md`](../09-attachments.md). |
+| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search. Indexing **Attachment** filenames is not yet implemented. |
 | `sessions` | `id`, `workspace_id`, `bot_id?`, `context_type`, `context_id`, `provider_profile_id`, `acp_session_id`, `state` (`warm` \| `parked` \| `closed`), `last_active_at` | Live ACP **Session**. `bot_id` is null when `context_type = code_session`. |
 | `plugins` | `id`, `workspace_id`, `plugin_id`, `source_kind`, `source_uri`, `version`, `enabled`, `manifest_json`, `install_path`, `installed_at` | Installed **Plugins** and contribution metadata |
 | `mcp_servers` | `id`, `workspace_id`, `plugin_id?`, `name`, `transport`, `config_json`, `enabled`, `last_health_json` | App-level shared **MCP Servers** (standalone or plugin-contributed) |
@@ -85,7 +87,7 @@ Every table carries `workspace_id` (future multi-user seam), ISO-8601 UTC timest
 | `approvals` | `id`, `workspace_id`, `bot_id?`, `conversation_id?`, `message_id?`, `routine_run_id?`, `code_session_id?`, `category`, `title`, `payload_json`, `status` (`pending` \| `approved` \| `denied` \| `expired`), `resolved_by_actor_id`, `resolution_note`, `created_at`, `resolved_at` | Indexed on `(workspace_id, status, created_at)`. A **Code Session** **Approval** sets `code_session_id` and leaves `bot_id` null unless a **Bot** is the requester. |
 | `projects` | `id`, `workspace_id`, `name`, `primary_worktree_id`, `default_branch`, `created_at` | Registered git **Projects**. |
 | `worktrees` | `id`, `workspace_id`, `project_id`, `origin` (`mounted` \| `managed`), `path`, `branch`, `created_by_code_session_id?` | Checkouts. Managed paths live under `~/.singularity/worktrees/`. |
-| `code_sessions` | `id`, `workspace_id`, `parent_code_session_id?`, `title`, `slug`, `lifecycle` (`collaborative` \| `consult`), `provider_profile_id`, `model`, `effort`, `autonomy_policy`, `code_mode`, `status` (`active` \| `archived`), `brief_json?`, `linked_conversation_id?`, `linked_bot_id?` | Durable **Code Sessions**. Phase 6 writes roots. Phase 7 uses parent, `consult`, and `brief_json`. See [`07-code-sessions.md`](../designs/07-code-sessions.md). |
+| `code_sessions` | `id`, `workspace_id`, `parent_code_session_id?`, `title`, `slug`, `lifecycle` (`collaborative` \| `consult`), `provider_profile_id`, `model`, `effort`, `autonomy_policy`, `code_mode`, `status` (`active` \| `archived`), `brief_json?`, `linked_conversation_id?`, `linked_bot_id?` | Durable **Code Sessions**. Live writes use `lifecycle: 'collaborative'` only ([ADR-0011](../../docs/adr/0011-one-code-session-type.md)). See [`07-code-sessions.md`](./07-code-sessions.md) and [`08-orchestration.md`](./08-orchestration.md). The live schema is `packages/storage`. |
 | `code_session_mounts` | `code_session_id`, `worktree_id`, `role` (`writer` \| `reader`) | One writer per **Worktree**. |
 | `code_messages` | `id`, `workspace_id`, `code_session_id`, `counterpart_code_session_id?`, `author_kind` (`human` \| `bot` \| `provider`), `author_id?`, `content_md`, `blocks_json`, `created_at` | **Code Session** transcript. Provider rows have a null `author_id`. Phase 7 sets `counterpart_code_session_id` on parent/child messages. |
 | `audit_logs` | `id`, `workspace_id`, `actor_kind`, `actor_id`, `action`, `target_type`, `target_id`, `detail_json`, `created_at` | Append-only audit log for permissions, secrets, and service lifecycle |

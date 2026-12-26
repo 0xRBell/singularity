@@ -75,7 +75,7 @@ const SHARED_PROCEDURE_SECTIONS = [
 
 /**
  * Composes a Bot's effective system prompt from the 4 ordered layers defined in
- * designs/02-bots-collaboration-and-filesystem.md Section 4, returning both the
+ * designs/archive/02-bots-collaboration-and-filesystem.md Section 4, returning both the
  * full prompt (Layers 1–4) and the stable prompt (Layers 1–3 + AGENTS.md) for
  * `.singularity-instructions.md` materialization.
  */
