@@ -1,8 +1,11 @@
 import type {
   Bot,
+  BotCyclePausedState,
+  ContinueBotCycleResponse,
   Conversation,
   ConversationChecklistUpdatedPayload,
   ConversationMember,
+  DismissBotCycleResponse,
   Message,
   QueuedTurnSummary,
   SendMessageInput,
@@ -33,6 +36,7 @@ class ConversationsStore {
   activeTurnsByConversation = $state<Record<string, ActiveTurnInfo[]>>({});
   queuedTurnsByConversation = $state<Record<string, QueuedTurnSummary[]>>({});
   pausedTracesByConversation = $state<Record<string, TraceHopLimitReachedPayload[]>>({});
+  pausedBotCyclesByConversation = $state<Record<string, BotCyclePausedState[]>>({});
   interruptionReasonByMessage = $state<Record<string, string | undefined>>({});
 
   channels = $derived(
@@ -97,6 +101,10 @@ class ConversationsStore {
     return this.pausedTracesByConversation[conversationId] ?? [];
   }
 
+  getPausedBotCycles(conversationId: string): BotCyclePausedState[] {
+    return this.pausedBotCyclesByConversation[conversationId] ?? [];
+  }
+
   async openDirectChatForBot(bot: Bot): Promise<Conversation> {
     let conv = this.findDirectChatForBot(bot.id);
     if (!conv) {
@@ -109,13 +117,17 @@ class ConversationsStore {
         this.conversations = [conv, ...this.conversations];
       }
     }
-    await this.loadQueue(conv.id);
+    await Promise.all([this.loadQueue(conv.id), this.loadBotCycles(conv.id)]);
     await this.loadMessages(conv.id);
     return conv;
   }
 
   async openConversation(conversationId: string): Promise<void> {
-    await Promise.all([this.loadMembers(conversationId), this.loadQueue(conversationId)]);
+    await Promise.all([
+      this.loadMembers(conversationId),
+      this.loadQueue(conversationId),
+      this.loadBotCycles(conversationId),
+    ]);
     await this.loadMessages(conversationId);
   }
 
@@ -152,6 +164,7 @@ class ConversationsStore {
         this.activeTurnsByConversation,
         this.queuedTurnsByConversation,
         this.pausedTracesByConversation,
+        this.pausedBotCyclesByConversation,
       ]) {
         delete cache[id];
       }
@@ -278,6 +291,18 @@ class ConversationsStore {
       };
     } catch {
       // Non-fatal
+    }
+  }
+
+  async loadBotCycles(conversationId: string): Promise<void> {
+    try {
+      const pausedCycles = await daemonClient.listBotCycles(conversationId);
+      this.pausedBotCyclesByConversation = {
+        ...this.pausedBotCyclesByConversation,
+        [conversationId]: pausedCycles,
+      };
+    } catch {
+      // Non-fatal (e.g. older daemon without /bot-cycles endpoint)
     }
   }
 
@@ -539,6 +564,32 @@ class ConversationsStore {
     };
   }
 
+  async continueBotCycle(
+    conversationId: string,
+    botId: string,
+  ): Promise<ContinueBotCycleResponse> {
+    const res = await daemonClient.continueBotCycle(conversationId, botId);
+    const existing = this.pausedBotCyclesByConversation[conversationId] ?? [];
+    this.pausedBotCyclesByConversation = {
+      ...this.pausedBotCyclesByConversation,
+      [conversationId]: existing.filter((c) => c.botId !== botId),
+    };
+    return res;
+  }
+
+  async dismissBotCycle(
+    conversationId: string,
+    botId: string,
+  ): Promise<DismissBotCycleResponse> {
+    const res = await daemonClient.dismissBotCycle(conversationId, botId);
+    const existing = this.pausedBotCyclesByConversation[conversationId] ?? [];
+    this.pausedBotCyclesByConversation = {
+      ...this.pausedBotCyclesByConversation,
+      [conversationId]: existing.filter((c) => c.botId !== botId),
+    };
+    return res;
+  }
+
   async dismissChecklist(conversationId: string): Promise<void> {
     await daemonClient.dismissConversationChecklist(conversationId);
     this.conversations = applyConversationChecklistUpdate(
@@ -551,6 +602,7 @@ class ConversationsStore {
   clearPausedAndQueued(): void {
     this.queuedTurnsByConversation = {};
     this.pausedTracesByConversation = {};
+    this.pausedBotCyclesByConversation = {};
   }
 
   applyWsEvent(event: WsEventEnvelope): void {
@@ -574,6 +626,7 @@ class ConversationsStore {
         activeTurnsByConversation: this.activeTurnsByConversation,
         queuedTurnsByConversation: this.queuedTurnsByConversation,
         pausedTracesByConversation: this.pausedTracesByConversation,
+        pausedBotCyclesByConversation: this.pausedBotCyclesByConversation,
         interruptionReasonByMessage: this.interruptionReasonByMessage,
       },
       event,
@@ -584,6 +637,7 @@ class ConversationsStore {
     this.activeTurnsByConversation = next.activeTurnsByConversation ?? {};
     this.queuedTurnsByConversation = next.queuedTurnsByConversation ?? {};
     this.pausedTracesByConversation = next.pausedTracesByConversation ?? {};
+    this.pausedBotCyclesByConversation = next.pausedBotCyclesByConversation ?? {};
     this.interruptionReasonByMessage = next.interruptionReasonByMessage ?? {};
   }
 }

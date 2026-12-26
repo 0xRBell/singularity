@@ -350,7 +350,7 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     const mcpToken = sessionMcpToken();
     const listed = await callMcp(`${daemon.url}/internal/mcp/code-session`, mcpToken, 'tools/list');
     const names = listed.result?.tools?.map((tool) => tool.name) ?? [];
-    expect(names).toEqual(['spawn_code_session', 'message_code_session']);
+    expect(names).toEqual(['spawn_code_session', 'message_code_session', 'message_manager']);
 
     const autoSpawnCall = await callMcp(
       `${daemon.url}/internal/mcp/code-session`,
@@ -681,12 +681,35 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     expect(payload.brief.goal).toBe('Implement the assigned slice');
     expect(read.result?.content?.[0]?.text).not.toContain('"tool_call"');
 
+    // Owning Bot may now steer any Code Session (including children) in a tree it manages
     const steer = await callMcp(`${daemon.url}/internal/mcp/harness`, botToken, 'tools/call', {
       name: 'steer_code_session',
-      arguments: { codeSessionId: childId, message: 'nope' },
+      arguments: { codeSessionId: childId, message: 'follow-up on child' },
     });
-    expect(steer.result?.isError).toBe(true);
-    expect(steer.result?.content?.[0]?.text?.toLowerCase()).toContain('not authorized');
+    expect(steer.result?.isError).toBeFalsy();
+    await waitIdle(daemon, childId);
+
+    // Non-owning Bot is still refused
+    const otherBotToken = daemon.harnessMcp.issueToken({
+      workspaceId: 'ws_default',
+      botId: 'bot_other',
+      botSlug: 'other',
+      conversationId: conversation.id,
+      messageId: 'msg_other',
+      traceId: 'trace_other',
+      hopCount: 0,
+    });
+    const crossSteer = await callMcp(
+      `${daemon.url}/internal/mcp/harness`,
+      otherBotToken,
+      'tools/call',
+      {
+        name: 'steer_code_session',
+        arguments: { codeSessionId: childId, message: 'nope' },
+      },
+    );
+    expect(crossSteer.result?.isError).toBe(true);
+    expect(crossSteer.result?.content?.[0]?.text?.toLowerCase()).toContain('not authorized');
 
     const { Hono } = await import('hono');
     const { createCodeSessionRoutes } = await import('../routes/code-sessions.js');

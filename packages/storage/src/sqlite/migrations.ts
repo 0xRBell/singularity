@@ -555,6 +555,46 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON code_session_pending_wakes(target_code_session_id, created_at);
     `,
   },
+  {
+    version: 11,
+    name: '0011_bot_managed_sdlc',
+    sql: `
+      ALTER TABLE bots ADD COLUMN default_code_provider_profile_id TEXT;
+      ALTER TABLE bots ADD COLUMN default_code_model TEXT;
+      ALTER TABLE bots ADD COLUMN default_code_reasoning_level TEXT;
+
+      ALTER TABLE code_sessions ADD COLUMN last_turn_initiator TEXT
+        CHECK (last_turn_initiator IS NULL OR last_turn_initiator IN ('human', 'bot', 'parent'));
+
+      CREATE TABLE IF NOT EXISTS bot_pending_wakes (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        source_code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('completed', 'failed', 'escalation')),
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_bot_pending_wakes_target
+        ON bot_pending_wakes(bot_id, conversation_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS bot_autonomous_state (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        cycle_count INTEGER NOT NULL DEFAULT 0,
+        cycle_paused INTEGER NOT NULL DEFAULT 0 CHECK (cycle_paused IN (0, 1)),
+        unattended_dispatch_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (bot_id, conversation_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_bot_autonomous_state_conv
+        ON bot_autonomous_state(workspace_id, conversation_id);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

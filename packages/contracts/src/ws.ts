@@ -9,6 +9,7 @@ import {
 import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
 import { ChecklistSchema } from './checklists.js';
 import {
+  BotCyclePausedStateSchema,
   CodeMessageSchema,
   CodeSessionLastTurnStatusSchema,
   CodeSessionMountDetailSchema,
@@ -39,6 +40,9 @@ export const WsEventTypeSchema = z.enum([
   'bot.upserted',
   'bot.deleted',
   'bot.status_changed',
+  'bot.cycle_limit_reached',
+  'bot.cycle_resumed',
+  'bot.cycle_dismissed',
   'approval.created',
   'approval.resolved',
   'trace.hop_limit_reached',
@@ -492,6 +496,23 @@ export const UserLayerUpdatedPayloadSchema = z.object({
 });
 export type UserLayerUpdatedPayload = z.infer<typeof UserLayerUpdatedPayloadSchema>;
 
+export const BotCycleLimitReachedPayloadSchema = BotCyclePausedStateSchema;
+export type BotCycleLimitReachedPayload = z.infer<typeof BotCycleLimitReachedPayloadSchema>;
+
+export const BotCycleResumedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  deliveredCount: z.number().int().min(0),
+});
+export type BotCycleResumedPayload = z.infer<typeof BotCycleResumedPayloadSchema>;
+
+export const BotCycleDismissedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  dismissedCount: z.number().int().min(0),
+});
+export type BotCycleDismissedPayload = z.infer<typeof BotCycleDismissedPayloadSchema>;
+
 export const WsPongFrameSchema = z.object({
   type: z.literal('pong'),
   ts: z.string().datetime(),
@@ -526,6 +547,9 @@ export interface WsEventPayloadMap {
   'bot.upserted': BotUpsertedPayload;
   'bot.deleted': BotDeletedPayload;
   'bot.status_changed': BotStatusChangedPayload;
+  'bot.cycle_limit_reached': BotCycleLimitReachedPayload;
+  'bot.cycle_resumed': BotCycleResumedPayload;
+  'bot.cycle_dismissed': BotCycleDismissedPayload;
   'approval.created': ApprovalCreatedPayload;
   'approval.resolved': ApprovalResolvedPayload;
   'trace.hop_limit_reached': TraceHopLimitReachedPayload;

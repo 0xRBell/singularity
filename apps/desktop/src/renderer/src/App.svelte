@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { CodeSessionCreatedPayload } from '@singularity/contracts';
   import {
     FolderOpen,
     PanelLeft,
@@ -9,6 +10,11 @@
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
+  import {
+    isStandaloneTreeContextKey,
+    resolveStandaloneTreeRootId,
+    shouldAutoOpenSessionsInspector,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -33,6 +39,7 @@
   import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import SettingsView from '$lib/components/workbench/SettingsView.svelte';
+  import WorkspaceTabBar from '$lib/components/workbench/WorkspaceTabBar.svelte';
 
   let selectedConversation = $derived(
     uiStore.selectedConversationId
@@ -66,11 +73,51 @@
   );
 
   let isChatView = $derived(
-    uiStore.activeView === 'chat' &&
-      (uiStore.activeSurface === 'code'
-        ? Boolean(selectedCodeSession) || codeSessionsStore.projects.length > 0
-        : Boolean(selectedConversation || selectedBot)),
+    (uiStore.activeView === 'chat' && Boolean(selectedConversation || selectedBot)) ||
+      (uiStore.activeView === 'code_session' && Boolean(selectedCodeSession)) ||
+      uiStore.activeView === 'new_code_session',
   );
+
+  let isConversationTabView = $derived.by(() => {
+    if (!selectedConversation && !selectedBot) return false;
+    if (uiStore.activeView === 'chat') {
+      const openTabs = selectedConversation
+        ? uiStore.getOpenCodeSessionTabs(selectedConversation.id)
+        : [];
+      const convMsgs = selectedConversation
+        ? (conversationsStore.messagesByConversation[selectedConversation.id] ?? [])
+        : [];
+      const hasLinkedSession = Boolean(
+        codeSessionsStore.sessions.some(
+          (s) =>
+            s.status === 'active' &&
+            ((selectedConversation && s.linkedConversationId === selectedConversation.id) ||
+              (selectedBot && s.linkedBotId === selectedBot.id)),
+        ),
+      );
+      return openTabs.length > 0 || convMsgs.length > 0 || hasLinkedSession;
+    }
+    if (uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') {
+      return Boolean(
+        selectedConversation &&
+          uiStore.activeTabContextKey === selectedConversation.id &&
+          !isStandaloneTreeContextKey(uiStore.activeTabContextKey),
+      );
+    }
+    return false;
+  });
+
+  let standaloneTabRoot = $derived.by(() => {
+    if (isConversationTabView) return null;
+    if (uiStore.activeView !== 'code_session' || !selectedCodeSession) return null;
+    const rootId = resolveStandaloneTreeRootId(
+      selectedCodeSession.id,
+      codeSessionsStore.sessions,
+    );
+    return rootId ? (codeSessionsStore.getSession(rootId) ?? null) : null;
+  });
+
+  let hasWorkspaceTabBar = $derived(isConversationTabView || Boolean(standaloneTabRoot));
   // Includes the 16px right inset. Drag gutters stay at least 8rem, matching
   // the old header padding, and grow when status pills sit beside the toggle.
   let topRightChromeWidth = $state(0);
@@ -227,17 +274,54 @@
         }
       }
 
-      if (event.type === 'project.deleted') {
+      if (event.type === 'code_session.created') {
+        const created = (event.payload as CodeSessionCreatedPayload | null)?.codeSession;
+        const isNarrow =
+          typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches;
+        if (
+          created &&
+          shouldAutoOpenSessionsInspector({
+            session: created,
+            activeView: uiStore.activeView,
+            selectedConversationId: selectedConversation?.id ?? uiStore.selectedConversationId,
+            selectedBotId: selectedBot?.id ?? uiStore.selectedBotId,
+            inspectorOpen: uiStore.inspectorOpen,
+            inspectorTab: uiStore.inspectorTab,
+            dismissedForVisit: uiStore.inspectorDismissedForVisit,
+            isNarrowViewport: isNarrow,
+          })
+        ) {
+          uiStore.openSessionsInspector(null);
+        }
+      }
+
+      if (event.type === 'project.deleted' || event.type === 'code_session.deleted') {
         const deletedProjectId = (event.payload as { projectId?: string } | null)?.projectId;
         if (deletedProjectId && uiStore.selectedProjectId === deletedProjectId) {
           uiStore.selectedProjectId = null;
         }
+        uiStore.pruneCodeSessionTabs(
+          new Set(codeSessionsStore.sessions.map((s) => s.id)),
+        );
         if (
           hadSelectedCodeSession &&
           uiStore.selectedCodeSessionId &&
           !codeSessionsStore.getSession(uiStore.selectedCodeSessionId)
         ) {
+          const tabKey = uiStore.activeTabContextKey;
           uiStore.selectedCodeSessionId = null;
+          if (tabKey && !isStandaloneTreeContextKey(tabKey)) {
+            const remaining = uiStore.getOpenCodeSessionTabs(tabKey);
+            if (remaining.length > 0) {
+              uiStore.selectedCodeSessionId = remaining[0]!;
+            } else {
+              uiStore.activateConversationTab();
+            }
+          } else if (uiStore.activeView === 'code_session') {
+            uiStore.setView(
+              codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
+            );
+          }
         }
       }
     });
@@ -318,6 +402,20 @@
       return;
     }
 
+    if (lowerKey === 'n' && !e.shiftKey && !e.altKey) {
+      if (
+        canUseWorkbench &&
+        !uiStore.commandPaletteOpen &&
+        !uiStore.newBotModalOpen &&
+        !uiStore.newChannelModalOpen &&
+        codeSessionsStore.projects.length > 0
+      ) {
+        e.preventDefault();
+        uiStore.openNewCodeSession();
+      }
+      return;
+    }
+
     if (e.key === '\\' && !e.shiftKey && !e.altKey) {
       if (canUseWorkbench) {
         e.preventDefault();
@@ -392,7 +490,16 @@
     </main>
   {:else}
     {#if uiStore.leftRailOpen}
-      <div class="flex h-full shrink-0 p-2.5 pr-0">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
+        aria-hidden="true"
+        onclick={() => uiStore.toggleLeftRail()}
+      ></div>
+      <div
+        class="flex h-full shrink-0 p-2.5 pr-0 max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:z-40 max-sm:pr-2.5"
+      >
         <LeftRail />
       </div>
     {:else}
@@ -492,6 +599,14 @@
         </div>
       </div>
 
+      {#if hasWorkspaceTabBar}
+        <WorkspaceTabBar
+          conversation={isConversationTabView ? selectedConversation : null}
+          bot={isConversationTabView ? selectedBot : null}
+          standaloneRoot={standaloneTabRoot}
+        />
+      {/if}
+
       {#if uiStore.activeView === 'approvals'}
         <ApprovalsInbox />
       {:else if uiStore.activeView === 'routines'}
@@ -504,25 +619,23 @@
         <ProvidersView />
       {:else if uiStore.activeView === 'settings'}
         <SettingsView />
-      {:else if uiStore.activeSurface === 'code'}
+      {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
-          <CodeSessionCanvas session={selectedCodeSession} />
-        {:else if codeSessionsStore.projects.length > 0}
-          <NewCodeSessionView />
+          <CodeSessionCanvas
+            session={selectedCodeSession}
+            embeddedInTabBar={hasWorkspaceTabBar}
+          />
         {:else}
-          <div
-            class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
-          >
-            <h2 class="text-[24px] font-normal tracking-tight text-base-content">
-              No Projects registered
-            </h2>
-            <p class="mt-2 max-w-sm text-[13px] text-base-content/50">
-              Register a git repository from the sidebar to start durable Code Sessions on isolated Worktrees.
-            </p>
-          </div>
+          <NewCodeSessionView />
         {/if}
+      {:else if uiStore.activeView === 'new_code_session'}
+        <NewCodeSessionView />
       {:else if selectedConversation || selectedBot}
-        <ConversationView conversation={selectedConversation} bot={selectedBot} />
+        <ConversationView
+          conversation={selectedConversation}
+          bot={selectedBot}
+          hideHeader={isConversationTabView}
+        />
       {:else}
         <div
           class="ambient-glow-hero flex flex-1 flex-col items-center justify-center px-6 text-center"
@@ -543,7 +656,16 @@
     </main>
 
     {#if uiStore.inspectorOpen}
-      <div class="flex h-full shrink-0 p-2.5 pl-0">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
+        aria-hidden="true"
+        onclick={() => uiStore.closeInspector()}
+      ></div>
+      <div
+        class="flex h-full shrink-0 p-2.5 pl-0 max-sm:fixed max-sm:inset-y-0 max-sm:right-0 max-sm:z-40 max-sm:pl-2.5"
+      >
         <RightInspector />
       </div>
     {/if}

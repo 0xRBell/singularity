@@ -10,6 +10,7 @@ export type CodeSessionErrorCode =
   | 'INVALID_MOUNT'
   | 'DUPLICATE_MOUNT'
   | 'INVALID_STATE'
+  | 'INVALID_SKILL'
   | 'INVALID_PR_REF'
   | 'PR_NOT_FOUND'
   | 'PR_BINDING_NOT_FOUND'

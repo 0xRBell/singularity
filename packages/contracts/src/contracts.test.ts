@@ -8,10 +8,15 @@ import {
   ArchiveCodeSessionInputSchema,
   AutonomyPolicySchema,
   BotAvatarSchema,
+  BotCycleLimitReachedPayloadSchema,
+  BotCyclePausedStateSchema,
+  BotDispatchInputSchema,
   BotSchema,
   BotSlugSchema,
   CapabilityReviewSchema,
+  ChecklistProgressSummarySchema,
   CodeAutonomyPolicySchema,
+  CodeBriefSchema,
   CodeMessageAuthorKindSchema,
   CodeMessageSchema,
   CodeModeSchema,
@@ -24,7 +29,10 @@ import {
   CodeSessionSchema,
   CodeSessionStatusSchema,
   CodeSessionSummarySchema,
+  CodeSessionTurnInitiatorSchema,
   CodeSessionUpdatedPayloadSchema,
+  summarizeChecklistProgress,
+  UpdateBotInputSchema,
   ConversationSchema,
   CreateBotInputSchema,
   CreateCodeSessionInputSchema,
@@ -103,6 +111,7 @@ import {
   UpdateServiceInputSchema,
   WebhookIngressStatusSchema,
   WorkspaceSchema,
+  WorkspaceSettingsSchema,
   WorktreeDiffResponseSchema,
   WorktreeFileEntrySchema,
   WorktreeOriginSchema,
@@ -1542,5 +1551,158 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(selectParentPrimaryPullRequest([], null, null, [descendantFailing, descendantConflict])?.number).toBe(
       2,
     );
+  });
+
+  it('validates unified workbench & Bot-managed autonomous SDLC contracts (M1)', () => {
+    const now = new Date().toISOString();
+
+    expect(WorkspaceSettingsSchema.parse({}).botAutonomousCycleLimit).toBe(6);
+    expect(WorkspaceSettingsSchema.safeParse({ botAutonomousCycleLimit: 0 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ botAutonomousCycleLimit: 51 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.parse({ botAutonomousCycleLimit: 12 }).botAutonomousCycleLimit).toBe(
+      12,
+    );
+
+    const parsedBot = BotSchema.parse({
+      id: 'bot_em',
+      workspaceId: 'ws_1',
+      slug: 'em',
+      name: 'Engineering Manager',
+      avatar: { kind: 'horizon', value: 'cobalt' },
+      defaultProviderProfileId: 'prof_1',
+      defaultCodeProviderProfileId: 'prof_2',
+      defaultCodeModel: 'claude-sonnet',
+      defaultCodeReasoningLevel: 'high',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(parsedBot.defaultCodeProviderProfileId).toBe('prof_2');
+    expect(parsedBot.defaultCodeModel).toBe('claude-sonnet');
+    expect(parsedBot.defaultCodeReasoningLevel).toBe('high');
+
+    expect(
+      CreateBotInputSchema.parse({
+        slug: 'em',
+        name: 'EM',
+        avatar: { kind: 'horizon', value: 'cobalt' },
+        defaultProviderProfileId: 'prof_1',
+        defaultCodeProviderProfileId: null,
+        defaultCodeModel: null,
+        defaultCodeReasoningLevel: null,
+      }).defaultCodeProviderProfileId,
+    ).toBeNull();
+    expect(
+      UpdateBotInputSchema.parse({
+        defaultCodeProviderProfileId: 'prof_3',
+        defaultCodeModel: 'gpt-5',
+        defaultCodeReasoningLevel: 'medium',
+      }).defaultCodeModel,
+    ).toBe('gpt-5');
+
+    const brief = CodeBriefSchema.parse({
+      goal: 'Implement auth redirect',
+      owns: ['apps/api/**'],
+      constraints: ['No breaking changes'],
+      acceptanceCheck: 'pnpm test passes',
+      sharedDecisions: ['Use OAuth2 PKCE'],
+    });
+    expect(brief.skills).toEqual([]);
+
+    const briefWithSkills = CodeBriefSchema.parse({
+      goal: 'Review auth redirect',
+      owns: ['apps/api/**'],
+      constraints: [],
+      acceptanceCheck: 'Tests green',
+      sharedDecisions: [],
+      skills: ['code-review', 'write-spec'],
+    });
+    expect(briefWithSkills.skills).toEqual(['code-review', 'write-spec']);
+
+    const validDispatch = BotDispatchInputSchema.parse({
+      sessions: [
+        {
+          title: 'Auth API',
+          projectId: 'proj_1',
+          branch: 'singularity/auth-api',
+          brief: briefWithSkills,
+        },
+      ],
+    });
+    expect(validDispatch.sessions).toHaveLength(1);
+    expect(validDispatch.sessions[0]?.branch).toBe('singularity/auth-api');
+
+    expect(BotDispatchInputSchema.safeParse({ sessions: [] }).success).toBe(false);
+    // Repo-less Agents (no projectId) are allowed for research, analysis, writing, and MCP tasks
+    const repoLessDispatch = BotDispatchInputSchema.parse({
+      sessions: [{ title: 'Research competitor pricing', brief }],
+    });
+    expect(repoLessDispatch.sessions[0]?.projectId).toBeUndefined();
+    const repoLessHumanCreate = CreateCodeSessionInputSchema.parse({
+      prompt: 'Audit our onboarding spec',
+      linkedConversationId: 'conv_1',
+    });
+    expect(repoLessHumanCreate.projectId).toBeUndefined();
+    expect(repoLessHumanCreate.linkedConversationId).toBe('conv_1');
+    expect(
+      BotDispatchInputSchema.safeParse({
+        sessions: Array.from({ length: 13 }, (_, idx) => ({
+          title: `Task ${idx}`,
+          projectId: 'proj_1',
+          brief,
+        })),
+      }).success,
+    ).toBe(false);
+
+    expect(ApprovalCategorySchema.parse('code_dispatch')).toBe('code_dispatch');
+    expect(CodeSessionTurnInitiatorSchema.parse('bot')).toBe('bot');
+    expect(CodeSessionTurnInitiatorSchema.parse('human')).toBe('human');
+    expect(CodeSessionTurnInitiatorSchema.parse('parent')).toBe('parent');
+
+    const parsedCs = CodeSessionSchema.parse({
+      id: 'cs_m1',
+      workspaceId: 'ws_1',
+      title: 'Auth API',
+      slug: 'auth-api',
+      providerProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(parsedCs.lastTurnInitiator).toBeNull();
+
+    expect(summarizeChecklistProgress(null)).toBeNull();
+    const progress = summarizeChecklistProgress({
+      items: [
+        { title: 'Step 1', status: 'completed' },
+        { title: 'Step 2', status: 'in_progress' },
+        { title: 'Step 3', status: 'pending' },
+      ],
+      actorBotId: null,
+      actorBotSlug: null,
+      turnId: 'turn_1',
+      updatedAt: now,
+    });
+    expect(ChecklistProgressSummarySchema.parse(progress)).toEqual({
+      total: 3,
+      completed: 1,
+      inProgress: 1,
+      currentStepTitle: 'Step 2',
+    });
+
+    expect(WsEventTypeSchema.parse('bot.cycle_limit_reached')).toBe('bot.cycle_limit_reached');
+    expect(WsEventTypeSchema.parse('bot.cycle_resumed')).toBe('bot.cycle_resumed');
+    expect(WsEventTypeSchema.parse('bot.cycle_dismissed')).toBe('bot.cycle_dismissed');
+    expect(
+      BotCycleLimitReachedPayloadSchema.parse(
+        BotCyclePausedStateSchema.parse({
+          conversationId: 'conv_1',
+          botId: 'bot_em',
+          botSlug: 'em',
+          cycleCount: 6,
+          cycleLimit: 6,
+          pendingWakeCount: 2,
+          sessionTitles: ['Auth API', 'Auth Tests'],
+        }),
+      ).pendingWakeCount,
+    ).toBe(2);
   });
 });

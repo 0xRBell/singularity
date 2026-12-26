@@ -37,6 +37,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -149,6 +150,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -323,6 +325,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -415,6 +418,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -621,6 +625,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -709,6 +714,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -858,6 +864,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -981,6 +988,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -1078,7 +1086,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1151,6 +1159,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -1496,6 +1505,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -1600,7 +1610,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -1745,6 +1755,7 @@ describe('SqliteStorageProvider', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,
@@ -1983,6 +1994,7 @@ describe('SqliteStorageProvider', () => {
           tunnelConfig: {},
           userAgentsEnabled: true,
           codeSpawnPause: 8,
+          botAutonomousCycleLimit: 6,
         },
         initialized: true,
         createdAt: t0,
@@ -2319,7 +2331,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2539,7 +2551,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2659,6 +2671,192 @@ describe('SqliteStorageProvider', () => {
         ).toEqual(['csw_1']);
         expect(await upgraded.repos.codeSessionPendingWakes.deleteByIds(['csw_1'])).toBe(1);
         expect(await upgraded.repos.codeSessionPendingWakes.listByTarget('cs_v9')).toEqual([]);
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('applies Migration v11 (0011_bot_managed_sdlc) on v10 DB and persists Bot SDLC state', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-v11-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+    const now = new Date().toISOString();
+
+    try {
+      const raw = new Database(dbPath);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 10)) {
+        raw.exec(migration.sql);
+        raw
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(migration.version, migration.name, now);
+      }
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+           VALUES ('ws_v10', 'WS', '/tmp/ws', 'base', 6, 1, '{}', 1, ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, args_json, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_v10', 'ws_v10', 'agy', 'Agy', '[]', '{}', '{}', 'authenticated', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO bots (id, workspace_id, slug, name, description, avatar_json, default_provider_profile_id, instructions, override_base_prompt, autonomy_policy_json, isolation_enabled, mcp_overrides_json, skill_overrides_json, created_at, updated_at)
+           VALUES ('bot_v10', 'ws_v10', 'em', 'EM', '', '{"kind":"horizon","value":"cobalt"}', 'prof_v10', '', 0, '{"mode":"workspace_auto","rules":[]}', 1, '{}', '{}', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO conversations (id, workspace_id, kind, title, topic, created_at, updated_at)
+           VALUES ('conv_v10', 'ws_v10', 'direct_chat', 'EM', '', ?, ?)`,
+        )
+        .run(now, now);
+      raw
+        .prepare(
+          `INSERT INTO code_sessions (id, workspace_id, title, slug, provider_profile_id, linked_bot_id, linked_conversation_id, created_at, updated_at)
+           VALUES ('cs_v10', 'ws_v10', 'Root', 'root', 'prof_v10', 'bot_v10', 'conv_v10', ?, ?)`,
+        )
+        .run(now, now);
+
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+
+        const bot0 = await upgraded.repos.bots.getById('bot_v10');
+        expect(bot0?.defaultCodeProviderProfileId).toBeNull();
+        expect(bot0?.defaultCodeModel).toBeNull();
+        expect(bot0?.defaultCodeReasoningLevel).toBeNull();
+
+        await upgraded.repos.bots.upsert({
+          ...bot0!,
+          defaultCodeProviderProfileId: 'prof_v10',
+          defaultCodeModel: 'claude-sonnet',
+          defaultCodeReasoningLevel: 'high',
+          updatedAt: now,
+        });
+        const bot1 = await upgraded.repos.bots.getById('bot_v10');
+        expect(bot1?.defaultCodeProviderProfileId).toBe('prof_v10');
+        expect(bot1?.defaultCodeModel).toBe('claude-sonnet');
+        expect(bot1?.defaultCodeReasoningLevel).toBe('high');
+
+        const cs0 = await upgraded.repos.codeSessions.getById('cs_v10');
+        expect(cs0?.lastTurnInitiator).toBeNull();
+        await upgraded.repos.codeSessions.setLastTurnInitiator('cs_v10', 'bot');
+        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe('bot');
+
+        // Upsert without lastTurnInitiator preserves persisted value
+        const { lastTurnInitiator: _ignored, ...csWithoutInitiator } = cs0!;
+        const csAfterUpsert = await upgraded.repos.codeSessions.upsert({
+          ...csWithoutInitiator,
+          title: 'Root Renamed',
+          updatedAt: now,
+        });
+        expect(csAfterUpsert.lastTurnInitiator).toBe('bot');
+        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe('bot');
+
+        // FIFO ordering on bot_pending_wakes
+        await upgraded.repos.botPendingWakes.insert({
+          id: 'bpw_2',
+          workspaceId: 'ws_v10',
+          botId: 'bot_v10',
+          conversationId: 'conv_v10',
+          sourceCodeSessionId: 'cs_v10',
+          kind: 'escalation',
+          payloadJson: JSON.stringify({ title: 'Root', message: 'Need decision' }),
+          createdAt: '2026-12-26T10:02:00.000Z',
+        });
+        await upgraded.repos.botPendingWakes.insert({
+          id: 'bpw_1',
+          workspaceId: 'ws_v10',
+          botId: 'bot_v10',
+          conversationId: 'conv_v10',
+          sourceCodeSessionId: 'cs_v10',
+          kind: 'completed',
+          payloadJson: JSON.stringify({ title: 'Root', summary: 'Done' }),
+          createdAt: '2026-12-26T10:01:00.000Z',
+        });
+        expect(
+          (await upgraded.repos.botPendingWakes.listByTarget('bot_v10', 'conv_v10')).map(
+            (w) => w.id,
+          ),
+        ).toEqual(['bpw_1', 'bpw_2']);
+        expect(await upgraded.repos.botPendingWakes.deleteByIds(['bpw_1'])).toBe(1);
+        expect(
+          (await upgraded.repos.botPendingWakes.listByWorkspace('ws_v10')).map((w) => w.id),
+        ).toEqual(['bpw_2']);
+        expect(await upgraded.repos.botPendingWakes.deleteByTarget('bot_v10', 'conv_v10')).toBe(1);
+        expect(await upgraded.repos.botPendingWakes.listByTarget('bot_v10', 'conv_v10')).toEqual([]);
+
+        // bot_autonomous_state atomic increments, pause flag, and resets
+        expect(await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10')).toBeNull();
+        const s1 = await upgraded.repos.botAutonomousState.incrementCycleCount(
+          'ws_v10',
+          'bot_v10',
+          'conv_v10',
+        );
+        expect(s1.cycleCount).toBe(1);
+        expect(s1.cyclePaused).toBe(false);
+        const s2 = await upgraded.repos.botAutonomousState.incrementUnattendedDispatchCount(
+          'ws_v10',
+          'bot_v10',
+          'conv_v10',
+          3,
+        );
+        expect(s2.cycleCount).toBe(1);
+        expect(s2.unattendedDispatchCount).toBe(3);
+
+        const sPaused = await upgraded.repos.botAutonomousState.setCyclePaused(
+          'ws_v10',
+          'bot_v10',
+          'conv_v10',
+          true,
+        );
+        expect(sPaused.cyclePaused).toBe(true);
+        expect(
+          await upgraded.repos.botAutonomousState.listPausedByConversation('ws_v10', 'conv_v10'),
+        ).toHaveLength(1);
+        expect(await upgraded.repos.botAutonomousState.listPausedByWorkspace('ws_v10')).toHaveLength(
+          1,
+        );
+
+        await upgraded.repos.botAutonomousState.reset('bot_v10', 'conv_v10');
+        const sReset = await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10');
+        expect(sReset?.cycleCount).toBe(0);
+        expect(sReset?.cyclePaused).toBe(false);
+        expect(sReset?.unattendedDispatchCount).toBe(0);
+
+        await upgraded.repos.botAutonomousState.incrementCycleCount(
+          'ws_v10',
+          'bot_v10',
+          'conv_v10',
+        );
+        expect(
+          await upgraded.repos.botAutonomousState.resetForConversation('ws_v10', 'conv_v10'),
+        ).toBe(1);
+        expect((await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10'))?.cycleCount).toBe(
+          0,
+        );
       } finally {
         await upgraded.close();
       }

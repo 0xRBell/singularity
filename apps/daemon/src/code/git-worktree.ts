@@ -1466,6 +1466,17 @@ export class GitWorktreeService {
     }
   }
 
+  public async refExists(repoRoot: string, ref: string): Promise<boolean> {
+    const trimmed = ref.trim();
+    if (!trimmed) return false;
+    try {
+      await this.runExec('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async getHeadSha(repoPath: string): Promise<string | null> {
     try {
       const res = await this.runExec('git', ['-C', repoPath, 'rev-parse', 'HEAD']);

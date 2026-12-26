@@ -30,6 +30,7 @@ import {
   type CodeSessionMount,
   type CodeSessionMountRole,
   type CodeSessionStatus,
+  type CodeSessionTurnInitiator,
   type Conversation,
   type ConversationKind,
   type ConversationMember,
@@ -69,6 +70,9 @@ import {
   type WorktreeOrigin,
 } from '@singularity/contracts';
 import type {
+  BotAutonomousState,
+  BotPendingWake,
+  BotPendingWakeKind,
   ClaimWriterLocksResult,
   CodeSessionPendingWake,
   CodeSessionPendingWakeKind,
@@ -204,6 +208,9 @@ function toBot(row: typeof schema.botsTable.$inferSelect): Bot {
     defaultProviderProfileId: row.defaultProviderProfileId,
     defaultModel: row.defaultModel,
     defaultReasoningLevel: row.defaultReasoningLevel ?? null,
+    defaultCodeProviderProfileId: row.defaultCodeProviderProfileId ?? null,
+    defaultCodeModel: row.defaultCodeModel ?? null,
+    defaultCodeReasoningLevel: row.defaultCodeReasoningLevel ?? null,
     instructions: row.instructions,
     overrideBasePrompt: row.overrideBasePrompt,
     autonomyPolicy: parseJson<AutonomyPolicy>(row.autonomyPolicyJson),
@@ -434,9 +441,37 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     linkedConversationId: row.linkedConversationId,
     linkedBotId: row.linkedBotId,
     checklist: parseChecklistJson(row.checklistJson),
+    lastTurnInitiator: (row.lastTurnInitiator as CodeSessionTurnInitiator | null) ?? null,
     unattendedSpawnCount: row.unattendedSpawnCount ?? 0,
     childCount: 0,
     createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toBotPendingWake(row: typeof schema.botPendingWakesTable.$inferSelect): BotPendingWake {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    botId: row.botId,
+    conversationId: row.conversationId,
+    sourceCodeSessionId: row.sourceCodeSessionId,
+    kind: row.kind as BotPendingWakeKind,
+    payloadJson: row.payloadJson,
+    createdAt: row.createdAt,
+  };
+}
+
+function toBotAutonomousState(
+  row: typeof schema.botAutonomousStateTable.$inferSelect,
+): BotAutonomousState {
+  return {
+    workspaceId: row.workspaceId,
+    botId: row.botId,
+    conversationId: row.conversationId,
+    cycleCount: row.cycleCount,
+    cyclePaused: Boolean(row.cyclePaused),
+    unattendedDispatchCount: row.unattendedDispatchCount,
     updatedAt: row.updatedAt,
   };
 }
@@ -736,6 +771,9 @@ function buildRepositories(
           defaultProviderProfileId: bot.defaultProviderProfileId,
           defaultModel: bot.defaultModel,
           defaultReasoningLevel: bot.defaultReasoningLevel ?? null,
+          defaultCodeProviderProfileId: bot.defaultCodeProviderProfileId ?? null,
+          defaultCodeModel: bot.defaultCodeModel ?? null,
+          defaultCodeReasoningLevel: bot.defaultCodeReasoningLevel ?? null,
           instructions: bot.instructions,
           overrideBasePrompt: bot.overrideBasePrompt,
           autonomyPolicyJson: JSON.stringify(bot.autonomyPolicy),
@@ -758,6 +796,9 @@ function buildRepositories(
               defaultProviderProfileId: values.defaultProviderProfileId,
               defaultModel: values.defaultModel,
               defaultReasoningLevel: values.defaultReasoningLevel,
+              defaultCodeProviderProfileId: values.defaultCodeProviderProfileId,
+              defaultCodeModel: values.defaultCodeModel,
+              defaultCodeReasoningLevel: values.defaultCodeReasoningLevel,
               instructions: values.instructions,
               overrideBasePrompt: values.overrideBasePrompt,
               autonomyPolicyJson: values.autonomyPolicyJson,
@@ -2095,35 +2136,38 @@ function buildRepositories(
             session.checklist && session.checklist.items.length > 0
               ? JSON.stringify(session.checklist)
               : null,
+          lastTurnInitiator: session.lastTurnInitiator ?? null,
           unattendedSpawnCount: session.unattendedSpawnCount ?? 0,
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
+        };
+        const updateSet: Record<string, unknown> = {
+          parentCodeSessionId: values.parentCodeSessionId,
+          title: values.title,
+          slug: values.slug,
+          lifecycle: values.lifecycle,
+          providerProfileId: values.providerProfileId,
+          model: values.model,
+          effort: values.effort,
+          autonomyPolicy: values.autonomyPolicy,
+          codeMode: values.codeMode,
+          status: values.status,
+          briefJson: values.briefJson,
+          linkedConversationId: values.linkedConversationId,
+          linkedBotId: values.linkedBotId,
+          updatedAt: values.updatedAt,
         };
         db.insert(schema.codeSessionsTable)
           .values(values)
           .onConflictDoUpdate({
             target: schema.codeSessionsTable.id,
-            set: {
-              parentCodeSessionId: values.parentCodeSessionId,
-              title: values.title,
-              slug: values.slug,
-              lifecycle: values.lifecycle,
-              providerProfileId: values.providerProfileId,
-              model: values.model,
-              effort: values.effort,
-              autonomyPolicy: values.autonomyPolicy,
-              codeMode: values.codeMode,
-              status: values.status,
-              briefJson: values.briefJson,
-              linkedConversationId: values.linkedConversationId,
-              linkedBotId: values.linkedBotId,
-              updatedAt: values.updatedAt,
-            },
+            set: updateSet,
           })
           .run();
         const persisted = db
           .select({
             checklistJson: schema.codeSessionsTable.checklistJson,
+            lastTurnInitiator: schema.codeSessionsTable.lastTurnInitiator,
             unattendedSpawnCount: schema.codeSessionsTable.unattendedSpawnCount,
           })
           .from(schema.codeSessionsTable)
@@ -2131,6 +2175,9 @@ function buildRepositories(
           .get();
         return withChildCount({
           ...session,
+          lastTurnInitiator:
+            (persisted?.lastTurnInitiator as CodeSessionTurnInitiator | null) ??
+            values.lastTurnInitiator,
           unattendedSpawnCount: persisted?.unattendedSpawnCount ?? values.unattendedSpawnCount,
           childCount: session.childCount ?? 0,
           checklist: parseChecklistJson(persisted?.checklistJson),
@@ -2142,6 +2189,12 @@ function buildRepositories(
             checklistJson:
               checklist && checklist.items.length > 0 ? JSON.stringify(checklist) : null,
           })
+          .where(eq(schema.codeSessionsTable.id, codeSessionId))
+          .run();
+      },
+      async setLastTurnInitiator(codeSessionId, initiator) {
+        db.update(schema.codeSessionsTable)
+          .set({ lastTurnInitiator: initiator })
           .where(eq(schema.codeSessionsTable.id, codeSessionId))
           .run();
       },
@@ -2961,6 +3014,258 @@ function buildRepositories(
         const res = db
           .delete(schema.codeSessionPendingWakesTable)
           .where(eq(schema.codeSessionPendingWakesTable.targetCodeSessionId, targetCodeSessionId))
+          .run();
+        return res.changes;
+      },
+    },
+
+    botPendingWakes: {
+      async insert(wake) {
+        db.insert(schema.botPendingWakesTable)
+          .values({
+            id: wake.id,
+            workspaceId: wake.workspaceId,
+            botId: wake.botId,
+            conversationId: wake.conversationId,
+            sourceCodeSessionId: wake.sourceCodeSessionId,
+            kind: wake.kind,
+            payloadJson: wake.payloadJson,
+            createdAt: wake.createdAt,
+          })
+          .run();
+        return wake;
+      },
+      async listByTarget(botId, conversationId) {
+        return db
+          .select()
+          .from(schema.botPendingWakesTable)
+          .where(
+            and(
+              eq(schema.botPendingWakesTable.botId, botId),
+              eq(schema.botPendingWakesTable.conversationId, conversationId),
+            ),
+          )
+          .orderBy(asc(schema.botPendingWakesTable.createdAt), asc(schema.botPendingWakesTable.id))
+          .all()
+          .map(toBotPendingWake);
+      },
+      async listByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.botPendingWakesTable)
+          .where(eq(schema.botPendingWakesTable.workspaceId, workspaceId))
+          .orderBy(asc(schema.botPendingWakesTable.createdAt), asc(schema.botPendingWakesTable.id))
+          .all()
+          .map(toBotPendingWake);
+      },
+      async deleteByIds(ids) {
+        if (ids.length === 0) return 0;
+        const res = db
+          .delete(schema.botPendingWakesTable)
+          .where(inArray(schema.botPendingWakesTable.id, ids))
+          .run();
+        return res.changes;
+      },
+      async deleteByTarget(botId, conversationId) {
+        const res = db
+          .delete(schema.botPendingWakesTable)
+          .where(
+            and(
+              eq(schema.botPendingWakesTable.botId, botId),
+              eq(schema.botPendingWakesTable.conversationId, conversationId),
+            ),
+          )
+          .run();
+        return res.changes;
+      },
+    },
+
+    botAutonomousState: {
+      async get(botId, conversationId) {
+        const row = db
+          .select()
+          .from(schema.botAutonomousStateTable)
+          .where(
+            and(
+              eq(schema.botAutonomousStateTable.botId, botId),
+              eq(schema.botAutonomousStateTable.conversationId, conversationId),
+            ),
+          )
+          .get();
+        return row ? toBotAutonomousState(row) : null;
+      },
+      async listPausedByConversation(workspaceId, conversationId) {
+        return db
+          .select()
+          .from(schema.botAutonomousStateTable)
+          .where(
+            and(
+              eq(schema.botAutonomousStateTable.workspaceId, workspaceId),
+              eq(schema.botAutonomousStateTable.conversationId, conversationId),
+              eq(schema.botAutonomousStateTable.cyclePaused, true),
+            ),
+          )
+          .all()
+          .map(toBotAutonomousState);
+      },
+      async listPausedByWorkspace(workspaceId) {
+        return db
+          .select()
+          .from(schema.botAutonomousStateTable)
+          .where(
+            and(
+              eq(schema.botAutonomousStateTable.workspaceId, workspaceId),
+              eq(schema.botAutonomousStateTable.cyclePaused, true),
+            ),
+          )
+          .all()
+          .map(toBotAutonomousState);
+      },
+      async incrementCycleCount(workspaceId, botId, conversationId) {
+        const now = new Date().toISOString();
+        return sqlite.transaction(() => {
+          db.insert(schema.botAutonomousStateTable)
+            .values({
+              workspaceId,
+              botId,
+              conversationId,
+              cycleCount: 1,
+              cyclePaused: false,
+              unattendedDispatchCount: 0,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [
+                schema.botAutonomousStateTable.botId,
+                schema.botAutonomousStateTable.conversationId,
+              ],
+              set: {
+                cycleCount: sql`${schema.botAutonomousStateTable.cycleCount} + 1`,
+                updatedAt: now,
+              },
+            })
+            .run();
+          const row = db
+            .select()
+            .from(schema.botAutonomousStateTable)
+            .where(
+              and(
+                eq(schema.botAutonomousStateTable.botId, botId),
+                eq(schema.botAutonomousStateTable.conversationId, conversationId),
+              ),
+            )
+            .get();
+          return toBotAutonomousState(row!);
+        })();
+      },
+      async setCyclePaused(workspaceId, botId, conversationId, paused) {
+        const now = new Date().toISOString();
+        return sqlite.transaction(() => {
+          db.insert(schema.botAutonomousStateTable)
+            .values({
+              workspaceId,
+              botId,
+              conversationId,
+              cycleCount: 0,
+              cyclePaused: paused,
+              unattendedDispatchCount: 0,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [
+                schema.botAutonomousStateTable.botId,
+                schema.botAutonomousStateTable.conversationId,
+              ],
+              set: {
+                cyclePaused: paused,
+                updatedAt: now,
+              },
+            })
+            .run();
+          const row = db
+            .select()
+            .from(schema.botAutonomousStateTable)
+            .where(
+              and(
+                eq(schema.botAutonomousStateTable.botId, botId),
+                eq(schema.botAutonomousStateTable.conversationId, conversationId),
+              ),
+            )
+            .get();
+          return toBotAutonomousState(row!);
+        })();
+      },
+      async incrementUnattendedDispatchCount(workspaceId, botId, conversationId, by) {
+        const delta = Math.max(0, Math.floor(by));
+        const now = new Date().toISOString();
+        return sqlite.transaction(() => {
+          db.insert(schema.botAutonomousStateTable)
+            .values({
+              workspaceId,
+              botId,
+              conversationId,
+              cycleCount: 0,
+              cyclePaused: false,
+              unattendedDispatchCount: delta,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [
+                schema.botAutonomousStateTable.botId,
+                schema.botAutonomousStateTable.conversationId,
+              ],
+              set: {
+                unattendedDispatchCount: sql`${schema.botAutonomousStateTable.unattendedDispatchCount} + ${delta}`,
+                updatedAt: now,
+              },
+            })
+            .run();
+          const row = db
+            .select()
+            .from(schema.botAutonomousStateTable)
+            .where(
+              and(
+                eq(schema.botAutonomousStateTable.botId, botId),
+                eq(schema.botAutonomousStateTable.conversationId, conversationId),
+              ),
+            )
+            .get();
+          return toBotAutonomousState(row!);
+        })();
+      },
+      async reset(botId, conversationId) {
+        const now = new Date().toISOString();
+        db.update(schema.botAutonomousStateTable)
+          .set({
+            cycleCount: 0,
+            cyclePaused: false,
+            unattendedDispatchCount: 0,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.botAutonomousStateTable.botId, botId),
+              eq(schema.botAutonomousStateTable.conversationId, conversationId),
+            ),
+          )
+          .run();
+      },
+      async resetForConversation(workspaceId, conversationId) {
+        const now = new Date().toISOString();
+        const res = db
+          .update(schema.botAutonomousStateTable)
+          .set({
+            cycleCount: 0,
+            cyclePaused: false,
+            unattendedDispatchCount: 0,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.botAutonomousStateTable.workspaceId, workspaceId),
+              eq(schema.botAutonomousStateTable.conversationId, conversationId),
+            ),
+          )
           .run();
         return res.changes;
       },

@@ -24,6 +24,7 @@ const workspace: Workspace = {
     tunnelConfig: {},
     userAgentsEnabled: true,
     codeSpawnPause: 8,
+    botAutonomousCycleLimit: 6,
   },
   initialized: true,
   createdAt: now,

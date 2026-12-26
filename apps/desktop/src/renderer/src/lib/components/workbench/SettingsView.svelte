@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Check, Power, RotateCw } from '@lucide/svelte';
-  import { clampCodeSpawnPause } from '$lib/code-session-tree';
+  import { clampBotAutonomousCycleLimit, clampCodeSpawnPause } from '$lib/code-session-tree';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -18,6 +18,7 @@
   let baseSystemPrompt = $state('');
   let maxAutonomousHops = $state(6);
   let codeSpawnPause = $state(8);
+  let botAutonomousCycleLimit = $state(6);
   let isolationGlobalEnabled = $state(true);
   let keepDaemonOnQuit = $state(true);
   let launchAtLogin = $state(false);
@@ -36,6 +37,7 @@
       baseSystemPrompt = ws.baseSystemPrompt;
       maxAutonomousHops = ws.maxAutonomousHops;
       codeSpawnPause = ws.settings.codeSpawnPause ?? 8;
+      botAutonomousCycleLimit = ws.settings.botAutonomousCycleLimit ?? 6;
       isolationGlobalEnabled = ws.isolationGlobalEnabled;
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
@@ -74,6 +76,7 @@
           keepDaemonOnQuit,
           launchAtLogin,
           codeSpawnPause: clampCodeSpawnPause(codeSpawnPause),
+          botAutonomousCycleLimit: clampBotAutonomousCycleLimit(botAutonomousCycleLimit),
         },
       });
       if (window.singularity?.setLaunchAtLogin) {
@@ -199,10 +202,10 @@
             class="block text-[12px] font-medium text-base-content/80"
             for="settings-code-spawn-pause"
           >
-            Code Session spawn pause
+            Agent spawn pause
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
-            Pause autonomous child spawning after this many unattended children on a root tree.
+            Pause autonomous child spawning or full-auto Bot dispatches after this many unattended sessions.
           </p>
           <input
             id="settings-code-spawn-pause"
@@ -210,6 +213,26 @@
             min="1"
             max="100"
             bind:value={codeSpawnPause}
+            class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
+          />
+        </div>
+
+        <div>
+          <label
+            class="block text-[12px] font-medium text-base-content/80"
+            for="settings-bot-cycle-limit"
+          >
+            Bot Autonomous Cycle Limit
+          </label>
+          <p class="mt-0.5 text-[11px] text-base-content/50">
+            Maximum unattended auto-wake cycles per Bot conversation before pausing for human Continue or Dismiss.
+          </p>
+          <input
+            id="settings-bot-cycle-limit"
+            type="number"
+            min="1"
+            max="50"
+            bind:value={botAutonomousCycleLimit}
             class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
           />
         </div>

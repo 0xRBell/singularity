@@ -11,10 +11,10 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
-  import ChatCodeSessionsMenu from '$lib/components/chat/ChatCodeSessionsMenu.svelte';
   import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
+  import ConversationSessionsChip from '$lib/components/chat/ConversationSessionsChip.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import TimelineEntry from '$lib/components/chat/TimelineEntry.svelte';
@@ -26,8 +26,8 @@
   let { thread }: Props = $props();
 
   let composerText = $state('');
-  let referencedCodeSessionIds = $state<string[]>([]);
   let sending = $state(false);
+  let busyCycleBotId = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   let pinnedToBottom = $state(true);
   let scrollEl = $state<HTMLDivElement | null>(null);
@@ -40,6 +40,8 @@
   let activeTurn = $derived(activeTurns[activeTurns.length - 1]);
   let queuedTurns = $derived(conversationsStore.getQueuedTurns(thread.id));
   let pausedTraces = $derived(conversationsStore.getPausedTraces(thread.id));
+  let pausedBotCycles = $derived(conversationsStore.getPausedBotCycles(thread.id));
+  let referencedCodeSessionIds = $derived(uiStore.getReferencedCodeSessionIds(thread.id));
   let threadApprovals = $derived(approvalsStore.pendingForConversation(thread.id));
   let messageIds = $derived(new Set(messages.map((m) => m.id)));
   let unattachedApprovals = $derived(
@@ -119,21 +121,7 @@
   );
 
   function toggleCodeSessionRef(sessionId: string): void {
-    if (referencedCodeSessionIds.includes(sessionId)) {
-      referencedCodeSessionIds = referencedCodeSessionIds.filter((id) => id !== sessionId);
-    } else if (referencedCodeSessionIds.length < 10) {
-      referencedCodeSessionIds = [...referencedCodeSessionIds, sessionId];
-    }
-  }
-
-  function stageCodeSessionRef(sessionId: string): void {
-    if (
-      referencedCodeSessionIds.includes(sessionId) ||
-      referencedCodeSessionIds.length >= 10
-    ) {
-      return;
-    }
-    referencedCodeSessionIds = [...referencedCodeSessionIds, sessionId];
+    uiStore.toggleReferencedCodeSession(thread.id, sessionId);
   }
 
   // Reset local state when switching between Threads
@@ -142,9 +130,9 @@
     if (id !== lastThreadId) {
       lastThreadId = id;
       composerText = '';
-      referencedCodeSessionIds = [];
       sendError = null;
       pinnedToBottom = true;
+      void conversationsStore.loadBotCycles(id).catch(() => {});
     }
   });
 
@@ -211,7 +199,7 @@
         mode,
       });
       composerRef?.resetAfterSend();
-      referencedCodeSessionIds = [];
+      uiStore.clearReferencedCodeSessions(thread.id);
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send Thread reply';
     } finally {
@@ -257,11 +245,42 @@
     }
   }
 
+  async function handleContinueBotCycle(botId: string): Promise<void> {
+    if (busyCycleBotId) return;
+    busyCycleBotId = botId;
+    sendError = null;
+    try {
+      await conversationsStore.continueBotCycle(thread.id, botId);
+    } catch (err) {
+      sendError = err instanceof Error ? err.message : 'Failed to continue autonomous cycles';
+    } finally {
+      busyCycleBotId = null;
+    }
+  }
+
+  async function handleDismissBotCycle(botId: string): Promise<void> {
+    if (busyCycleBotId) return;
+    busyCycleBotId = botId;
+    sendError = null;
+    try {
+      await conversationsStore.dismissBotCycle(thread.id, botId);
+    } catch (err) {
+      sendError = err instanceof Error ? err.message : 'Failed to dismiss paused cycles';
+    } finally {
+      busyCycleBotId = null;
+    }
+  }
+
   function botSlugById(id: string): string {
     return workspaceStore.bots.find((b) => b.id === id)?.slug ?? id;
   }
 
   let hopIncrement = $derived(workspaceStore.workspace?.maxAutonomousHops ?? 6);
+  let cycleLimitIncrement = $derived(
+    workspaceStore.settings?.botAutonomousCycleLimit ??
+      workspaceStore.workspace?.settings.botAutonomousCycleLimit ??
+      6,
+  );
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col">
@@ -271,12 +290,10 @@
       <span class="truncate text-[13px] font-semibold text-base-content">{thread.title}</span>
     </div>
     <div class="flex shrink-0 items-center gap-1.5">
-      <ChatCodeSessionsMenu
+      <ConversationSessionsChip
         conversation={thread}
         directChatBotId={threadDirectChatBotId}
         parentConversationKind={parentConversation?.kind ?? null}
-        referencedSessionIds={referencedCodeSessionIds}
-        onReferenceSession={stageCodeSessionRef}
         variant="thread"
       />
       <button
@@ -326,6 +343,39 @@
       <div class="space-y-2 py-2">
         {#each unattachedApprovals as approval (approval.id)}
           <ApprovalCard {approval} inline={true} />
+        {/each}
+      </div>
+    {/if}
+
+    {#if pausedBotCycles.length > 0}
+      <div class="my-2 space-y-2">
+        {#each pausedBotCycles as cycle (`${cycle.conversationId}:${cycle.botId}`)}
+          <div class="rounded-xl bg-warning/12 p-2.5 text-[11px] ring-1 ring-warning/30">
+            <div class="flex items-start gap-1.5 text-base-content/85">
+              <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+              <span>
+                Cycle limit ({cycle.cycleCount}/{cycle.cycleLimit}) reached for @{cycle.botSlug}
+              </span>
+            </div>
+            <div class="mt-2 flex gap-1.5">
+              <Button
+                variant="primary"
+                size="xs"
+                disabled={busyCycleBotId === cycle.botId}
+                onclick={() => void handleContinueBotCycle(cycle.botId)}
+              >
+                Continue (+{cycleLimitIncrement})
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={busyCycleBotId === cycle.botId}
+                onclick={() => void handleDismissBotCycle(cycle.botId)}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </div>
         {/each}
       </div>
     {/if}

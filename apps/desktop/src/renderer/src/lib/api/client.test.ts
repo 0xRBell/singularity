@@ -80,6 +80,7 @@ describe('DaemonClient REST', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -725,6 +726,7 @@ describe('DaemonClient Projects & Code Sessions', () => {
             tunnelConfig: {},
             userAgentsEnabled: true,
             codeSpawnPause: 12,
+            botAutonomousCycleLimit: 6,
           },
           initialized: true,
           createdAt: '2026-01-01T00:00:00.000Z',
@@ -1021,5 +1023,91 @@ describe('DaemonClient Checklists', () => {
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/checklist',
     );
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('DELETE');
+  });
+});
+
+describe('DaemonClient Bot Autonomous Cycles & Implementor Defaults', () => {
+  const configProvider = async () => ({
+    url: 'http://127.0.0.1:43010',
+    token: 'tok',
+    defaultWorkspacePath: '/tmp/ws',
+  });
+
+  it('calls GET /bot-cycles, POST /continue, POST /dismiss, and sends Bot implementor defaults', async () => {
+    const pausedCycle = {
+      conversationId: 'conv_1',
+      botId: 'bot_em',
+      botSlug: 'em',
+      cycleCount: 6,
+      cycleLimit: 6,
+      pendingWakeCount: 2,
+      sessionTitles: ['Fix auth', 'Add tests'],
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ pausedCycles: [pausedCycle] }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, deliveredCount: 2 }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, dismissedCount: 2 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 'bot_em',
+          workspaceId: 'ws_1',
+          slug: 'em',
+          name: 'Engineering Manager',
+          description: '',
+          avatar: { kind: 'horizon', value: 'classic' },
+          defaultProviderProfileId: 'prof_1',
+          defaultModel: null,
+          defaultReasoningLevel: null,
+          defaultCodeProviderProfileId: 'prof_codex',
+          defaultCodeModel: 'gpt-5-codex',
+          defaultCodeReasoningLevel: 'high',
+          instructions: '',
+          overrideBasePrompt: false,
+          autonomyPolicy: { mode: 'workspace_auto', rules: [] },
+          isolationEnabled: true,
+          mcpOverrides: {},
+          skillOverrides: {},
+          archivedAt: null,
+          createdAt: '2026-12-26T00:00:00.000Z',
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        }),
+      );
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    const cycles = await client.listBotCycles('conv_1');
+    expect(cycles).toEqual([pausedCycle]);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/conversations/conv_1/bot-cycles',
+    );
+
+    const resumed = await client.continueBotCycle('conv_1', 'bot_em');
+    expect(resumed).toEqual({ ok: true, deliveredCount: 2 });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/conversations/conv_1/bot-cycles/bot_em/continue',
+    );
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const dismissed = await client.dismissBotCycle('conv_1', 'bot_em');
+    expect(dismissed).toEqual({ ok: true, dismissedCount: 2 });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/conversations/conv_1/bot-cycles/bot_em/dismiss',
+    );
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+
+    const updatedBot = await client.updateBot('bot_em', {
+      defaultCodeProviderProfileId: 'prof_codex',
+      defaultCodeModel: 'gpt-5-codex',
+      defaultCodeReasoningLevel: 'high',
+    });
+    expect(updatedBot.defaultCodeProviderProfileId).toBe('prof_codex');
+    expect(updatedBot.defaultCodeModel).toBe('gpt-5-codex');
+    expect(updatedBot.defaultCodeReasoningLevel).toBe('high');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+      defaultCodeProviderProfileId: 'prof_codex',
+      defaultCodeModel: 'gpt-5-codex',
+      defaultCodeReasoningLevel: 'high',
+    });
   });
 });

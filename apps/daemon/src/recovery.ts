@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from './approval-gate.js';
+import type { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
 import type { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 
 export interface BootCrashRecoverySummary {
@@ -21,6 +22,7 @@ export interface RunBootCrashRecoveryOptions {
   workspaceId: string;
   approvalGate?: ApprovalGate;
   codeSessionOrchestrator?: CodeSessionOrchestrator;
+  botSdlcOrchestrator?: BotSdlcOrchestrator;
 }
 
 /**
@@ -37,9 +39,16 @@ export interface RunBootCrashRecoveryOptions {
 export async function runBootCrashRecovery(
   options: RunBootCrashRecoveryOptions,
 ): Promise<BootCrashRecoverySummary> {
-  const { storage, workspaceId, approvalGate, codeSessionOrchestrator } = options;
-  const pendingSplits = (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).filter(
+  const { storage, workspaceId, approvalGate, codeSessionOrchestrator, botSdlcOrchestrator } =
+    options;
+  const allPendingBeforeBoot = await storage.repos.approvals.list(workspaceId, {
+    status: 'pending',
+  });
+  const pendingSplits = allPendingBeforeBoot.filter(
     (approval) => approval.category === 'code_split',
+  );
+  const pendingDispatches = allPendingBeforeBoot.filter(
+    (approval) => approval.category === 'code_dispatch',
   );
 
   const interruptedMessages =
@@ -123,6 +132,24 @@ export async function runBootCrashRecovery(
         payload: split.payload,
       });
     }
+    for (const dispatch of pendingDispatches) {
+      const botId =
+        typeof dispatch.payload.botId === 'string' ? dispatch.payload.botId : dispatch.botId;
+      const conversationId =
+        typeof dispatch.payload.conversationId === 'string'
+          ? dispatch.payload.conversationId
+          : dispatch.conversationId;
+      if (!botId || !conversationId) continue;
+      await approvalGate.createStandaloneApproval({
+        workspaceId,
+        botId,
+        codeSessionId: null,
+        conversationId,
+        category: 'code_dispatch',
+        title: dispatch.title,
+        payload: dispatch.payload,
+      });
+    }
   }
 
   if (codeSessionOrchestrator) {
@@ -131,6 +158,10 @@ export async function runBootCrashRecovery(
     for (const targetId of targets) {
       await codeSessionOrchestrator.treeOrchestrator.deliverQueuedWakes(workspaceId, targetId);
     }
+  }
+
+  if (botSdlcOrchestrator) {
+    await botSdlcOrchestrator.drainWorkspacePendingWakes(workspaceId);
   }
 
   if (totalRecovered > 0) {

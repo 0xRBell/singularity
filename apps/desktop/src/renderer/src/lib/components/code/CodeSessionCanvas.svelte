@@ -8,6 +8,7 @@
   import {
     AlertTriangle,
     Archive,
+    ArrowLeft,
     ArrowUp,
     Check,
     Code2,
@@ -33,6 +34,10 @@
     getPullRequestGlanceColorClass,
     getPullRequestGlanceLabel,
   } from '$lib/pull-request-glance';
+  import {
+    isStandaloneTreeContextKey,
+    resolveStandaloneTreeRootId,
+  } from '$lib/workbench-state';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractCodePromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -41,6 +46,7 @@
     extractLockConflict,
   } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
@@ -58,9 +64,10 @@
 
   interface Props {
     session: CodeSessionSummary;
+    embeddedInTabBar?: boolean;
   }
 
-  let { session }: Props = $props();
+  let { session, embeddedInTabBar = false }: Props = $props();
 
   let composerText = $state('');
   let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
@@ -117,7 +124,7 @@
     if (pid) {
       return codeSessionsStore.projects.find((p) => p.id === pid)?.name ?? 'Project';
     }
-    return 'Code';
+    return 'Fresh context';
   });
 
   let activeProfile = $derived(
@@ -302,8 +309,37 @@
   async function openCounterpart(targetId: string): Promise<void> {
     const target = codeSessionsStore.getSession(targetId);
     const projectId = target?.mounts[0]?.worktree.projectId ?? null;
-    uiStore.selectCodeSession(targetId, projectId);
+    if (
+      uiStore.activeTabContextKey &&
+      !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+      uiStore.selectedConversationId
+    ) {
+      uiStore.openCodeSessionTab(targetId, {
+        conversationId: uiStore.selectedConversationId,
+        botId: uiStore.selectedBotId,
+        projectId,
+        keepInspectorOnSessions: uiStore.codeInspectorTab === 'sessions',
+      });
+    } else {
+      const rootId = resolveStandaloneTreeRootId(session.id, codeSessionsStore.sessions);
+      if (rootId) {
+        uiStore.openStandaloneTreeTab(rootId, targetId, projectId);
+      } else {
+        uiStore.selectCodeSession(targetId, projectId, { preserveReturnContext: true });
+      }
+    }
     await codeSessionsStore.openSession(targetId).catch(() => {});
+  }
+
+  async function handleNavigateBack(): Promise<void> {
+    const ctx = uiStore.navigateBackFromCodeSession();
+    if (!ctx) return;
+    if (ctx.conversationId) {
+      await conversationsStore.openConversation(ctx.conversationId).catch(() => {});
+    }
+    if (ctx.kind === 'thread' && ctx.threadId) {
+      await conversationsStore.openConversation(ctx.threadId).catch(() => {});
+    }
   }
 
   async function handleArchive(forceDirty = false): Promise<void> {
@@ -347,7 +383,11 @@
       await codeSessionsStore.deleteSession(deletedId, forceDirty);
       dirtyDialog = null;
       if (uiStore.selectedCodeSessionId === deletedId) {
-        uiStore.selectCodeSession(null);
+        if (uiStore.returnContext) {
+          await handleNavigateBack();
+        } else {
+          uiStore.selectCodeSession(null);
+        }
       }
     } catch (err) {
       const dirty = extractDirtyWorktrees(err);
@@ -411,16 +451,34 @@
 
 <div class="ambient-glow-subtle relative flex h-full min-h-0 min-w-0 flex-col">
   <!-- Whisper-quiet top context strip integrated with single hidden-inset titlebar -->
-  <header class="flex min-h-13 min-w-0 shrink-0 items-stretch border-b border-base-content/6">
-    {#if !uiStore.leftRailOpen}
+  <header
+    class="flex min-w-0 shrink-0 items-stretch border-b border-base-content/6 {embeddedInTabBar
+      ? 'min-h-10 bg-base-100/40'
+      : 'min-h-13'}"
+  >
+    {#if !embeddedInTabBar && !uiStore.leftRailOpen}
       <div class="w-48 shrink-0"></div>
     {/if}
     <div
-      class="titlebar-drag flex min-w-0 flex-1 items-center gap-2 py-2.5 {uiStore.leftRailOpen
-        ? 'pl-6'
-        : ''}"
+      class="flex min-w-0 flex-1 items-center gap-2 {embeddedInTabBar
+        ? 'px-5 py-1.5'
+        : `titlebar-drag py-2.5 ${uiStore.leftRailOpen ? 'pl-6' : ''}`}"
     >
       <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-2">
+        {#if uiStore.returnContext && !embeddedInTabBar}
+          <button
+            type="button"
+            onclick={() => void handleNavigateBack()}
+            data-testid="code-session-back-breadcrumb"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/65 transition-colors hover:bg-base-200/80 hover:text-base-content"
+            title="Back to {uiStore.returnContext.label}"
+          >
+            <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
+            <span class="max-w-[10rem] truncate">Back to {uiStore.returnContext.label}</span>
+          </button>
+          <span class="h-3.5 w-px shrink-0 bg-base-content/12" aria-hidden="true"></span>
+        {/if}
+
         <span class="max-w-[9rem] shrink-0 truncate text-[13px] font-medium text-base-content/50">
           {projectName}
         </span>
@@ -465,7 +523,7 @@
             type="button"
             onclick={startTitleEdit}
             class="group inline-flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-base-200/75"
-            title="Click to rename Code Session"
+            title="Click to rename Agent"
           >
             <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
               {session.title}
@@ -491,8 +549,8 @@
             type="button"
             onclick={() => (sessionMenuOpen = !sessionMenuOpen)}
             class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/50 transition-colors hover:bg-base-200 hover:text-base-content"
-            title="Code Session actions"
-            aria-label="Code Session actions"
+            title="Agent actions"
+            aria-label="Agent actions"
             aria-haspopup="menu"
             aria-expanded={sessionMenuOpen}
           >
@@ -538,7 +596,9 @@
         </div>
       </div>
     </div>
-    <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+    {#if !embeddedInTabBar}
+      <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+    {/if}
   </header>
 
   <!-- Transcript Timeline -->
@@ -611,7 +671,7 @@
         </div>
       {:else if messages.length === 0 && !showStreamingBubble}
         <div class="py-16 text-center text-[13px] text-base-content/50">
-          No messages in this Code Session yet.
+          No messages in this Agent yet.
         </div>
       {:else}
         {#each messages as msg (msg.id)}
@@ -803,7 +863,7 @@
               <button
                 type="button"
                 class="flex h-6 w-6 items-center justify-center rounded-md text-base-content/50 hover:bg-base-300/70 hover:text-base-content"
-                aria-label="Spawn child Code Session"
+                aria-label="Spawn child Agent"
                 onclick={() => (manualChildOpen = true)}
               >
                 <Plus class="h-3.5 w-3.5" />
@@ -857,7 +917,7 @@
         >
           <div class="min-w-0">
             <div class="text-[13px] font-semibold text-base-content">
-              This Code Session is archived
+              This Agent is archived
             </div>
             <p class="mt-0.5 text-[12px] text-base-content/50">
               Reopen to restore the transcript and recreate managed Worktrees for existing branches.
@@ -900,7 +960,7 @@
             : workspaceStore.bots.length > 0
               ? 'Ask for a change, or @bot to consult a Bot…'
               : 'Ask for a change…'}
-          ariaLabel="Prompt Code Session"
+          ariaLabel="Prompt Agent"
           showMentionTrigger={workspaceStore.bots.length > 0}
           mentionTriggerTitle="Consult a Bot (@)"
           onSend={() => void handleSend()}

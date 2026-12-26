@@ -8,6 +8,7 @@ import type {
 } from '@singularity/contracts';
 import {
   buildManualChildSpec,
+  clampBotAutonomousCycleLimit,
   clampCodeSpawnPause,
   counterpartJumpTarget,
   counterpartRowLabel,
@@ -19,6 +20,7 @@ import {
   parentGlancePullRequest,
   parseSplitChildren,
   treePullRequestBindings,
+  validateSplitSpecs,
 } from './code-session-tree';
 
 const T1 = '2026-12-24T10:00:00.000Z';
@@ -185,7 +187,7 @@ describe('code session tree helpers', () => {
         { title: 'api', brief: brief(['src/api']) },
         { title: 'tests', brief: brief(['src/api']) },
       ]),
-    ).toEqual(['src/api is owned by api, tests']);
+    ).toEqual(['api and tests overlap on src/api']);
     expect(parseSplitChildren({ children: [{ title: 'api', brief: brief(['src/api']) }] })).toHaveLength(
       1,
     );
@@ -266,5 +268,125 @@ describe('code session tree helpers', () => {
         'Parent',
       ),
     ).toBe('From Parent');
+  });
+
+  it('clamps botAutonomousCycleLimit to 1..50 with default 6 and validates code_dispatch edits + skills', () => {
+    expect(clampBotAutonomousCycleLimit(0)).toBe(1);
+    expect(clampBotAutonomousCycleLimit(6.4)).toBe(6);
+    expect(clampBotAutonomousCycleLimit(99)).toBe(50);
+    expect(clampBotAutonomousCycleLimit(Number.NaN)).toBe(6);
+
+    const parsedFromSessions = parseSplitChildren({
+      sessions: [
+        {
+          title: 'Backend API',
+          projectId: 'proj_1',
+          branch: 'feat/api',
+          brief: {
+            ...brief(['apps/daemon/src/routes']),
+            skills: ['pr-review', 'tdd'],
+          },
+        },
+      ],
+    });
+    expect(parsedFromSessions).toHaveLength(1);
+    expect(parsedFromSessions[0]?.branch).toBe('feat/api');
+    expect(parsedFromSessions[0]?.brief.skills).toEqual(['pr-review', 'tdd']);
+
+    const edited = editedSplitPayload([
+      {
+        title: ' Backend API ',
+        projectId: ' proj_1 ',
+        branch: ' feat/api ',
+        brief: {
+          goal: ' Ship endpoint ',
+          owns: [' apps/daemon '],
+          constraints: [],
+          acceptanceCheck: ' pnpm test ',
+          sharedDecisions: [],
+          skills: [' tdd ', 'tdd', ''],
+        },
+      },
+    ]);
+    expect(edited.children[0]?.projectId).toBe('proj_1');
+    expect(edited.children[0]?.branch).toBe('feat/api');
+    expect(edited.children[0]?.brief.skills).toEqual(['tdd']);
+
+    expect(validateSplitSpecs([], { requireProject: true }).valid).toBe(false);
+    expect(
+      validateSplitSpecs(
+        [{ title: 'No project', brief: brief(['src/a']) }],
+        { requireProject: true },
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateSplitSpecs(
+        [{ title: 'Child split', brief: brief(['src/a']) }],
+        { requireProject: false },
+      ).valid,
+    ).toBe(true);
+    expect(
+      validateSplitSpecs(
+        [{ title: 'With project', projectId: 'proj_1', brief: brief(['src/a']) }],
+        { requireProject: true },
+      ).valid,
+    ).toBe(true);
+
+    // M2: Prefix overlap detection catches ancestor/descendant and glob normalization
+    expect(
+      detectSplitOwnsOverlap([
+        { title: 'Auth Dir', brief: brief(['./src/auth/**']) },
+        { title: 'Login File', brief: brief(['src/auth/login.ts']) },
+      ]),
+    ).toEqual(['Auth Dir and Login File overlap on src/auth ∩ src/auth/login.ts']);
+
+    // H5: Empty/null model and effort are omitted from editedSplit payload so defaults apply
+    const fallbackEdited = editedSplitPayload([
+      {
+        title: 'Fallback Slice',
+        projectId: 'proj_1',
+        model: null,
+        effort: '',
+        brief: brief(['src/b']),
+      },
+    ]);
+    expect(fallbackEdited.children[0]?.model).toBeUndefined();
+    expect(fallbackEdited.children[0]?.effort).toBeUndefined();
+  });
+
+  it('excludes Bot-managed and conversation-linked Agents (and their descendants) from Left Rail Projects when excludeConversationManaged is true', () => {
+    const humanRoot = makeSummary({
+      id: 'cs_human_root',
+      title: 'Human Repo Work',
+      linkedBotId: null,
+      linkedConversationId: null,
+    });
+    const botRoot = makeSummary({
+      id: 'cs_bot_root',
+      title: 'Bot Managed Slice',
+      linkedBotId: 'bot_em',
+      linkedConversationId: 'conv_em',
+    });
+    const botChild = makeSummary({
+      id: 'cs_bot_child',
+      parentCodeSessionId: 'cs_bot_root',
+      title: 'Bot Child Slice',
+      linkedBotId: null,
+      linkedConversationId: null,
+    });
+    const convHuman = makeSummary({
+      id: 'cs_conv_human',
+      title: 'Chat Tab Agent',
+      linkedBotId: null,
+      linkedConversationId: 'conv_em',
+    });
+
+    const filtered = flattenCodeSessionRail([humanRoot, botRoot, botChild, convHuman], {
+      projectId: 'proj_1',
+      archived: false,
+      expandedIds: new Set(['cs_bot_root']),
+      excludeConversationManaged: true,
+    });
+    expect(filtered.map((r) => r.session.id)).toEqual(['cs_human_root']);
   });
 });

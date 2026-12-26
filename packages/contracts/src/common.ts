@@ -49,6 +49,7 @@ export const WorkspaceSettingsSchema = z.object({
   tunnelConfig: z.record(z.string(), z.unknown()).default({}),
   userAgentsEnabled: z.boolean().default(true),
   codeSpawnPause: z.number().int().min(1).max(100).default(8),
+  botAutonomousCycleLimit: z.number().int().min(1).max(50).default(6),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

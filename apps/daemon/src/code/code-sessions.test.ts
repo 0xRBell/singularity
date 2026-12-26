@@ -579,6 +579,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
         tunnelConfig: {},
         userAgentsEnabled: true,
         codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
       },
       initialized: true,
       createdAt: now,

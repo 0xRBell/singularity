@@ -45,7 +45,12 @@
       selectedIndex = Math.max(selectedIndex - 1, 0);
     } else if (key === 'a') {
       const current = items[selectedIndex];
-      if (current && current.status === 'pending') {
+      if (
+        current &&
+        current.status === 'pending' &&
+        current.category !== 'code_dispatch' &&
+        current.category !== 'code_split'
+      ) {
         e.preventDefault();
         void approvalsStore.resolve(current.id, 'approve_once');
       }

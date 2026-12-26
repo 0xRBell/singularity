@@ -7,6 +7,7 @@ import type {
 } from '@singularity/contracts';
 import {
   formatChatCodeSessionsChipLabel,
+  formatChecklistProgressLine,
   projectChatCodeSessions,
   resolveBotAttributionMode,
   shouldShowBotAttribution,
@@ -110,7 +111,11 @@ describe('projectChatCodeSessions', () => {
           parentCodeSessionId: 'cs_parent',
           runtimeState: 'running',
         }),
-        makeSummary({ id: 'cs_other_conv', linkedConversationId: 'conv_other' }),
+        makeSummary({
+          id: 'cs_other_conv',
+          linkedConversationId: 'conv_other',
+          linkedBotId: 'bot_other',
+        }),
       ],
     });
 
@@ -262,7 +267,7 @@ describe('projectChatCodeSessions', () => {
     expect(neutralRes.chip.tone).toBe('neutral');
     expect(neutralRes.chip.pulsing).toBe(false);
     expect(neutralRes.chip.threadCountLabel).toBe('1');
-    expect(neutralRes.chip.label).toBe('1 Code Session');
+    expect(neutralRes.chip.label).toBe('1 Agent');
   });
 
   it('respects approvalsHydrated semantics for pendingApprovalCount', () => {
@@ -338,7 +343,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 1,
       }),
-    ).toBe('1 Code Session');
+    ).toBe('1 Agent');
 
     expect(
       formatChatCodeSessionsChipLabel({
@@ -349,7 +354,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 3,
       }),
-    ).toBe('3 Code Sessions');
+    ).toBe('3 Agents');
 
     // 2 running + 5 idle = 7 active sessions
     expect(
@@ -361,7 +366,7 @@ describe('formatChatCodeSessionsChipLabel', () => {
         interruptedCount: 0,
         idleCount: 5,
       }),
-    ).toBe('2 running · 7 sessions');
+    ).toBe('2 running · 7 agents');
 
     // 1 approval + 2 running + 2 idle
     expect(
@@ -468,5 +473,168 @@ describe('Bot attribution rules', () => {
         directChatBotId: 'bot_1',
       }),
     ).toBe(true);
+  });
+});
+
+describe('Direct Chat vs. Channel scoping, Checklist progress & child expansion rules', () => {
+  it('scopes Direct Chat by linkedBotId and splits This chat vs. From Channels only when both are non-empty', () => {
+    const dmSession = makeSummary({
+      id: 'cs_dm',
+      title: 'DM task',
+      linkedBotId: 'bot_em',
+      linkedConversationId: 'dm_em',
+      runtimeState: 'running',
+      updatedAt: T2,
+    });
+    const chanSession = makeSummary({
+      id: 'cs_chan',
+      title: 'Channel task',
+      linkedBotId: 'bot_em',
+      linkedConversationId: 'chan_eng',
+      runtimeState: 'idle',
+      updatedAt: T3,
+    });
+    const unlinkedSession = makeSummary({
+      id: 'cs_unlinked',
+      title: 'Unlinked task',
+      linkedBotId: 'bot_em',
+      linkedConversationId: null,
+      runtimeState: 'idle',
+      updatedAt: T1,
+    });
+    const otherBotSession = makeSummary({
+      id: 'cs_other_bot',
+      title: 'Other bot task',
+      linkedBotId: 'bot_other',
+      linkedConversationId: 'chan_eng',
+      runtimeState: 'running',
+    });
+
+    const both = projectChatCodeSessions({
+      conversationId: 'dm_em',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_em',
+      sessions: [dmSession, chanSession, unlinkedSession, otherBotSession],
+    });
+    expect(both.activeRows.map((r) => r.session.id)).toEqual([
+      'cs_dm',
+      'cs_chan',
+      'cs_unlinked',
+    ]);
+    expect(both.hasOriginGroups).toBe(true);
+    expect(both.thisChatRows.map((r) => r.session.id)).toEqual(['cs_dm']);
+    expect(both.fromChannelsRows.map((r) => r.session.id)).toEqual([
+      'cs_chan',
+      'cs_unlinked',
+    ]);
+
+    // When only From Channels sessions exist, do not split into empty This chat header
+    const channelOnly = projectChatCodeSessions({
+      conversationId: 'dm_em',
+      conversationKind: 'direct_chat',
+      directChatBotId: 'bot_em',
+      sessions: [chanSession, otherBotSession],
+    });
+    expect(channelOnly.activeRows.map((r) => r.session.id)).toEqual(['cs_chan']);
+    expect(channelOnly.hasOriginGroups).toBe(false);
+
+    // Channel view scopes strictly by linkedConversationId and shows @bot attribution
+    const inChannel = projectChatCodeSessions({
+      conversationId: 'chan_eng',
+      conversationKind: 'channel',
+      sessions: [dmSession, chanSession, unlinkedSession, otherBotSession],
+    });
+    expect(inChannel.activeRows.map((r) => r.session.id)).toEqual([
+      'cs_other_bot',
+      'cs_chan',
+    ]);
+    expect(inChannel.hasOriginGroups).toBe(false);
+    expect(inChannel.activeRows.every((r) => r.showBotAttribution)).toBe(true);
+  });
+
+  it('expands child Code Sessions by default iff any active child is running or waiting_approval', () => {
+    const root = makeSummary({ id: 'cs_root', linkedConversationId: 'conv_1', linkedBotId: 'bot_1' });
+    const idleChild = makeSummary({
+      id: 'cs_c_idle',
+      parentCodeSessionId: 'cs_root',
+      runtimeState: 'idle',
+      createdAt: T1,
+    });
+    const runningChild = makeSummary({
+      id: 'cs_c_run',
+      parentCodeSessionId: 'cs_root',
+      runtimeState: 'running',
+      createdAt: T2,
+    });
+    const waitingChild = makeSummary({
+      id: 'cs_c_wait',
+      parentCodeSessionId: 'cs_root',
+      runtimeState: 'waiting_approval',
+      pendingApprovalCount: 1,
+      createdAt: T3,
+    });
+
+    const idleProj = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [root, idleChild],
+    });
+    expect(idleProj.activeRows[0]?.childRows.map((c) => c.session.id)).toEqual(['cs_c_idle']);
+    expect(idleProj.activeRows[0]?.childrenExpandedByDefault).toBe(false);
+
+    const runningProj = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [root, idleChild, runningChild],
+    });
+    expect(runningProj.activeRows[0]?.childrenExpandedByDefault).toBe(true);
+
+    const waitingProj = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [root, idleChild, waitingChild],
+    });
+    expect(waitingProj.activeRows[0]?.childrenExpandedByDefault).toBe(true);
+  });
+
+  it('surfaces live Checklist progress summary and formats progress lines cleanly', () => {
+    const withChecklist = makeSummary({
+      id: 'cs_chk',
+      checklist: {
+        items: [
+          { title: 'Read files', status: 'completed' },
+          { title: 'Write migration', status: 'completed' },
+          { title: 'Add tests', status: 'in_progress' },
+          { title: 'Open PR', status: 'pending' },
+        ],
+        actorBotId: null,
+        actorBotSlug: null,
+        turnId: 't_1',
+        updatedAt: T2,
+      },
+    });
+    const proj = projectChatCodeSessions({
+      conversationId: 'conv_1',
+      conversationKind: 'channel',
+      sessions: [withChecklist],
+    });
+    expect(proj.activeRows[0]?.checklistProgress).toEqual({
+      total: 4,
+      completed: 2,
+      inProgress: 1,
+      currentStepTitle: 'Add tests',
+    });
+    expect(formatChecklistProgressLine(proj.activeRows[0]?.checklistProgress)).toBe(
+      '2/4 · Add tests',
+    );
+    expect(
+      formatChecklistProgressLine({
+        total: 3,
+        completed: 3,
+        inProgress: 0,
+        currentStepTitle: null,
+      }),
+    ).toBe('3/3 · Complete');
+    expect(formatChecklistProgressLine(null)).toBeNull();
   });
 });

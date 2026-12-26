@@ -15,7 +15,9 @@ import {
   type Checklist,
   type ChecklistItem,
   CodeAutonomyPolicy,
+  type CodeBrief,
   CodeMessage,
+  type CodeMode,
   CodeSession,
   CodeSessionMount,
   CodeSessionMountDetail,
@@ -25,6 +27,7 @@ import {
   CodeSessionStatus,
   CodeSessionSummary,
   CodeSessionTreeNode,
+  type CodeSessionTurnInitiator,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   DeleteCodeSessionResponse,
@@ -77,6 +80,11 @@ import {
 import { resolveHttpMcpProxyPath } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
+import type {
+  BotSdlcOrchestrator,
+  LaunchedDispatchedSession,
+  MessageManagerResult,
+} from '../bot-sdlc-orchestrator.js';
 import { parseBotMentions } from '../mentions.js';
 import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
@@ -464,6 +472,7 @@ export class CodeSessionOrchestrator {
   private readonly codeSessionTokensBySession = new Map<string, string>();
   private daemonBaseUrl: string | null = null;
   private botConsultRunner?: BotConsultRunner;
+  private botSdlcOrchestrator?: BotSdlcOrchestrator;
   private readonly tree: CodeTreeOrchestrator;
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
@@ -502,8 +511,10 @@ export class CodeSessionOrchestrator {
       isTurnActive: (codeSessionId) =>
         this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId),
       hydrateMounts: (codeSessionId) => this.hydrateMounts(codeSessionId),
-      startTurnWithExistingMessage: (workspaceId, codeSessionId, message) =>
-        this.startTurnWithExistingMessage(workspaceId, codeSessionId, message),
+      startTurnWithExistingMessage: (workspaceId, codeSessionId, message, opts) =>
+        this.startTurnWithExistingMessage(workspaceId, codeSessionId, message, opts),
+      validateBriefSkills: (workspaceId, skillNames) =>
+        this.resolveBriefSkills(workspaceId, skillNames),
       stopTurn: (workspaceId, codeSessionId) => this.stopTurn(workspaceId, codeSessionId),
       archiveSingleSession: (workspaceId, codeSession, opts) =>
         this.archiveSingleSession(workspaceId, codeSession, opts),
@@ -532,6 +543,247 @@ export class CodeSessionOrchestrator {
 
   public setBotConsultRunner(runner: BotConsultRunner): void {
     this.botConsultRunner = runner;
+  }
+
+  public setBotSdlcOrchestrator(orchestrator: BotSdlcOrchestrator): void {
+    this.botSdlcOrchestrator = orchestrator;
+  }
+
+  public hasDriver(driverId: string): boolean {
+    return Boolean(this.options.runtime.getDriver(driverId));
+  }
+
+  public async resolveBriefSkills(
+    workspaceId: string,
+    skillNames: readonly string[],
+  ): Promise<Array<{ name: string; path: string }>> {
+    const unique = Array.from(new Set(skillNames.map((s) => s.trim()).filter(Boolean)));
+    if (unique.length === 0) return [];
+    const discovered = this.options.pluginManager
+      ? await this.options.pluginManager.listSkills(workspaceId)
+      : [];
+    const enabledByName = new Map<string, { name: string; path: string }>();
+    for (const skill of discovered) {
+      if (!skill.enabled || skill.shadowedBy) continue;
+      if (!enabledByName.has(skill.name)) {
+        enabledByName.set(skill.name, { name: skill.name, path: skill.path });
+      }
+    }
+    const resolved: Array<{ name: string; path: string }> = [];
+    for (const name of unique) {
+      const match = enabledByName.get(name);
+      if (!match) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_SKILL',
+          `Unknown or disabled Skill in Brief: "${name}"`,
+        );
+      }
+      resolved.push(match);
+    }
+    return resolved;
+  }
+
+  public async messageManager(
+    workspaceId: string,
+    codeSessionId: string,
+    contentMd: string,
+    kind: 'escalation' | 'update' = 'escalation',
+  ): Promise<MessageManagerResult> {
+    if (!this.botSdlcOrchestrator) {
+      const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+      if (!session || session.workspaceId !== workspaceId) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+      }
+      if (session.parentCodeSessionId !== null || !session.linkedBotId) {
+        throw new CodeSessionError(
+          403,
+          'FORBIDDEN',
+          'message_manager is only allowed on a Bot-managed root Code Session',
+        );
+      }
+      throw new CodeSessionError(500, 'INTERNAL', 'BotSdlcOrchestrator is not configured');
+    }
+    return this.botSdlcOrchestrator.handleMessageManager(
+      workspaceId,
+      codeSessionId,
+      contentMd,
+      kind,
+    );
+  }
+
+  private getAgentScratchDir(codeSessionId: string): string {
+    return path.join(this.appInternalRoot, 'agent-scratch', codeSessionId);
+  }
+
+  public async createDispatchedRootSession(
+    workspaceId: string,
+    params: {
+      title: string;
+      projectId?: string;
+      baseBranch?: string;
+      branch?: string;
+      providerProfileId: string;
+      model: string | null;
+      effort: string | null;
+      brief: CodeBrief;
+      linkedBotId: string;
+      linkedConversationId: string;
+    },
+  ): Promise<LaunchedDispatchedSession> {
+    const project = params.projectId
+      ? await this.options.storage.repos.projects.getById(params.projectId)
+      : null;
+    if (params.projectId && (!project || project.workspaceId !== workspaceId)) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        `Project is not registered: ${params.projectId}`,
+      );
+    }
+    const profile = await this.options.storage.repos.providerProfiles.getById(
+      params.providerProfileId,
+    );
+    if (!profile || profile.workspaceId !== workspaceId) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        `Provider profile not found: ${params.providerProfileId}`,
+      );
+    }
+    const driver = this.options.runtime.getDriver(profile.driverId);
+    if (!driver) {
+      throw new CodeSessionError(400, 'INVALID_STATE', `Driver not found: ${profile.driverId}`);
+    }
+
+    const resolvedSkills =
+      params.brief.skills && params.brief.skills.length > 0
+        ? await this.resolveBriefSkills(workspaceId, params.brief.skills)
+        : [];
+
+    const slug = deriveCodeSessionSlug(params.title);
+    const now = new Date().toISOString();
+    const codeSessionId = `cs_${crypto.randomUUID()}`;
+    let createdWorktree: { path: string; branch: string | null } | null = null;
+
+    if (project) {
+      const existingWorktrees = await this.options.gitWorktree.listGitWorktrees(project.rootPath);
+      if (params.branch?.trim()) {
+        const checkedOut = existingWorktrees.find((wt) => wt.branch === params.branch!.trim());
+        if (checkedOut) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Branch ${params.branch.trim()} is already checked out in another Worktree`,
+          );
+        }
+      }
+
+      const created = await this.options.gitWorktree.createManagedWorktree({
+        project,
+        appInternalRoot: this.appInternalRoot,
+        slug,
+        baseBranch: params.baseBranch,
+        explicitBranch: params.branch?.trim() || undefined,
+      });
+      if (created.reusedExisting) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      const reusedCheckout = existingWorktrees.find(
+        (wt) => wt.branch === created.branch || wt.path === created.path,
+      );
+      if (reusedCheckout) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      createdWorktree = { path: created.path, branch: created.branch };
+    } else {
+      await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
+    }
+
+    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode
+      ? 'off'
+      : 'unsupported';
+
+    const codeSession: CodeSession = {
+      id: codeSessionId,
+      workspaceId,
+      parentCodeSessionId: null,
+      title: params.title,
+      slug,
+      lifecycle: 'collaborative',
+      providerProfileId: profile.id,
+      model: params.model,
+      effort: params.effort,
+      autonomyPolicy: 'code_loose',
+      codeMode: initialCodeMode,
+      status: 'active',
+      briefJson: JSON.stringify(params.brief),
+      linkedConversationId: params.linkedConversationId,
+      linkedBotId: params.linkedBotId,
+      lastTurnInitiator: 'bot',
+      unattendedSpawnCount: 0,
+      childCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.options.storage.repos.codeSessions.upsert(codeSession);
+
+    let worktree: Worktree | null = null;
+    if (project && createdWorktree) {
+      worktree = await this.options.storage.repos.worktrees.upsert({
+        id: `wt_${crypto.randomUUID()}`,
+        workspaceId,
+        projectId: project.id,
+        origin: 'managed',
+        path: createdWorktree.path,
+        branch: createdWorktree.branch,
+        createdByCodeSessionId: codeSession.id,
+        createdAt: now,
+      });
+      await this.options.storage.repos.codeSessions.upsertMount({
+        workspaceId,
+        codeSessionId: codeSession.id,
+        worktreeId: worktree.id,
+        role: 'reader',
+        mountedAt: now,
+      });
+    }
+
+    const mounts = await this.hydrateMounts(codeSession.id);
+    this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
+      codeSession,
+      mounts,
+    });
+
+    const sent = await this.sendMessage(
+      workspaceId,
+      codeSession.id,
+      {
+        contentMd: formatBriefOpeningContext(params.brief, resolvedSkills),
+        writeWorktreeIds: worktree ? [worktree.id] : [],
+      },
+      {
+        authorKind: 'bot',
+        authorId: params.linkedBotId,
+      },
+    );
+
+    return {
+      id: codeSession.id,
+      title: codeSession.title,
+      projectId: project?.id ?? null,
+      branch: worktree?.branch ?? null,
+      worktreeId: worktree?.id ?? null,
+      turnId: sent.turnId,
+    };
   }
 
   public setDaemonBaseUrl(url: string): void {
@@ -799,8 +1051,8 @@ export class CodeSessionOrchestrator {
   }
 
   private computeMountFingerprint(
-    writableWorktrees: Worktree[],
-    readOnlyWorktrees: Worktree[],
+    writablePaths: string[],
+    readOnlyPaths: string[],
     readOnlyExtraPaths: string[] = [],
   ): string {
     const safeReal = (p: string): string => {
@@ -810,8 +1062,8 @@ export class CodeSessionOrchestrator {
         return path.resolve(p);
       }
     };
-    const writable = writableWorktrees.map((wt) => safeReal(wt.path)).sort();
-    const readOnly = readOnlyWorktrees.map((wt) => safeReal(wt.path)).sort();
+    const writable = writablePaths.map((p) => safeReal(p)).sort();
+    const readOnly = readOnlyPaths.map((p) => safeReal(p)).sort();
     const extraReadOnly = readOnlyExtraPaths.map((p) => safeReal(p)).sort();
     return JSON.stringify({
       epoch: this.warmSessionEpoch,
@@ -1169,9 +1421,35 @@ export class CodeSessionOrchestrator {
       linkedConversationId?: string | null;
     },
   ): Promise<CreateCodeSessionResponse> {
-    const project = await this.options.storage.repos.projects.getById(input.projectId);
-    if (!project || project.workspaceId !== workspaceId) {
+    const project = input.projectId
+      ? await this.options.storage.repos.projects.getById(input.projectId)
+      : null;
+    if (input.projectId && (!project || project.workspaceId !== workspaceId)) {
       throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
+    }
+    if (!project && !input.worktreeId && (input.baseBranch || input.branch)) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'baseBranch and branch require a projectId',
+      );
+    }
+
+    const requestedLinkedConvId =
+      opts?.linkedConversationId !== undefined
+        ? opts.linkedConversationId
+        : (input.linkedConversationId ?? null);
+    if (requestedLinkedConvId) {
+      const linkedConv = await this.options.storage.repos.conversations.getById(
+        requestedLinkedConvId,
+      );
+      if (!linkedConv || linkedConv.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          404,
+          'NOT_FOUND',
+          `Conversation not found: ${requestedLinkedConvId}`,
+        );
+      }
     }
 
     let profile: ProviderProfile | null = null;
@@ -1221,16 +1499,16 @@ export class CodeSessionOrchestrator {
     const now = new Date().toISOString();
     const codeSessionId = `cs_${crypto.randomUUID()}`;
 
-    let initialWorktree: Worktree;
+    let initialWorktree: Worktree | null = null;
     if (input.worktreeId) {
       const wt = await this.options.storage.repos.worktrees.getById(input.worktreeId);
       if (!wt || wt.workspaceId !== workspaceId) {
         throw new CodeSessionError(404, 'NOT_FOUND', `Worktree not found: ${input.worktreeId}`);
       }
       initialWorktree = wt;
-    } else if (input.createWorktree === false) {
+    } else if (project && input.createWorktree === false) {
       initialWorktree = await this.ensurePrimaryWorktreeForProject(workspaceId, project);
-    } else {
+    } else if (project) {
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
@@ -1269,6 +1547,8 @@ export class CodeSessionOrchestrator {
             createdAt: now,
           } satisfies Worktree);
       }
+    } else {
+      await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
 
     const codeSession: CodeSession = {
@@ -1285,7 +1565,7 @@ export class CodeSessionOrchestrator {
       codeMode: initialCodeMode,
       status: 'active',
       briefJson: null,
-      linkedConversationId: opts?.linkedConversationId ?? null,
+      linkedConversationId: requestedLinkedConvId,
       linkedBotId: opts?.linkedBotId ?? null,
       createdAt: now,
       updatedAt: now,
@@ -1293,20 +1573,22 @@ export class CodeSessionOrchestrator {
 
     await this.options.storage.repos.codeSessions.upsert(codeSession);
 
-    // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
-    const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
-    if (!persistedWt) {
-      initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
-    }
+    if (initialWorktree) {
+      // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
+      const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
+      if (!persistedWt) {
+        initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
+      }
 
-    const mount: CodeSessionMount = {
-      workspaceId,
-      codeSessionId: codeSession.id,
-      worktreeId: initialWorktree.id,
-      role: 'reader',
-      mountedAt: now,
-    };
-    await this.options.storage.repos.codeSessions.upsertMount(mount);
+      const mount: CodeSessionMount = {
+        workspaceId,
+        codeSessionId: codeSession.id,
+        worktreeId: initialWorktree.id,
+        role: 'reader',
+        mountedAt: now,
+      };
+      await this.options.storage.repos.codeSessions.upsertMount(mount);
+    }
 
     const mounts = await this.hydrateMounts(codeSession.id);
     this.options.wsHub.broadcast(workspaceId, 'code_session.created', {
@@ -1320,7 +1602,7 @@ export class CodeSessionOrchestrator {
       codeSession.id,
       {
         contentMd: input.prompt,
-        writeWorktreeIds: [initialWorktree.id],
+        writeWorktreeIds: initialWorktree ? [initialWorktree.id] : [],
       },
       {
         authorKind: opts?.actorKind ?? 'human',
@@ -1588,6 +1870,13 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
+        const initiator: CodeSessionTurnInitiator =
+          opts?.authorKind === 'bot' ? 'bot' : 'human';
+        await this.options.storage.repos.codeSessions.setLastTurnInitiator(
+          codeSessionId,
+          initiator,
+        );
+        codeSession.lastTurnInitiator = initiator;
         const nowMs = Date.now();
         const userMessage: CodeMessage = {
           id: `cmsg_${crypto.randomUUID()}`,
@@ -1683,6 +1972,7 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     codeSessionId: string,
     message: CodeMessage,
+    opts?: { initiator?: CodeSessionTurnInitiator; preserveInitiator?: boolean },
   ): Promise<{ turnId: string }> {
     if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
       throw new CodeSessionError(
@@ -1731,6 +2021,14 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
+        if (!opts?.preserveInitiator) {
+          const initiator = opts?.initiator ?? 'parent';
+          await this.options.storage.repos.codeSessions.setLastTurnInitiator(
+            codeSessionId,
+            initiator,
+          );
+          codeSession.lastTurnInitiator = initiator;
+        }
         const nowMs = Date.now();
         const turnId = `cturn_${crypto.randomUUID()}`;
         const providerMessage: CodeMessage = {
@@ -1843,6 +2141,11 @@ export class CodeSessionOrchestrator {
     writableWorktrees: Worktree[],
     readOnlyWorktrees: Worktree[],
     codeSession?: CodeSession,
+    repoLessContext?: {
+      scratchDir: string;
+      sharedDir: string | null;
+      registeredProjects: Project[];
+    },
   ): Promise<string | undefined> {
     const sections: string[] = [];
 
@@ -1927,6 +2230,22 @@ export class CodeSessionOrchestrator {
 
     if (repoSections.length > 0) {
       sections.push(['## Repository Instructions', ...repoSections].join('\n\n'));
+    } else if (repoLessContext) {
+      const envLines = [
+        '## Agent Environment',
+        'You are running as a repo-less fresh-context Agent (no git Worktree mounted).',
+        `- Scratch working directory (read-write): "${repoLessContext.scratchDir}"`,
+      ];
+      if (repoLessContext.sharedDir) {
+        envLines.push(`- Workspace shared directory (read-write): "${repoLessContext.sharedDir}"`);
+      }
+      if (repoLessContext.registeredProjects.length > 0) {
+        envLines.push('Registered Projects available read-only:');
+        for (const project of repoLessContext.registeredProjects) {
+          envLines.push(`- ${project.name}: "${project.rootPath}"`);
+        }
+      }
+      sections.push(envLines.join('\n'));
     }
 
     sections.push(ORCHESTRATION_PROTOCOL);
@@ -1944,7 +2263,25 @@ export class CodeSessionOrchestrator {
 
     const brief = parseStoredBrief(codeSession?.briefJson);
     if (brief) {
-      sections.push(formatBriefOpeningContext(brief));
+      let resolvedSkills: Array<{ name: string; path: string }> = [];
+      if (brief.skills && brief.skills.length > 0 && this.options.pluginManager) {
+        try {
+          const discovered = await this.options.pluginManager.listSkills(workspaceId);
+          const enabledByName = new Map<string, { name: string; path: string }>();
+          for (const skill of discovered) {
+            if (!skill.enabled || skill.shadowedBy) continue;
+            if (!enabledByName.has(skill.name)) {
+              enabledByName.set(skill.name, { name: skill.name, path: skill.path });
+            }
+          }
+          resolvedSkills = brief.skills
+            .map((name) => enabledByName.get(name))
+            .filter((s): s is { name: string; path: string } => Boolean(s));
+        } catch {
+          resolvedSkills = [];
+        }
+      }
+      sections.push(formatBriefOpeningContext(brief, resolvedSkills));
     }
 
     if (sections.length === 0) {
@@ -1976,6 +2313,8 @@ export class CodeSessionOrchestrator {
     const { activeTurn, userMessage, writeWorktreeIdSet } = params;
     const { workspaceId, codeSessionId, turnId } = activeTurn;
     let mutableMessage: CodeMessage = { ...params.providerMessage, blocks: [] };
+    let settledOutcome: 'completed' | 'failed' | 'interrupted' = 'completed';
+    let failureError: string | null = null;
     let poolAcquired = false;
     let lastCheckpointMs = Date.now();
     let pendingFlush = false;
@@ -2085,14 +2424,39 @@ export class CodeSessionOrchestrator {
       }
       const policyReadOnlyWorktreePaths = Array.from(policyReadOnlyPathSet);
 
-      const primaryCwd = writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path;
-      if (!primaryCwd) {
-        throw new Error('Code Session has no mounted worktrees');
-      }
-
       const ws =
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
+
+      const isRepoLess = writableWorktrees.length === 0 && readOnlyWorktrees.length === 0;
+      let primaryCwd: string;
+      let effectiveWritablePaths: string[];
+      let effectiveReadOnlyPaths: string[];
+      let effectivePolicyReadOnlyPaths: string[];
+      let repoLessContext:
+        | { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] }
+        | undefined;
+
+      if (isRepoLess) {
+        const scratchDir = this.getAgentScratchDir(codeSessionId);
+        await fs.promises.mkdir(scratchDir, { recursive: true });
+        let sharedDir: string | null = null;
+        if (ws?.rootPath) {
+          sharedDir = path.join(ws.rootPath, 'shared');
+          await fs.promises.mkdir(sharedDir, { recursive: true });
+        }
+        const registeredProjects = await this.options.storage.repos.projects.list(workspaceId);
+        primaryCwd = scratchDir;
+        effectiveWritablePaths = [scratchDir, ...(sharedDir ? [sharedDir] : [])];
+        effectiveReadOnlyPaths = registeredProjects.map((p) => p.rootPath);
+        effectivePolicyReadOnlyPaths = effectiveReadOnlyPaths;
+        repoLessContext = { scratchDir, sharedDir, registeredProjects };
+      } else {
+        primaryCwd = (writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path)!;
+        effectiveWritablePaths = writableWorktrees.map((wt) => wt.path);
+        effectiveReadOnlyPaths = readOnlyWorktrees.map((wt) => wt.path);
+        effectivePolicyReadOnlyPaths = policyReadOnlyWorktreePaths;
+      }
 
       const [
         systemPromptText,
@@ -2109,6 +2473,7 @@ export class CodeSessionOrchestrator {
           writableWorktrees,
           readOnlyWorktrees,
           codeSession,
+          repoLessContext,
         ),
         this.resolveWorkspaceMcpServers(workspaceId, profile),
         this.options.pluginManager
@@ -2143,10 +2508,14 @@ export class CodeSessionOrchestrator {
           ),
         ),
       );
-      const codeGitToken = this.getOrIssueCodeGitToken(workspaceId, codeSessionId);
       const codeSessionToken = this.getOrIssueCodeSessionToken(workspaceId, codeSessionId);
       const mcpServers = [
-        ...this.buildCodeGitMcpServers(codeGitToken, profile),
+        ...(!isRepoLess
+          ? this.buildCodeGitMcpServers(
+              this.getOrIssueCodeGitToken(workspaceId, codeSessionId),
+              profile,
+            )
+          : []),
         ...this.buildCodeSessionMcpServers(codeSessionToken, profile),
         ...workspaceMcpServers,
       ];
@@ -2154,8 +2523,8 @@ export class CodeSessionOrchestrator {
       const isolationPolicy = buildCodeSessionIsolationPolicy({
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
-        writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
-        readOnlyWorktreePaths: readOnlyWorktrees.map((wt) => wt.path),
+        writableWorktreePaths: effectiveWritablePaths,
+        readOnlyWorktreePaths: effectiveReadOnlyPaths,
         gitMetadataWritePaths,
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
       });
@@ -2264,8 +2633,8 @@ export class CodeSessionOrchestrator {
           cwd: primaryCwd,
           defaultBranchesByWorktree,
           currentBranchesByWorktree,
-          writableWorktreePaths: writableWorktrees.map((wt) => wt.path),
-          readOnlyWorktreePaths: policyReadOnlyWorktreePaths,
+          writableWorktreePaths: effectiveWritablePaths,
+          readOnlyWorktreePaths: effectivePolicyReadOnlyPaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
           workspaceRoot: ws?.rootPath ?? '',
           appInternalRoot: this.appInternalRoot,
@@ -2291,8 +2660,8 @@ export class CodeSessionOrchestrator {
       });
 
       const mountFingerprint = this.computeMountFingerprint(
-        writableWorktrees,
-        readOnlyWorktrees,
+        effectiveWritablePaths,
+        effectiveReadOnlyPaths,
         readOnlyExtraPaths,
       );
       const previousFingerprint = this.sessionMountFingerprint.get(codeSessionId);
@@ -2358,6 +2727,7 @@ export class CodeSessionOrchestrator {
 
       if (activeTurn.cancelled) {
         await flushChecklistUpdates();
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
         return;
       }
@@ -2425,6 +2795,7 @@ export class CodeSessionOrchestrator {
 
       const terminal = driverTerminal as DriverTerminalState;
       if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(
           activeTurn,
           mutableMessage,
@@ -2434,6 +2805,8 @@ export class CodeSessionOrchestrator {
       }
 
       if (terminal?.kind === 'failed') {
+        settledOutcome = 'failed';
+        failureError = terminal.error;
         await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
         return;
       }
@@ -2450,6 +2823,8 @@ export class CodeSessionOrchestrator {
         blocks: finalizeInFlightBlocks(mutableMessage.blocks, 'cancelled'),
         status: 'completed',
       };
+      mutableMessage = completed;
+      settledOutcome = 'completed';
       await this.options.storage.repos.codeMessages.upsert(completed);
       this.options.wsHub.broadcast(workspaceId, 'code_session.turn_completed', {
         codeSessionId,
@@ -2467,9 +2842,12 @@ export class CodeSessionOrchestrator {
       clearCheckpointTimer();
       await flushChecklistUpdates();
       if (activeTurn.cancelled) {
+        settledOutcome = 'interrupted';
         await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
       } else {
         const message = this.redactText(err instanceof Error ? err.message : String(err));
+        settledOutcome = 'failed';
+        failureError = message;
         await this.finalizeTurnFailed(activeTurn, mutableMessage, message);
       }
     } finally {
@@ -2486,20 +2864,34 @@ export class CodeSessionOrchestrator {
       if (latest) {
         await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
       }
-      const outcome = activeTurn.cancelled
-        ? 'interrupted'
-        : mutableMessage.status === 'failed'
-          ? 'failed'
-          : 'completed';
+      const outcome = activeTurn.cancelled ? 'interrupted' : settledOutcome;
+      const summaryText =
+        outcome === 'failed' && failureError
+          ? failureError.slice(0, 400)
+          : mutableMessage.contentMd.slice(0, 400) || outcome;
       try {
-        await this.tree.onTurnSettled(
-          workspaceId,
-          codeSessionId,
-          outcome,
-          mutableMessage.contentMd.slice(0, 400) || outcome,
-        );
+        await this.tree.onTurnSettled(workspaceId, codeSessionId, outcome, summaryText);
       } catch {
         // Wake delivery must not block turn settlement.
+      }
+      if (
+        latest &&
+        !latest.parentCodeSessionId &&
+        latest.linkedBotId &&
+        latest.lastTurnInitiator === 'bot' &&
+        (outcome === 'completed' || outcome === 'failed') &&
+        this.botSdlcOrchestrator
+      ) {
+        try {
+          await this.botSdlcOrchestrator.onRootTurnSettled(
+            workspaceId,
+            latest,
+            outcome,
+            summaryText,
+          );
+        } catch {
+          // Bot wake delivery must not block turn settlement.
+        }
       }
       activeTurn.resolveSettled();
     }
@@ -3733,6 +4125,10 @@ export class CodeSessionOrchestrator {
         await this.options.storage.repos.worktrees.delete(entry.worktree.id);
       }
     }
+
+    await fs.promises
+      .rm(this.getAgentScratchDir(codeSession.id), { recursive: true, force: true })
+      .catch(() => undefined);
 
     this.runtimeStates.delete(codeSession.id);
     this.pendingHandoffs.delete(codeSession.id);

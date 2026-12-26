@@ -191,6 +191,20 @@
       },
     ];
 
+    if (codeSessionsStore.projects.length > 0) {
+      actions.unshift({
+        id: 'action:new-code-session',
+        section: 'actions',
+        label: 'New Agent',
+        subtitle: 'Start a fresh-context Agent (with or without a Project)',
+        shortcut: '⌘N',
+        iconKind: 'new_bot',
+        run: () => {
+          uiStore.openNewCodeSession();
+        },
+      });
+    }
+
     if (uiStore.selectedBotId) {
       const currentBot = workspaceStore.bots.find((b) => b.id === uiStore.selectedBotId);
       if (currentBot) {
@@ -338,7 +352,7 @@
         id: 'action:toggle-inspector',
         section: 'actions',
         label: uiStore.inspectorOpen ? 'Hide Right Inspector' : 'Show Right Inspector',
-        subtitle: 'Toggle Details, Thread, and Workspace Files drawer',
+        subtitle: 'Toggle Sessions, Details, Thread, and Workspace Files drawer',
         shortcut: '⌘\\',
         iconKind: 'inspector',
         run: () => uiStore.toggleInspector(),
@@ -347,7 +361,7 @@
         id: 'action:stop-all',
         section: 'actions',
         label: 'Stop All',
-        subtitle: 'Cancel all active Bot and Code Session turns',
+        subtitle: 'Cancel all active Bot and Agent turns',
         shortcut: '⌘⇧.',
         iconKind: 'stop_all',
         run: () => onStopAll(),
@@ -372,7 +386,7 @@
         hit,
       }));
       if (codeSessionItems.length > 0) {
-        out.push({ id: 'code_sessions', title: 'Code Sessions', items: codeSessionItems });
+        out.push({ id: 'code_sessions', title: 'Agents', items: codeSessionItems });
       }
 
       const projectItems: PaletteItem[] = buildProjectSearchHits(
@@ -476,7 +490,7 @@
     if (codeSessionHits.length > 0) {
       out.push({
         id: 'code_sessions',
-        title: 'Code Sessions',
+        title: 'Agents',
         items: codeSessionHits.map((hit) => ({
           id: `code_session:${hit.id}`,
           section: 'code_sessions',
@@ -978,7 +992,7 @@
                           {item.hit.title}
                         </span>
                         <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
-                          {item.hit.status === 'archived' ? 'Archived' : 'Code Session'}
+                          {item.hit.status === 'archived' ? 'Archived' : 'Agent'}
                         </span>
                       </div>
                     </div>

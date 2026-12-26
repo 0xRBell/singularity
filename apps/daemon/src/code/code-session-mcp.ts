@@ -47,10 +47,12 @@ const CODE_SESSION_TOOL_DEFINITIONS = [
                   constraints: { type: 'array', items: { type: 'string' } },
                   acceptanceCheck: { type: 'string' },
                   sharedDecisions: { type: 'array', items: { type: 'string' } },
+                  skills: { type: 'array', items: { type: 'string' } },
                 },
                 required: ['goal', 'owns', 'constraints', 'acceptanceCheck', 'sharedDecisions'],
                 additionalProperties: false,
               },
+              branch: { type: 'string' },
             },
             required: ['title', 'brief'],
             additionalProperties: false,
@@ -72,6 +74,20 @@ const CODE_SESSION_TOOL_DEFINITIONS = [
         contentMd: { type: 'string' },
       },
       required: ['targetCodeSessionId', 'contentMd'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'message_manager',
+    description:
+      'Escalate a blocker or send a concise status update upward from a Bot-managed root Code Session to its managing Bot. Refused on child Code Sessions or unowned roots.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        contentMd: { type: 'string' },
+        kind: { type: 'string', enum: ['escalation', 'update'] },
+      },
+      required: ['contentMd'],
       additionalProperties: false,
     },
   },
@@ -238,6 +254,30 @@ export class CodeSessionMcpServer {
           session.codeSessionId,
           targetCodeSessionId,
           contentMd,
+        );
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structured: result,
+        };
+      }
+
+      if (toolName === 'message_manager') {
+        const contentMd = typeof args.contentMd === 'string' ? args.contentMd.trim() : '';
+        const rawKind = args.kind;
+        const kind: 'escalation' | 'update' =
+          rawKind === 'update' ? 'update' : 'escalation';
+        if (!contentMd) {
+          throw new CodeSessionError(
+            400,
+            'INVALID_STATE',
+            'message_manager requires non-empty contentMd',
+          );
+        }
+        const result = await this.orchestrator.messageManager(
+          session.workspaceId,
+          session.codeSessionId,
+          contentMd,
+          kind,
         );
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],

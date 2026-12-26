@@ -41,7 +41,7 @@
       const primaryMount = session.mounts[0];
       const projectId = primaryMount?.worktree.projectId ?? '__other__';
       const projectName =
-        primaryMount?.projectName ?? projectNameById.get(projectId) ?? 'Code Sessions';
+        primaryMount?.projectName ?? projectNameById.get(projectId) ?? 'Agents';
       const branch = primaryMount?.worktree.branch ?? '';
 
       if (q) {
@@ -100,8 +100,8 @@
     onclick={toggleMenu}
     aria-haspopup="listbox"
     aria-expanded={open}
-    title="Reference Code Session"
-    aria-label="Reference Code Session"
+    title="Reference Agent"
+    aria-label="Reference Agent"
     class="relative flex items-center justify-center rounded-full transition-colors disabled:opacity-40 {compact
       ? 'h-6 w-6'
       : 'h-7 w-7'} {selectedIds.length > 0 || open
@@ -121,7 +121,7 @@
   {#if open}
     <div
       role="listbox"
-      aria-label="Reference a Code Session"
+      aria-label="Reference an Agent"
       aria-multiselectable="true"
       class="floating-panel absolute bottom-full z-40 mb-2 flex w-76 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 {align ===
       'right'
@@ -134,7 +134,7 @@
           bind:this={searchEl}
           bind:value={searchQuery}
           type="text"
-          placeholder="Reference a Code Session..."
+          placeholder="Reference an Agent..."
           class="min-w-0 flex-1 bg-transparent text-[12px] text-base-content placeholder:text-base-content/40 focus:outline-none"
         />
       </div>
@@ -142,11 +142,11 @@
       <div class="max-h-64 overflow-y-auto p-1.5">
         {#if codeSessionsStore.sessions.length === 0}
           <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
-            No Code Sessions yet.
+            No Agents yet.
           </div>
         {:else if groupedSessions.length === 0}
           <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
-            No Code Sessions match "{searchQuery.trim()}".
+            No Agents match "{searchQuery.trim()}".
           </div>
         {:else}
           {#each groupedSessions as group (group.key)}

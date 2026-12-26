@@ -15,6 +15,7 @@
     Play,
     RotateCcw,
   } from '@lucide/svelte';
+  import { buildReturnContextForConversation } from '$lib/workbench-state';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -105,7 +106,33 @@
   async function openReferencedCodeSession(codeSessionId: string): Promise<void> {
     const existing = codeSessionsStore.getSession(codeSessionId);
     const projectId = existing?.mounts[0]?.worktree.projectId ?? null;
-    uiStore.selectCodeSession(codeSessionId, projectId);
+    const conv = conversationsStore.findById(message.conversationId) ?? null;
+    const parentConv = conv?.parentConversationId
+      ? (conversationsStore.findById(conv.parentConversationId) ?? null)
+      : null;
+    const directBotId =
+      conv?.kind === 'direct_chat'
+        ? conv.defaultResponderBotId
+        : parentConv?.kind === 'direct_chat'
+          ? parentConv.defaultResponderBotId
+          : null;
+    const directBot = directBotId
+      ? (workspaceStore.bots.find((b) => b.id === directBotId) ?? null)
+      : null;
+    if (conv && conv.kind !== 'thread') {
+      uiStore.openCodeSessionTab(codeSessionId, {
+        conversationId: conv.id,
+        botId: conv.kind === 'direct_chat' ? directBotId : null,
+        projectId,
+      });
+    } else {
+      const returnContext = buildReturnContextForConversation({
+        conversation: conv,
+        bot: directBot,
+        parentConversation: parentConv,
+      });
+      uiStore.selectCodeSession(codeSessionId, projectId, { returnContext });
+    }
     await codeSessionsStore.openSession(codeSessionId).catch(() => {});
   }
   let canResume = $derived(
@@ -219,7 +246,7 @@
               type="button"
               onclick={() => openReferencedCodeSession(ref.codeSessionId)}
               class="group/ref inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/8 bg-base-200/85 px-2.5 py-1 text-left text-[11.5px] text-base-content/80 transition-colors hover:border-primary/35 hover:bg-base-200 hover:text-base-content"
-              title="Open Code Session in Code view"
+              title="Open Agent"
               data-testid="message-code-session-ref"
             >
               <Code2 class="h-3 w-3 shrink-0 text-primary/80" />

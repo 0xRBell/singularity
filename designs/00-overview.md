@@ -164,6 +164,6 @@ Completed implementation specs live in [`archive/`](./archive/). Do not read tha
 
 ## 6. Implementation Status
 
-Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, and Checklists are implemented. Their specs are in [`archive/`](./archive/).
+Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, and the unified workbench & Bot-managed **Agents** are implemented. Their specs are in [`archive/`](./archive/).
 
 Chat **Attachments** remain unimplemented. The current plan is [`09-attachments.md`](./09-attachments.md).

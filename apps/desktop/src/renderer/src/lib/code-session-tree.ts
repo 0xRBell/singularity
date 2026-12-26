@@ -114,19 +114,37 @@ function sessionMountedOnProject(session: CodeSessionSummary, projectId: string)
   return session.mounts.some((mount) => mount.worktree.projectId === projectId);
 }
 
+function isConversationManaged(
+  session: CodeSessionSummary,
+  byId: ReadonlyMap<string, CodeSessionSummary>,
+): boolean {
+  let cursor: CodeSessionSummary | undefined = session;
+  const visited = new Set<string>();
+  while (cursor) {
+    if (cursor.linkedBotId || cursor.linkedConversationId) return true;
+    if (!cursor.parentCodeSessionId || visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    cursor = byId.get(cursor.parentCodeSessionId);
+  }
+  return false;
+}
+
 export function flattenCodeSessionRail(
   sessions: readonly CodeSessionSummary[],
   opts: {
     projectId: string;
     archived: boolean;
     expandedIds: ReadonlySet<string>;
+    excludeConversationManaged?: boolean;
   },
 ): CodeSessionRailRow[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const status = opts.archived ? 'archived' : 'active';
-  const inProject = sessions.filter(
-    (session) => session.status === status && sessionMountedOnProject(session, opts.projectId),
-  );
+  const eligible = (session: CodeSessionSummary): boolean =>
+    session.status === status &&
+    sessionMountedOnProject(session, opts.projectId) &&
+    (!opts.excludeConversationManaged || !isConversationManaged(session, byId));
+  const inProject = sessions.filter(eligible);
 
   const isTopLevel = (session: CodeSessionSummary): boolean => {
     if (!session.parentCodeSessionId) return true;
@@ -134,14 +152,12 @@ export function flattenCodeSessionRail(
     if (!parent) return true;
     if (!opts.archived && parent.status === 'archived') return true;
     if (opts.archived && parent.status === 'active') return true;
-    return parent.status !== status || !sessionMountedOnProject(parent, opts.projectId);
+    return !eligible(parent);
   };
 
   const rows: CodeSessionRailRow[] = [];
   const walk = (session: CodeSessionSummary, depth: number) => {
-    const kids = childrenOf(sessions, session.id, status).filter((child) =>
-      sessionMountedOnProject(child, opts.projectId),
-    );
+    const kids = childrenOf(sessions, session.id, status).filter(eligible);
     const expanded = kids.length > 0 && opts.expandedIds.has(session.id);
     const parent =
       session.parentCodeSessionId != null ? byId.get(session.parentCodeSessionId) : undefined;
@@ -175,25 +191,56 @@ export function counterpartJumpTarget(
   return message.counterpartCodeSessionId;
 }
 
+function normalizeOwnsPath(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/(?:\/\*\*|\/\*)+$/, '')
+    .replace(/\/+$/, '');
+}
+
+function ownsPathsOverlap(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 export function detectSplitOwnsOverlap(children: readonly SpawnChildSpec[]): string[] {
-  const owners = new Map<string, string[]>();
-  for (const child of children) {
-    for (const owned of child.brief.owns) {
-      const key = owned.trim();
-      if (!key) continue;
-      const list = owners.get(key) ?? [];
-      list.push(child.title);
-      owners.set(key, list);
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < children.length; i += 1) {
+    const left = children[i]!;
+    const leftOwns = left.brief.owns.map(normalizeOwnsPath).filter(Boolean);
+    for (let j = i + 1; j < children.length; j += 1) {
+      const right = children[j]!;
+      const rightOwns = right.brief.owns.map(normalizeOwnsPath).filter(Boolean);
+      for (const leftPath of leftOwns) {
+        for (const rightPath of rightOwns) {
+          if (ownsPathsOverlap(leftPath, rightPath)) {
+            const label =
+              leftPath === rightPath
+                ? `${left.title} and ${right.title} overlap on ${leftPath}`
+                : `${left.title} and ${right.title} overlap on ${leftPath} ∩ ${rightPath}`;
+            if (!seen.has(label)) {
+              seen.add(label);
+              warnings.push(label);
+            }
+          }
+        }
+      }
     }
   }
-  return [...owners.entries()]
-    .filter(([, titles]) => titles.length > 1)
-    .map(([path, titles]) => `${path} is owned by ${titles.join(', ')}`);
+  return warnings;
 }
 
 export function parseSplitChildren(payload: Record<string, unknown> | undefined): SpawnChildSpec[] {
-  const raw = payload?.children;
-  if (!Array.isArray(raw)) return [];
+  const raw = Array.isArray(payload?.children)
+    ? payload.children
+    : Array.isArray(payload?.sessions)
+      ? payload.sessions
+      : null;
+  if (!raw) return [];
   return raw.filter((item): item is SpawnChildSpec => {
     if (!item || typeof item !== 'object') return false;
     const child = item as Partial<SpawnChildSpec>;
@@ -204,6 +251,11 @@ export function parseSplitChildren(payload: Record<string, unknown> | undefined)
 export function clampCodeSpawnPause(value: number): number {
   if (!Number.isFinite(value)) return 8;
   return Math.min(100, Math.max(1, Math.round(value)));
+}
+
+export function clampBotAutonomousCycleLimit(value: number): number {
+  if (!Number.isFinite(value)) return 6;
+  return Math.min(50, Math.max(1, Math.round(value)));
 }
 
 export function splitBriefLines(value: string): string[] {
@@ -256,19 +308,70 @@ export function editedSplitPayload(children: readonly SpawnChildSpec[]): {
   children: SpawnChildSpec[];
 } {
   return {
-    children: children.map((child) => ({
-      ...child,
-      title: child.title.trim(),
-      brief: {
-        ...child.brief,
-        goal: child.brief.goal.trim(),
-        owns: child.brief.owns.map((item) => item.trim()).filter(Boolean),
-        constraints: child.brief.constraints.map((item) => item.trim()).filter(Boolean),
-        acceptanceCheck: child.brief.acceptanceCheck.trim(),
-        sharedDecisions: child.brief.sharedDecisions.map((item) => item.trim()).filter(Boolean),
-      },
-    })),
+    children: children.map((child) => {
+      const projectId = child.projectId?.trim();
+      const baseBranch = child.baseBranch?.trim();
+      const branch = child.branch?.trim();
+      const providerProfileId = child.providerProfileId?.trim();
+      const model = child.model != null && child.model.trim() !== '' ? child.model.trim() : undefined;
+      const effort =
+        child.effort != null && child.effort.trim() !== '' ? child.effort.trim() : undefined;
+      const skills =
+        child.brief.skills !== undefined
+          ? Array.from(new Set(child.brief.skills.map((item) => item.trim()).filter(Boolean)))
+          : undefined;
+      return {
+        title: child.title.trim(),
+        ...(projectId ? { projectId } : {}),
+        ...(baseBranch ? { baseBranch } : {}),
+        ...(branch ? { branch } : {}),
+        ...(providerProfileId ? { providerProfileId } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        brief: {
+          ...child.brief,
+          goal: child.brief.goal.trim(),
+          owns: child.brief.owns.map((item) => item.trim()).filter(Boolean),
+          constraints: child.brief.constraints.map((item) => item.trim()).filter(Boolean),
+          acceptanceCheck: child.brief.acceptanceCheck.trim(),
+          sharedDecisions: child.brief.sharedDecisions.map((item) => item.trim()).filter(Boolean),
+          ...(projectId ? { projectId } : {}),
+          ...(baseBranch ? { baseBranch } : {}),
+          ...(skills !== undefined ? { skills } : {}),
+        },
+      };
+    }),
   };
+}
+
+export interface SplitSpecValidationResult {
+  valid: boolean;
+  reason: string | null;
+}
+
+export function validateSplitSpecs(
+  children: readonly SpawnChildSpec[],
+  options: { requireProject: boolean },
+): SplitSpecValidationResult {
+  if (children.length === 0) {
+    return { valid: false, reason: 'Add at least one Agent to launch.' };
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]!;
+    if (!child.title.trim()) {
+      return { valid: false, reason: `Agent #${i + 1} needs a title.` };
+    }
+    if (options.requireProject && !child.projectId?.trim()) {
+      return { valid: false, reason: `"${child.title.trim()}" needs a Project.` };
+    }
+    if (!child.brief.goal.trim()) {
+      return { valid: false, reason: `"${child.title.trim()}" needs a Brief goal.` };
+    }
+    if (!child.brief.acceptanceCheck.trim()) {
+      return { valid: false, reason: `"${child.title.trim()}" needs an acceptance check.` };
+    }
+  }
+  return { valid: true, reason: null };
 }
 
 export function counterpartRowLabel(

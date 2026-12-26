@@ -73,11 +73,13 @@ async function main(): Promise<void> {
   daemonRef = daemon;
 
   if (workspace) {
+    await daemon.pluginManager.initialize(workspace.id);
     const recovery = await runBootCrashRecovery({
       storage,
       workspaceId: workspace.id,
       approvalGate: daemon.approvalGate,
       codeSessionOrchestrator: daemon.codeSessionOrchestrator,
+      botSdlcOrchestrator: daemon.botSdlcOrchestrator,
     });
     if (recovery.interruptedMessages > 0) {
       console.log(
@@ -100,7 +102,6 @@ async function main(): Promise<void> {
       );
     }
 
-    await daemon.pluginManager.initialize(workspace.id);
     await daemon.serviceManager.initialize(workspace.id);
     await daemon.routineScheduler.initialize(workspace.id);
   }

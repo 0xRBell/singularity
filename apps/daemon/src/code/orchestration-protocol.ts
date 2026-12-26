@@ -23,7 +23,10 @@ export function formatProposedSplitNote(children: readonly SpawnChildSpec[]): st
   return lines.join('\n');
 }
 
-export function formatBriefOpeningContext(brief: CodeBrief): string {
+export function formatBriefOpeningContext(
+  brief: CodeBrief,
+  resolvedSkills?: ReadonlyArray<{ name: string; path: string }>,
+): string {
   const lines = [
     '## Brief',
     `Goal: ${brief.goal}`,
@@ -34,12 +37,33 @@ export function formatBriefOpeningContext(brief: CodeBrief): string {
   ];
   if (brief.projectId) lines.push(`Project: ${brief.projectId}`);
   if (brief.baseBranch) lines.push(`Base branch: ${brief.baseBranch}`);
-  lines.push('This Brief is a snapshot. Later parent edits arrive only as messages.');
+  if (resolvedSkills && resolvedSkills.length > 0) {
+    lines.push('Skills (read each SKILL.md completely before acting and follow it):');
+    for (const skill of resolvedSkills) {
+      lines.push(`- ${skill.name}: ${skill.path}`);
+    }
+  }
+  lines.push('This Brief is a snapshot. Later parent or manager edits arrive only as messages.');
   return lines.join('\n');
 }
 
+export function formatBotDispatchNote(
+  sessions: readonly SpawnChildSpec[],
+  edited: boolean,
+): string {
+  const names = sessions.map((s) => s.title).join(', ');
+  return edited
+    ? `Human edited the dispatch before launch: ${names}`
+    : `Launched Code Sessions: ${names}`;
+}
+
 function normalizeOwnsPath(value: string): string {
-  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/(?:\/\*\*|\/\*)+$/, '')
+    .replace(/\/+$/, '');
 }
 
 function ownsPathsOverlap(a: string, b: string): boolean {

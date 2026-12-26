@@ -110,6 +110,18 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
           type: ['string', 'null'],
           description: 'Optional default reasoning level.',
         },
+        defaultCodeProviderProfileId: {
+          type: ['string', 'null'],
+          description: 'Optional default Provider Profile ID for dispatched Code Sessions.',
+        },
+        defaultCodeModel: {
+          type: ['string', 'null'],
+          description: 'Optional default model ID for dispatched Code Sessions.',
+        },
+        defaultCodeReasoningLevel: {
+          type: ['string', 'null'],
+          description: 'Optional default reasoning level for dispatched Code Sessions.',
+        },
         overrideBasePrompt: {
           type: 'boolean',
           description: 'Whether to omit Workspace Base Instructions.',
@@ -141,6 +153,18 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         defaultProviderProfileId: { type: 'string', description: 'New default Provider Profile ID.' },
         defaultModel: { type: ['string', 'null'], description: 'New default model ID (or null).' },
         defaultReasoningLevel: { type: ['string', 'null'], description: 'New default reasoning level (or null).' },
+        defaultCodeProviderProfileId: {
+          type: ['string', 'null'],
+          description: 'Optional default Provider Profile ID for dispatched Code Sessions (or null).',
+        },
+        defaultCodeModel: {
+          type: ['string', 'null'],
+          description: 'Optional default model ID for dispatched Code Sessions (or null).',
+        },
+        defaultCodeReasoningLevel: {
+          type: ['string', 'null'],
+          description: 'Optional default reasoning level for dispatched Code Sessions (or null).',
+        },
         avatar: { type: 'object', description: 'New avatar object.' },
         autonomyPolicy: { type: 'object', description: 'New AutonomyPolicy (always approval-gated).' },
         isolationEnabled: { type: 'boolean', description: 'Enable/disable isolation (always approval-gated).' },
@@ -786,6 +810,14 @@ export async function executeControlPlaneTool(
       if (!profile || profile.workspaceId !== session.workspaceId) {
         throw new Error('Default provider profile not found');
       }
+      if (parsed.data.defaultCodeProviderProfileId) {
+        const codeProfile = await deps.storage.repos.providerProfiles.getById(
+          parsed.data.defaultCodeProviderProfileId,
+        );
+        if (!codeProfile || codeProfile.workspaceId !== session.workspaceId) {
+          throw new Error('Default Code Session provider profile not found');
+        }
+      }
 
       const approval = await requestControlPlaneApproval(deps, session, requester, {
         toolName: 'create_bot',
@@ -820,6 +852,9 @@ export async function executeControlPlaneTool(
         defaultProviderProfileId: parsed.data.defaultProviderProfileId,
         defaultModel: parsed.data.defaultModel ?? null,
         defaultReasoningLevel: parsed.data.defaultReasoningLevel ?? null,
+        defaultCodeProviderProfileId: parsed.data.defaultCodeProviderProfileId ?? null,
+        defaultCodeModel: parsed.data.defaultCodeModel ?? null,
+        defaultCodeReasoningLevel: parsed.data.defaultCodeReasoningLevel ?? null,
         instructions: parsed.data.instructions ?? '',
         overrideBasePrompt: parsed.data.overrideBasePrompt ?? false,
         autonomyPolicy: parsed.data.autonomyPolicy ?? AutonomyPolicySchema.parse({}),
@@ -893,6 +928,14 @@ export async function executeControlPlaneTool(
           throw new Error('Default provider profile not found');
         }
       }
+      if (parsed.data.defaultCodeProviderProfileId) {
+        const codeProfile = await deps.storage.repos.providerProfiles.getById(
+          parsed.data.defaultCodeProviderProfileId,
+        );
+        if (!codeProfile || codeProfile.workspaceId !== session.workspaceId) {
+          throw new Error('Default Code Session provider profile not found');
+        }
+      }
 
       const isSelf = target.id === requester.id;
       const touchesSecurityFields =
@@ -943,6 +986,18 @@ export async function executeControlPlaneTool(
           parsed.data.defaultReasoningLevel !== undefined
             ? parsed.data.defaultReasoningLevel
             : (target.defaultReasoningLevel ?? null),
+        defaultCodeProviderProfileId:
+          parsed.data.defaultCodeProviderProfileId !== undefined
+            ? parsed.data.defaultCodeProviderProfileId
+            : (target.defaultCodeProviderProfileId ?? null),
+        defaultCodeModel:
+          parsed.data.defaultCodeModel !== undefined
+            ? parsed.data.defaultCodeModel
+            : (target.defaultCodeModel ?? null),
+        defaultCodeReasoningLevel:
+          parsed.data.defaultCodeReasoningLevel !== undefined
+            ? parsed.data.defaultCodeReasoningLevel
+            : (target.defaultCodeReasoningLevel ?? null),
         instructions: parsed.data.instructions ?? target.instructions,
         overrideBasePrompt: parsed.data.overrideBasePrompt ?? target.overrideBasePrompt,
         autonomyPolicy: parsed.data.autonomyPolicy ?? target.autonomyPolicy,

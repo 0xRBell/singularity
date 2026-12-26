@@ -1,0 +1,321 @@
+import type {
+  Bot,
+  BotRuntimeStatus,
+  CodeSession,
+  Conversation,
+} from '@singularity/contracts';
+
+export const TEAM_COLLAPSED_STORAGE_KEY = 'singularity.leftRail.teamCollapsed';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export type MainView =
+  | 'chat'
+  | 'code_session'
+  | 'new_code_session'
+  | 'approvals'
+  | 'routines'
+  | 'services'
+  | 'plugins'
+  | 'providers'
+  | 'settings';
+
+export type InspectorTab = 'sessions' | 'details' | 'thread' | 'files';
+
+export type CodeInspectorTab = 'worktree' | 'sessions';
+
+export function standaloneTreeContextKey(rootCodeSessionId: string): string {
+  return `tree:${rootCodeSessionId}`;
+}
+
+export function isStandaloneTreeContextKey(key: string | null | undefined): boolean {
+  return Boolean(key && key.startsWith('tree:'));
+}
+
+export function openTabInList(tabs: readonly string[], sessionId: string): string[] {
+  if (!sessionId || tabs.includes(sessionId)) return [...tabs];
+  return [...tabs, sessionId];
+}
+
+export function closeTabInList(
+  tabs: readonly string[],
+  sessionId: string,
+  activeSessionId: string | null,
+): { nextTabs: string[]; nextActiveSessionId: string | null } {
+  const index = tabs.indexOf(sessionId);
+  if (index === -1) {
+    return { nextTabs: [...tabs], nextActiveSessionId: activeSessionId };
+  }
+  const nextTabs = tabs.filter((id) => id !== sessionId);
+  if (activeSessionId !== sessionId) {
+    return { nextTabs, nextActiveSessionId: activeSessionId };
+  }
+  const nextActiveSessionId =
+    index > 0 ? (nextTabs[index - 1] ?? null) : (nextTabs[0] ?? null);
+  return { nextTabs, nextActiveSessionId };
+}
+
+export function pruneCodeSessionTabsMap(
+  tabsByContext: Readonly<Record<string, readonly string[]>>,
+  validSessionIds: ReadonlySet<string>,
+): Record<string, string[]> {
+  const next: Record<string, string[]> = {};
+  for (const [key, tabs] of Object.entries(tabsByContext)) {
+    if (isStandaloneTreeContextKey(key)) {
+      const rootId = key.slice('tree:'.length);
+      if (!validSessionIds.has(rootId)) continue;
+    }
+    const kept = tabs.filter((id) => validSessionIds.has(id));
+    if (kept.length > 0) {
+      next[key] = kept;
+    }
+  }
+  return next;
+}
+
+export function resolveStandaloneTreeRootId(
+  sessionId: string | null | undefined,
+  sessions: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId' | 'status'>[],
+): string | null {
+  if (!sessionId) return null;
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  let current = byId.get(sessionId);
+  if (!current) return null;
+
+  const visited = new Set<string>([current.id]);
+  while (current.parentCodeSessionId) {
+    if (visited.has(current.parentCodeSessionId)) break;
+    const parent = byId.get(current.parentCodeSessionId);
+    if (!parent) break;
+    visited.add(parent.id);
+    current = parent;
+  }
+
+  const rootId = current.id;
+  if (rootId !== sessionId) return rootId;
+  const hasActiveChild = sessions.some(
+    (s) => s.parentCodeSessionId === rootId && s.status === 'active',
+  );
+  return hasActiveChild ? rootId : null;
+}
+
+export interface ReturnContext {
+  kind: 'bot' | 'channel' | 'thread';
+  botId?: string | null;
+  conversationId?: string | null;
+  threadId?: string | null;
+  label: string;
+}
+
+export interface CollapsedTeamIndicator {
+  tone: 'warn' | 'accent' | 'none';
+  activeCount: number;
+  waitingApprovalCount: number;
+  label: string | null;
+}
+
+export function loadTeamCollapsed(storage?: StorageLike | null): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(TEAM_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveTeamCollapsed(storage: StorageLike | null | undefined, collapsed: boolean): void {
+  if (!storage) return;
+  try {
+    storage.setItem(TEAM_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function computeCollapsedTeamIndicator(params: {
+  bots: readonly Pick<Bot, 'id'>[];
+  botStatuses: Readonly<Record<string, BotRuntimeStatus | undefined>>;
+  channelIds?: readonly string[];
+  activeTurnsByConversation?: Readonly<Record<string, readonly unknown[] | undefined>>;
+}): CollapsedTeamIndicator {
+  let waitingApprovalCount = 0;
+  let thinkingBots = 0;
+
+  for (const bot of params.bots) {
+    const status = params.botStatuses[bot.id] ?? 'idle';
+    if (status === 'waiting_approval') {
+      waitingApprovalCount += 1;
+    } else if (status === 'thinking') {
+      thinkingBots += 1;
+    }
+  }
+
+  let activeChannels = 0;
+  if (params.channelIds && params.activeTurnsByConversation) {
+    for (const channelId of params.channelIds) {
+      if ((params.activeTurnsByConversation[channelId]?.length ?? 0) > 0) {
+        activeChannels += 1;
+      }
+    }
+  }
+
+  const activeCount = Math.max(thinkingBots, activeChannels);
+
+  if (waitingApprovalCount > 0) {
+    return {
+      tone: 'warn',
+      activeCount,
+      waitingApprovalCount,
+      label:
+        activeCount > 0
+          ? `${waitingApprovalCount} waiting · ${activeCount} active`
+          : `${waitingApprovalCount} waiting`,
+    };
+  }
+
+  if (activeCount > 0) {
+    return {
+      tone: 'accent',
+      activeCount,
+      waitingApprovalCount: 0,
+      label: `${activeCount} active`,
+    };
+  }
+
+  return {
+    tone: 'none',
+    activeCount: 0,
+    waitingApprovalCount: 0,
+    label: null,
+  };
+}
+
+export function buildReturnContextForConversation(params: {
+  conversation: Pick<
+    Conversation,
+    'id' | 'kind' | 'title' | 'parentConversationId' | 'defaultResponderBotId'
+  > | null;
+  bot?: Pick<Bot, 'id' | 'slug' | 'name'> | null;
+  parentConversation?: Pick<
+    Conversation,
+    'id' | 'kind' | 'title' | 'defaultResponderBotId'
+  > | null;
+}): ReturnContext | null {
+  const { conversation, bot, parentConversation } = params;
+  if (!conversation) {
+    if (!bot) return null;
+    return {
+      kind: 'bot',
+      botId: bot.id,
+      conversationId: null,
+      label: `@${bot.slug}`,
+    };
+  }
+
+  if (conversation.kind === 'thread') {
+    const parentLabel =
+      parentConversation?.kind === 'channel'
+        ? `#${parentConversation.title} thread`
+        : bot
+          ? `@${bot.slug} thread`
+          : 'Thread';
+    return {
+      kind: 'thread',
+      botId:
+        parentConversation?.kind === 'direct_chat'
+          ? (bot?.id ?? parentConversation.defaultResponderBotId ?? null)
+          : null,
+      conversationId: conversation.parentConversationId ?? null,
+      threadId: conversation.id,
+      label: parentLabel,
+    };
+  }
+
+  if (conversation.kind === 'channel') {
+    return {
+      kind: 'channel',
+      botId: null,
+      conversationId: conversation.id,
+      label: `#${conversation.title}`,
+    };
+  }
+
+  return {
+    kind: 'bot',
+    botId: bot?.id ?? conversation.defaultResponderBotId ?? null,
+    conversationId: conversation.id,
+    label: bot ? `@${bot.slug}` : conversation.title,
+  };
+}
+
+export function shouldAutoOpenSessionsInspector(params: {
+  session: Pick<
+    CodeSession,
+    'parentCodeSessionId' | 'status' | 'linkedBotId' | 'linkedConversationId'
+  >;
+  activeView: MainView;
+  selectedConversationId: string | null;
+  selectedBotId: string | null;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  dismissedForVisit: boolean;
+  isNarrowViewport?: boolean;
+}): boolean {
+  const {
+    session,
+    activeView,
+    selectedConversationId,
+    selectedBotId,
+    inspectorOpen,
+    inspectorTab,
+    dismissedForVisit,
+    isNarrowViewport = false,
+  } = params;
+
+  if (activeView !== 'chat') return false;
+  if (dismissedForVisit) return false;
+  if (isNarrowViewport) return false;
+  if (session.parentCodeSessionId !== null) return false;
+  if (session.status !== 'active') return false;
+  if (!session.linkedBotId && !session.linkedConversationId) return false;
+
+  // Never interrupt an active Thread or File viewer in the Right Inspector.
+  if (inspectorOpen && (inspectorTab === 'thread' || inspectorTab === 'files')) {
+    return false;
+  }
+
+  if (selectedBotId) {
+    if (session.linkedBotId === selectedBotId) return true;
+    if (selectedConversationId && session.linkedConversationId === selectedConversationId) {
+      return true;
+    }
+    return false;
+  }
+
+  if (selectedConversationId && session.linkedConversationId === selectedConversationId) {
+    return true;
+  }
+
+  return false;
+}
+
+export const ENGINEERING_MANAGER_STARTER_INSTRUCTIONS = [
+  'You coordinate engineering and research work by inspecting registered Projects read-only, clarifying scope, and dispatching focused Agents with clear Briefs.',
+  '',
+  '## How you work',
+  '- Inspect the relevant Project files before proposing or dispatching changes so Briefs cite real paths, invariants, and verification commands.',
+  '- Keep small tasks to a single Agent (with a Project for repo edits, or without a Project for fresh-context research, writing, or analysis); split larger initiatives into non-overlapping Agents with explicit `owns`, constraints, and acceptance checks.',
+  '- Review Agent outcomes, Checklist progress, and Pull Request status when updates arrive; steer targeted follow-ups or escalate clear trade-offs to the human after ~2 failed attempts.',
+  '- Keep status updates concise: report decisions, blockers, verification results, and open Pull Requests rather than pasting raw tool output.',
+].join('\n');
+
+export function applyStarterInstructions(current: string, starter: string): string {
+  const trimmedCurrent = current.trim();
+  const trimmedStarter = starter.trim();
+  if (!trimmedCurrent) return trimmedStarter;
+  if (trimmedCurrent.includes(trimmedStarter)) return current;
+  return `${trimmedCurrent}\n\n${trimmedStarter}`;
+}

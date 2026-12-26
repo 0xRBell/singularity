@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Hono } from 'hono';
-import { ServiceManifestSchema, ServiceSlugSchema } from '@singularity/contracts';
+import {
+  ServiceManifestSchema,
+  ServiceSlugSchema,
+  summarizeChecklistProgress,
+} from '@singularity/contracts';
 import {
   checkPathAccess,
   readGuardedTextFile,
@@ -14,6 +18,7 @@ import { assertPathWithin, type StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken } from './auth.js';
 import type { ServiceManager } from './automation/service-manager.js';
+import type { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
 import type { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 import type { GitWorktreeService } from './code/git-worktree.js';
 import {
@@ -83,6 +88,7 @@ export interface HarnessMcpServerOptions {
   approvalGate?: ApprovalGate;
   serviceManager?: ServiceManager;
   codeSessionOrchestrator?: CodeSessionOrchestrator;
+  botSdlcOrchestrator?: BotSdlcOrchestrator;
   gitWorktree?: GitWorktreeService;
   controlPlane?: Partial<Omit<HarnessControlPlaneDependencies, 'storage'>>;
 }
@@ -297,7 +303,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'list_code_sessions',
     description:
-      'List Code Sessions in this Workspace (optionally filtered by projectId or status).',
+      'List Code Sessions in this Workspace with compact Checklist, Pull Request, and Approval summaries (optionally filtered by projectId, status, or mineOnly).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -309,6 +315,10 @@ const HARNESS_TOOL_DEFINITIONS = [
           type: 'string',
           enum: ['active', 'archived', 'all'],
           description: 'Filter by Code Session status (default: active).',
+        },
+        mineOnly: {
+          type: 'boolean',
+          description: 'When true, list only Code Sessions managed by this Bot.',
         },
       },
       additionalProperties: false,
@@ -337,61 +347,59 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'launch_code_session',
     description:
-      'Launch a new root Code Session on a registered Project. Always starts in code_default autonomy policy and returns immediately once the turn starts.',
+      'Dispatch 1–12 task-scoped Agents with snapshot Briefs and optional Skills. Provide projectId for repository work on an isolated Worktree, or omit projectId to spawn a repo-less fresh-context Agent (for research, analysis, writing, or MCP workflows). Raises one editable code_dispatch Approval for ask/workspace_auto Bots, or launches immediately in Auto for full_auto Bots (bounded by codeSpawnPause).',
     inputSchema: {
       type: 'object',
       properties: {
-        projectId: {
-          type: 'string',
-          description: 'ID of an already-registered Project.',
-        },
-        prompt: {
-          type: 'string',
-          description: 'Opening prompt or task for the Code Session.',
-        },
-        title: {
-          type: 'string',
-          description: 'Optional display title for the Code Session.',
-        },
-        providerProfileId: {
-          type: 'string',
-          description: 'Optional Provider Profile ID override.',
-        },
-        model: {
-          type: 'string',
-          description: 'Optional model ID override.',
-        },
-        effort: {
-          type: 'string',
-          description: 'Optional reasoning effort override.',
-        },
-        createWorktree: {
-          type: 'boolean',
-          description: 'Whether to create a new managed worktree (default: true).',
-        },
-        baseBranch: {
-          type: 'string',
-          description: 'Optional base branch for the managed worktree.',
-        },
-        branch: {
-          type: 'string',
-          description: 'Optional explicit branch name for the worktree.',
+        sessions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 12,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              projectId: { type: 'string' },
+              baseBranch: { type: 'string' },
+              branch: { type: 'string' },
+              providerProfileId: { type: 'string' },
+              model: { type: ['string', 'null'] },
+              effort: { type: ['string', 'null'] },
+              brief: {
+                type: 'object',
+                properties: {
+                  goal: { type: 'string' },
+                  projectId: { type: 'string' },
+                  baseBranch: { type: 'string' },
+                  owns: { type: 'array', items: { type: 'string' } },
+                  constraints: { type: 'array', items: { type: 'string' } },
+                  acceptanceCheck: { type: 'string' },
+                  sharedDecisions: { type: 'array', items: { type: 'string' } },
+                  skills: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['goal', 'owns', 'constraints', 'acceptanceCheck', 'sharedDecisions'],
+                additionalProperties: false,
+              },
+            },
+            required: ['title', 'brief'],
+            additionalProperties: false,
+          },
         },
       },
-      required: ['projectId', 'prompt'],
+      required: ['sessions'],
       additionalProperties: false,
     },
   },
   {
     name: 'steer_code_session',
     description:
-      'Send a steering message to a root Code Session that you launched. Cannot alter provider, model, effort, or autonomy policy. Returns immediately once the turn starts.',
+      'Send a steering message to any Code Session (root or child) in a tree you manage. Cannot alter provider, model, effort, or autonomy policy. Returns immediately once the turn starts.',
     inputSchema: {
       type: 'object',
       properties: {
         codeSessionId: {
           type: 'string',
-          description: 'ID of the root Code Session you launched.',
+          description: 'ID of a Code Session in a tree you manage.',
         },
         message: {
           type: 'string',
@@ -405,7 +413,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'read_code_session',
     description:
-      'Read structured status metadata, mounted Worktrees, PR status, compact diff summary, and recent message summaries for any Code Session in this Workspace. Tool call streams and blocks are omitted.',
+      'Read structured status metadata, mounted Worktrees, PR status, compact diff summary, and recent message summaries for any Code Session in a tree you manage. Tool call streams and blocks are omitted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -435,18 +443,18 @@ function assertAllowedKeys(
 }
 
 const LIST_PROJECTS_KEYS = new Set<string>([]);
-const LIST_CODE_SESSIONS_KEYS = new Set(['projectId', 'status']);
+const LIST_CODE_SESSIONS_KEYS = new Set(['projectId', 'status', 'mineOnly']);
 const REGISTER_PROJECT_KEYS = new Set(['path', 'name']);
-const LAUNCH_CODE_SESSION_KEYS = new Set([
-  'projectId',
-  'prompt',
+const LAUNCH_CODE_SESSION_KEYS = new Set(['sessions']);
+const LAUNCH_SESSION_ENTRY_KEYS = new Set([
   'title',
+  'projectId',
+  'baseBranch',
+  'branch',
   'providerProfileId',
   'model',
   'effort',
-  'createWorktree',
-  'baseBranch',
-  'branch',
+  'brief',
 ]);
 const STEER_CODE_SESSION_KEYS = new Set(['codeSessionId', 'message']);
 const READ_CODE_SESSION_KEYS = new Set(['codeSessionId']);
@@ -457,6 +465,7 @@ export class HarnessMcpServer {
   private approvalGate?: ApprovalGate;
   private serviceManager?: ServiceManager;
   private codeSessionOrchestrator?: CodeSessionOrchestrator;
+  private botSdlcOrchestrator?: BotSdlcOrchestrator;
   private gitWorktree?: GitWorktreeService;
   private controlPlaneDeps: Partial<Omit<HarnessControlPlaneDependencies, 'storage'>> = {};
 
@@ -465,6 +474,7 @@ export class HarnessMcpServer {
     this.approvalGate = options.approvalGate;
     this.serviceManager = options.serviceManager;
     this.codeSessionOrchestrator = options.codeSessionOrchestrator;
+    this.botSdlcOrchestrator = options.botSdlcOrchestrator;
     this.gitWorktree = options.gitWorktree;
     if (options.controlPlane) {
       this.controlPlaneDeps = { ...options.controlPlane };
@@ -487,9 +497,13 @@ export class HarnessMcpServer {
 
   public setCodeSessionDependencies(deps: {
     codeSessionOrchestrator: CodeSessionOrchestrator;
+    botSdlcOrchestrator?: BotSdlcOrchestrator;
     gitWorktree: GitWorktreeService;
   }): void {
     this.codeSessionOrchestrator = deps.codeSessionOrchestrator;
+    if (deps.botSdlcOrchestrator) {
+      this.botSdlcOrchestrator = deps.botSdlcOrchestrator;
+    }
     this.gitWorktree = deps.gitWorktree;
   }
 
@@ -822,6 +836,40 @@ export class HarnessMcpServer {
       ? await this.controlPlaneDeps.pluginManager.getReadOnlyUserLayerPaths(session.workspaceId)
       : [];
 
+    const writableSet = new Set(session.writableWorktreePaths ?? []);
+    const dynamicRoPaths = new Set<string>(session.readOnlyWorktreePaths ?? []);
+    const [projects, activeSessions, allMounts, allWorktrees] = await Promise.all([
+      this.options.storage.repos.projects.list(session.workspaceId),
+      this.options.storage.repos.codeSessions.list(session.workspaceId, { status: 'active' }),
+      this.options.storage.repos.codeSessions.listMountsByWorkspace(session.workspaceId),
+      this.options.storage.repos.worktrees.listByWorkspace(session.workspaceId),
+    ]);
+    for (const proj of projects) {
+      if (proj.rootPath) dynamicRoPaths.add(proj.rootPath);
+    }
+    const sessionById = new Map(activeSessions.map((s) => [s.id, s]));
+    const ownedIds = new Set<string>();
+    for (const cs of activeSessions) {
+      let cur: typeof cs | undefined = cs;
+      const visited = new Set<string>();
+      while (cur && cur.parentCodeSessionId && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        cur = sessionById.get(cur.parentCodeSessionId);
+      }
+      if ((cur?.linkedBotId ?? cs.linkedBotId) === session.botId) {
+        ownedIds.add(cs.id);
+      }
+    }
+    const wtById = new Map(allWorktrees.map((w) => [w.id, w]));
+    for (const mount of allMounts) {
+      if (!ownedIds.has(mount.codeSessionId)) continue;
+      const wt = wtById.get(mount.worktreeId);
+      if (wt?.path) dynamicRoPaths.add(wt.path);
+    }
+    const effectiveRoWorktreePaths = Array.from(dynamicRoPaths).filter(
+      (p) => p && !writableSet.has(p),
+    );
+
     return {
       policy: {
         workspaceRoot: realWsRoot,
@@ -837,8 +885,8 @@ export class HarnessMcpServer {
         ...(session.writableWorktreePaths && session.writableWorktreePaths.length > 0
           ? { writableWorktreePaths: session.writableWorktreePaths }
           : {}),
-        ...(session.readOnlyWorktreePaths && session.readOnlyWorktreePaths.length > 0
-          ? { readOnlyWorktreePaths: session.readOnlyWorktreePaths }
+        ...(effectiveRoWorktreePaths.length > 0
+          ? { readOnlyWorktreePaths: effectiveRoWorktreePaths }
           : {}),
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
       },
@@ -1252,86 +1300,39 @@ export class HarnessMcpServer {
     args: Record<string, unknown>,
   ) {
     assertAllowedKeys(args, LAUNCH_CODE_SESSION_KEYS, 'launch_code_session');
-    if (!this.codeSessionOrchestrator) {
-      throw new Error('CodeSessionOrchestrator is not attached to harness MCP server');
+    if (!this.botSdlcOrchestrator) {
+      throw new Error('BotSdlcOrchestrator is not attached to harness MCP server');
     }
 
-    const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
-    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
-    if (!projectId || !prompt) {
-      throw new Error('launch_code_session requires non-empty projectId and prompt');
+    if (!Array.isArray(args.sessions) || args.sessions.length < 1 || args.sessions.length > 12) {
+      throw new Error('launch_code_session requires a sessions array of 1–12 entries');
     }
-
-    for (const key of ['title', 'providerProfileId', 'model', 'effort', 'baseBranch', 'branch'] as const) {
-      if (args[key] !== undefined && typeof args[key] !== 'string') {
-        throw new Error(`launch_code_session ${key} must be a string`);
+    for (const entry of args.sessions) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error('Each launch_code_session entry must be an object');
+      }
+      assertAllowedKeys(
+        entry as Record<string, unknown>,
+        LAUNCH_SESSION_ENTRY_KEYS,
+        'launch_code_session.sessions[]',
+      );
+      const pid = (entry as Record<string, unknown>).projectId;
+      if (typeof pid === 'string' && pid.trim()) {
+        const project = await this.options.storage.repos.projects.getById(pid.trim());
+        if (!project || project.workspaceId !== session.workspaceId) {
+          throw new Error(
+            `Project "${pid.trim()}" is not registered in this Workspace. Call register_project first to request human Approval before launching a Code Session.`,
+          );
+        }
       }
     }
-    if (args.createWorktree !== undefined && typeof args.createWorktree !== 'boolean') {
-      throw new Error('launch_code_session createWorktree must be a boolean');
-    }
 
-    const project = await this.options.storage.repos.projects.getById(projectId);
-    if (!project || project.workspaceId !== session.workspaceId) {
-      throw new Error(
-        `Project "${projectId}" is not registered in this Workspace. Call register_project first to request human Approval before launching a Code Session.`,
-      );
-    }
-
-    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
-    const providerProfileId =
-      typeof args.providerProfileId === 'string' && args.providerProfileId.trim()
-        ? args.providerProfileId.trim()
-        : undefined;
-    const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
-    const effort =
-      typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
-    const baseBranch =
-      typeof args.baseBranch === 'string' && args.baseBranch.trim()
-        ? args.baseBranch.trim()
-        : undefined;
-    const branch =
-      typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
-    const createWorktree =
-      typeof args.createWorktree === 'boolean' ? args.createWorktree : true;
-
-    const created = await this.codeSessionOrchestrator.createCodeSession(
+    return this.botSdlcOrchestrator.dispatchCodeSessions(
       session.workspaceId,
-      {
-        projectId: project.id,
-        prompt,
-        title,
-        providerProfileId,
-        model,
-        effort,
-        createWorktree,
-        baseBranch,
-        branch,
-      },
-      {
-        actorKind: 'bot',
-        actorId: session.botId,
-        linkedBotId: session.botId,
-        linkedConversationId: session.conversationId,
-      },
+      session.botId,
+      session.conversationId,
+      args,
     );
-
-    const runtimeState = this.codeSessionOrchestrator.getRuntimeState(created.codeSession.id);
-    const status: 'running' | 'waiting_approval' =
-      runtimeState === 'waiting_approval' ? 'waiting_approval' : 'running';
-
-    return {
-      codeSessionId: created.codeSession.id,
-      turnId: created.turnId,
-      status,
-      worktrees: created.mounts.map((m) => ({
-        id: m.worktree.id,
-        path: m.worktree.path,
-        branch: m.worktree.branch,
-        origin: m.worktree.origin,
-        role: m.role,
-      })),
-    };
   }
 
   private async execSteerCodeSession(
@@ -1353,12 +1354,11 @@ export class HarnessMcpServer {
     if (!codeSession || codeSession.workspaceId !== session.workspaceId) {
       throw new Error(`Code Session not found: ${codeSessionId}`);
     }
-    if (
-      codeSession.linkedBotId !== session.botId ||
-      codeSession.parentCodeSessionId !== null
-    ) {
+    const root =
+      (await this.options.storage.repos.codeSessions.getRoot(codeSessionId)) ?? codeSession;
+    if (root.linkedBotId !== session.botId) {
       throw new Error(
-        `Not authorized to steer Code Session "${codeSessionId}": Bots may only steer root Code Sessions they launched.`,
+        `Not authorized to steer Code Session "${codeSessionId}": Bots may only steer Code Sessions in trees they manage.`,
       );
     }
 
@@ -1420,14 +1420,19 @@ export class HarnessMcpServer {
       }
       status = statusRaw;
     }
+    if (args.mineOnly !== undefined && typeof args.mineOnly !== 'boolean') {
+      throw new Error('list_code_sessions mineOnly must be a boolean');
+    }
     const projectId =
       typeof args.projectId === 'string' && args.projectId.trim()
         ? args.projectId.trim()
         : undefined;
+    const mineOnly = args.mineOnly === true;
 
     const list = await this.codeSessionOrchestrator.listCodeSessions(session.workspaceId, {
       status,
       projectId,
+      ...(mineOnly ? { linkedBotId: session.botId } : {}),
     });
     return {
       codeSessions: list.map((cs) => {
@@ -1439,15 +1444,21 @@ export class HarnessMcpServer {
           .filter((b): b is string => Boolean(b));
         return {
           id: cs.id,
+          parentCodeSessionId: cs.parentCodeSessionId,
           title: cs.title,
           slug: cs.slug,
+          projectId: cs.mounts[0]?.worktree.projectId ?? null,
           status: cs.status,
           runtimeState: cs.runtimeState,
+          lastTurnStatus: cs.lastTurnStatus ?? null,
           projectNames,
           branches,
           linkedBotId: cs.linkedBotId,
           linkedConversationId: cs.linkedConversationId,
           pendingApprovalCount: cs.pendingApprovalCount,
+          childCount: cs.childCount ?? 0,
+          checklistProgress: summarizeChecklistProgress(cs.checklist),
+          primaryPullRequest: cs.primaryPullRequest ?? null,
           updatedAt: cs.updatedAt,
         };
       }),
@@ -1485,7 +1496,10 @@ export class HarnessMcpServer {
       );
     }
 
-    const children = await this.options.storage.repos.codeSessions.listChildren(codeSessionId);
+    const [selfDetail, children] = await Promise.all([
+      this.codeSessionOrchestrator.getCodeSession(session.workspaceId, codeSessionId),
+      this.options.storage.repos.codeSessions.listChildren(codeSessionId),
+    ]);
     const childSummaries = await Promise.all(
       children.map(async (child) => {
         const detail = await this.codeSessionOrchestrator!.getCodeSession(
@@ -1496,7 +1510,11 @@ export class HarnessMcpServer {
           id: child.id,
           title: child.title,
           runtimeState: this.codeSessionOrchestrator!.getRuntimeState(child.id),
+          lastTurnStatus: detail?.lastTurnStatus ?? null,
+          pendingApprovalCount: detail?.pendingApprovals?.length ?? 0,
+          checklistProgress: summarizeChecklistProgress(child.checklist),
           prStatus: detail?.primaryPullRequest ?? null,
+          primaryPullRequest: detail?.primaryPullRequest ?? null,
         };
       }),
     );
@@ -1528,6 +1546,9 @@ export class HarnessMcpServer {
       title: snapshot.codeSession.title,
       status: snapshot.codeSession.status,
       runtimeState: snapshot.runtimeState,
+      lastTurnStatus: selfDetail?.lastTurnStatus ?? null,
+      lastTurnInitiator: snapshot.codeSession.lastTurnInitiator ?? null,
+      checklistProgress: summarizeChecklistProgress(snapshot.codeSession.checklist),
       linkedBotId: snapshot.codeSession.linkedBotId,
       linkedConversationId: snapshot.codeSession.linkedConversationId,
       parentCodeSessionId: snapshot.codeSession.parentCodeSessionId,

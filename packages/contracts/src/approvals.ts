@@ -18,6 +18,7 @@ export const ApprovalCategorySchema = z.enum([
   'plugin_install',
   'project_register',
   'code_split',
+  'code_dispatch',
   'code_spawn_continue',
 ]);
 export type ApprovalCategory = z.infer<typeof ApprovalCategorySchema>;
