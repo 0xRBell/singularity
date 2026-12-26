@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
-  import { AtSign, Slash } from '@lucide/svelte';
+  import { AtSign, Plus, Slash } from '@lucide/svelte';
   import {
     appendComposerTrigger,
     buildMentionCandidates,
@@ -87,6 +87,8 @@
   let composerHeight = $state<number | null>(null);
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
+  let plusMenuOpen = $state(false);
+  let plusMenuEl = $state<HTMLDivElement | null>(null);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastResetKey = '';
   let suppressNextLineBreak = false;
@@ -130,24 +132,26 @@
 
   let triggerButtonClass = $derived(
     variant === 'compact'
-      ? 'flex h-6 w-6 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40'
-      : 'flex h-7 w-7 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40',
+      ? 'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40'
+      : 'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-base-content/60 transition-colors hover:bg-base-300/70 hover:text-base-content disabled:opacity-40',
   );
 
   let toolbarClass = $derived(
-    `flex min-w-0 flex-wrap items-center justify-between gap-2 ${
+    `flex min-w-0 items-center justify-between gap-2 ${
       variant === 'compact' ? 'mt-1.5' : 'mt-2'
     }`,
   );
 
   let toolbarLeftClass = $derived(
     variant === 'floating'
-      ? 'flex min-w-0 max-w-full items-center gap-1'
-      : 'flex min-w-0 flex-wrap items-center gap-1',
+      ? 'flex min-w-0 flex-1 items-center gap-1'
+      : 'flex min-w-0 flex-1 flex-wrap items-center gap-1',
   );
 
   let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
   let activeListLine = $derived(detectListLine(value, cursorPos));
+  let hasPlusMenu = $derived(showSkillTrigger || showMentionTrigger);
+  let mentionMenuLabel = $derived(mentionTriggerTitle.replace(/\s*\(@\)\s*$/, ''));
 
   function syncComposerSize(): void {
     if (!textareaEl) return;
@@ -271,10 +275,26 @@
 
   export function insertTrigger(token: '@' | '/'): void {
     if (disabled) return;
+    plusMenuOpen = false;
     const next = appendComposerTrigger(value, token);
     value = next.text;
     promptHistoryState = createPromptHistoryState();
     restoreCaret(next.cursorPos);
+  }
+
+  function handleWindowClick(e: MouseEvent): void {
+    if (!plusMenuOpen) return;
+    const target = e.target as Node | null;
+    if (plusMenuEl && target && !plusMenuEl.contains(target)) {
+      plusMenuOpen = false;
+    }
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && plusMenuOpen) {
+      e.preventDefault();
+      plusMenuOpen = false;
+    }
   }
 
   export function resetAfterSend(): void {
@@ -447,6 +467,8 @@
   }
 </script>
 
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
+
 {#snippet autocompletePopups()}
   <MentionAutocomplete
     candidates={mentionCandidates}
@@ -506,29 +528,67 @@
 
     <div class={toolbarClass}>
       <div class={toolbarLeftClass}>
-        {#if showSkillTrigger}
-          <button
-            type="button"
-            {disabled}
-            onclick={() => insertTrigger('/')}
-            class={triggerButtonClass}
-            title="Insert Skill (/)"
-            aria-label="Insert Skill"
-          >
-            <Slash class="h-3.5 w-3.5" />
-          </button>
-        {/if}
-        {#if showMentionTrigger}
-          <button
-            type="button"
-            {disabled}
-            onclick={() => insertTrigger('@')}
-            class={triggerButtonClass}
-            title={mentionTriggerTitle}
-            aria-label={mentionTriggerTitle}
-          >
-            <AtSign class="h-3.5 w-3.5" />
-          </button>
+        {#if hasPlusMenu}
+          <div bind:this={plusMenuEl} class="relative shrink-0">
+            <button
+              type="button"
+              {disabled}
+              onclick={() => (plusMenuOpen = !plusMenuOpen)}
+              aria-haspopup="menu"
+              aria-expanded={plusMenuOpen}
+              aria-label="Insert"
+              title="Insert skill or mention"
+              class="{triggerButtonClass} {plusMenuOpen
+                ? 'bg-base-300/80 text-base-content'
+                : ''}"
+            >
+              <Plus
+                class="h-3.5 w-3.5 transition-transform duration-150 {plusMenuOpen
+                  ? 'rotate-45'
+                  : ''}"
+              />
+            </button>
+
+            {#if plusMenuOpen}
+              <div
+                role="menu"
+                aria-label="Insert into message"
+                class="floating-panel absolute left-0 z-40 w-48 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {popupPlacement ===
+                'below-overlay'
+                  ? 'top-full mt-2'
+                  : 'bottom-full mb-2'}"
+              >
+                {#if showSkillTrigger}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => insertTrigger('/')}
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
+                  >
+                    <span class="flex items-center gap-2">
+                      <Slash class="h-3.5 w-3.5 text-base-content/60" />
+                      <span>Skill</span>
+                    </span>
+                    <kbd class="font-mono-tabular text-[10px] text-base-content/40">/</kbd>
+                  </button>
+                {/if}
+                {#if showMentionTrigger}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => insertTrigger('@')}
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
+                  >
+                    <span class="flex items-center gap-2">
+                      <AtSign class="h-3.5 w-3.5 text-base-content/60" />
+                      <span>{mentionMenuLabel}</span>
+                    </span>
+                    <kbd class="font-mono-tabular text-[10px] text-base-content/40">@</kbd>
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
         {/if}
         {#if toolbarLeft}
           {@render toolbarLeft()}
@@ -540,7 +600,7 @@
         {/if}
       </div>
 
-      <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+      <div class="flex shrink-0 items-center justify-end gap-1.5">
         {#if toolbarRight}
           {@render toolbarRight()}
         {/if}

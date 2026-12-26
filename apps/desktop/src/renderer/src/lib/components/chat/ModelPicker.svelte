@@ -271,9 +271,12 @@
 
 <svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
-<div bind:this={rootEl} class="relative flex min-w-0 flex-wrap items-center gap-1.5">
+<div
+  bind:this={rootEl}
+  class="relative flex min-w-0 items-center gap-1 {minimal ? 'flex-nowrap' : 'flex-wrap gap-1.5'}"
+>
   <!-- Unified Cross-Provider Model Picker -->
-  <div class="relative max-w-full min-w-0">
+  <div class="relative min-w-0 {minimal ? 'shrink' : 'max-w-full'}">
     <button
       type="button"
       {disabled}
@@ -282,8 +285,8 @@
       aria-expanded={modelMenuOpen}
       aria-label="Model and Provider"
       title={buttonSubLabel ? `${buttonLabel} via ${buttonSubLabel}` : buttonLabel}
-      class="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
-        ? 'max-w-[140px] sm:max-w-[190px] px-2.5 py-1 text-[12px] font-medium text-base-content/85 hover:bg-base-300/65 hover:text-base-content'
+      class="inline-flex max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
+        ? 'h-7 max-w-[140px] sm:max-w-[180px] px-2.5 text-[12px] font-medium text-base-content/85 hover:bg-base-300/65 hover:text-base-content'
         : compact
           ? 'sm:max-w-[165px] bg-base-300/70 px-2.5 py-1 text-[10px] font-medium text-base-content/85 hover:bg-base-300'
           : 'sm:max-w-[260px] bg-base-300/70 px-3 py-1 text-[11px] font-medium text-base-content/85 hover:bg-base-300'}"
@@ -523,8 +526,8 @@
         aria-expanded={reasoningMenuOpen}
         aria-label={reasoningLabel}
         title="{reasoningLabel}: {activeReasoningOption?.name ?? effectiveReasoningLevel ?? 'Default'}"
-        class="inline-flex items-center gap-1 rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
-          ? 'px-2 py-1 text-[11px] font-medium text-base-content/55 hover:bg-base-300/65 hover:text-base-content'
+        class="inline-flex items-center gap-1 whitespace-nowrap rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
+          ? 'h-7 px-2 text-[11px] font-medium text-base-content/55 hover:bg-base-300/65 hover:text-base-content'
           : compact
             ? 'bg-base-300/55 px-2 py-1 text-[10px] font-medium text-base-content/75 hover:bg-base-300'
             : 'bg-base-300/55 px-2.5 py-1 text-[11px] font-medium text-base-content/75 hover:bg-base-300'}"
