@@ -5,7 +5,7 @@
 **One-liner:** Singularity owns chronological turn-block persistence, deterministic step/status derivation, unified message rendering across all four desktop chat surfaces, GitHub PR link chips, and list-aware composing; **Drivers** continue emitting raw ACP `session/update` events unchanged.
 **Status:** Implemented
 **Depends on:** Core chat and **Code Session** pipelines (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`).
-**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0014](../../docs/adr/0014-interleaved-turn-blocks.md), [06-ui-ux-design.md](../06-ui-ux-design.md), Linear `SIN-2`.
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0014](../../docs/adr/0014-interleaved-turn-blocks.md), [06-ui-ux-design.md](./06-ui-ux-design.md), Linear `SIN-2`.
 
 ---
 
@@ -39,7 +39,7 @@ Every rule below is a hard Pass/Fail invariant:
    - `Tab` / `Shift+Tab` indents/outdents by 2 spaces when the cursor is on a list line and no `@`/`/` autocomplete popup is open. When an autocomplete popup is open, `Tab` retains its existing accept-candidate behavior.
    - The contextual hint (`Shift+Enter · next item`) appears in the composer footer ONLY while the cursor is on a list line; it is hidden in the resting composer.
    - Auto-grow adjusts textarea height from `rows` up to 8 rows (scrolling internally beyond 8 rows) while keeping `SkillComposerMirror` height and `scrollTop` synchronized.
-7. **Visual craft & theme parity:** Both `singularity-light` and `singularity-dark` themes follow [06-ui-ux-design.md](../06-ui-ux-design.md): unboxed editorial prose for the final **Bot**/**Code Session** response, higher-contrast tonal human bubbles with subtle hairline borders, a distinct muted left work-rail grouping intermediate steps and active progress, and zero neon gradients, fake glassmorphism, or stacked badge clutter.
+7. **Visual craft & theme parity:** Both `singularity-light` and `singularity-dark` themes follow [06-ui-ux-design.md](./06-ui-ux-design.md): unboxed editorial prose for the final **Bot**/**Code Session** response, higher-contrast tonal human bubbles with subtle hairline borders, a distinct muted left work-rail grouping intermediate steps and active progress, and zero neon gradients, fake glassmorphism, or stacked badge clutter.
 
 ---
 
@@ -233,7 +233,7 @@ Composer footer when cursor is on a list line:
 - `(M5)` `buildTurnTimeline` groups silent tool bursts into deterministic 1-line summaries, derives dynamic `activeStatusLabel` (with *"Working…"* fallback), keeps `thought` blocks collapsed inside their step, folds > 4 completed steps, collapses steps by default in `compact` **Thread** mode, and handles legacy rows with zero `'text'` blocks.
 
 ### Manual / Visual Checks
-- Visually inspect rendered **Direct Chat**, **Channel**, **Thread** (`296–336px` Right Inspector), and **Code Session** views in both `singularity-light` and `singularity-dark` themes (via the `browser` subagent) against [06-ui-ux-design.md](../06-ui-ux-design.md):
+- Visually inspect rendered **Direct Chat**, **Channel**, **Thread** (`296–336px` Right Inspector), and **Code Session** views in both `singularity-light` and `singularity-dark` themes (via the `browser` subagent) against [06-ui-ux-design.md](./06-ui-ux-design.md):
   - Multi-step streaming turn shows dynamic live status row, discrete completed steps on the work rail, and unboxed final prose.
   - Cancelled and failed mid-turn states show zero orphaned spinners and clear terminal footers.
   - GitHub PR links render as compact clickable `#<number>` chips in both human and **Bot**/**Code Session** messages.

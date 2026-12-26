@@ -5,7 +5,7 @@
 **One-liner:** Replace the bottom `CodeSessionBotCard` stack in chat with a single consolidated header summary chip and anchored floating popover scoped to `linkedConversationId`—the daemon owns persisted unlink (`linkedConversationId = null`) and `lastTurnStatus` projection; the desktop client owns chat-contextual grouping, urgency display, and triage actions while reusing SIN-3 **Primary Pull Request** glance primitives.
 **Status:** Implemented
 **Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), SIN-3 ([11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md)), [ADR-0010](../../docs/adr/0010-unlink-code-session-from-conversation.md).
-**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0010](../../docs/adr/0010-unlink-code-session-from-conversation.md), [06-ui-ux-design.md](../06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), [08-orchestration.md](./08-orchestration.md), [11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md), Linear `SIN-9`.
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0010](../../docs/adr/0010-unlink-code-session-from-conversation.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), [08-orchestration.md](./08-orchestration.md), [11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md), Linear `SIN-9`.
 
 This spec supersedes the Phase 6 conversation **Bot** card layout (`CodeSessionBotCard.svelte` stacked in the chat scroll area) specified in [07-code-sessions.md](./07-code-sessions.md) §5.
 
@@ -117,7 +117,7 @@ No SQLite schema migration is required. `code_sessions.linked_conversation_id` i
 - **Storage:** `packages/storage/src/repositories.ts` (`CodeMessageRepository`), `packages/storage/src/sqlite/provider.ts` (`codeMessages` implementation).
 - **Daemon:** `apps/daemon/src/code/code-session-orchestrator.ts` (`listCodeSessions`, `getCodeSession`, `updateCodeSession`, `broadcastUpdated`), `apps/daemon/src/routes/code-sessions.ts` (`PATCH /:id`), `apps/daemon/src/harness-mcp.ts` (`execSteerCodeSession` — verify unchanged behavior with tests).
 - **Desktop stores & Pull Request glance helpers:** `apps/desktop/src/renderer/src/lib/pull-request-glance.ts` (`getPullRequestGlanceIconKey`, `getPullRequestGlanceColorClass`, `getPullRequestGlanceLabel`, `formatPrExtraCount`), `apps/desktop/src/renderer/src/lib/stores/code-sessions.svelte.ts`, `apps/desktop/src/renderer/src/lib/stores/code-session-events.ts`, `apps/desktop/src/renderer/src/lib/stores/approvals.svelte.ts` (`pendingForCodeSession`), `apps/desktop/src/renderer/src/lib/stores/ui.svelte.ts` (`selectCodeSession`).
-- **UI primitives:** `floating-panel` / `floating-pill` surface classes, `BotAvatar.svelte`, `Badge.svelte`, `@lucide/svelte` icons already used on the Code surface. Follow [06-ui-ux-design.md](../06-ui-ux-design.md). Read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte components.
+- **UI primitives:** `floating-panel` / `floating-pill` surface classes, `BotAvatar.svelte`, `Badge.svelte`, `@lucide/svelte` icons already used on the Code surface. Follow [06-ui-ux-design.md](./06-ui-ux-design.md). Read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte components.
 
 ### Packages / Files to Modify or Create
 - **`packages/contracts`:** Edit `src/code-sessions.ts`, `src/ws.ts`, `src/contracts.test.ts`.
@@ -215,7 +215,7 @@ Shared contracts and storage land first (M1), enabling daemon (M2) and desktop U
 
 3. **Milestone 3 — Chat Header Chip, Anchored Popover, Thread Support & Cleanup** *(depends on M1; parallel with M2)*: Build `chat-code-sessions.ts` view-model helper and `ChatCodeSessionsMenu.svelte`, wire `lastTurnStatus` WS transitions and `unlinkFromConversation` in stores, replace the bottom `CodeSessionBotCard` stack in `ConversationView.svelte`, mount the compact chip in `ThreadView.svelte`, rename `CodeSessionRefPicker.svelte` copy to `"Reference Code Session"`, and remove `CodeSessionBotCard.svelte`.
    - *Owns:* `apps/desktop/src/**`
-   - *Exit check:* Desktop unit/store tests pass for `chat-code-sessions.ts` and `code-session-events.ts`; Light and Dark visual verification confirms header chip, popover states, Channel vs. Direct Chat attribution, ThreadView narrow pane, and zero bottom card stack against [06-ui-ux-design.md](../06-ui-ux-design.md).
+   - *Exit check:* Desktop unit/store tests pass for `chat-code-sessions.ts` and `code-session-events.ts`; Light and Dark visual verification confirms header chip, popover states, Channel vs. Direct Chat attribution, ThreadView narrow pane, and zero bottom card stack against [06-ui-ux-design.md](./06-ui-ux-design.md).
 
 ---
 
@@ -239,7 +239,7 @@ Shared contracts and storage land first (M1), enabling daemon (M2) and desktop U
 - `(M3)` `CodeSessionBotCard.svelte` is removed; `ConversationView.svelte` renders no linked session cards in the message scroll area and evaluates `isEmptyHero` against active linked sessions only; `CodeSessionRefPicker.svelte` uses `"Reference Code Session"` copy.
 
 ### Manual / Visual Checks
-- Visually verify in **both Light and Dark themes** (`singularity-light` and `singularity-dark`) via the `browser` subagent against [06-ui-ux-design.md](../06-ui-ux-design.md):
+- Visually verify in **both Light and Dark themes** (`singularity-light` and `singularity-dark`) via the `browser` subagent against [06-ui-ux-design.md](./06-ui-ux-design.md):
   - **Direct Chat** with 1 active session and with 5+ mixed sessions (`waiting_approval`, `running`, `failed`, `> 3 idle`, plus `archived` footer) — confirm composer and message scroll have zero bottom card stack and zero header CLS.
   - **Channel** with sessions owned by multiple **Bots** — confirm `@slug` + avatar attribution renders cleanly without crowding **Primary Pull Request** glance badges or hover actions.
   - **Thread** inside `RightInspector` — confirm compact header chip and popover fit cleanly within the `296–336px` pane without horizontal clipping.

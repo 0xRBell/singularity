@@ -5,7 +5,7 @@
 **One-liner:** Read-in-place **User Layer** loader for `~/.agents/`—the user's filesystem owns all files under `~/.agents/` (strictly read-only to Singularity); Singularity owns discovery, precedence, read-only sandbox grants, digest-gated **Capability Review** for executables, and DB-only approval/override state.
 **Status:** Implemented
 **Depends on:** Phases 1–5 (`packages/contracts`, `packages/storage`, `packages/acp`, `packages/plugins`, `apps/daemon`, `apps/desktop`). Independent of Phase 8 (**Attachments**).
-**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0008](../../docs/adr/0008-user-layer-and-trust-boundary.md), [03-plugins-and-standards.md](./03-plugins-and-standards.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](../06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md).
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0008](../../docs/adr/0008-user-layer-and-trust-boundary.md), [03-plugins-and-standards.md](./03-plugins-and-standards.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md).
 
 ---
 
@@ -179,7 +179,7 @@ Existing routes updated:
   - `apps/desktop/src/renderer/src/lib/components/plugins/PluginsView.svelte`, `apps/desktop/src/renderer/src/lib/components/plugins/SkillsRulesTab.svelte`, `apps/desktop/src/renderer/src/lib/components/plugins/PluginsTab.svelte`, `apps/desktop/src/renderer/src/lib/components/plugins/McpServersTab.svelte`, `apps/desktop/src/renderer/src/lib/components/plugins/CapabilityReviewCard.svelte`
   - `apps/desktop/src/renderer/src/lib/components/chat/SkillAutocomplete.svelte`, `apps/desktop/src/renderer/src/lib/components/chat/ConversationView.svelte`
 
-- **UI / surface (following [06-ui-ux-design.md](../06-ui-ux-design.md), Svelte 5 pure Runes):**
+- **UI / surface (following [06-ui-ux-design.md](./06-ui-ux-design.md), Svelte 5 pure Runes):**
   - Read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte files.
   - **Plugins & MCP header (`PluginsView.svelte`):** Place the `~/.agents` master toggle (`userAgentsEnabled`) next to **Refresh / Rescan**, plus a compact warn badge when `pendingReviewCount > 0`.
   - **Inline review cards (`PluginsTab.svelte` / `McpServersTab.svelte`):** Render pending **User Layer** executables inline using `CapabilityReviewCard` with **Approve** and **Disable** buttons; render approved items with a neutral `User (~/.agents)` read-only badge and Enable/Disable toggle (no Delete button).
@@ -254,4 +254,4 @@ Plugins & MCP   [2 pending review]          [~/.agents: ON]  [Refresh]
 - `(M5)` `SkillsRulesTab.svelte`, `PluginsTab.svelte`, `McpServersTab.svelte`, `PluginsView.svelte`, and `SkillAutocomplete.svelte` render `'user'` badges, read-only rules view, master toggle, warnings, and inline `CapabilityReviewCard` approve/disable actions (stale `409` refreshes card cleanly).
 
 ### Manual / Visual Checks
-- Visually inspect **Plugins & MCP** (`Plugins`, `MCP Servers`, `Skills & Rules` tabs with pending review card, `User` badge, truncation/symlink warnings, and read-only rules viewer) and composer `/` autocomplete in both **Light** and **Dark** modes via the `browser` subagent against [06-ui-ux-design.md](../06-ui-ux-design.md).
+- Visually inspect **Plugins & MCP** (`Plugins`, `MCP Servers`, `Skills & Rules` tabs with pending review card, `User` badge, truncation/symlink warnings, and read-only rules viewer) and composer `/` autocomplete in both **Light** and **Dark** modes via the `browser` subagent against [06-ui-ux-design.md](./06-ui-ux-design.md).

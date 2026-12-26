@@ -5,7 +5,7 @@
 **One-liner:** Merge the `Bots` and `Code` surfaces into one unified workbench and upgrade **Bots** into direct managers over uniform **Code Session** trees—the daemon owns automatic read-only **Project** visibility for **Bots**, batch **Code Session** dispatch with editable `code_dispatch` **Approvals**, Auto start posture on authorized dispatches, turn-initiator-gated batched **Bot** auto-wakes with persisted cycle/spawn budgets, `message_manager`, and **Checklist**-enriched status reads; the desktop client owns the unified Left Rail, the context-scoped Right Rail `Sessions` panel replacing the SIN-9 floating popover, inline dispatch editing, cycle-limit banners, and one-click `← Back` breadcrumbs.
 **Status:** Implemented
 **Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), Phase 7 ([08-orchestration.md](./08-orchestration.md)), SIN-3 ([11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md)), SIN-6 ([12-session-checklists.md](./12-session-checklists.md)), SIN-9 ([12-chat-linked-code-sessions.md](./12-chat-linked-code-sessions.md)).
-**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0004](../../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0006](../../docs/adr/0006-children-receive-a-brief.md), [ADR-0010](../../docs/adr/0010-unlink-code-session-from-conversation.md), [ADR-0013](../../docs/adr/0013-parent-pull-request-rollup.md), [ADR-0016](../../docs/adr/0016-bots-manage-code-session-trees.md), [ADR-0017](../../docs/adr/0017-dispatched-code-sessions-start-in-auto.md), [06-ui-ux-design.md](../06-ui-ux-design.md), [08-orchestration.md](./08-orchestration.md), [12-chat-linked-code-sessions.md](./12-chat-linked-code-sessions.md).
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0004](../../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0006](../../docs/adr/0006-children-receive-a-brief.md), [ADR-0010](../../docs/adr/0010-unlink-code-session-from-conversation.md), [ADR-0013](../../docs/adr/0013-parent-pull-request-rollup.md), [ADR-0016](../../docs/adr/0016-bots-manage-code-session-trees.md), [ADR-0017](../../docs/adr/0017-dispatched-code-sessions-start-in-auto.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [08-orchestration.md](./08-orchestration.md), [12-chat-linked-code-sessions.md](./12-chat-linked-code-sessions.md).
 
 This spec supersedes:
 - The Phase 6 `[ Bots | Code ]` surface switch in [07-code-sessions.md](./07-code-sessions.md).
@@ -174,7 +174,7 @@ Existing v10 databases upgrade in place; fresh databases apply v1–v11. `worksp
 - **Contracts & helpers:** `packages/contracts/src/code-brief.ts`, `packages/contracts/src/code-sessions.ts`, `packages/contracts/src/approvals.ts`, `packages/contracts/src/bots.ts`, `packages/contracts/src/common.ts`, `packages/contracts/src/ws.ts`, `packages/acp/src/isolator.ts` (`readOnlyWorktreePaths` + `appendAncestorMetadataAllows` — already built, reuse directly without duplicating sandbox logic).
 - **Daemon code & orchestration:** `apps/daemon/src/orchestrator.ts` (`buildIsolationPolicy`, turn execution, `continueTrace` pattern), `apps/daemon/src/code/{code-session-orchestrator.ts,code-tree-orchestrator.ts,code-session-mcp.ts,orchestration-protocol.ts}`, `apps/daemon/src/harness-mcp.ts`, `apps/daemon/src/system-prompt.ts`, `apps/daemon/src/approval-gate.ts`, `apps/daemon/src/recovery.ts`, `apps/daemon/src/routes/{approvals.ts,bots.ts,conversations.ts}`.
 - **Desktop views, stores & helpers:** `apps/desktop/src/renderer/src/lib/chat-code-sessions.ts` (keep and extend urgency sort, chip label formatter, grouping, Bot attribution), `apps/desktop/src/renderer/src/lib/pull-request-glance.ts`, `apps/desktop/src/renderer/src/lib/code-session-tree.ts`, `apps/desktop/src/renderer/src/lib/stores/{ui.svelte.ts,code-sessions.svelte.ts,conversations.svelte.ts,approvals.svelte.ts}`, `apps/desktop/src/renderer/src/lib/components/code/{CodeRail.svelte,SplitApprovalCard.svelte,CodeSessionCanvas.svelte}`, `apps/desktop/src/renderer/src/lib/components/workbench/{LeftRail.svelte,RightInspector.svelte,NewBotModal.svelte,SettingsView.svelte,ThreadView.svelte}`, `apps/desktop/src/renderer/src/lib/components/chat/ConversationView.svelte`, `apps/desktop/src/renderer/src/lib/components/approvals/ApprovalCard.svelte`.
-- Follow [06-ui-ux-design.md](../06-ui-ux-design.md) and read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte components.
+- Follow [06-ui-ux-design.md](./06-ui-ux-design.md) and read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte components.
 
 ### Packages / Files to Modify, Create, or Remove
 
@@ -220,7 +220,7 @@ Existing v10 databases upgrade in place; fresh databases apply v1–v11. `worksp
 
 ### UI / Surface Contract (`apps/desktop`)
 
-Follow [06-ui-ux-design.md](../06-ui-ux-design.md): floating panes, hairline borders, quiet status, Light (`singularity-light`) and Dark (`singularity-dark`).
+Follow [06-ui-ux-design.md](./06-ui-ux-design.md): floating panes, hairline borders, quiet status, Light (`singularity-light`) and Dark (`singularity-dark`).
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
@@ -325,7 +325,7 @@ Each milestone compiles, typechecks, and passes tests independently. `Owns:` set
 
 ### Manual / Visual Checks
 
-- Visually verify in **both Light (`singularity-light`) and Dark (`singularity-dark`) themes** via the `browser` subagent against [06-ui-ux-design.md](../06-ui-ux-design.md):
+- Visually verify in **both Light (`singularity-light`) and Dark (`singularity-dark`) themes** via the `browser` subagent against [06-ui-ux-design.md](./06-ui-ux-design.md):
   - Unified Left Rail with `Bots & Channels` expanded and collapsed (including live thinking/approval dot on collapsed header), `Projects` & nested **Code Sessions** with subtle `@bot` chips, `0`-project empty state, and compact footer utility icons (`Routines`, `Services` status dot, `More Tools` popover, `Settings`, `Theme`).
   - **Direct Chat** with `@em` and **Channel** `#engineering` showing `ConversationSessionsChip` toggling the Right Rail `Sessions` panel (with live **Checklist** step, **Primary Pull Request** glance, approval jump, expandable children, and `Archived` footer).
   - Clicking a Right Rail card opens `CodeSessionCanvas` with `← Back to @em` / `← Back to #engineering` breadcrumb and `WorktreeInspector`, and clicking `← Back` returns cleanly.

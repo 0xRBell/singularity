@@ -153,7 +153,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | Document | Scope |
 | --- | --- |
 | [`00-overview.md`](./00-overview.md) | System architecture, monorepo layout, cross-cutting seams |
-| [`06-ui-ux-design.md`](./06-ui-ux-design.md) | Electron + Svelte 5 + daisyUI v5 workbench and visual craft |
+| [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, and UI anti-patterns |
 | [`09-attachments.md`](./09-attachments.md) | **Not yet implemented.** Human **Attachments** on **Direct Chat**, **Channel**, and **Thread** messages |
 
 ### Archive

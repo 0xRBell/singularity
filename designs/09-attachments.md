@@ -3,7 +3,7 @@
 **One-liner:** Human-uploaded chat **Attachments** stored as conversation-scoped files on the **Workspace** filesystem with SQLite metadata—Singularity owns ingest validation, ACL isolation, expiry cleanup, and multimodal ACP delivery; **Provider Profiles** receive `resource_link` paths and bounded `image` blocks per turn.
 **Status:** Not yet implemented
 **Depends on:** Phases 1–5 (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`). Independent of Phase 6/7 (**Code Sessions** / **Orchestration**)—can ship before or after them.
-**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0007](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [01-acp-and-providers.md](./archive/01-acp-and-providers.md), [02-bots-collaboration-and-filesystem.md](./archive/02-bots-collaboration-and-filesystem.md), [05-persistence-and-daemon-api.md](./archive/05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md).
+**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0007](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [01-acp-and-providers.md](./archive/01-acp-and-providers.md), [02-bots-collaboration-and-filesystem.md](./archive/02-bots-collaboration-and-filesystem.md), [05-persistence-and-daemon-api.md](./archive/05-persistence-and-daemon-api.md), [ui-principles.md](./ui-principles.md).
 
 ---
 
@@ -163,7 +163,7 @@ Every rule below is a hard Pass/Fail invariant:
   - Add `src/renderer/src/lib/components/chat/AttachmentLightbox.svelte` `(new)` (in-app image lightbox with Escape/click-outside close and download/open affordance).
 
 ### UI / Surface Contract (`apps/desktop`)
-Follows [06-ui-ux-design.md](./06-ui-ux-design.md) (hairline borders, neutral surfaces, Light and Dark):
+Follows [ui-principles.md](./ui-principles.md) (hairline borders, neutral surfaces, Light and Dark):
 - **Composer (Direct Chat, Channel, Thread):** Attach button (file picker), full-composer drag-and-drop overlay, and clipboard paste (images/files). Removable thumbnail/chip strip sits directly above the textarea showing upload progress, inline client-side limit error banners, and Retry/Dismiss on failed chips. Send stays disabled while any chip is uploading or failed; Attachment-only sends are enabled once all chips succeed.
 - **Timeline:** Human messages keep their existing bubble; images render as crisp inline thumbnails (max aspect-preserved grid); PDFs and text files render as compact filename + size chips; Attachment-only messages render previews/chips cleanly with **no empty text bubble**.
 - **Open actions:** Clicking an image opens `AttachmentLightbox.svelte` (authenticated blob from `GET /attachments/:id`); clicking a PDF or text chip invokes `window.singularity.openAttachment(id, filename)`.
@@ -192,7 +192,7 @@ Shared contracts and storage land first (M1), enabling clean vertical slices aft
 
 5. **Milestone 5 — Desktop Composer Upload, Timeline Previews, Lightbox & OS Open Bridge** *(depends on M2; can start once M2 routes exist and finish integration with M4)*: Add `openAttachment` IPC in Electron main/preload, add upload/delete/blob API client methods, build composer picker/drag-drop/paste + progress/retry/dismiss chip strip, render timeline image previews & PDF/text chips without empty bubbles, add `AttachmentLightbox.svelte`, and verify `Cmd+K` filename search jumps to the message.
    - *Owns:* `apps/desktop/src/**`
-   - *Exit check:* Desktop unit/store tests pass and Light + Dark visual checks against [06-ui-ux-design.md](./06-ui-ux-design.md) confirm composer chips (uploading/error/ready), timeline image/chip rendering, attachment-only messages, and lightbox.
+   - *Exit check:* Desktop unit/store tests pass and Light + Dark visual checks against the current desktop UI in `apps/desktop` confirm composer chips (uploading/error/ready), timeline image/chip rendering, attachment-only messages, and lightbox.
 
 ---
 
@@ -211,4 +211,4 @@ Shared contracts and storage land first (M1), enabling clean vertical slices aft
 - `(M5)` Composer blocks Send during active/failed uploads, supports Retry/Dismiss on failed chips, allows Attachment-only messages, renders no empty text bubble, opens images in `AttachmentLightbox`, and opens PDFs/text via `SingularityBridge.openAttachment` without renderer filesystem access.
 
 ### Manual / Visual Checks
-- Visually verify composer chip states (uploading, ready, failed), timeline image previews, PDF/text chips, Attachment-only messages, and `AttachmentLightbox` in **both Light and Dark themes** via the `browser` subagent against [06-ui-ux-design.md](./06-ui-ux-design.md).
+- Visually verify composer chip states (uploading, ready, failed), timeline image previews, PDF/text chips, Attachment-only messages, and `AttachmentLightbox` in **both Light and Dark themes** via the `browser` subagent against the current desktop UI in `apps/desktop`.

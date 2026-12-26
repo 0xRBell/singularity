@@ -106,7 +106,7 @@ All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm
 - **ADRs**: do not violate [`docs/adr/`](./docs/adr/) without a superseding ADR.
 - **Boundaries**: only `packages/storage` touches SQLite; the daemon never imports Electron; the desktop talks to the daemon only through HTTP/WS and the typed preload bridge.
 - **Security**: never store raw secrets in SQLite or workspace files, never return them from REST endpoints, and never export them into Bot shell environments. Webhook tunnels may target only the webhook port (`43020`), never the control plane (`43010`).
-- **Desktop UI**: strict Svelte 5 runes (no `export let`, `$:`, or `<slot>`), and follow [`designs/06-ui-ux-design.md`](./designs/06-ui-ux-design.md).
+- **Desktop UI**: strict Svelte 5 runes (no `export let`, `$:`, or `<slot>`), and follow [`designs/ui-principles.md`](./designs/ui-principles.md).
 - **Source of truth**: after a feature ships, the code is authoritative. Completed implementation specs live in [`designs/archive/`](./designs/archive/).
 
 ## Documentation
@@ -114,7 +114,7 @@ All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm
 - [Glossary](./GLOSSARY.md)
 - [Architecture decisions](./docs/adr/)
 - [Architecture overview](./designs/00-overview.md)
-- [UI/UX](./designs/06-ui-ux-design.md)
+- [UI principles](./designs/ui-principles.md)
 - Unfinished plan: [Attachments](./designs/09-attachments.md) (not yet implemented)
 - [Archived implementation specs](./designs/archive/)
 

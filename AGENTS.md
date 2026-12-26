@@ -31,7 +31,7 @@ mise exec -- pnpm dev
 ## Desktop UI & Svelte 5 Rules (`apps/desktop`)
 - Stack: `electron-vite` + **Svelte 5** (strict Runes mode) + Tailwind CSS v4 + **daisyUI v5** (do **not** install `shadcn-svelte`).
 - Use pure runes (`$state`, `$derived`, `$effect`, `$props`) and snippets (`{@render}`) — zero Svelte 4 legacy syntax (`export let`, `$:`, `<slot>`).
-- For UI craft, consult [`designs/06-ui-ux-design.md`](./designs/06-ui-ux-design.md) when changing desktop views: crisp neutral surfaces in both Light and Dark modes, hairline borders, intentional typography, zero neon gradients, fake glassmorphism, or AI-wrapper clutter.
+- For UI craft, consult [`designs/ui-principles.md`](./designs/ui-principles.md) when changing desktop views: crisp neutral surfaces in both Light and Dark modes, hairline borders, intentional typography, zero neon gradients, fake glassmorphism, or AI-wrapper clutter.
 - [`.agents/references/svelte-5-llms.txt`](./.agents/references/svelte-5-llms.txt) is an optional on-demand Svelte 5 reference. Do not read it on every task.
 
 ## Definition of Done
