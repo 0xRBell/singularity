@@ -38,4 +38,4 @@ mise exec -- pnpm dev
 Before considering any phase or feature complete:
 1. Add/update unit and integration tests covering new behavior and edge cases.
 2. Confirm `mise exec -- pnpm build`, `mise exec -- pnpm typecheck`, and `mise exec -- pnpm test` all pass with zero errors or warnings.
-3. For any UI changes, visually verify rendered views in both Light and Dark themes (via the `browser` subagent) against `designs/06-ui-ux-design.md`.
+3. For any UI changes, visually verify rendered views in both Light and Dark themes (via the `browser` subagent) against the current desktop UI in `apps/desktop`.
