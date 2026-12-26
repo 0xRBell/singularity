@@ -61,7 +61,7 @@ export interface CodeSessionLockConflict {
 }
 
 /**
- * Rule from designs/07-code-sessions.md §1 & §5:
+ * Rule from designs/archive/07-code-sessions.md §1 & §5:
  * Never show "Approve Always" on Code Session approvals or project_register approvals.
  * Persistent loosening for Code Sessions is strictly the human code_default -> code_loose toggle.
  */

@@ -1,10 +1,12 @@
 # Singularity — Agent Instructions
 
-## Canonical Sources of Truth
+## Sources of Truth
+- **Implemented behavior**: the code in `packages/*` and `apps/*` is the source of truth. Inspect existing code and extend established abstractions rather than duplicating them.
 - **Domain Vocabulary**: [`GLOSSARY.md`](./GLOSSARY.md) — use these exact terms in code, APIs, UI copy, and docs.
 - **Architecture Decisions**: [`docs/adr/`](./docs/adr/) — do not violate recorded ADRs without an explicit superseding ADR.
-- **Design Specs**: [`designs/00-overview.md`](./designs/00-overview.md) through [`designs/11-code-session-pr-bindings.md`](./designs/11-code-session-pr-bindings.md).
-- Always inspect existing code across `packages/*` and `apps/*` and extend established abstractions rather than duplicating them.
+- **Current map**: [`designs/00-overview.md`](./designs/00-overview.md).
+- **Unfinished plans**: specs that are not yet implemented live in [`designs/`](./designs/). Read one only when the task is that unfinished work.
+- **Archive**: [`designs/archive/`](./designs/archive/) holds completed implementation specs. Do not read that directory unless a task explicitly asks for those historical specs.
 
 ## Toolchain & Commands
 This repo manages Node 24 and pnpm 12 via [`mise.toml`](./mise.toml). Always run JS/TS commands through `mise`:
@@ -28,8 +30,9 @@ mise exec -- pnpm dev
 
 ## Desktop UI & Svelte 5 Rules (`apps/desktop`)
 - Stack: `electron-vite` + **Svelte 5** (strict Runes mode) + Tailwind CSS v4 + **daisyUI v5** (do **not** install `shadcn-svelte`).
-- **Mandatory Svelte 5 reference**: Read [`.agents/references/svelte-5-llms.txt`](./.agents/references/svelte-5-llms.txt) before writing or refactoring Svelte components. Use pure runes (`$state`, `$derived`, `$effect`, `$props`) and snippets (`{@render}`) — zero Svelte 4 legacy syntax (`export let`, `$:`, `<slot>`).
-- **Visual craft**: Follow [`designs/06-ui-ux-design.md`](./designs/06-ui-ux-design.md) strictly — crisp neutral surfaces in both Light and Dark modes, hairline borders, intentional typography, zero neon gradients, fake glassmorphism, or AI-wrapper clutter.
+- Use pure runes (`$state`, `$derived`, `$effect`, `$props`) and snippets (`{@render}`) — zero Svelte 4 legacy syntax (`export let`, `$:`, `<slot>`).
+- For UI craft, consult [`designs/06-ui-ux-design.md`](./designs/06-ui-ux-design.md) when changing desktop views: crisp neutral surfaces in both Light and Dark modes, hairline borders, intentional typography, zero neon gradients, fake glassmorphism, or AI-wrapper clutter.
+- [`.agents/references/svelte-5-llms.txt`](./.agents/references/svelte-5-llms.txt) is an optional on-demand Svelte 5 reference. Do not read it on every task.
 
 ## Definition of Done
 Before considering any phase or feature complete:

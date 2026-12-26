@@ -1,9 +1,11 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Code Sessions (Phase 6)
 
 **One-liner:** Durable coding work on one or more git **Worktrees** executed by an ACP **Provider Profile**—Singularity owns **Projects**, **Worktrees**, transcripts, mounts, and governance; the provider owns the live tool loop.
 **Status:** Implemented
 **Depends on:** Phases 1–3 (`packages/contracts`, `packages/storage`, `packages/acp`, `apps/daemon`, `apps/desktop`), plus Phase 5 `Cmd+K` global search (`apps/daemon/src/routes/search.ts`).
-**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0004](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [01-acp-and-providers.md](./01-acp-and-providers.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [08-orchestration.md](./08-orchestration.md).
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0002](../../docs/adr/0002-acp-first-provider-architecture.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0004](../../docs/adr/0004-singularity-owns-the-code-session-tree.md), [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [01-acp-and-providers.md](./01-acp-and-providers.md), [05-persistence-and-daemon-api.md](./05-persistence-and-daemon-api.md), [06-ui-ux-design.md](../06-ui-ux-design.md), [08-orchestration.md](./08-orchestration.md).
 
 ---
 
@@ -15,10 +17,10 @@ Phase 6 implements **root Code Sessions only**. Nesting, **Briefs**, and multi-s
 - Do **NOT** allow a **Routine** to launch a **Code Session** directly (a **Routine** wakes a **Bot**, and that **Bot** launches the **Code Session**).
 - Do **NOT** register non-git directories or bare git repositories as **Projects** in v1.
 - Do **NOT** add a Singularity cross-provider script runner for Code Mode (expose a Code Mode switch only when the **Driver** advertises support; default `off`).
-- Do **NOT** add an embedded terminal or any GitHub client other than the `gh` CLI. Stored **Pull Request Binding** tables are specified in [11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md) and [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md).
+- Do **NOT** add an embedded terminal or any GitHub client other than the `gh` CLI. Stored **Pull Request Binding** tables are specified in [11-code-session-pr-bindings.md](./11-code-session-pr-bindings.md) and [ADR-0009](../../docs/adr/0009-persist-pull-request-bindings.md).
 - Do **NOT** add `Approve Always` to **Code Session** **Approvals** in Phase 6 (persistent loosening is the explicit human `code_default` → `code_loose` toggle).
 - Do **NOT** auto-wake a linked **Bot** when a **Code Session** turn completes in Phase 6 (conversation cards update live via WebSocket; **Bots** inspect via `read_code_session`).
-- Do **NOT** add a second full-width title bar in `apps/desktop` (keep the single hidden-inset titlebar from [06-ui-ux-design.md](./06-ui-ux-design.md)).
+- Do **NOT** add a second full-width title bar in `apps/desktop` (keep the single hidden-inset titlebar from [06-ui-ux-design.md](../06-ui-ux-design.md)).
 
 ---
 
@@ -217,7 +219,7 @@ All four tools are exposed to **Bots** only and execute non-blocking for turn st
 | `read_code_session` | `{ codeSessionId: string }` | `{ codeSessionId, title, status, runtimeState, linkedConversationId, worktrees: { id, branch, origin, role, prStatus }[], pendingApprovalCount, lastMessageSummary }` | **Omits tool stream / tool call blocks** (canvas shows full trace). |
 
 ### UI / Surface Contract (`apps/desktop`)
-Follows [06-ui-ux-design.md](./06-ui-ux-design.md) (floating rail, hairline borders, single hidden-inset titlebar, Light and Dark):
+Follows [06-ui-ux-design.md](../06-ui-ux-design.md) (floating rail, hairline borders, single hidden-inset titlebar, Light and Dark):
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -269,7 +271,7 @@ Shared contracts and storage land first (M1), enabling clean vertical slices aft
 
 5. **Milestone 5 — Code Surface UI & Bot Card** *(depends on M3; parallel with M4)*: Implement `Bots | Code` rail switch, **Projects** tree + Archived group, New Code Session modal, Code Session canvas (transcript, inline Approvals without `Approve Always`, model/effort/Code Mode/posture controls, Stop), Worktree inspector (files, diff, PR status badge + refresh, Add Worktree), dirty-worktree confirmation dialog, `Cmd+K` entries, `Cmd+Shift+.` Stop All, and the conversation **Bot** card.
    - *Owns:* `apps/desktop/src/**`
-   - *Exit check:* Desktop unit/store tests pass and Light + Dark visual checks against [06-ui-ux-design.md](./06-ui-ux-design.md) confirm layout, hairline borders, single titlebar, and all empty/loading/error/active states.
+   - *Exit check:* Desktop unit/store tests pass and Light + Dark visual checks against [06-ui-ux-design.md](../06-ui-ux-design.md) confirm layout, hairline borders, single titlebar, and all empty/loading/error/active states.
 
 ---
 
@@ -295,4 +297,4 @@ Shared contracts and storage land first (M1), enabling clean vertical slices aft
 - `(M5)` Desktop store/event tests verify live turn streaming, `Bots | Code` surface toggle, `Cmd+K` jumping to a **Project**/**Code Session**, and **Bot** card rendering pending approvals without tool traces.
 
 ### Manual / Visual Checks
-- Visually verify the Code surface (rail switch, empty state, active session transcript + inspector files/diff/PR icon, New Session modal, dirty-worktree confirmation dialog, and conversation **Bot** card) in **both Light and Dark themes** via the `browser` subagent against [06-ui-ux-design.md](./06-ui-ux-design.md).
+- Visually verify the Code surface (rail switch, empty state, active session transcript + inspector files/diff/PR icon, New Session modal, dirty-worktree confirmation dialog, and conversation **Bot** card) in **both Light and Dark themes** via the `browser` subagent against [06-ui-ux-design.md](../06-ui-ux-design.md).

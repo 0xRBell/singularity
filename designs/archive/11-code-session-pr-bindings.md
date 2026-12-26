@@ -1,9 +1,11 @@
+> **Archived.** This spec is implemented. The code in `packages/*` and `apps/*` is the source of truth. Do not treat this file as current unless a task explicitly asks for it.
+
 # Code Session Pull Request Bindings and Rail Glance (SIN-3)
 
 **One-liner:** Persist **Pull Request Binding** identity on each **Code Session** and show **Primary Pull Request** glance status on the Code left rail—Singularity owns binding, pin, sticky unbind, glance derivation, and rail disclosure; GitHub via host `gh` owns live **Pull Request** status.
 **Status:** Implemented
-**Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md).
-**References:** [GLOSSARY.md](../GLOSSARY.md), [ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../docs/adr/0009-persist-pull-request-bindings.md), [06-ui-ux-design.md](./06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), Linear `SIN-3`. Chat **Pull Request** chips remain `SIN-2`.
+**Depends on:** Phase 6 ([07-code-sessions.md](./07-code-sessions.md)), [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../../docs/adr/0009-persist-pull-request-bindings.md).
+**References:** [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001](../../docs/adr/0001-decoupled-local-daemon.md), [ADR-0003](../../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [ADR-0009](../../docs/adr/0009-persist-pull-request-bindings.md), [06-ui-ux-design.md](../06-ui-ux-design.md), [07-code-sessions.md](./07-code-sessions.md), Linear `SIN-3`. Chat **Pull Request** chips remain `SIN-2`.
 
 This spec supersedes the Phase 6 fence in [07-code-sessions.md](./07-code-sessions.md) that forbade stored pull-request tables. Binding identity and last display snapshots are stored. GitHub remains the live status source. The `gh` CLI remains the only GitHub client.
 
@@ -15,11 +17,11 @@ This spec supersedes the Phase 6 fence in [07-code-sessions.md](./07-code-sessio
 - Do **NOT** add GitLab, Bitbucket, or other forge clients. Use whatever GitHub host `gh` already uses for that repo, including GitHub Enterprise. Do **NOT** add Enterprise setup UI.
 - Do **NOT** bind from chat URLs, transcript scraping, or GitHub webhooks. Do **NOT** parse `pull_request` events on webhook port `43020`.
 - Do **NOT** add `bind_pr` or any bind/unbind/pin harness or `singularity-code-git` tool. Agents auto-bind only by opening or updating a **Pull Request** through existing `open_pull_request` / human `POST .../pr`.
-- Do **NOT** move a **Pull Request Binding** off the **Code Session** that opened or updated it. Parent display rollup is specified in [08-orchestration.md](./08-orchestration.md) and [ADR-0013](../docs/adr/0013-parent-pull-request-rollup.md). Nested child rail rows still show that child’s own bindings.
+- Do **NOT** move a **Pull Request Binding** off the **Code Session** that opened or updated it. Parent display rollup is specified in [08-orchestration.md](./08-orchestration.md) and [ADR-0013](../../docs/adr/0013-parent-pull-request-rollup.md). Nested child rail rows still show that child’s own bindings.
 - Do **NOT** add an in-app **Pull Request** browser. Activating a listed **Pull Request** opens its GitHub URL with existing `window.singularity.openExternal`.
 - Do **NOT** poll `gh` while the desktop window is unfocused.
 - Do **NOT** store raw `gh` credentials, tokens, or full `statusCheckRollup` JSON in SQLite.
-- Do **NOT** change archive/delete **Worktree** cleanup in [ADR-0005](../docs/adr/0005-managed-worktrees-follow-the-code-session.md). Session delete removes association rows only.
+- Do **NOT** change archive/delete **Worktree** cleanup in [ADR-0005](../../docs/adr/0005-managed-worktrees-follow-the-code-session.md). Session delete removes association rows only.
 
 ---
 
@@ -203,7 +205,7 @@ Refresh bound **Pull Requests** by identity, including archived sessions and ses
 - **Contracts:** `packages/contracts/src/code-sessions.ts` (`PullRequestStatusSchema`, `CodeSessionSummarySchema`, `GetCodeSessionResponseSchema`), `packages/contracts/src/ws.ts`, `packages/contracts/src/index.ts`, `packages/contracts/src/contracts.test.ts`.
 - **Daemon git/`gh`:** `apps/daemon/src/code/git-worktree.ts` (`getPullRequestStatus`, `openOrEditPullRequest`, `invalidatePrCache`, `getCurrentBranch`, 30s cache, 5s timeout), `apps/daemon/src/code/code-session-orchestrator.ts` (`listCodeSessions`, `getCodeSession`, `getPrStatus`, `openOrEditPullRequest`, `refreshPrStatusesAndBroadcast`, `buildCodeSessionContextSnapshot`, `addMount`, turn completion), `apps/daemon/src/routes/code-sessions.ts`, `apps/daemon/src/harness-mcp.ts` (`read_code_session` / `execReadCodeSession`).
 - **Desktop:** `apps/desktop/src/renderer/src/lib/api/client.ts`, `apps/desktop/src/renderer/src/lib/api/types.ts`, `apps/desktop/src/renderer/src/lib/stores/code-sessions.svelte.ts` (`hydrate`), `apps/desktop/src/renderer/src/lib/stores/code-session-events.ts`, `apps/desktop/src/renderer/src/App.svelte`, `apps/desktop/src/renderer/src/lib/components/code/CodeRail.svelte`, `WorktreeInspector.svelte` `openPrUrl` / `window.singularity.openExternal`.
-- **UI primitives:** existing `floating-panel` chrome, `Button.svelte`, Lucide icons already used on the Code surface. Follow [06-ui-ux-design.md](./06-ui-ux-design.md). Read [`.agents/references/svelte-5-llms.txt`](../.agents/references/svelte-5-llms.txt) before editing Svelte.
+- **UI primitives:** existing `floating-panel` chrome, `Button.svelte`, Lucide icons already used on the Code surface. Follow [06-ui-ux-design.md](../06-ui-ux-design.md). Read [`.agents/references/svelte-5-llms.txt`](../../.agents/references/svelte-5-llms.txt) before editing Svelte.
 
 ### Packages / Files to Modify or Create
 - **`packages/contracts`:** Edit `code-sessions.ts`, `ws.ts`, `contracts.test.ts`.
@@ -257,7 +259,7 @@ Do **NOT** add bind/unbind/pin tools. Do **NOT** change `CodeSessionBotCard.svel
 
 3. **Milestone 3 — Code rail glance and disclosure** *(depends on M1; parallel with M2 after M1)*: Render glance icon, `+N`, disclosure, bind/pin/unbind, keyboard focus group, hydrate + window-focus refresh, and WS application. Leave inspector and **Bot** card visuals unchanged.
    - *Owns:* `apps/desktop/src/**`
-   - *Exit check:* Desktop unit/store tests pass for glance mapping, `+N`, WS patch, and list rendering. Light + Dark visual checks confirm rail glance and disclosure against [06-ui-ux-design.md](./06-ui-ux-design.md).
+   - *Exit check:* Desktop unit/store tests pass for glance mapping, `+N`, WS patch, and list rendering. Light + Dark visual checks confirm rail glance and disclosure against [06-ui-ux-design.md](../06-ui-ux-design.md).
 
 ---
 
@@ -284,5 +286,5 @@ Do **NOT** add bind/unbind/pin tools. Do **NOT** change `CodeSessionBotCard.svel
 - `(M3)` `code_session.pull_requests_updated` replaces that session’s association fields. Window focus triggers refresh. Inspector still reads `prStatusBySession`.
 
 ### Manual / Visual Checks
-- Visually verify Code rail glance, `+N`, empty rows, archived rows, and the disclosure (including bind error) in **both Light and Dark themes** against [06-ui-ux-design.md](./06-ui-ux-design.md).
+- Visually verify Code rail glance, `+N`, empty rows, archived rows, and the disclosure (including bind error) in **both Light and Dark themes** against [06-ui-ux-design.md](../06-ui-ux-design.md).
 - Confirm inspector PR badge and conversation **Bot** card are visually unchanged.
