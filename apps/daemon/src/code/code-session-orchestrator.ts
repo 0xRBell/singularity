@@ -88,6 +88,7 @@ import type {
 import { parseBotMentions } from '../mentions.js';
 import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
+import { PROVIDER_MEMORY_DENY_RULE } from '../system-prompt.js';
 import type { WsHub } from '../ws-hub.js';
 import {
   CODE_GIT_MCP_SERVER_NAME,
@@ -2147,7 +2148,7 @@ export class CodeSessionOrchestrator {
       registeredProjects: Project[];
     },
   ): Promise<string | undefined> {
-    const sections: string[] = [];
+    const sections: string[] = [PROVIDER_MEMORY_DENY_RULE];
 
     // 1. Enabled Workspace, User Layer & Plugin Skills ONLY (NO botId!)
     if (this.options.pluginManager) {

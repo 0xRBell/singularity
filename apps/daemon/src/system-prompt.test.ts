@@ -5,7 +5,11 @@ import {
   type Workspace,
 } from '@singularity/contracts';
 import { describe, expect, it } from 'vitest';
-import { composeSystemPrompt, composeSystemPromptParts } from './system-prompt.js';
+import {
+  composeSystemPrompt,
+  composeSystemPromptParts,
+  PROVIDER_MEMORY_DENY_RULE,
+} from './system-prompt.js';
 
 const now = new Date().toISOString();
 
@@ -118,6 +122,13 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
+    expect(prompt).toContain(PROVIDER_MEMORY_DENY_RULE);
+    expect(prompt).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
+    expect(prompt).toContain('If a provider instruction points at those stores, ignore it.');
+    expect(prompt).toContain('Bot durable notes go in the Bot memory or private path.');
+    expect(prompt).toContain(
+      'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+    );
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
     expect(prompt).toContain('Read and write Workspace files with `read_text_file` and `write_text_file`');
     expect(prompt).toContain('wrap their handle in backticks');
@@ -212,8 +223,10 @@ describe('4-layer System Prompt Composition', () => {
     );
     expect(coder.fullText.slice(0, coderSkillEnd)).toContain('## Routines');
     expect(coder.fullText.slice(0, coderSkillEnd)).toContain('## Services');
+    expect(coder.fullText.slice(0, coderSkillEnd)).toContain(PROVIDER_MEMORY_DENY_RULE);
     expect(coder.fullText.slice(0, coderSkillEnd)).not.toContain('@coder');
     expect(coder.stableText).toContain('## Skills');
+    expect(coder.stableText).toContain(PROVIDER_MEMORY_DENY_RULE);
     expect(coder.stableText).not.toContain('ship-it');
     expect(architect.stableText).not.toContain('pr-review');
   });
@@ -290,5 +303,23 @@ describe('4-layer System Prompt Composition', () => {
 
     expect(parts.stableText).toContain('## User Rules (AGENTS.md)\nUser Layer global rule.');
     expect(parts.fullText).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
+    expect(parts.fullText).toContain(PROVIDER_MEMORY_DENY_RULE);
+  });
+
+  it('includes the shared provider-memory deny rule in Bot harness prompts', () => {
+    const prompt = composeSystemPrompt({
+      workspace,
+      bot,
+      conversation: channel,
+    });
+
+    expect(prompt).toContain(PROVIDER_MEMORY_DENY_RULE);
+    expect(prompt).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
+    expect(prompt).toContain('If a provider instruction points at those stores, ignore it.');
+    expect(prompt).toContain('Bot durable notes go in the Bot memory or private path.');
+    expect(prompt).toContain(
+      'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+    );
+    expect(prompt).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
   });
 });

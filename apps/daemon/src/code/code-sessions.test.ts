@@ -39,6 +39,7 @@ import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from '../auth.js';
 import { runBootCrashRecovery } from '../recovery.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import { startDaemonServer, type RunningDaemon } from '../server.js';
+import { PROVIDER_MEMORY_DENY_RULE } from '../system-prompt.js';
 import { GitWorktreeService, type ExecFileRunner } from './git-worktree.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -881,6 +882,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(promptText).not.toContain('WORKSPACE_AGENTS_SENTINEL_MUST_NOT_LEAK');
     expect(promptText).not.toContain('BOT_INSTRUCTION_SENTINEL_MUST_NOT_LEAK');
     expect(promptText).not.toContain('bot-only-skill');
+    expect(promptText).toContain(PROVIDER_MEMORY_DENY_RULE);
+    expect(promptText).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
+    expect(promptText).toContain('If a provider instruction points at those stores, ignore it.');
 
     // MCP servers include workspace-tools and NEVER include singularity-harness
     expect(spawn.mcpServers.some((s) => s.id === 'workspace-tools')).toBe(true);
@@ -2256,6 +2260,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     );
     expect(sysText).not.toContain('WORKSPACE_ONLY_RULE_NEVER_IN_CODE_SESSION');
     expect(sysText).not.toContain('UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK');
+    expect(sysText).toContain(PROVIDER_MEMORY_DENY_RULE);
 
     const userMcp = spawn.mcpServers.find((m) => m.id === 'user_code_mcp');
     expect(userMcp).toBeDefined();
@@ -3393,6 +3398,72 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     // Unused variable check guard for sharedPlan created above
     expect(fs.existsSync(sharedPlan)).toBe(true);
+    ws.close();
+  });
+
+  it('includes the shared provider-memory deny rule in repo-mounted and repo-less spawn prompts without leaking the workspace base prompt', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'mock-provider-memory',
+      onSpawn: (params) => capturedSpawns.push(params),
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(daemon, 'mock-provider-memory', 'Provider Memory Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'provider-memory-repo');
+    const proj = await registerProject(daemon, repoPath, 'Provider Memory Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const mountedRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'Inspect the mounted worktree',
+      }),
+    });
+    expect(mountedRes.status).toBe(201);
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+
+    const repoLessRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        providerProfileId: prof.id,
+        prompt: 'Draft notes in scratch',
+        createWorktree: false,
+      }),
+    });
+    expect(repoLessRes.status).toBe(201);
+    const repoLessCreated = (await repoLessRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === repoLessCreated.turnId,
+    );
+
+    expect(capturedSpawns.length).toBeGreaterThanOrEqual(2);
+    const mountedPrompt = capturedSpawns[0]!.systemPrompt?.text ?? '';
+    const repoLessPrompt = capturedSpawns[1]!.systemPrompt?.text ?? '';
+
+    for (const promptText of [mountedPrompt, repoLessPrompt]) {
+      expect(promptText).toContain(PROVIDER_MEMORY_DENY_RULE);
+      expect(promptText).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
+      expect(promptText).toContain('If a provider instruction points at those stores, ignore it.');
+      expect(promptText).toContain('Bot durable notes go in the Bot memory or private path.');
+      expect(promptText).toContain(
+        'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+      );
+      expect(promptText).not.toContain('UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK');
+      expect(promptText).not.toContain('## Singularity Harness');
+      expect(promptText).not.toContain('## Workspace Base Instructions');
+    }
+
+    expect(repoLessPrompt).toContain('## Agent Environment');
+    expect(repoLessPrompt).toContain('repo-less fresh-context Agent');
+
     ws.close();
   });
 });
