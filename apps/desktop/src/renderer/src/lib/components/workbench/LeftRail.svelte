@@ -30,6 +30,7 @@
   import titlebarIcon from '../../../assets/titlebar-icon.png';
   import CodeRail from '$lib/components/code/CodeRail.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
 
   let createMenuOpen = $state(false);
   let createMenuTriggerEl = $state<HTMLButtonElement | null>(null);
@@ -213,11 +214,11 @@
               : 'bg-primary/12 text-primary'}"
             data-testid="collapsed-team-indicator"
           >
-            <span
-              class="inline-block h-1.5 w-1.5 rounded-full {collapsedTeamIndicator.tone === 'warn'
-                ? 'bg-warning'
-                : 'bg-primary animate-pulse'}"
-            ></span>
+            <WorkingIndicator
+              phase={collapsedTeamIndicator.tone === 'warn' ? 'waiting_approval' : 'thinking'}
+              variant="dot"
+              size="xs"
+            />
             <span class="font-mono-tabular">{collapsedTeamIndicator.label}</span>
           </span>
         {/if}
@@ -293,7 +294,7 @@
                 <span class="truncate">{channel.title}</span>
               </span>
               {#if running > 0}
-                <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
+                <WorkingIndicator phase="working" variant="dot" size="xs" />
               {/if}
             </button>
           {/each}

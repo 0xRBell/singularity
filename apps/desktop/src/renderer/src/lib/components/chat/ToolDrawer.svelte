@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { MessageBlock } from '@singularity/contracts';
   import { ChevronDown, ChevronRight, FileDiff, ListChecks, Wrench } from '@lucide/svelte';
+  import { classifyWorkingPhaseFromTool } from '$lib/working-status';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
 
   interface Props {
     blocks: MessageBlock[];
@@ -60,7 +62,7 @@
       <Wrench class="h-3 w-3 opacity-80" />
       <span class="font-mono-tabular">{summaryText}</span>
       {#if runningCount > 0}
-        <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+        <WorkingIndicator phase="working" variant="dot" size="xs" />
       {/if}
     </button>
 
@@ -110,7 +112,11 @@
                     : 'text-warning'}"
               >
                 {#if call.status === 'running'}
-                  <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-warning"></span>
+                  <WorkingIndicator
+                    phase={classifyWorkingPhaseFromTool(call.name, call.input).phase}
+                    variant="dot"
+                    size="xs"
+                  />
                 {/if}
                 {call.status}{call.durationMs !== undefined ? ` · ${call.durationMs}ms` : ''}
               </span>

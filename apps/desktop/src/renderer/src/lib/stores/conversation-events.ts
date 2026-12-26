@@ -36,6 +36,7 @@ export interface ActiveTurnInfo {
   turnId: string;
   messageId: string;
   botId: string;
+  startedAt?: string;
 }
 
 export interface ConversationEventState {
@@ -359,6 +360,7 @@ export function applyConversationWsEvent(
         turnId: p.turnId,
         messageId: p.messageId,
         botId: p.botId,
+        startedAt: event.ts,
       });
 
       const existing = state.messagesByConversation[p.conversationId] ?? [];

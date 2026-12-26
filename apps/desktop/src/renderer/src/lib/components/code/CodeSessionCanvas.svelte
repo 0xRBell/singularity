@@ -60,6 +60,8 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveCodeSessionWorkingStatus, deriveTurnWorkingStatus } from '$lib/working-status';
   import ManualChildModal from './ManualChildModal.svelte';
 
   interface Props {
@@ -108,6 +110,14 @@
 
   let isRunning = $derived(
     session.runtimeState === 'running' || session.runtimeState === 'waiting_approval',
+  );
+  let sessionWorkingStatus = $derived(
+    deriveCodeSessionWorkingStatus({
+      session,
+      streaming: activeStreaming,
+      messages,
+      pendingApprovalCount: pendingApprovals.length,
+    }),
   );
   let isArchived = $derived(session.status === 'archived');
   let parentSession = $derived(
@@ -532,13 +542,16 @@
           </button>
         {/if}
 
-        {#if session.runtimeState === 'running'}
-          <span class="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-primary">
-            <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-            Running
-          </span>
-        {:else if session.runtimeState === 'waiting_approval'}
-          <Badge tone="warn">Waiting Approval</Badge>
+        {#if session.runtimeState === 'running' || session.runtimeState === 'waiting_approval'}
+          <WorkingIndicator
+            status={sessionWorkingStatus}
+            variant="inline"
+            size="xs"
+            showChecklistProgress={true}
+            showElapsed={true}
+            announce={true}
+            class="max-w-[260px] shrink"
+          />
         {:else if isArchived}
           <Badge tone="neutral">Archived</Badge>
         {/if}
@@ -749,10 +762,13 @@
                       {formatTime(msg.createdAt)}
                     </span>
                     {#if msg.status === 'streaming'}
-                      <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
-                        <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-                        streaming
-                      </span>
+                      {@const msgStatus = deriveTurnWorkingStatus({
+                        blocks: drawerBlocks,
+                        contentMd: msg.contentMd,
+                        status: msg.status,
+                        startedAt: msg.createdAt,
+                      })}
+                      <WorkingIndicator status={msgStatus} variant="dot" size="xs" />
                     {/if}
                   </div>
 
@@ -760,6 +776,7 @@
                     blocks={drawerBlocks}
                     contentMd={msg.contentMd}
                     status={msg.status}
+                    startedAt={msg.createdAt}
                     resetKey={`${msg.id}:${msg.turnId ?? ''}`}
                   />
                 </div>
@@ -781,10 +798,15 @@
                     {formatTime(msg.createdAt)}
                   </span>
                   {#if msg.status === 'streaming'}
-                    <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
-                      <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-                      streaming
-                    </span>
+                    {@const msgStatus = deriveTurnWorkingStatus({
+                      blocks: drawerBlocks,
+                      contentMd: msg.contentMd,
+                      status: msg.status,
+                      checklist: session.checklist,
+                      pendingApprovalCount: pendingApprovals.length,
+                      startedAt: activeStreaming?.messageId === msg.id ? (activeStreaming.startedAt ?? msg.createdAt) : msg.createdAt,
+                    })}
+                    <WorkingIndicator status={msgStatus} variant="dot" size="xs" />
                   {/if}
                 </div>
 
@@ -792,6 +814,9 @@
                   blocks={drawerBlocks}
                   contentMd={msg.contentMd}
                   status={msg.status}
+                  checklist={msg.status === 'streaming' ? session.checklist : null}
+                  pendingApprovalCount={msg.status === 'streaming' ? pendingApprovals.length : 0}
+                  startedAt={activeStreaming?.messageId === msg.id ? (activeStreaming.startedAt ?? msg.createdAt) : msg.createdAt}
                   resetKey={`${msg.id}:${msg.turnId ?? ''}`}
                 />
               </div>
@@ -812,15 +837,15 @@
                 />
                 {modelLabel ?? activeProfile?.name ?? 'Provider'}
               </span>
-              <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
-                <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-                streaming
-              </span>
+              <WorkingIndicator status={sessionWorkingStatus} variant="dot" size="xs" />
             </div>
             <TurnTimeline
               blocks={activeStreaming.blocks}
               contentMd={activeStreaming.contentMd}
               status="streaming"
+              checklist={session.checklist}
+              pendingApprovalCount={pendingApprovals.length}
+              startedAt={activeStreaming.startedAt ?? null}
               resetKey={`${activeStreaming.messageId}:${activeStreaming.turnId}`}
             />
           </article>
@@ -881,13 +906,15 @@
                 onclick={() => void openCounterpart(child.id)}
               >
                 <span class="flex min-w-0 items-center gap-2">
-                  <span
-                    class="inline-block h-1.5 w-1.5 rounded-full {child.runtimeState === 'running'
-                      ? 'bg-primary animate-pulse'
-                      : child.runtimeState === 'waiting_approval'
-                        ? 'bg-warning'
-                        : 'border border-base-content/35'}"
-                  ></span>
+                  <WorkingIndicator
+                    status={deriveCodeSessionWorkingStatus({
+                      session: child,
+                      streaming: codeSessionsStore.streamingBySession[child.id] ?? null,
+                      messages: codeSessionsStore.messagesBySession[child.id],
+                    })}
+                    variant="dot"
+                    size="xs"
+                  />
                   <span class="truncate">{child.title}</span>
                 </span>
                 {#if childPr}

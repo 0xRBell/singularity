@@ -30,9 +30,10 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
-  import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveConversationWorkingStatus } from '$lib/working-status';
   import ChecklistStrip from './ChecklistStrip.svelte';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import Composer from './Composer.svelte';
@@ -156,6 +157,16 @@
 
   let conversationApprovals = $derived(
     conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
+  );
+  let conversationWorkingStatus = $derived(
+    deriveConversationWorkingStatus({
+      botStatus,
+      activeTurns,
+      messages,
+      checklist: conversation?.checklist,
+      pendingApprovalCount: conversationApprovals.length,
+      isChannel,
+    }),
   );
   let sessionsProjection = $derived(
     projectChatCodeSessions({
@@ -693,11 +704,16 @@
             </span>
           </button>
 
-          {#if activeTurns.length > 0}
-            <Badge tone="accent">
-              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-              {activeTurns.length} running
-            </Badge>
+          {#if conversationWorkingStatus.phase !== 'idle'}
+            <WorkingIndicator
+              status={conversationWorkingStatus}
+              variant="inline"
+              size="xs"
+              showChecklistProgress={true}
+              showElapsed={true}
+              announce={true}
+              class="max-w-[240px] shrink"
+            />
           {/if}
         {:else if activeBot}
           <button
@@ -718,15 +734,16 @@
             </span>
           </button>
 
-          {#if botStatus === 'thinking'}
-            <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
-              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-              Thinking
-            </span>
-          {:else if botStatus === 'waiting_approval'}
-            <Badge tone="warn">Waiting Approval</Badge>
-          {:else if botStatus === 'error'}
-            <Badge tone="err">Error</Badge>
+          {#if conversationWorkingStatus.phase !== 'idle'}
+            <WorkingIndicator
+              status={conversationWorkingStatus}
+              variant="inline"
+              size="xs"
+              showChecklistProgress={true}
+              showElapsed={true}
+              announce={true}
+              class="max-w-[240px] shrink"
+            />
           {/if}
 
           <button

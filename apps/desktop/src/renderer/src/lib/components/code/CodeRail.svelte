@@ -32,6 +32,8 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveCodeSessionWorkingStatus } from '$lib/working-status';
   import CodeSessionPrDisclosure from './CodeSessionPrDisclosure.svelte';
 
   let showManualPathForm = $state(false);
@@ -157,10 +159,13 @@
     return new Set(Object.entries(expandedTreeIds).filter(([, open]) => open).map(([id]) => id));
   }
 
-  function runtimeDotClass(runtimeState: 'idle' | 'running' | 'waiting_approval'): string {
-    if (runtimeState === 'running') return 'bg-primary animate-pulse';
-    if (runtimeState === 'waiting_approval') return 'bg-warning';
-    return 'border border-base-content/35 bg-transparent';
+  function rowWorkingStatus(session: CodeSessionSummary, pendingCount: number) {
+    return deriveCodeSessionWorkingStatus({
+      session,
+      streaming: codeSessionsStore.streamingBySession[session.id] ?? null,
+      messages: codeSessionsStore.messagesBySession[session.id],
+      pendingApprovalCount: pendingCount,
+    });
   }
 
   async function doRegisterPath(rawPath: string): Promise<void> {
@@ -464,6 +469,7 @@
   {@const prIconKey = primaryPr ? getPullRequestGlanceIconKey(primaryPr.glance) : null}
   {@const linkedBot =
     row.depth === 0 && session.linkedBotId ? (botsById.get(session.linkedBotId) ?? null) : null}
+  {@const rowStatus = rowWorkingStatus(session, pendingCount)}
   {@const accessibleLabel = primaryPr && prLabel
     ? `${session.title}, Pull Request ${prLabel}${extraPrCount ? `, ${extraPrCount} more` : ''}`
     : session.title}
@@ -518,11 +524,7 @@
             : 'text-base-content/72 hover:bg-base-300/50 hover:text-base-content'}"
       >
         <span class="flex min-w-0 items-center gap-1.5">
-          <span
-            class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {isArchived
-              ? 'bg-base-content/25'
-              : runtimeDotClass(session.runtimeState)}"
-          ></span>
+          <WorkingIndicator status={rowStatus} variant="dot" size="xs" />
           <span class="truncate">{session.title}</span>
           {#if row.parentBadge}
             <span class="truncate text-[10px] text-base-content/40">{row.parentBadge}</span>

@@ -40,6 +40,8 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveCodeSessionWorkingStatus } from '$lib/working-status';
 
   interface Props {
     conversation: Conversation | null;
@@ -145,19 +147,23 @@
     }
   });
 
-  function rowDotClass(attentionState: ChatCodeSessionAttentionState, archived: boolean): string {
-    if (archived) return 'bg-base-content/25';
-    if (attentionState === 'waiting_approval') return 'bg-warning';
-    if (attentionState === 'running') return 'bg-primary animate-pulse';
-    if (attentionState === 'failed' || attentionState === 'interrupted') return 'bg-error';
-    return 'border border-base-content/35 bg-transparent';
-  }
-
   function statusTextClass(attentionState: ChatCodeSessionAttentionState): string {
     if (attentionState === 'waiting_approval') return 'text-warning';
     if (attentionState === 'running') return 'text-primary';
     if (attentionState === 'failed' || attentionState === 'interrupted') return 'text-error';
     return 'text-base-content/45';
+  }
+
+  function workingStatusForSession(
+    session: ChatCodeSessionRowViewModel['session'],
+    pendingApprovalCount: number,
+  ) {
+    return deriveCodeSessionWorkingStatus({
+      session,
+      streaming: codeSessionsStore.streamingBySession[session.id] ?? null,
+      messages: codeSessionsStore.messagesBySession[session.id],
+      pendingApprovalCount,
+    });
   }
 
   function isChildrenExpanded(row: ChatCodeSessionRowViewModel): boolean {
@@ -259,6 +265,7 @@
   {@const childPrIcon = childPr ? getPullRequestGlanceIconKey(childPr.glance) : null}
   {@const childPrColor = childPr ? getPullRequestGlanceColorClass(childPr.glance) : ''}
   {@const childChecklist = formatChecklistProgressLine(child.checklistProgress)}
+  {@const childWorking = workingStatusForSession(child.session, child.pendingApprovalCount)}
   <button
     type="button"
     onclick={() => openSessionCanvas(child.session.id, child.primaryProjectId)}
@@ -270,17 +277,16 @@
       : ''}"
   >
     <span class="flex min-w-0 items-center gap-1.5">
-      <span
-        class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {rowDotClass(
-          child.attentionState,
-          false,
-        )}"
-      ></span>
+      <WorkingIndicator status={childWorking} variant="dot" size="xs" />
       <span class="min-w-0">
         <span class="block truncate text-[11.5px] font-medium text-base-content/85">
           {child.session.title}
         </span>
-        {#if childChecklist}
+        {#if childWorking.isActive}
+          <span class="block truncate text-[10px] text-base-content/55">
+            {childWorking.label}
+          </span>
+        {:else if childChecklist}
           <span class="font-mono-tabular block truncate text-[10px] text-base-content/45">
             {childChecklist}
           </span>
@@ -350,6 +356,7 @@
   {@const isActiveTab =
     uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === session.id}
   {@const isOpenInStrip = openTabSet.has(session.id)}
+  {@const rowWorking = workingStatusForSession(session, row.pendingApprovalCount)}
 
   <div
     class="group relative rounded-xl border transition-colors {isActiveTab
@@ -368,12 +375,7 @@
       <!-- Line 1: status dot + title + Primary Pull Request glance -->
       <div class="flex items-center justify-between gap-2">
         <span class="flex min-w-0 items-center gap-2">
-          <span
-            class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {rowDotClass(
-              row.attentionState,
-              isArchived,
-            )}"
-          ></span>
+          <WorkingIndicator status={rowWorking} variant="dot" size="xs" />
           <span
             class="truncate text-[12.5px] font-medium {isArchived
               ? 'text-base-content/55'
@@ -440,7 +442,17 @@
             </span>
           {/if}
 
-          {#if !isArchived && row.statusLabel && row.attentionState !== 'waiting_approval'}
+          {#if !isArchived && row.attentionState === 'running'}
+            {#if branchLabel}
+              <span class="text-base-content/25" aria-hidden="true">·</span>
+            {/if}
+            <WorkingIndicator
+              status={rowWorking}
+              variant="inline"
+              size="xs"
+              class="max-w-[168px] shrink"
+            />
+          {:else if !isArchived && row.statusLabel && row.attentionState !== 'waiting_approval'}
             {#if branchLabel}
               <span class="text-base-content/25" aria-hidden="true">·</span>
             {/if}

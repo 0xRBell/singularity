@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { MessageBlock, MessageStatus } from '@singularity/contracts';
+  import type { Checklist, MessageBlock, MessageStatus } from '@singularity/contracts';
   import {
     AlertCircle,
     Ban,
@@ -17,6 +17,12 @@
     formatDurationMs,
     type TurnWorkStep,
   } from '$lib/turn-timeline';
+  import {
+    classifyWorkingPhaseFromTool,
+    deriveTurnWorkingStatus,
+    type WorkingPhase,
+  } from '$lib/working-status';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
 
   interface Props {
@@ -25,6 +31,10 @@
     status: MessageStatus;
     compact?: boolean;
     interruptionReason?: string | null;
+    checklist?: Checklist | null;
+    pendingApprovalCount?: number;
+    startedAt?: string | null;
+    announce?: boolean;
     resetKey?: string;
     errorActions?: Snippet;
     interruptedActions?: Snippet;
@@ -36,6 +46,10 @@
     status,
     compact = false,
     interruptionReason = null,
+    checklist = null,
+    pendingApprovalCount = 0,
+    startedAt = null,
+    announce = false,
     resetKey,
     errorActions,
     interruptedActions,
@@ -93,6 +107,26 @@
       timeline.activeStatusLabel !== 'Compacting conversation…' &&
       (!timeline.finalResponseMd || timeline.activeStatusLabel !== 'Working…'),
   );
+
+  let liveWorkingStatus = $derived(
+    deriveTurnWorkingStatus({
+      blocks,
+      contentMd,
+      status,
+      checklist,
+      pendingApprovalCount,
+      startedAt,
+    }),
+  );
+
+  function runningStepPhase(step: TurnWorkStep): WorkingPhase {
+    const runningCall = [...step.toolCalls].reverse().find((c) => c.status === 'running');
+    if (runningCall) {
+      return classifyWorkingPhaseFromTool(runningCall.name, runningCall.input).phase;
+    }
+    if (step.thoughts.length > 0) return 'thinking';
+    return 'working';
+  }
 
   let compactSummaryText = $derived.by(() => {
     const stepCount = timeline.workSteps.length;
@@ -177,7 +211,7 @@
         {/if}
 
         {#if step.status === 'running'}
-          <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
+          <WorkingIndicator phase={runningStepPhase(step)} variant="dot" size="xs" />
         {:else if step.status === 'completed'}
           <Check class="h-3 w-3 shrink-0 text-success/80" />
         {:else if step.status === 'cancelled'}
@@ -242,7 +276,11 @@
                   )}"
                 >
                   {#if call.status === 'running' && status === 'streaming'}
-                    <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+                    <WorkingIndicator
+                      phase={classifyWorkingPhaseFromTool(call.name, call.input).phase}
+                      variant="dot"
+                      size="xs"
+                    />
                   {:else if call.status === 'running'}
                     <span
                       class="inline-block h-1.5 w-1.5 rounded-full {status === 'failed'
@@ -298,7 +336,7 @@
       data-testid="turn-compaction-banner"
     >
       {#if compactionBlock.status === 'running'}
-        <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
+        <WorkingIndicator phase="compacting" variant="dot" size="xs" />
       {:else if compactionBlock.status === 'failed'}
         <AlertCircle class="h-3.5 w-3.5 shrink-0 text-error" />
       {:else}
@@ -368,22 +406,28 @@
       {/if}
 
       {#if showLiveStatusRow && timeline.activeStatusLabel}
-        <div
-          class="flex items-center gap-2 pt-0.5 text-[12.5px] text-base-content/60"
-          data-testid="turn-live-status"
-        >
-          <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
-          <span class="truncate">{timeline.activeStatusLabel}</span>
+        <div class="pt-0.5" data-testid="turn-live-status">
+          <WorkingIndicator
+            status={liveWorkingStatus}
+            variant="banner"
+            size={compact ? 'xs' : 'sm'}
+            showElapsed={!compact}
+            showChecklistProgress={false}
+            {announce}
+          />
         </div>
       {/if}
     </div>
   {:else if showLiveStatusRow && timeline.activeStatusLabel}
-    <div
-      class="mt-2 flex items-center gap-2 text-[13px] text-base-content/55"
-      data-testid="turn-live-status"
-    >
-      <span class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"></span>
-      <span>{timeline.activeStatusLabel}</span>
+    <div class="mt-2" data-testid="turn-live-status">
+      <WorkingIndicator
+        status={liveWorkingStatus}
+        variant="banner"
+        size={compact ? 'xs' : 'sm'}
+        showElapsed={!compact}
+        showChecklistProgress={false}
+        {announce}
+      />
     </div>
   {/if}
 
