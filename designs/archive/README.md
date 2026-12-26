@@ -18,5 +18,6 @@ Do not read this directory unless a task explicitly asks for a historical spec.
 | [`11-code-session-pr-bindings.md`](./11-code-session-pr-bindings.md) | Pull Request bindings |
 | [`12-chat-linked-code-sessions.md`](./12-chat-linked-code-sessions.md) | Chat-linked Code Sessions |
 | [`12-session-checklists.md`](./12-session-checklists.md) | Checklists |
+| [`13-unified-workbench-and-autonomous-sdlc.md`](./13-unified-workbench-and-autonomous-sdlc.md) | Unified workbench, Bot-managed autonomous SDLC, Agent tabs & repo-less fresh contexts |
 
 Current docs: [`../00-overview.md`](../00-overview.md), [`../06-ui-ux-design.md`](../06-ui-ux-design.md), and the unfinished [`../09-attachments.md`](../09-attachments.md) plan.
