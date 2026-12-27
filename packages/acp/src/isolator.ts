@@ -30,6 +30,7 @@ export function buildCodeSessionIsolationPolicy(params: {
   readOnlyExtraPaths?: string[];
   gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
+  conversationReadPaths?: string[];
 }): IsolationPolicy {
   return {
     mode: 'code_session',
@@ -51,6 +52,9 @@ export function buildCodeSessionIsolationPolicy(params: {
       : {}),
     ...(params.sandboxRuntimeWritePaths
       ? { sandboxRuntimeWritePaths: params.sandboxRuntimeWritePaths }
+      : {}),
+    ...(params.conversationReadPaths && params.conversationReadPaths.length > 0
+      ? { conversationReadPaths: params.conversationReadPaths }
       : {}),
   };
 }
@@ -493,10 +497,13 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
 function appendConversationAttachmentSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
   if (!policy.workspaceRoot) return;
   const conversationsRoot = path.join(policy.workspaceRoot, 'conversations');
-  for (const resolved of expandCanonicalPaths([conversationsRoot])) {
+  const codeSessionsRoot = path.join(policy.workspaceRoot, 'code-sessions');
+  for (const resolved of expandCanonicalPaths([conversationsRoot, codeSessionsRoot])) {
     lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
   const allowed = expandCanonicalPaths(policy.conversationReadPaths ?? []);
+  appendAncestorMetadataAllows(lines, conversationsRoot, allowed);
+  appendAncestorMetadataAllows(lines, codeSessionsRoot, allowed);
   for (const resolved of allowed) {
     lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
@@ -872,12 +879,13 @@ export function checkPathAccess(
 
   if (policy.workspaceRoot) {
     const conversationsRoot = path.join(policy.workspaceRoot, 'conversations');
-    if (isSubpath(resolved, conversationsRoot)) {
+    const codeSessionsRoot = path.join(policy.workspaceRoot, 'code-sessions');
+    if (isSubpath(resolved, conversationsRoot) || isSubpath(resolved, codeSessionsRoot)) {
       if (mode === 'write') {
         return {
           allowed: false,
           resolvedPath: resolved,
-          reason: `Write access denied under conversations/: ${resolved}`,
+          reason: `Write access denied under Attachments directory: ${resolved}`,
         };
       }
       const allowed = (policy.conversationReadPaths ?? []).some((root) => root && isSubpath(resolved, root));
@@ -885,7 +893,7 @@ export function checkPathAccess(
         return {
           allowed: false,
           resolvedPath: resolved,
-          reason: `Read access denied to conversation Attachments: ${resolved}`,
+          reason: `Read access denied to Attachments: ${resolved}`,
         };
       }
       return { allowed: true, resolvedPath: resolved };

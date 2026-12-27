@@ -1114,4 +1114,59 @@ describe('DaemonClient Bot Autonomous Cycles & Implementor Defaults', () => {
       defaultCodeReasoningLevel: 'high',
     });
   });
+
+  it('uploads and deletes staged Code Session and draft Attachments', async () => {
+    const sampleAttachment = {
+      id: 'att_cs_1',
+      workspaceId: 'ws_1',
+      conversationId: null,
+      codeSessionId: 'cs_1',
+      messageId: null,
+      filename: 'spec.md',
+      mimeType: 'text/markdown',
+      kind: 'text' as const,
+      byteSize: 12,
+      createdAt: '2026-12-27T00:00:00.000Z',
+      expiresAt: '2026-12-28T00:00:00.000Z',
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ attachment: sampleAttachment }, 201))
+      .mockResolvedValueOnce(jsonResponse({ deleted: true }))
+      .mockResolvedValueOnce(
+        jsonResponse({ attachment: { ...sampleAttachment, codeSessionId: null } }, 201),
+      )
+      .mockResolvedValueOnce(jsonResponse({ deleted: true }));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+    const file = new File(['hello world!'], 'spec.md', { type: 'text/markdown' });
+
+    const uploaded = await client.uploadCodeSessionAttachment('cs_1', file);
+    expect(uploaded.id).toBe('att_cs_1');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/attachments',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+
+    expect(await client.deleteStagedCodeSessionAttachment('cs_1', 'att_cs_1')).toEqual({
+      deleted: true,
+    });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/attachments/att_cs_1',
+    );
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('DELETE');
+
+    const draftUploaded = await client.uploadCodeSessionDraftAttachment('draft_1', file);
+    expect(draftUploaded.id).toBe('att_cs_1');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/drafts/draft_1/attachments',
+    );
+
+    expect(await client.deleteStagedCodeSessionDraftAttachment('draft_1', 'att_cs_1')).toEqual({
+      deleted: true,
+    });
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/drafts/draft_1/attachments/att_cs_1',
+    );
+  });
 });

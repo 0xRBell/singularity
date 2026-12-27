@@ -660,6 +660,32 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       FROM messages;
     `,
   },
+  {
+    version: 13,
+    name: '0013_code_session_attachments',
+    sql: `
+      CREATE TABLE IF NOT EXISTS code_session_attachments (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT REFERENCES code_sessions(id) ON DELETE CASCADE,
+        code_message_id TEXT REFERENCES code_messages(id) ON DELETE CASCADE,
+        draft_key TEXT,
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        relative_path TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_code_session_attachments_session_msg
+        ON code_session_attachments(code_session_id, code_message_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_code_session_attachments_draft
+        ON code_session_attachments(draft_key, created_at) WHERE code_message_id IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_code_session_attachments_staged_expiry
+        ON code_session_attachments(expires_at) WHERE code_message_id IS NULL;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

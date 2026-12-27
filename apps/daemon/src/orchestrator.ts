@@ -51,6 +51,7 @@ import type { StorageProvider, StoredAttachment } from '@singularity/storage';
 import {
   attachmentHookMetadata,
   buildAttachmentDeliveryPlan,
+  buildAttachmentPromptBlocks,
   collectConversationIdsForDelivery,
   listMemberConversationReadPaths,
 } from './attachments/delivery.js';
@@ -1756,9 +1757,16 @@ export class TurnOrchestrator {
     const allBots = await this.options.storage.repos.bots.list(workspaceId);
     const botHomeDir = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
     const cwd = params.primaryWorktreePath ?? botHomeDir;
+    const consultAttachmentReadPaths =
+      ws?.rootPath && params.attachments && params.attachments.length > 0
+        ? params.attachments.map((att) => path.join(ws.rootPath, att.relativePath))
+        : [];
     const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
       writableWorktreePaths: params.writableWorktreePaths,
       readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+      ...(consultAttachmentReadPaths.length > 0
+        ? { extraConversationReadPaths: consultAttachmentReadPaths }
+        : {}),
       conversation: directChat,
     });
     const isolator =
@@ -1953,7 +1961,20 @@ export class TurnOrchestrator {
         };
       }
 
-      await handle.prompt(consultPrompt, turnId);
+      if (params.attachments && params.attachments.length > 0 && ws?.rootPath) {
+        const attachmentBlocks = await buildAttachmentPromptBlocks({
+          attachments: params.attachments,
+          workspaceRoot: ws.rootPath,
+          profile,
+          imageProcessor: this.imageProcessor,
+        });
+        await handle.prompt(
+          [{ type: 'text', text: consultPrompt }, ...attachmentBlocks],
+          turnId,
+        );
+      } else {
+        await handle.prompt(consultPrompt, turnId);
+      }
 
       const terminal = driverTerminal as DriverTerminalState;
       if (cancelled || terminal?.kind === 'interrupted') {

@@ -301,10 +301,13 @@ class CodeSessionsStore {
   async sendMessage(
     id: string,
     contentMd: string,
-    writeWorktreeIds?: string[],
+    opts?: string[] | { writeWorktreeIds?: string[]; attachmentIds?: string[] },
   ): Promise<void> {
+    const writeWorktreeIds = Array.isArray(opts) ? opts : opts?.writeWorktreeIds;
+    const attachmentIds = Array.isArray(opts) ? undefined : opts?.attachmentIds;
     const res = await daemonClient.sendCodeMessage(id, {
       contentMd,
+      ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
       ...(writeWorktreeIds ? { writeWorktreeIds } : {}),
     });
     let nextMessages = upsertCodeMessageInMap(

@@ -12,6 +12,8 @@ import {
   listWorkspaceTree,
   readWorkspaceFile,
   resolveBotWorkspacePaths,
+  resolveCodeSessionAttachmentPath,
+  resolveCodeSessionDraftAttachmentPath,
   resolveConversationAttachmentPath,
   resolveWorkspacePaths,
   searchWorkspaceFiles,
@@ -194,5 +196,29 @@ describe('Workspace filesystem initialization & path safety', () => {
     expect((await searchWorkspaceFiles(wsRoot, 'visible')).map((hit) => hit.path)).toEqual([
       'shared/visible.md',
     ]);
+  });
+
+  it('excludes Code Session Attachments from File Browser listing and search and rejects traversal', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-cs-att-fs-'));
+    createdDirs.push(tmpRoot);
+    const wsRoot = path.join(tmpRoot, 'workspace');
+    await initWorkspaceFilesystem(wsRoot);
+    const stored = resolveCodeSessionAttachmentPath(wsRoot, 'cs_1', 'att_1', 'spec.md');
+    const draft = resolveCodeSessionDraftAttachmentPath(wsRoot, 'draft_1', 'att_2', 'draft.md');
+    await fs.mkdir(path.dirname(stored.absolutePath), { recursive: true });
+    await fs.mkdir(path.dirname(draft.absolutePath), { recursive: true });
+    await fs.writeFile(stored.absolutePath, 'secret spec', 'utf8');
+    await fs.writeFile(draft.absolutePath, 'secret draft', 'utf8');
+    await writeWorkspaceFile(wsRoot, 'shared/visible.md', '# Visible');
+
+    const tree = await listWorkspaceTree(wsRoot);
+    expect(tree.map((entry) => entry.name)).not.toContain('code-sessions');
+    await expect(listWorkspaceTree(wsRoot, 'code-sessions')).rejects.toThrow(/excluded/i);
+    await expect(readWorkspaceFile(wsRoot, stored.relativePath)).rejects.toThrow(/excluded/i);
+    await expect(readWorkspaceFile(wsRoot, draft.relativePath)).rejects.toThrow(/excluded/i);
+    expect((await searchWorkspaceFiles(wsRoot, 'spec')).map((hit) => hit.path)).toEqual([]);
+    expect((await searchWorkspaceFiles(wsRoot, 'draft')).map((hit) => hit.path)).toEqual([]);
+    expect(() => resolveCodeSessionAttachmentPath(wsRoot, '../evil', 'att_1', 'a.txt')).toThrow();
+    expect(() => resolveCodeSessionDraftAttachmentPath(wsRoot, 'draft_1', 'att_1', '../a.txt')).toThrow();
   });
 });

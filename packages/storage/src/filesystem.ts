@@ -19,6 +19,7 @@ export interface WorkspaceFilesystemPaths {
   botsDir: string;
   servicesDir: string;
   conversationsDir: string;
+  codeSessionsDir: string;
 }
 
 export interface BotWorkspacePaths {
@@ -94,12 +95,32 @@ export function resolveWorkspacePaths(rootPath: string): WorkspaceFilesystemPath
     botsDir: path.join(resolvedRoot, 'bots'),
     servicesDir: path.join(resolvedRoot, 'services'),
     conversationsDir: path.join(resolvedRoot, 'conversations'),
+    codeSessionsDir: path.join(resolvedRoot, 'code-sessions'),
   };
 }
 
 export function isConversationAttachmentRelativePath(relativePosixPath: string): boolean {
   const normalized = relativePosixPath.replace(/^\/+|\/+$/g, '');
-  return normalized === 'conversations' || normalized.startsWith('conversations/');
+  return (
+    normalized === 'conversations' ||
+    normalized.startsWith('conversations/') ||
+    normalized === 'code-sessions' ||
+    normalized.startsWith('code-sessions/')
+  );
+}
+
+function assertSafeAttachmentSegment(segment: string, label: string): void {
+  if (!segment.trim()) {
+    throw new Error(`${label} must not be empty`);
+  }
+  if (
+    segment.includes('/') ||
+    segment.includes('\\') ||
+    segment.includes('..') ||
+    segment.includes('\0')
+  ) {
+    throw new Error('Attachment path segments must be a single safe path segment');
+  }
 }
 
 export function resolveConversationAttachmentPath(
@@ -111,24 +132,61 @@ export function resolveConversationAttachmentPath(
   if (!conversationId.trim() || !attachmentId.trim() || !filename.trim()) {
     throw new Error('Attachment path segments must not be empty');
   }
-  if (
-    conversationId.includes('/') ||
-    conversationId.includes('\\') ||
-    conversationId.includes('..') ||
-    attachmentId.includes('/') ||
-    attachmentId.includes('\\') ||
-    attachmentId.includes('..') ||
-    filename.includes('/') ||
-    filename.includes('\\') ||
-    filename.includes('..') ||
-    filename.includes('\0')
-  ) {
-    throw new Error('Attachment path segments must be a single safe path segment');
-  }
+  assertSafeAttachmentSegment(conversationId, 'Conversation ID');
+  assertSafeAttachmentSegment(attachmentId, 'Attachment ID');
+  assertSafeAttachmentSegment(filename, 'Attachment filename');
   const paths = resolveWorkspacePaths(workspaceRoot);
   const absolutePath = assertPathWithin(
     paths.conversationsDir,
     path.join(paths.conversationsDir, conversationId, 'attachments', attachmentId, filename),
+  );
+  const relativePath = path
+    .relative(paths.rootPath, absolutePath)
+    .split(path.sep)
+    .join('/');
+  return { absolutePath, relativePath };
+}
+
+export function resolveCodeSessionAttachmentPath(
+  workspaceRoot: string,
+  codeSessionId: string,
+  attachmentId: string,
+  filename: string,
+): { absolutePath: string; relativePath: string } {
+  if (!codeSessionId.trim() || !attachmentId.trim() || !filename.trim()) {
+    throw new Error('Attachment path segments must not be empty');
+  }
+  assertSafeAttachmentSegment(codeSessionId, 'Code Session ID');
+  assertSafeAttachmentSegment(attachmentId, 'Attachment ID');
+  assertSafeAttachmentSegment(filename, 'Attachment filename');
+  const paths = resolveWorkspacePaths(workspaceRoot);
+  const absolutePath = assertPathWithin(
+    paths.codeSessionsDir,
+    path.join(paths.codeSessionsDir, codeSessionId, 'attachments', attachmentId, filename),
+  );
+  const relativePath = path
+    .relative(paths.rootPath, absolutePath)
+    .split(path.sep)
+    .join('/');
+  return { absolutePath, relativePath };
+}
+
+export function resolveCodeSessionDraftAttachmentPath(
+  workspaceRoot: string,
+  draftKey: string,
+  attachmentId: string,
+  filename: string,
+): { absolutePath: string; relativePath: string } {
+  if (!draftKey.trim() || !attachmentId.trim() || !filename.trim()) {
+    throw new Error('Attachment path segments must not be empty');
+  }
+  assertSafeAttachmentSegment(draftKey, 'Draft key');
+  assertSafeAttachmentSegment(attachmentId, 'Attachment ID');
+  assertSafeAttachmentSegment(filename, 'Attachment filename');
+  const paths = resolveWorkspacePaths(workspaceRoot);
+  const absolutePath = assertPathWithin(
+    paths.codeSessionsDir,
+    path.join(paths.codeSessionsDir, '_drafts', draftKey, 'attachments', attachmentId, filename),
   );
   const relativePath = path
     .relative(paths.rootPath, absolutePath)

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
-  import { AtSign, Paperclip, Plus, Slash } from '@lucide/svelte';
+  import { AtSign, ChevronRight, Code2, Paperclip, Plus, Slash } from '@lucide/svelte';
   import {
     appendComposerTrigger,
     buildMentionCandidates,
@@ -20,6 +20,7 @@
     stepPromptHistory,
   } from '$lib/prompt-history';
   import { applySkillSelection, findSkillTrigger } from '$lib/skills';
+  import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import MentionAutocomplete from './MentionAutocomplete.svelte';
   import SkillAutocomplete from './SkillAutocomplete.svelte';
   import SkillComposerMirror from './SkillComposerMirror.svelte';
@@ -47,6 +48,9 @@
     showSkillTrigger?: boolean;
     showMentionTrigger?: boolean;
     mentionTriggerTitle?: string;
+    showCodeSessionRefTrigger?: boolean;
+    referencedCodeSessionIds?: string[];
+    onToggleCodeSessionRef?: (codeSessionId: string) => void;
     autofocus?: boolean;
     onSend?: () => void;
     attachmentsEnabled?: boolean;
@@ -77,6 +81,9 @@
     showSkillTrigger = true,
     showMentionTrigger = false,
     mentionTriggerTitle = 'Mention a Bot (@)',
+    showCodeSessionRefTrigger = false,
+    referencedCodeSessionIds = [],
+    onToggleCodeSessionRef,
     autofocus = false,
     onSend,
     attachmentsEnabled = false,
@@ -93,10 +100,12 @@
   let composerHeight = $state<number | null>(null);
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
-  let plusMenuOpen = $state(false);
+  let plusMenuMode = $state<'closed' | 'menu' | 'code-sessions'>('closed');
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let dragActive = $state(false);
   let plusMenuEl = $state<HTMLDivElement | null>(null);
+  let plusButtonEl = $state<HTMLButtonElement | null>(null);
+  let plusMenuPanelEl = $state<HTMLDivElement | null>(null);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastResetKey = '';
   let suppressNextLineBreak = false;
@@ -158,7 +167,10 @@
 
   let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
   let activeListLine = $derived(detectListLine(value, cursorPos));
-  let hasPlusMenu = $derived(showSkillTrigger || showMentionTrigger);
+  let hasPlusMenu = $derived(
+    attachmentsEnabled || showSkillTrigger || showMentionTrigger || showCodeSessionRefTrigger,
+  );
+  let plusMenuOpen = $derived(plusMenuMode !== 'closed');
   let mentionMenuLabel = $derived(mentionTriggerTitle.replace(/\s*\(@\)\s*$/, ''));
 
   function syncComposerSize(): void {
@@ -228,6 +240,7 @@
     scrollTop = 0;
     mentionIndex = 0;
     skillIndex = 0;
+    plusMenuMode = 'closed';
   });
 
   $effect(() => {
@@ -283,25 +296,113 @@
 
   export function insertTrigger(token: '@' | '/'): void {
     if (disabled) return;
-    plusMenuOpen = false;
+    plusMenuMode = 'closed';
     const next = appendComposerTrigger(value, token);
     value = next.text;
     promptHistoryState = createPromptHistoryState();
     restoreCaret(next.cursorPos);
   }
 
+  function closePlusMenu(restoreFocus = false): void {
+    plusMenuMode = 'closed';
+    if (restoreFocus) {
+      queueMicrotask(() => plusButtonEl?.focus());
+    }
+  }
+
+  function focusPlusMenuItem(which: 'first' | 'last'): void {
+    queueMicrotask(() => {
+      const items = plusMenuPanelEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+      if (!items || items.length === 0) return;
+      const target = which === 'first' ? items[0] : items[items.length - 1];
+      target?.focus();
+    });
+  }
+
+  function handlePlusTriggerClick(e: MouseEvent): void {
+    e.stopPropagation();
+    if (disabled) return;
+    if (plusMenuMode === 'closed') {
+      plusMenuMode = 'menu';
+    } else {
+      plusMenuMode = 'closed';
+    }
+  }
+
+  function handlePlusTriggerKeydown(e: KeyboardEvent): void {
+    if (disabled) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      plusMenuMode = 'menu';
+      focusPlusMenuItem('first');
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      plusMenuMode = 'menu';
+      focusPlusMenuItem('last');
+    } else if (e.key === 'Escape' && plusMenuOpen) {
+      e.preventDefault();
+      closePlusMenu(true);
+    }
+  }
+
+  function handlePlusMenuKeydown(e: KeyboardEvent): void {
+    if (plusMenuMode !== 'menu') return;
+    const items = Array.from(
+      plusMenuPanelEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePlusMenu(true);
+      return;
+    }
+    if (e.key === 'Tab') {
+      closePlusMenu(false);
+      return;
+    }
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((el) => el === document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+      items[next]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev =
+        currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+      items[prev]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
+  function handleAttachMenuClick(e: MouseEvent): void {
+    e.stopPropagation();
+    plusMenuMode = 'closed';
+    fileInputEl?.click();
+  }
+
+  function handleOpenCodeSessionPicker(e: MouseEvent): void {
+    e.stopPropagation();
+    plusMenuMode = 'code-sessions';
+  }
+
   function handleWindowClick(e: MouseEvent): void {
     if (!plusMenuOpen) return;
     const target = e.target as Node | null;
     if (plusMenuEl && target && !plusMenuEl.contains(target)) {
-      plusMenuOpen = false;
+      closePlusMenu(false);
     }
   }
 
   function handleWindowKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape' && plusMenuOpen) {
       e.preventDefault();
-      plusMenuOpen = false;
+      closePlusMenu(true);
     }
   }
 
@@ -588,27 +689,19 @@
               (event.currentTarget as HTMLInputElement).value = '';
             }}
           />
-          <button
-            type="button"
-            {disabled}
-            onclick={() => fileInputEl?.click()}
-            class={triggerButtonClass}
-            title="Attach files"
-            aria-label="Attach files"
-          >
-            <Paperclip class="h-3.5 w-3.5" />
-          </button>
         {/if}
         {#if hasPlusMenu}
           <div bind:this={plusMenuEl} class="relative shrink-0">
             <button
+              bind:this={plusButtonEl}
               type="button"
               {disabled}
-              onclick={() => (plusMenuOpen = !plusMenuOpen)}
-              aria-haspopup="menu"
+              onclick={handlePlusTriggerClick}
+              onkeydown={handlePlusTriggerKeydown}
+              aria-haspopup={plusMenuMode === 'code-sessions' ? 'listbox' : 'menu'}
               aria-expanded={plusMenuOpen}
               aria-label="Insert"
-              title="Insert skill or mention"
+              title="Insert"
               class="{triggerButtonClass} {plusMenuOpen
                 ? 'bg-base-300/80 text-base-content'
                 : ''}"
@@ -620,21 +713,37 @@
               />
             </button>
 
-            {#if plusMenuOpen}
+            {#if plusMenuMode === 'menu'}
               <div
+                bind:this={plusMenuPanelEl}
                 role="menu"
                 aria-label="Insert into message"
-                class="floating-panel absolute left-0 z-40 w-48 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {popupPlacement ===
+                tabindex="-1"
+                onkeydown={handlePlusMenuKeydown}
+                class="floating-panel absolute left-0 z-40 w-52 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {popupPlacement ===
                 'below-overlay'
                   ? 'top-full mt-2'
                   : 'bottom-full mb-2'}"
               >
+                {#if attachmentsEnabled}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={handleAttachMenuClick}
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus:bg-base-300/65 focus:text-base-content focus:outline-none"
+                  >
+                    <span class="flex items-center gap-2">
+                      <Paperclip class="h-3.5 w-3.5 text-base-content/60" />
+                      <span>Attach files</span>
+                    </span>
+                  </button>
+                {/if}
                 {#if showSkillTrigger}
                   <button
                     type="button"
                     role="menuitem"
                     onclick={() => insertTrigger('/')}
-                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus:bg-base-300/65 focus:text-base-content focus:outline-none"
                   >
                     <span class="flex items-center gap-2">
                       <Slash class="h-3.5 w-3.5 text-base-content/60" />
@@ -648,7 +757,7 @@
                     type="button"
                     role="menuitem"
                     onclick={() => insertTrigger('@')}
-                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus:bg-base-300/65 focus:text-base-content focus:outline-none"
                   >
                     <span class="flex items-center gap-2">
                       <AtSign class="h-3.5 w-3.5 text-base-content/60" />
@@ -657,7 +766,55 @@
                     <kbd class="font-mono-tabular text-[10px] text-base-content/40">@</kbd>
                   </button>
                 {/if}
+                {#if showCodeSessionRefTrigger && onToggleCodeSessionRef}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="listbox"
+                    onclick={handleOpenCodeSessionPicker}
+                    onkeydown={(e) => {
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        plusMenuMode = 'code-sessions';
+                      }
+                    }}
+                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus:bg-base-300/65 focus:text-base-content focus:outline-none"
+                  >
+                    <span class="flex items-center gap-2">
+                      <Code2
+                        class="h-3.5 w-3.5 {referencedCodeSessionIds.length > 0
+                          ? 'text-primary'
+                          : 'text-base-content/60'}"
+                      />
+                      <span>Reference Agent</span>
+                    </span>
+                    <span class="flex items-center gap-1">
+                      {#if referencedCodeSessionIds.length > 0}
+                        <span
+                          class="font-mono-tabular flex h-4 min-w-4 items-center justify-center rounded-full bg-primary/15 px-1 text-[10px] font-semibold text-primary"
+                        >
+                          {referencedCodeSessionIds.length}
+                        </span>
+                      {/if}
+                      <ChevronRight class="h-3 w-3 text-base-content/40" />
+                    </span>
+                  </button>
+                {/if}
               </div>
+            {:else if plusMenuMode === 'code-sessions' && showCodeSessionRefTrigger && onToggleCodeSessionRef}
+              <CodeSessionRefPicker
+                selectedIds={referencedCodeSessionIds}
+                onToggle={onToggleCodeSessionRef}
+                onBack={(e?: MouseEvent) => {
+                  e?.stopPropagation();
+                  plusMenuMode = 'menu';
+                  focusPlusMenuItem('last');
+                }}
+                onClose={(restoreFocus) => closePlusMenu(restoreFocus)}
+                placement={popupPlacement}
+                align="left"
+              />
             {/if}
           </div>
         {/if}
@@ -671,7 +828,7 @@
         {/if}
       </div>
 
-      <div class="flex shrink-0 items-center justify-end gap-1.5">
+      <div class="flex min-w-0 shrink items-center justify-end gap-1.5">
         {#if toolbarRight}
           {@render toolbarRight()}
         {/if}

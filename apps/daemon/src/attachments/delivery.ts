@@ -70,48 +70,14 @@ export async function listMemberConversationReadPaths(
   return paths;
 }
 
-export async function buildAttachmentDeliveryPlan(params: {
-  storage: StorageProvider;
-  imageProcessor: ImageProcessor;
+export async function buildAttachmentPromptBlocks(params: {
+  attachments: StoredAttachment[];
   workspaceRoot: string;
-  botId: string;
-  conversation: Conversation;
   profile: ProviderProfile;
-  extraAttachments?: StoredAttachment[];
-  extraReadPaths?: string[];
-}): Promise<AttachmentDeliveryPlan> {
-  const conversationIds = await collectConversationIdsForDelivery(
-    params.storage,
-    params.conversation,
-  );
-  const unseen = await params.storage.repos.attachments.listUnseenForBot(
-    params.botId,
-    conversationIds,
-  );
-  const byId = new Map<string, StoredAttachment>();
-  for (const attachment of [...(params.extraAttachments ?? []), ...unseen]) {
-    byId.set(attachment.id, attachment);
-  }
-
-  let attachments = Array.from(byId.values());
-  if (params.conversation.kind === 'thread' && params.conversation.parentMessageId) {
-    const parentBound = await params.storage.repos.attachments.listByMessageIds([
-      params.conversation.parentMessageId,
-    ]);
-    for (const attachment of parentBound) {
-      byId.set(attachment.id, attachment);
-    }
-    attachments = Array.from(byId.values());
-  }
-
-  attachments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  if (attachments.length === 0) {
-    return {
-      attachments: [],
-      promptBlocks: [],
-      conversationReadPaths: params.extraReadPaths ?? [],
-    };
-  }
+  imageProcessor: ImageProcessor;
+}): Promise<PromptContentBlock[]> {
+  const { attachments } = params;
+  if (attachments.length === 0) return [];
 
   const lines = [
     'The human attached the following files. Read them from the Workspace paths below:',
@@ -168,6 +134,59 @@ export async function buildAttachmentDeliveryPlan(params: {
       imageBytes += resized.bytes.length;
     }
   }
+
+  return promptBlocks;
+}
+
+export async function buildAttachmentDeliveryPlan(params: {
+  storage: StorageProvider;
+  imageProcessor: ImageProcessor;
+  workspaceRoot: string;
+  botId: string;
+  conversation: Conversation;
+  profile: ProviderProfile;
+  extraAttachments?: StoredAttachment[];
+  extraReadPaths?: string[];
+}): Promise<AttachmentDeliveryPlan> {
+  const conversationIds = await collectConversationIdsForDelivery(
+    params.storage,
+    params.conversation,
+  );
+  const unseen = await params.storage.repos.attachments.listUnseenForBot(
+    params.botId,
+    conversationIds,
+  );
+  const byId = new Map<string, StoredAttachment>();
+  for (const attachment of [...(params.extraAttachments ?? []), ...unseen]) {
+    byId.set(attachment.id, attachment);
+  }
+
+  let attachments = Array.from(byId.values());
+  if (params.conversation.kind === 'thread' && params.conversation.parentMessageId) {
+    const parentBound = await params.storage.repos.attachments.listByMessageIds([
+      params.conversation.parentMessageId,
+    ]);
+    for (const attachment of parentBound) {
+      byId.set(attachment.id, attachment);
+    }
+    attachments = Array.from(byId.values());
+  }
+
+  attachments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (attachments.length === 0) {
+    return {
+      attachments: [],
+      promptBlocks: [],
+      conversationReadPaths: params.extraReadPaths ?? [],
+    };
+  }
+
+  const promptBlocks = await buildAttachmentPromptBlocks({
+    attachments,
+    workspaceRoot: params.workspaceRoot,
+    profile: params.profile,
+    imageProcessor: params.imageProcessor,
+  });
 
   const conversationReadPaths = [
     ...(params.extraReadPaths ?? []),

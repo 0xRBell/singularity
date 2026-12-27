@@ -203,6 +203,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     codeGitMcp,
     codeSessionMcp,
     isolator: options.isolator,
+    imageProcessor: options.imageProcessor,
     appInternalRoot,
     sessionIdleTtlMs: options.sessionIdleTtlMs,
     sessionReapIntervalMs: options.sessionReapIntervalMs,

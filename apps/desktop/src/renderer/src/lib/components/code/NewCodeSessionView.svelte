@@ -13,6 +13,14 @@
     Shield,
     X,
   } from '@lucide/svelte';
+  import { daemonClient } from '$lib/api/client';
+  import {
+    canSendComposerPayload,
+    composerAttachmentIds,
+    revokeComposerAttachmentPreviews,
+    validateComposerFiles,
+    type ComposerAttachmentChip,
+  } from '$lib/attachments';
   import { toComposerSkillCandidates } from '$lib/composer';
   import {
     filterBranches,
@@ -27,10 +35,14 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
+  import ComposerAttachmentStrip from '$lib/components/chat/ComposerAttachmentStrip.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
   let prompt = $state('');
+  let attachmentDraftId = $state(`draft_${crypto.randomUUID()}`);
+  let attachmentChips = $state<ComposerAttachmentChip[]>([]);
+  let attachmentError = $state<string | null>(null);
   let createWorktree = $state(true);
   let selectedBranch = $state('');
   let selectedWorktreeId = $state('');
@@ -316,9 +328,88 @@
     }
   }
 
+  async function uploadComposerFiles(files: File[]): Promise<void> {
+    if (submitting) return;
+    const draftId = attachmentDraftId;
+    const { accepted, error } = validateComposerFiles(attachmentChips, files);
+    attachmentError = error;
+    for (const file of accepted) {
+      const localId = `chip_${crypto.randomUUID()}`;
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+      attachmentChips = [
+        ...attachmentChips,
+        { localId, file, status: 'uploading', previewUrl },
+      ];
+      try {
+        const attachment = await daemonClient.uploadCodeSessionDraftAttachment(draftId, file);
+        if (attachmentDraftId !== draftId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId ? { ...chip, status: 'ready', attachment } : chip,
+        );
+      } catch (err) {
+        if (attachmentDraftId !== draftId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId
+            ? {
+                ...chip,
+                status: 'failed',
+                error: err instanceof Error ? err.message : 'Upload failed',
+              }
+            : chip,
+        );
+      }
+    }
+  }
+
+  async function retryComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip || submitting) return;
+    const draftId = attachmentDraftId;
+    attachmentChips = attachmentChips.map((item) =>
+      item.localId === localId ? { ...item, status: 'uploading', error: undefined } : item,
+    );
+    try {
+      const attachment = await daemonClient.uploadCodeSessionDraftAttachment(draftId, chip.file);
+      if (attachmentDraftId !== draftId) return;
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId ? { ...item, status: 'ready', attachment } : item,
+      );
+    } catch (err) {
+      if (attachmentDraftId !== draftId) return;
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId
+          ? {
+              ...item,
+              status: 'failed',
+              error: err instanceof Error ? err.message : 'Upload failed',
+            }
+          : item,
+      );
+    }
+  }
+
+  async function dismissComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip) return;
+    if (chip.attachment) {
+      await daemonClient
+        .deleteStagedCodeSessionDraftAttachment(attachmentDraftId, chip.attachment.id)
+        .catch(() => undefined);
+    }
+    if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+    attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
+  }
+
   async function handleSubmit(): Promise<void> {
     const cleanPrompt = prompt.trim();
-    if (!cleanPrompt || submitting) return;
+    const attachmentIds = composerAttachmentIds(attachmentChips);
+    if (!canSendComposerPayload(prompt, attachmentChips) || submitting) return;
 
     submitting = true;
     errorMsg = null;
@@ -331,6 +422,9 @@
       const res = await codeSessionsStore.createSession({
         ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         prompt: cleanPrompt,
+        ...(attachmentIds.length > 0
+          ? { attachmentIds, attachmentDraftId }
+          : {}),
         ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { effort: selectedReasoningLevel } : {}),
@@ -346,6 +440,10 @@
         ...(hostConversationId ? { linkedConversationId: hostConversationId } : {}),
       });
       composerRef?.resetAfterSend();
+      revokeComposerAttachmentPreviews(attachmentChips);
+      attachmentChips = [];
+      attachmentError = null;
+      attachmentDraftId = `draft_${crypto.randomUUID()}`;
       if (hostConversationId) {
         uiStore.openCodeSessionTab(res.codeSession.id, {
           conversationId: hostConversationId,
@@ -818,8 +916,20 @@
           ariaLabel="Opening prompt for Agent"
           showMentionTrigger={workspaceStore.bots.length > 0}
           mentionTriggerTitle="Consult a Bot (@)"
+          attachmentsEnabled={!submitting}
+          onAttachFiles={(files) => void uploadComposerFiles(files)}
           onSend={() => void handleSubmit()}
         >
+          {#snippet attachmentStrip()}
+            <ComposerAttachmentStrip
+              chips={attachmentChips}
+              error={attachmentError}
+              onRetry={(id) => void retryComposerAttachment(id)}
+              onDismiss={(id) => void dismissComposerAttachment(id)}
+              onDismissError={() => (attachmentError = null)}
+            />
+          {/snippet}
+
           {#snippet toolbarLeft()}
             <div
               class="inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-100/70 p-0.5 text-[10.5px]"
@@ -887,7 +997,7 @@
 
             <button
               type="button"
-              disabled={!prompt.trim() || submitting}
+              disabled={!canSendComposerPayload(prompt, attachmentChips) || submitting}
               onclick={handleSubmit}
               class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
               title="Start Agent"

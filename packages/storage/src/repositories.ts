@@ -115,6 +115,7 @@ export interface MessageRepository {
 
 export interface StoredAttachment extends Attachment {
   relativePath: string;
+  draftKey?: string | null;
 }
 
 export type BindAttachmentsResult =
@@ -124,10 +125,14 @@ export type BindAttachmentsResult =
 export interface AttachmentRepository {
   getById(id: string): Promise<StoredAttachment | null>;
   listByMessageIds(messageIds: string[]): Promise<StoredAttachment[]>;
+  listByCodeMessageIds(codeMessageIds: string[]): Promise<StoredAttachment[]>;
   listBoundByConversation(conversationId: string): Promise<StoredAttachment[]>;
   listStagedByConversation(conversationId: string): Promise<StoredAttachment[]>;
+  listStagedByCodeSession(codeSessionId: string): Promise<StoredAttachment[]>;
+  listStagedByDraft(draftKey: string): Promise<StoredAttachment[]>;
   listExpiredStaged(nowIso: string): Promise<StoredAttachment[]>;
   insertStaged(attachment: StoredAttachment): Promise<StoredAttachment>;
+  insertStagedForCodeSession(attachment: StoredAttachment): Promise<StoredAttachment>;
   deleteById(id: string): Promise<StoredAttachment | null>;
   bindToMessage(params: {
     workspaceId: string;
@@ -135,6 +140,25 @@ export interface AttachmentRepository {
     messageId: string;
     attachmentIds: string[];
     nowIso: string;
+  }): Promise<BindAttachmentsResult>;
+  validateStagedForCodeSession(params: {
+    workspaceId: string;
+    codeSessionId?: string | null;
+    draftKey?: string | null;
+    attachmentIds: string[];
+    nowIso: string;
+  }): Promise<
+    | { ok: true; attachments: StoredAttachment[] }
+    | { ok: false; status: 400 | 409 | 422; error: string }
+  >;
+  bindToCodeMessage(params: {
+    workspaceId: string;
+    codeSessionId: string;
+    codeMessageId: string;
+    attachmentIds: string[];
+    nowIso: string;
+    draftKey?: string | null;
+    relativePathsById?: Record<string, string>;
   }): Promise<BindAttachmentsResult>;
   listUnseenForBot(botId: string, conversationIds: string[]): Promise<StoredAttachment[]>;
   markDelivered(params: {

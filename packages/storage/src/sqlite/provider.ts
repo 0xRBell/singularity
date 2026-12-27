@@ -254,6 +254,9 @@ function toPublicAttachment(attachment: StoredAttachment): Attachment {
     id: attachment.id,
     workspaceId: attachment.workspaceId,
     conversationId: attachment.conversationId,
+    ...(attachment.codeSessionId !== undefined
+      ? { codeSessionId: attachment.codeSessionId }
+      : {}),
     messageId: attachment.messageId,
     filename: attachment.filename,
     mimeType: attachment.mimeType,
@@ -275,6 +278,26 @@ function toStoredAttachment(row: typeof schema.attachmentsTable.$inferSelect): S
     kind: row.kind as AttachmentKind,
     byteSize: row.byteSize,
     relativePath: row.relativePath,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  };
+}
+
+function toStoredCodeSessionAttachment(
+  row: typeof schema.codeSessionAttachmentsTable.$inferSelect,
+): StoredAttachment {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    conversationId: null,
+    codeSessionId: row.codeSessionId,
+    messageId: row.codeMessageId,
+    filename: row.filename,
+    mimeType: row.mimeType,
+    kind: row.kind as AttachmentKind,
+    byteSize: row.byteSize,
+    relativePath: row.relativePath,
+    draftKey: row.draftKey,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
   };
@@ -572,7 +595,10 @@ function toCodeSessionMount(
   };
 }
 
-function toCodeMessage(row: typeof schema.codeMessagesTable.$inferSelect): CodeMessage {
+function toCodeMessage(
+  row: typeof schema.codeMessagesTable.$inferSelect,
+  attachments: Attachment[] = [],
+): CodeMessage {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -584,8 +610,31 @@ function toCodeMessage(row: typeof schema.codeMessagesTable.$inferSelect): CodeM
     status: row.status as MessageStatus,
     contentMd: row.contentMd,
     blocks: parseJson<MessageBlock[]>(row.blocksJson),
+    attachments,
     createdAt: row.createdAt,
   };
+}
+
+function hydrateCodeMessages(
+  db: BetterSQLite3Database<typeof schema>,
+  rows: Array<typeof schema.codeMessagesTable.$inferSelect>,
+): CodeMessage[] {
+  if (rows.length === 0) return [];
+  const ids = rows.map((row) => row.id);
+  const attachmentRows = db
+    .select()
+    .from(schema.codeSessionAttachmentsTable)
+    .where(inArray(schema.codeSessionAttachmentsTable.codeMessageId, ids))
+    .orderBy(asc(schema.codeSessionAttachmentsTable.createdAt))
+    .all();
+  const byMessage = new Map<string, Attachment[]>();
+  for (const row of attachmentRows) {
+    if (!row.codeMessageId) continue;
+    const list = byMessage.get(row.codeMessageId) ?? [];
+    list.push(toPublicAttachment(toStoredCodeSessionAttachment(row)));
+    byMessage.set(row.codeMessageId, list);
+  }
+  return rows.map((row) => toCodeMessage(row, byMessage.get(row.id) ?? []));
 }
 
 function normalizePrIdentity(identity: PullRequestIdentity): PullRequestIdentity {
@@ -1354,7 +1403,13 @@ function buildRepositories(
           .from(schema.attachmentsTable)
           .where(eq(schema.attachmentsTable.id, id))
           .get();
-        return row ? toStoredAttachment(row) : null;
+        if (row) return toStoredAttachment(row);
+        const codeRow = db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(eq(schema.codeSessionAttachmentsTable.id, id))
+          .get();
+        return codeRow ? toStoredCodeSessionAttachment(codeRow) : null;
       },
       async listByMessageIds(messageIds) {
         if (messageIds.length === 0) return [];
@@ -1364,6 +1419,16 @@ function buildRepositories(
           .where(inArray(schema.attachmentsTable.messageId, messageIds))
           .all()
           .map(toStoredAttachment);
+      },
+      async listByCodeMessageIds(codeMessageIds) {
+        if (codeMessageIds.length === 0) return [];
+        return db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(inArray(schema.codeSessionAttachmentsTable.codeMessageId, codeMessageIds))
+          .orderBy(asc(schema.codeSessionAttachmentsTable.createdAt))
+          .all()
+          .map(toStoredCodeSessionAttachment);
       },
       async listBoundByConversation(conversationId) {
         return db
@@ -1393,8 +1458,36 @@ function buildRepositories(
           .all()
           .map(toStoredAttachment);
       },
-      async listExpiredStaged(nowIso) {
+      async listStagedByCodeSession(codeSessionId) {
         return db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(
+            and(
+              eq(schema.codeSessionAttachmentsTable.codeSessionId, codeSessionId),
+              isNull(schema.codeSessionAttachmentsTable.codeMessageId),
+            ),
+          )
+          .orderBy(asc(schema.codeSessionAttachmentsTable.createdAt))
+          .all()
+          .map(toStoredCodeSessionAttachment);
+      },
+      async listStagedByDraft(draftKey) {
+        return db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(
+            and(
+              eq(schema.codeSessionAttachmentsTable.draftKey, draftKey),
+              isNull(schema.codeSessionAttachmentsTable.codeMessageId),
+            ),
+          )
+          .orderBy(asc(schema.codeSessionAttachmentsTable.createdAt))
+          .all()
+          .map(toStoredCodeSessionAttachment);
+      },
+      async listExpiredStaged(nowIso) {
+        const convExpired = db
           .select()
           .from(schema.attachmentsTable)
           .where(
@@ -1406,8 +1499,24 @@ function buildRepositories(
           )
           .all()
           .map(toStoredAttachment);
+        const codeExpired = db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(
+            and(
+              isNull(schema.codeSessionAttachmentsTable.codeMessageId),
+              isNotNull(schema.codeSessionAttachmentsTable.expiresAt),
+              lte(schema.codeSessionAttachmentsTable.expiresAt, nowIso),
+            ),
+          )
+          .all()
+          .map(toStoredCodeSessionAttachment);
+        return [...convExpired, ...codeExpired];
       },
       async insertStaged(attachment) {
+        if (!attachment.conversationId) {
+          throw new Error('Conversation ID is required for conversation attachments');
+        }
         db.insert(schema.attachmentsTable)
           .values({
             id: attachment.id,
@@ -1425,15 +1534,45 @@ function buildRepositories(
           .run();
         return attachment;
       },
+      async insertStagedForCodeSession(attachment) {
+        db.insert(schema.codeSessionAttachmentsTable)
+          .values({
+            id: attachment.id,
+            workspaceId: attachment.workspaceId,
+            codeSessionId: attachment.codeSessionId ?? null,
+            codeMessageId: null,
+            draftKey: attachment.draftKey ?? null,
+            filename: attachment.filename,
+            mimeType: attachment.mimeType,
+            kind: attachment.kind,
+            byteSize: attachment.byteSize,
+            relativePath: attachment.relativePath,
+            createdAt: attachment.createdAt,
+            expiresAt: attachment.expiresAt,
+          })
+          .run();
+        return attachment;
+      },
       async deleteById(id) {
         const existing = db
           .select()
           .from(schema.attachmentsTable)
           .where(eq(schema.attachmentsTable.id, id))
           .get();
-        if (!existing) return null;
-        db.delete(schema.attachmentsTable).where(eq(schema.attachmentsTable.id, id)).run();
-        return toStoredAttachment(existing);
+        if (existing) {
+          db.delete(schema.attachmentsTable).where(eq(schema.attachmentsTable.id, id)).run();
+          return toStoredAttachment(existing);
+        }
+        const existingCode = db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(eq(schema.codeSessionAttachmentsTable.id, id))
+          .get();
+        if (!existingCode) return null;
+        db.delete(schema.codeSessionAttachmentsTable)
+          .where(eq(schema.codeSessionAttachmentsTable.id, id))
+          .run();
+        return toStoredCodeSessionAttachment(existingCode);
       },
       async bindToMessage(params) {
         return sqlite.transaction((): BindAttachmentsResult => {
@@ -1500,6 +1639,173 @@ function buildRepositories(
             ok: true,
             attachments: ordered.map((row) =>
               toPublicAttachment({ ...toStoredAttachment(row), messageId: params.messageId, expiresAt: null }),
+            ),
+          };
+        })();
+      },
+      async validateStagedForCodeSession(params) {
+        if (params.attachmentIds.length === 0) {
+          return { ok: true, attachments: [] };
+        }
+        if (params.attachmentIds.length > ATTACHMENT_MAX_PER_MESSAGE) {
+          return { ok: false, status: 422, error: 'A message can include at most 8 Attachments' };
+        }
+        const uniqueIds = Array.from(new Set(params.attachmentIds));
+        if (uniqueIds.length !== params.attachmentIds.length) {
+          return { ok: false, status: 400, error: 'Duplicate Attachment IDs are not allowed' };
+        }
+
+        const rows = db
+          .select()
+          .from(schema.codeSessionAttachmentsTable)
+          .where(inArray(schema.codeSessionAttachmentsTable.id, uniqueIds))
+          .all();
+        if (rows.length !== uniqueIds.length) {
+          return { ok: false, status: 400, error: 'One or more Attachments were not found' };
+        }
+
+        let totalBytes = 0;
+        for (const row of rows) {
+          if (row.workspaceId !== params.workspaceId) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Attachment does not belong to this workspace',
+            };
+          }
+          if (params.draftKey) {
+            if (row.draftKey !== params.draftKey) {
+              return {
+                ok: false,
+                status: 400,
+                error: 'Attachment does not belong to this Code Session draft',
+              };
+            }
+          } else if (params.codeSessionId) {
+            if (row.codeSessionId !== params.codeSessionId) {
+              return {
+                ok: false,
+                status: 400,
+                error: 'Attachment does not belong to this Code Session',
+              };
+            }
+          } else {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Missing Code Session or draft scope for Attachments',
+            };
+          }
+          if (row.codeMessageId) {
+            return { ok: false, status: 409, error: 'Attachment is already bound to a message' };
+          }
+          if (row.expiresAt && row.expiresAt <= params.nowIso) {
+            return { ok: false, status: 409, error: 'Attachment has expired' };
+          }
+          totalBytes += row.byteSize;
+        }
+        if (totalBytes > ATTACHMENT_MAX_MESSAGE_BYTES) {
+          return {
+            ok: false,
+            status: 422,
+            error: 'Attachments exceed the 25 MB per-message limit',
+          };
+        }
+
+        const ordered = uniqueIds.map((id) => rows.find((row) => row.id === id)!);
+        return {
+          ok: true,
+          attachments: ordered.map(toStoredCodeSessionAttachment),
+        };
+      },
+      async bindToCodeMessage(params) {
+        return sqlite.transaction((): BindAttachmentsResult => {
+          if (params.attachmentIds.length === 0) {
+            return { ok: true, attachments: [] };
+          }
+          if (params.attachmentIds.length > ATTACHMENT_MAX_PER_MESSAGE) {
+            return { ok: false, status: 422, error: 'A message can include at most 8 Attachments' };
+          }
+          const uniqueIds = Array.from(new Set(params.attachmentIds));
+          if (uniqueIds.length !== params.attachmentIds.length) {
+            return { ok: false, status: 400, error: 'Duplicate Attachment IDs are not allowed' };
+          }
+
+          const rows = db
+            .select()
+            .from(schema.codeSessionAttachmentsTable)
+            .where(inArray(schema.codeSessionAttachmentsTable.id, uniqueIds))
+            .all();
+          if (rows.length !== uniqueIds.length) {
+            return { ok: false, status: 400, error: 'One or more Attachments were not found' };
+          }
+
+          let totalBytes = 0;
+          for (const row of rows) {
+            if (row.workspaceId !== params.workspaceId) {
+              return {
+                ok: false,
+                status: 400,
+                error: 'Attachment does not belong to this workspace',
+              };
+            }
+            if (params.draftKey) {
+              if (row.draftKey !== params.draftKey) {
+                return {
+                  ok: false,
+                  status: 400,
+                  error: 'Attachment does not belong to this Code Session draft',
+                };
+              }
+            } else if (row.codeSessionId !== params.codeSessionId) {
+              return {
+                ok: false,
+                status: 400,
+                error: 'Attachment does not belong to this Code Session',
+              };
+            }
+            if (row.codeMessageId) {
+              return { ok: false, status: 409, error: 'Attachment is already bound to a message' };
+            }
+            if (row.expiresAt && row.expiresAt <= params.nowIso) {
+              return { ok: false, status: 409, error: 'Attachment has expired' };
+            }
+            totalBytes += row.byteSize;
+          }
+          if (totalBytes > ATTACHMENT_MAX_MESSAGE_BYTES) {
+            return {
+              ok: false,
+              status: 422,
+              error: 'Attachments exceed the 25 MB per-message limit',
+            };
+          }
+
+          const ordered = uniqueIds.map((id) => rows.find((row) => row.id === id)!);
+          for (const row of ordered) {
+            const nextRelativePath = params.relativePathsById?.[row.id] ?? row.relativePath;
+            db.update(schema.codeSessionAttachmentsTable)
+              .set({
+                codeSessionId: params.codeSessionId,
+                codeMessageId: params.codeMessageId,
+                draftKey: null,
+                relativePath: nextRelativePath,
+                expiresAt: null,
+              })
+              .where(eq(schema.codeSessionAttachmentsTable.id, row.id))
+              .run();
+          }
+
+          return {
+            ok: true,
+            attachments: ordered.map((row) =>
+              toPublicAttachment({
+                ...toStoredCodeSessionAttachment(row),
+                codeSessionId: params.codeSessionId,
+                messageId: params.codeMessageId,
+                draftKey: null,
+                relativePath: params.relativePathsById?.[row.id] ?? row.relativePath,
+                expiresAt: null,
+              }),
             ),
           };
         })();
@@ -3129,7 +3435,7 @@ function buildRepositories(
         const hasMore = rows.length > limit;
         const page = rows.slice(0, limit).reverse();
         return {
-          messages: page.map(toCodeMessage),
+          messages: hydrateCodeMessages(db, page),
           hasMore,
         };
       },
@@ -3139,7 +3445,7 @@ function buildRepositories(
           .from(schema.codeMessagesTable)
           .where(eq(schema.codeMessagesTable.id, id))
           .get();
-        return row ? toCodeMessage(row) : null;
+        return row ? (hydrateCodeMessages(db, [row])[0] ?? null) : null;
       },
       async getByTurnId(codeSessionId, turnId) {
         const row = db
@@ -3154,7 +3460,7 @@ function buildRepositories(
           .orderBy(desc(schema.codeMessagesTable.createdAt), sql`rowid DESC`)
           .limit(1)
           .get();
-        return row ? toCodeMessage(row) : null;
+        return row ? (hydrateCodeMessages(db, [row])[0] ?? null) : null;
       },
       async upsert(message) {
         const values = {
@@ -3183,7 +3489,16 @@ function buildRepositories(
             },
           })
           .run();
-        return message;
+        const saved = db
+          .select()
+          .from(schema.codeMessagesTable)
+          .where(eq(schema.codeMessagesTable.id, message.id))
+          .get();
+        if (saved) {
+          const hydrated = hydrateCodeMessages(db, [saved])[0];
+          if (hydrated) return hydrated;
+        }
+        return { ...message, attachments: message.attachments ?? [] };
       },
       async markInFlightInterrupted(workspaceId) {
         return sqlite.transaction(() => {

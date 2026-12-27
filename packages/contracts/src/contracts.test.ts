@@ -965,6 +965,16 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     ).toEqual({ contentMd: 'Continue', writeWorktreeIds: ['wt_1'] });
     expect(SendCodeMessageInputSchema.safeParse({ contentMd: '   ' }).success).toBe(false);
     expect(
+      SendCodeMessageInputSchema.parse({ contentMd: '', attachmentIds: ['att_1'] }),
+    ).toEqual({ contentMd: '', attachmentIds: ['att_1'] });
+    expect(
+      CreateCodeSessionInputSchema.parse({
+        prompt: '',
+        attachmentDraftId: 'draft_1',
+        attachmentIds: ['att_1'],
+      }).attachmentIds,
+    ).toEqual(['att_1']);
+    expect(
       AddCodeSessionMountInputSchema.parse({ projectId: 'proj_2', createWorktree: false })
         .createWorktree,
     ).toBe(false);

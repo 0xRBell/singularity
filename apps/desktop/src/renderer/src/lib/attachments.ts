@@ -58,3 +58,16 @@ export function composerAttachmentIds(chips: ComposerAttachmentChip[]): string[]
     .map((chip) => chip.attachment?.id)
     .filter((id): id is string => Boolean(id));
 }
+
+export function canSendComposerPayload(text: string, chips: ComposerAttachmentChip[]): boolean {
+  if (!composerAttachmentsReady(chips)) return false;
+  return text.trim().length > 0 || composerAttachmentIds(chips).length > 0;
+}
+
+export function revokeComposerAttachmentPreviews(chips: readonly ComposerAttachmentChip[]): void {
+  for (const chip of chips) {
+    if (chip.previewUrl) {
+      URL.revokeObjectURL(chip.previewUrl);
+    }
+  }
+}
