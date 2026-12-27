@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+export const CodeBriefDeliverySchema = z.enum([
+  'open_pr',
+  'draft_pr',
+  'branch_only',
+  'none',
+]);
+export type CodeBriefDelivery = z.infer<typeof CodeBriefDeliverySchema>;
+
 export const CodeBriefSchema = z.object({
   goal: z.string().trim().min(1),
   projectId: z.string().min(1).optional(),
@@ -9,6 +17,7 @@ export const CodeBriefSchema = z.object({
   acceptanceCheck: z.string().trim().min(1),
   sharedDecisions: z.array(z.string()),
   skills: z.array(z.string().trim().min(1)).default([]).optional(),
+  delivery: CodeBriefDeliverySchema.optional(),
 });
 export type CodeBrief = z.infer<typeof CodeBriefSchema>;
 

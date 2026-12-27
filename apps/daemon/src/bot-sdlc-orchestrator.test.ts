@@ -547,7 +547,7 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
       conversation: emDirectChat,
       registeredProjects: [project],
     });
-    expect(prompt.stableText).toContain('## Code Session Management');
+    expect(prompt.stableText).toContain('## Agent Management');
     expect(prompt.fullText).toContain(project.rootPath);
   });
 

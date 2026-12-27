@@ -494,3 +494,139 @@ export function extractModelCatalog(params: {
     probedAt: now,
   };
 }
+
+export type ResolveModelAndEffortResult =
+  | {
+      ok: true;
+      model: string | null;
+      effort: string | null;
+      warnings: string[];
+    }
+  | {
+      ok: false;
+      field: 'model' | 'effort';
+      requested: string;
+      validOptions: string[];
+      error: string;
+    };
+
+/**
+ * Validates and normalizes an explicitly requested model and/or reasoning effort
+ * against a Provider Profile's probed model catalog.
+ *
+ * - Exact ID matches pass through unchanged.
+ * - Case-insensitive ID or display-name matches normalize to the canonical ID.
+ * - Unknown values fail fast with the list of valid IDs whenever the catalog has entries.
+ * - If no model catalog has been probed yet, explicit models pass through with a warning.
+ */
+export function resolveModelAndEffortAgainstCatalog(params: {
+  profileName: string;
+  catalog?: ProviderModelCatalog | null;
+  requestedModel?: string | null;
+  requestedEffort?: string | null;
+  fallbackModel?: string | null;
+}): ResolveModelAndEffortResult {
+  const { profileName, catalog, fallbackModel } = params;
+  const rawModel =
+    typeof params.requestedModel === 'string' && params.requestedModel.trim().length > 0
+      ? params.requestedModel.trim()
+      : null;
+  const rawEffort =
+    typeof params.requestedEffort === 'string' && params.requestedEffort.trim().length > 0
+      ? params.requestedEffort.trim()
+      : null;
+
+  const warnings: string[] = [];
+  let resolvedModel: string | null = rawModel;
+  let resolvedEffort: string | null = rawEffort;
+  let matchedModel: ProviderModelOption | undefined;
+
+  const catalogModels = catalog?.models ?? [];
+  if (rawModel !== null) {
+    if (catalogModels.length > 0) {
+      const lower = rawModel.toLowerCase();
+      matchedModel =
+        catalogModels.find((m) => m.id === rawModel) ??
+        catalogModels.find((m) => m.id.toLowerCase() === lower) ??
+        catalogModels.find((m) => m.name.toLowerCase() === lower);
+
+      if (!matchedModel) {
+        const validOptions = catalogModels.map((m) => m.id);
+        return {
+          ok: false,
+          field: 'model',
+          requested: rawModel,
+          validOptions,
+          error: `Unknown model "${rawModel}" for Provider Profile "${profileName}". Valid models: ${validOptions.join(', ')}`,
+        };
+      }
+      if (matchedModel.id !== rawModel) {
+        warnings.push(
+          `Normalized model "${rawModel}" to "${matchedModel.id}" for Provider Profile "${profileName}".`,
+        );
+      }
+      resolvedModel = matchedModel.id;
+    } else {
+      warnings.push(
+        `Provider Profile "${profileName}" has no probed model catalog; model "${rawModel}" could not be pre-validated.`,
+      );
+    }
+  } else if (catalogModels.length > 0) {
+    const effectiveModelId = fallbackModel?.trim() || catalog?.currentModelId || null;
+    if (effectiveModelId) {
+      const lower = effectiveModelId.toLowerCase();
+      matchedModel =
+        catalogModels.find((m) => m.id === effectiveModelId) ??
+        catalogModels.find((m) => m.id.toLowerCase() === lower);
+    }
+  }
+
+  if (rawEffort !== null) {
+    if (matchedModel?.supportsReasoning === false) {
+      return {
+        ok: false,
+        field: 'effort',
+        requested: rawEffort,
+        validOptions: [],
+        error: `Model "${matchedModel.id}" on Provider Profile "${profileName}" does not support reasoning effort selection.`,
+      };
+    }
+
+    const availableLevels =
+      matchedModel?.reasoningLevels && matchedModel.reasoningLevels.length > 0
+        ? matchedModel.reasoningLevels
+        : (catalog?.reasoningLevels ?? []);
+
+    if (availableLevels.length > 0) {
+      const lower = rawEffort.toLowerCase();
+      const matchedLevel =
+        availableLevels.find((lvl) => lvl.id === rawEffort) ??
+        availableLevels.find((lvl) => lvl.id.toLowerCase() === lower) ??
+        availableLevels.find((lvl) => lvl.name.toLowerCase() === lower);
+
+      if (!matchedLevel) {
+        const validOptions = availableLevels.map((lvl) => lvl.id);
+        return {
+          ok: false,
+          field: 'effort',
+          requested: rawEffort,
+          validOptions,
+          error: `Unknown effort "${rawEffort}" for Provider Profile "${profileName}"${matchedModel ? ` (model "${matchedModel.id}")` : ''}. Valid efforts: ${validOptions.join(', ')}`,
+        };
+      }
+      if (matchedLevel.id !== rawEffort) {
+        warnings.push(
+          `Normalized effort "${rawEffort}" to "${matchedLevel.id}" for Provider Profile "${profileName}".`,
+        );
+      }
+      resolvedEffort = matchedLevel.id;
+    }
+  }
+
+  return {
+    ok: true,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    warnings,
+  };
+}

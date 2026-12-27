@@ -376,6 +376,10 @@ const HARNESS_TOOL_DEFINITIONS = [
                   acceptanceCheck: { type: 'string' },
                   sharedDecisions: { type: 'array', items: { type: 'string' } },
                   skills: { type: 'array', items: { type: 'string' } },
+                  delivery: {
+                    type: 'string',
+                    enum: ['open_pr', 'draft_pr', 'branch_only', 'none'],
+                  },
                 },
                 required: ['goal', 'owns', 'constraints', 'acceptanceCheck', 'sharedDecisions'],
                 additionalProperties: false,
@@ -429,7 +433,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'archive_code_session',
     description:
-      'Archive a finished, idle Code Session (Agent) in a tree you manage, removing its clean managed Worktrees and clearing it from the active Agents list while preserving its transcript and Pull Request bindings. Refuses if the Agent (or any descendant) is running/waiting approval or has uncommitted changes in a managed Worktree.',
+      'Archive a finished, idle Agent in a tree you manage, removing its clean managed Worktrees and clearing it from the active Agents list while preserving its transcript and Pull Request bindings. Refuses if the Agent (or any descendant) is running/waiting approval, has uncommitted changes, has an OPEN Pull Request, or has unpushed/unmerged local commits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1620,7 +1624,7 @@ export class HarnessMcpServer {
       };
     }
 
-    await this.codeSessionOrchestrator.assertSubtreeIdleForArchive(
+    await this.codeSessionOrchestrator.assertSubtreeSafeForAutonomousArchive(
       session.workspaceId,
       codeSessionId,
     );

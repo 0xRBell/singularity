@@ -72,7 +72,6 @@
   let expandedChildrenBySession = $state<Record<string, boolean>>({});
   let busyActionBySession = $state<Record<string, 'stop' | 'unlink' | 'archive'>>({});
   let stoppingChildren = $state(false);
-  let combiningPr = $state(false);
   let actionError = $state<string | null>(null);
   let dirtyArchiveConfirm = $state<{
     sessionId: string;
@@ -247,21 +246,6 @@
       actionError = err instanceof Error ? err.message : 'Failed to stop child Agents';
     } finally {
       stoppingChildren = false;
-    }
-  }
-
-  async function handleCombinePr(): Promise<void> {
-    if (!standaloneRoot || combiningPr || projection.activeRows.length === 0) return;
-    combiningPr = true;
-    actionError = null;
-    try {
-      await codeSessionsStore.combinePullRequest(standaloneRoot.id, {
-        childSessionIds: projection.activeRows.map((row) => row.session.id),
-      });
-    } catch (err) {
-      actionError = err instanceof Error ? err.message : 'Failed to combine Pull Requests';
-    } finally {
-      combiningPr = false;
     }
   }
 
@@ -711,30 +695,17 @@
     </div>
   {/if}
 
-  {#if standaloneRoot && (projection.activeRows.length > 0 || showStopChildren)}
+  {#if standaloneRoot && showStopChildren}
     <div class="mb-2 flex shrink-0 flex-wrap items-center gap-1.5 {compactSheet ? 'px-3 pt-2' : ''}">
-      {#if projection.activeRows.length > 0}
-        <button
-          type="button"
-          disabled={combiningPr}
-          onclick={() => void handleCombinePr()}
-          class="inline-flex items-center gap-1 rounded-lg border border-base-content/8 bg-base-100/75 px-2 py-1 text-[11px] font-medium text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-45"
-        >
-          <GitPullRequest class="h-3 w-3 shrink-0 opacity-75" />
-          <span>{combiningPr ? 'Combining...' : 'Combine PRs'}</span>
-        </button>
-      {/if}
-      {#if showStopChildren}
-        <button
-          type="button"
-          disabled={stoppingChildren}
-          onclick={() => void handleStopChildren()}
-          class="inline-flex items-center gap-1 rounded-lg border border-error/25 bg-error/10 px-2 py-1 text-[11px] font-medium text-error transition-colors hover:bg-error/15 disabled:opacity-45"
-        >
-          <Square class="h-2.5 w-2.5 shrink-0 fill-current" />
-          <span>{stoppingChildren ? 'Stopping...' : 'Stop children'}</span>
-        </button>
-      {/if}
+      <button
+        type="button"
+        disabled={stoppingChildren}
+        onclick={() => void handleStopChildren()}
+        class="inline-flex items-center gap-1 rounded-lg border border-error/25 bg-error/10 px-2 py-1 text-[11px] font-medium text-error transition-colors hover:bg-error/15 disabled:opacity-45"
+      >
+        <Square class="h-2.5 w-2.5 shrink-0 fill-current" />
+        <span>{stoppingChildren ? 'Stopping...' : 'Stop children'}</span>
+      </button>
     </div>
   {/if}
 

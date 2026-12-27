@@ -14,6 +14,18 @@ export interface ProjectContextSummary {
   defaultBranch: string;
 }
 
+export interface ProviderProfileContextSummary {
+  id: string;
+  name: string;
+  driverId: string;
+  defaultModel: string | null;
+  childDefaultModel?: string | null;
+  defaultReasoningLevel?: string | null;
+  childDefaultReasoningLevel?: string | null;
+  models: string[];
+  reasoningLevels?: string[];
+}
+
 export interface ComposeSystemPromptInput {
   workspace: Workspace | null;
   bot: Bot;
@@ -24,6 +36,8 @@ export interface ComposeSystemPromptInput {
   enabledSkills?: SkillContextSummary[];
   /** Registered Projects in the Workspace (readable read-only by Bots). */
   registeredProjects?: ProjectContextSummary[];
+  /** Configured Provider Profiles in the Workspace (for dispatching Agents with valid model IDs). */
+  providerProfiles?: ProviderProfileContextSummary[];
   /** Relative paths inside bots/<slug>/memory/ (excluding handoff-*.md), sorted. */
   memoryFiles?: string[];
   /** Optional capped contents of bots/<slug>/memory/MEMORY.md. */
@@ -76,13 +90,14 @@ const SERVICE_USAGE_SECTION = [
 ].join('\n');
 
 const CODE_SESSION_MANAGEMENT_SECTION = [
-  '## Code Session Management',
-  'You can inspect registered Projects and spawn task-scoped Agents (via `launch_code_session`) whenever work benefits from a fresh context window, a different model/provider, or parallel execution.',
+  '## Agent Management',
+  'You can inspect registered Projects and dispatch task-scoped Agents (via `launch_code_session`) whenever work benefits from a fresh context window, a different Provider Profile/model, or parallel execution.',
   '- Registered Projects and the managed Worktrees of Agents you manage are readable read-only for planning and review; all repository edits happen inside repo-mounted Agents.',
-  '- Use `launch_code_session` to dispatch 1–12 Agents with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, and optional enabled `skills`). Supply `projectId` for repository work on an isolated Worktree, or omit `projectId` for a repo-less fresh-context Agent (research, analysis, writing, or MCP workflows with writable scratch + `workspace/shared/`).',
+  '- Use `launch_code_session` to dispatch 1–12 Agents with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, optional `delivery`: `open_pr` | `draft_pr` | `branch_only` | `none`, and optional enabled `skills`). Supply `projectId` for repository work on an isolated Worktree (branched from `baseBranch` or the Project default branch), or omit `projectId` for a repo-less fresh-context Agent (research, analysis, writing, or MCP workflows with writable scratch + `workspace/shared/`).',
+  '- Keep unrelated tasks on separate branches and Pull Requests. Omit `providerProfileId`, `model`, and `effort` to use configured defaults, or pick exact IDs from Available Provider Profiles in Dynamic Context (or `list_providers`) — never guess model strings.',
   '- Use `list_code_sessions` and `read_code_session` for compact Checklist, Pull Request, and status standups instead of polling. Use `steer_code_session` to redirect any Agent in a tree you manage.',
-  '- You auto-wake in one batched turn when your root Agents complete, fail, or escalate. Cap automated fix retries around 2 attempts per Agent before escalating unresolved issues to the human.',
-  '- Once a dispatched Agent\'s work is complete and reviewed (and no further steering is needed), call `archive_code_session` to vacuum its clean managed Worktrees and keep the active Agents list uncluttered.',
+  '- Parallel completions batch into one auto-wake when a wave settles; failures and escalations wake you immediately. Cap automated fix retries around 2 attempts per Agent before escalating unresolved issues to the human.',
+  '- Singularity automatically vacuums Agents once their Pull Requests are merged or closed. Do NOT call `archive_code_session` while an Agent has an open Pull Request or unpushed/unmerged commits; reserve it for abandoned/superseded Agents, repo-less tasks whose output is captured, or branches already merged.',
 ].join('\n');
 
 /**
@@ -124,6 +139,7 @@ export function composeSystemPromptParts(
     channelMemberBots,
     enabledSkills,
     registeredProjects,
+    providerProfiles,
     memoryFiles,
     memoryIndexContent,
     userRules,
@@ -279,11 +295,33 @@ export function composeSystemPromptParts(
   }
 
   if (registeredProjects && registeredProjects.length > 0) {
-    dynamicLines.push('Registered Projects (read-only inspection; edits via Code Sessions):');
+    dynamicLines.push('Registered Projects (read-only inspection; edits via Agents):');
     for (const project of registeredProjects) {
       dynamicLines.push(
         `- ${project.name} (id: ${project.id}, branch: ${project.defaultBranch}, path: "${project.rootPath}")`,
       );
+    }
+  }
+
+  if (providerProfiles && providerProfiles.length > 0) {
+    dynamicLines.push(
+      'Available Provider Profiles (omit overrides to use defaults, or pass exact IDs):',
+    );
+    for (const profile of providerProfiles) {
+      const details: string[] = [`id: ${profile.id}`, `driver: ${profile.driverId}`];
+      if (profile.defaultModel) details.push(`defaultModel: ${profile.defaultModel}`);
+      if (profile.childDefaultModel && profile.childDefaultModel !== profile.defaultModel) {
+        details.push(`childDefaultModel: ${profile.childDefaultModel}`);
+      }
+      if (profile.models.length > 0) {
+        const preview = profile.models.slice(0, 12).join(', ');
+        const suffix = profile.models.length > 12 ? `, … (+${profile.models.length - 12} more via list_providers)` : '';
+        details.push(`models: [${preview}${suffix}]`);
+      }
+      if (profile.reasoningLevels && profile.reasoningLevels.length > 0) {
+        details.push(`efforts: [${profile.reasoningLevels.join(', ')}]`);
+      }
+      dynamicLines.push(`- ${profile.name} (${details.join('; ')})`);
     }
   }
 

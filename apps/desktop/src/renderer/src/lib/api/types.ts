@@ -382,8 +382,6 @@ export type {
   CodeSessionTurnInitiator,
   CodeSessionTurnStartedPayload,
   CodeSessionUpdatedPayload,
-  CombinePullRequestInput,
-  CombinePullRequestResponse,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   DeleteCodeSessionInput,

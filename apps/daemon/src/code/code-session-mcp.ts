@@ -18,9 +18,50 @@ interface JsonRpcIncoming {
 
 const CODE_SESSION_TOOL_DEFINITIONS = [
   {
+    name: 'list_providers',
+    description:
+      'List configured Provider Profiles in this Workspace along with their default/child-default models and probed model/effort catalog IDs. Call this before overriding providerProfileId, model, or effort on spawn_code_session.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_children',
+    description:
+      'List your direct child Agents with their status, branch, committed change summary, Checklist progress, Pull Request bindings, and pending Approval count.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeArchived: {
+          type: 'boolean',
+          description: 'Include archived direct children (default false).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'read_child_session',
+    description:
+      'Read structured status metadata, mounted Worktrees, committed branch summary, Pull Request bindings, Checklist progress, and recent message summaries for a direct child Agent. Refuses non-direct children.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetCodeSessionId: {
+          type: 'string',
+          description: 'ID of a direct child Agent.',
+        },
+      },
+      required: ['targetCodeSessionId'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'spawn_code_session',
     description:
-      'Spawn 1–12 child Code Sessions with snapshot Briefs. Supervised parents raise one editable split Approval. Auto parents spawn immediately. Overlapping owns paths warn and do not block.',
+      'Spawn 1–12 child Agents with snapshot Briefs. Each repo-mounted child gets its own fresh branch and managed Worktree branched from baseBranch (defaulting to the Project default branch). Supervised parents raise one editable split Approval; Auto parents spawn immediately. Overlapping owns paths warn and do not block. Omit providerProfileId/model/effort to use configured defaults, or use exact IDs from list_providers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -48,6 +89,10 @@ const CODE_SESSION_TOOL_DEFINITIONS = [
                   acceptanceCheck: { type: 'string' },
                   sharedDecisions: { type: 'array', items: { type: 'string' } },
                   skills: { type: 'array', items: { type: 'string' } },
+                  delivery: {
+                    type: 'string',
+                    enum: ['open_pr', 'draft_pr', 'branch_only', 'none'],
+                  },
                 },
                 required: ['goal', 'owns', 'constraints', 'acceptanceCheck', 'sharedDecisions'],
                 additionalProperties: false,
@@ -94,7 +139,7 @@ const CODE_SESSION_TOOL_DEFINITIONS = [
   {
     name: 'archive_code_session',
     description:
-      'Archive a finished, idle direct child Code Session (Agent), removing its clean managed Worktrees while preserving its transcript and Pull Request bindings. Refuses if the target is not a direct child, is running/waiting approval, or has uncommitted changes.',
+      'Archive a finished, idle direct child Agent, removing its clean managed Worktrees while preserving its transcript and Pull Request bindings. Refuses if the target is not a direct child, is running/waiting approval, has uncommitted changes, has an OPEN Pull Request, or has unpushed/unmerged local commits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -228,6 +273,48 @@ export class CodeSessionMcpServer {
     }
 
     try {
+      if (toolName === 'list_providers') {
+        const result = await this.orchestrator.listProviderProfilesForAgent(session.workspaceId);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structured: result,
+        };
+      }
+
+      if (toolName === 'list_children') {
+        const includeArchived = args.includeArchived === true;
+        const result = await this.orchestrator.listDirectChildrenForParent(
+          session.workspaceId,
+          session.codeSessionId,
+          { includeArchived },
+        );
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structured: result,
+        };
+      }
+
+      if (toolName === 'read_child_session') {
+        const targetCodeSessionId =
+          typeof args.targetCodeSessionId === 'string' ? args.targetCodeSessionId.trim() : '';
+        if (!targetCodeSessionId) {
+          throw new CodeSessionError(
+            400,
+            'INVALID_STATE',
+            'read_child_session requires targetCodeSessionId',
+          );
+        }
+        const result = await this.orchestrator.readDirectChildForParent(
+          session.workspaceId,
+          session.codeSessionId,
+          targetCodeSessionId,
+        );
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structured: result,
+        };
+      }
+
       if (toolName === 'spawn_code_session') {
         const parent = await this.orchestrator.getCodeSession(
           session.workspaceId,

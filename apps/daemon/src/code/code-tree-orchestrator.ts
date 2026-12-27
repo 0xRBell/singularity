@@ -1,13 +1,15 @@
 import crypto from 'node:crypto';
+import { resolveModelAndEffortAgainstCatalog } from '@singularity/acp';
 import {
   CodeBriefSchema,
   SpawnCodeSessionInputSchema,
+  summarizeChecklistProgress,
+  type ChecklistProgressSummary,
   type CodeBrief,
   type CodeMessage,
   type CodeSession,
   type CodeSessionMountDetail,
   type CodeSessionTurnInitiator,
-  type CombinePullRequestInput,
   type EditedSplitPayload,
   type Project,
   type ProviderProfile,
@@ -25,7 +27,7 @@ import {
   formatProposedSplitNote,
   parseStoredBrief,
 } from './orchestration-protocol.js';
-import { selectDefaultWorktree } from './pull-request-bindings.js';
+import { selectDefaultWorktree, toPullRequestBinding } from './pull-request-bindings.js';
 
 export type SpawnCaller = 'tool' | 'human';
 
@@ -39,6 +41,7 @@ export interface SpawnChildrenResult {
     turnId: string | null;
   }>;
   overlapWarnings: string[];
+  warnings?: string[];
   approvalId?: string;
   unattendedSpawnCount?: number;
 }
@@ -54,6 +57,7 @@ export interface CodeTreeHost {
   approvalGate: ApprovalGate;
   wsHub: WsHub;
   appInternalRoot: string;
+  hasDriver?(driverId: string): boolean;
   getRuntimeState(codeSessionId: string): 'idle' | 'running' | 'waiting_approval';
   isTurnActive(codeSessionId: string): boolean;
   hydrateMounts(codeSessionId: string): Promise<CodeSessionMountDetail[]>;
@@ -85,15 +89,30 @@ export interface CodeTreeHost {
   ): Promise<Array<{ worktree: Worktree; project: Project }>>;
 }
 
+interface WakePullRequestSummary {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  glance: string;
+  baseRefName?: string | null;
+}
+
 interface WakePayload {
+  title?: string;
   summary: string;
   branch: string | null;
+  commitSummary?: string | null;
+  diffStat?: string | null;
   pullRequestUrl: string | null;
+  pullRequests?: WakePullRequestSummary[];
+  checklistProgress?: ChecklistProgressSummary | null;
   remainingWork: string;
 }
 
 export class CodeTreeOrchestrator {
   private readonly delivering = new Set<string>();
+  private readonly launchingParents = new Set<string>();
 
   constructor(private readonly host: CodeTreeHost) {}
 
@@ -109,7 +128,7 @@ export class CodeTreeOrchestrator {
     }
     const parent = await this.requireActiveSession(workspaceId, parentCodeSessionId);
     const overlapWarnings = detectOwnsOverlapWarnings(parsed.data.children);
-    await this.validateSpawnSpecs(workspaceId, parent, parsed.data.children);
+    const warnings = await this.validateSpawnSpecs(workspaceId, parent, parsed.data.children);
 
     if (opts.caller === 'tool' && parent.autonomyPolicy === 'code_default') {
       const approval = await this.host.approvalGate.createStandaloneApproval({
@@ -133,6 +152,7 @@ export class CodeTreeOrchestrator {
         status: 'pending_approval',
         children: [],
         overlapWarnings,
+        ...(warnings.length > 0 ? { warnings } : {}),
         approvalId: approval.id,
       };
     }
@@ -144,7 +164,9 @@ export class CodeTreeOrchestrator {
         parsed.data.children,
         overlapWarnings,
       );
-      if (pause) return pause;
+      if (pause) {
+        return warnings.length > 0 ? { ...pause, warnings } : pause;
+      }
     }
 
     const spawned = await this.launchChildren(workspaceId, parent, parsed.data.children);
@@ -160,7 +182,12 @@ export class CodeTreeOrchestrator {
       await this.resetUnattendedCount(parent.id);
     }
 
-    return { status: 'spawned', children: spawned, overlapWarnings };
+    return {
+      status: 'spawned',
+      children: spawned,
+      overlapWarnings,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
   }
 
   public async resolveCodeSplit(
@@ -317,22 +344,80 @@ export class CodeTreeOrchestrator {
     return { messageId: message.id, delivered: 'triggered' };
   }
 
-  public async onTurnSettled(
+  public async recordTurnSettledWake(
     workspaceId: string,
     codeSessionId: string,
     outcome: 'completed' | 'failed' | 'interrupted',
     summary: string,
-  ): Promise<void> {
+  ): Promise<{ parentCodeSessionId: string | null }> {
     const session = await this.host.storage.repos.codeSessions.getById(codeSessionId);
-    if (!session || session.workspaceId !== workspaceId) return;
+    if (!session || session.workspaceId !== workspaceId) {
+      return { parentCodeSessionId: null };
+    }
 
     if (session.parentCodeSessionId && (outcome === 'completed' || outcome === 'failed')) {
-      const mounts = await this.host.hydrateMounts(session.id);
+      const [mounts, prRecords] = await Promise.all([
+        this.host.hydrateMounts(session.id),
+        this.host.storage.repos.pullRequestBindings.listByCodeSession(session.id),
+      ]);
       const defaultWt = selectDefaultWorktree(mounts);
+      const pullRequests: WakePullRequestSummary[] = prRecords.map((record) => {
+        const binding = toPullRequestBinding(record);
+        return {
+          number: binding.number,
+          title: binding.title,
+          url: binding.url,
+          state: binding.state,
+          glance: binding.glance,
+          baseRefName: binding.baseRefName ?? null,
+        };
+      });
+      const primaryPr =
+        pullRequests.find((pr) => pr.state === 'OPEN') ?? pullRequests[0] ?? null;
+
+      let commitSummary: string | null = null;
+      let diffStat: string | null = null;
+      if (defaultWt) {
+        const brief = parseStoredBrief(session.briefJson);
+        const project = await this.host.storage.repos.projects.getById(defaultWt.projectId);
+        const baseRef = brief?.baseBranch ?? project?.defaultBranch ?? 'main';
+        try {
+          const commits = await this.host.gitWorktree.getBranchCommitSummary(
+            defaultWt.path,
+            baseRef,
+          );
+          if (commits) {
+            if (commits.commitsAhead > 0) {
+              const pushNote = commits.pushed
+                ? 'pushed'
+                : `${commits.unpushedCommits} unpushed`;
+              commitSummary = `${commits.commitsAhead} commit${commits.commitsAhead === 1 ? '' : 's'} ahead of ${commits.baseRef} (${commits.filesChanged} file${commits.filesChanged === 1 ? '' : 's'}, +${commits.insertions}/-${commits.deletions}, ${pushNote})`;
+            } else {
+              commitSummary = `0 commits ahead of ${commits.baseRef}`;
+            }
+          }
+        } catch {
+          commitSummary = null;
+        }
+        try {
+          const diff = await this.host.gitWorktree.getWorktreeDiff(defaultWt.path);
+          if (diff.summary.filesChanged > 0) {
+            diffStat = `${diff.summary.filesChanged} uncommitted file${diff.summary.filesChanged === 1 ? '' : 's'} (+${diff.summary.insertions}/-${diff.summary.deletions})`;
+          }
+        } catch {
+          diffStat = null;
+        }
+      }
+
       const payload: WakePayload = {
+        title: session.title,
         summary,
         branch: defaultWt?.branch ?? null,
-        pullRequestUrl: null,
+        commitSummary,
+        diffStat,
+        pullRequestUrl: primaryPr?.url ?? null,
+        pullRequests,
+        checklistProgress: summarizeChecklistProgress(session.checklist),
         remainingWork: outcome === 'failed' ? summary : '',
       };
       await this.host.storage.repos.codeSessionPendingWakes.insert({
@@ -347,14 +432,30 @@ export class CodeTreeOrchestrator {
       });
     }
 
+    return { parentCodeSessionId: session.parentCodeSessionId };
+  }
+
+  public async onTurnSettled(
+    workspaceId: string,
+    codeSessionId: string,
+    outcome: 'completed' | 'failed' | 'interrupted',
+    summary: string,
+  ): Promise<void> {
+    const { parentCodeSessionId } = await this.recordTurnSettledWake(
+      workspaceId,
+      codeSessionId,
+      outcome,
+      summary,
+    );
     await this.deliverQueuedWakes(workspaceId, codeSessionId);
-    if (session.parentCodeSessionId) {
-      await this.deliverQueuedWakes(workspaceId, session.parentCodeSessionId);
+    if (parentCodeSessionId) {
+      await this.deliverQueuedWakes(workspaceId, parentCodeSessionId);
     }
   }
 
   public async deliverQueuedWakes(workspaceId: string, targetCodeSessionId: string): Promise<void> {
     if (this.delivering.has(targetCodeSessionId)) return;
+    if (this.launchingParents.has(targetCodeSessionId)) return;
     if (this.host.isTurnActive(targetCodeSessionId)) return;
     if (this.host.getRuntimeState(targetCodeSessionId) !== 'idle') return;
 
@@ -362,6 +463,24 @@ export class CodeTreeOrchestrator {
       targetCodeSessionId,
     );
     if (wakes.length === 0) return;
+
+    // Wave-coalesced wakes: hold `child_completed` wakes while sibling children
+    // are still running so parallel waves settle in one batched parent turn.
+    // Explicit messages and child failures always wake immediately.
+    const allCompletedOnly = wakes.every((w) => w.kind === 'child_completed');
+    if (allCompletedOnly) {
+      const activeChildren = await this.host.storage.repos.codeSessions.listChildren(
+        targetCodeSessionId,
+      );
+      const anySiblingStillRunning = activeChildren.some(
+        (child) =>
+          child.status === 'active' &&
+          (this.host.isTurnActive(child.id) || this.host.getRuntimeState(child.id) !== 'idle'),
+      );
+      if (anySiblingStillRunning) {
+        return;
+      }
+    }
 
     this.delivering.add(targetCodeSessionId);
     try {
@@ -481,68 +600,6 @@ export class CodeTreeOrchestrator {
     };
   }
 
-  public async combinePullRequest(
-    workspaceId: string,
-    codeSessionId: string,
-    input: CombinePullRequestInput,
-  ): Promise<{ turnId: string; worktreeId: string }> {
-    const parent = await this.requireActiveSession(workspaceId, codeSessionId);
-    const children = await this.host.storage.repos.codeSessions.listChildren(parent.id, {
-      includeArchived: true,
-    });
-    const childIds = new Set(children.map((c) => c.id));
-    for (const childId of input.childSessionIds) {
-      if (!childIds.has(childId)) {
-        throw new CodeSessionError(
-          400,
-          'INVALID_STATE',
-          `Code Session ${childId} is not a direct child of ${parent.id}`,
-        );
-      }
-    }
-    const mounts = await this.host.hydrateMounts(parent.id);
-    const defaultWt = selectDefaultWorktree(mounts);
-    if (!defaultWt) {
-      throw new CodeSessionError(409, 'INVALID_STATE', 'Parent Code Session has no Default Worktree');
-    }
-    const branches: string[] = [];
-    for (const childId of input.childSessionIds) {
-      const childMounts = await this.host.hydrateMounts(childId);
-      const childWt = selectDefaultWorktree(childMounts);
-      if (childWt?.branch) branches.push(childWt.branch);
-    }
-    const prompt = [
-      '## Combine Pull Request',
-      'The human asked you to combine child branches into one Pull Request.',
-      `Child branches: ${branches.join(', ') || '(none found)'}`,
-      input.baseBranch ? `Base branch: ${input.baseBranch}` : null,
-      input.branch ? `Target branch: ${input.branch}` : null,
-      input.title ? `Title: ${input.title}` : null,
-      'Use or create a managed Worktree, merge the named child branches, resolve conflicts, and open one combined Pull Request.',
-      'Leave the child Pull Requests open.',
-    ]
-      .filter(Boolean)
-      .join('\n');
-    const message: CodeMessage = {
-      id: `cmsg_${crypto.randomUUID()}`,
-      workspaceId,
-      codeSessionId: parent.id,
-      counterpartCodeSessionId: null,
-      authorKind: 'human',
-      authorId: 'local-owner',
-      turnId: null,
-      status: 'completed',
-      contentMd: prompt,
-      blocks: [],
-      createdAt: new Date().toISOString(),
-    };
-    await this.host.storage.repos.codeMessages.upsert(message);
-    const sent = await this.host.startTurnWithExistingMessage(workspaceId, parent.id, message, {
-      initiator: 'human',
-    });
-    return { turnId: sent.turnId, worktreeId: defaultWt.id };
-  }
-
   private async maybePauseAutonomousSpawn(
     workspaceId: string,
     parent: CodeSession,
@@ -587,8 +644,15 @@ export class CodeTreeOrchestrator {
     workspaceId: string,
     parent: CodeSession,
     children: SpawnChildSpec[],
-  ): Promise<void> {
+  ): Promise<string[]> {
     const parentProject = await this.resolveParentProject(parent);
+    const worktreesByProject = new Map<
+      string,
+      Awaited<ReturnType<GitWorktreeService['listGitWorktrees']>>
+    >();
+    const seenExplicitBranches = new Set<string>();
+    const warnings: string[] = [];
+
     for (const child of children) {
       const brief = CodeBriefSchema.parse(child.brief);
       const projectId = child.projectId ?? brief.projectId ?? parentProject?.id;
@@ -599,23 +663,88 @@ export class CodeTreeOrchestrator {
           'SpawnChildSpec.projectId must match brief.projectId',
         );
       }
-      if (!projectId && (child.baseBranch || brief.baseBranch || child.branch)) {
+      const explicitBase = child.baseBranch ?? brief.baseBranch;
+      if (!projectId && (explicitBase || child.branch)) {
         throw new CodeSessionError(
           400,
           'INVALID_STATE',
           'baseBranch and branch require a projectId',
         );
       }
-      if (projectId) {
-        const project = await this.host.storage.repos.projects.getById(projectId);
-        if (!project || project.workspaceId !== workspaceId) {
-          throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
-        }
+
+      const profile = await this.resolveChildProfile(workspaceId, parent, child.providerProfileId);
+      if (this.host.hasDriver && !this.host.hasDriver(profile.driverId)) {
+        throw new CodeSessionError(400, 'INVALID_STATE', `Driver not found: ${profile.driverId}`);
       }
+
+      const modelCheck = resolveModelAndEffortAgainstCatalog({
+        profileName: profile.name,
+        catalog: profile.modelCatalog,
+        requestedModel: child.model,
+        requestedEffort: child.effort,
+        fallbackModel: profile.childDefaultModel ?? profile.defaultModel ?? null,
+      });
+      if (!modelCheck.ok) {
+        throw new CodeSessionError(400, 'INVALID_MODEL', modelCheck.error, {
+          field: modelCheck.field,
+          requested: modelCheck.requested,
+          validOptions: modelCheck.validOptions,
+        });
+      }
+      warnings.push(...modelCheck.warnings);
+
       if (this.host.validateBriefSkills && brief.skills && brief.skills.length > 0) {
         await this.host.validateBriefSkills(workspaceId, brief.skills);
       }
+
+      if (!projectId) {
+        continue;
+      }
+
+      const project = await this.host.storage.repos.projects.getById(projectId);
+      if (!project || project.workspaceId !== workspaceId) {
+        throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
+      }
+
+      if (explicitBase) {
+        const exists = await this.host.gitWorktree.refExists(project.rootPath, explicitBase);
+        if (!exists) {
+          throw new CodeSessionError(
+            400,
+            'INVALID_STATE',
+            `Base branch or ref not found in Project "${project.name}": ${explicitBase}`,
+          );
+        }
+      }
+
+      if (child.branch?.trim()) {
+        const branchName = child.branch.trim();
+        const branchKey = `${project.id}:${branchName}`;
+        if (seenExplicitBranches.has(branchKey)) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Duplicate branch "${branchName}" in spawn batch`,
+          );
+        }
+        seenExplicitBranches.add(branchKey);
+
+        let existingWorktrees = worktreesByProject.get(project.id);
+        if (!existingWorktrees) {
+          existingWorktrees = await this.host.gitWorktree.listGitWorktrees(project.rootPath);
+          worktreesByProject.set(project.id, existingWorktrees);
+        }
+        if (existingWorktrees.some((wt) => wt.branch === branchName)) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Branch ${branchName} is already checked out in another Worktree`,
+          );
+        }
+      }
     }
+
+    return warnings;
   }
 
   private async launchChildren(
@@ -638,9 +767,15 @@ export class CodeTreeOrchestrator {
       worktreeId: string | null;
       turnId: string | null;
     }> = [];
-    for (const spec of children) {
-      spawned.push(await this.launchOneChild(workspaceId, parent, spec));
+    this.launchingParents.add(parent.id);
+    try {
+      for (const spec of children) {
+        spawned.push(await this.launchOneChild(workspaceId, parent, spec));
+      }
+    } finally {
+      this.launchingParents.delete(parent.id);
     }
+    void this.deliverQueuedWakes(workspaceId, parent.id).catch(() => undefined);
     return spawned;
   }
 
@@ -667,14 +802,27 @@ export class CodeTreeOrchestrator {
 
     const profile = await this.resolveChildProfile(workspaceId, parent, spec.providerProfileId);
     const driverSupportsCodeMode = Boolean(profile.capabilities.supportsCodeMode);
+    const normalizedOptions = resolveModelAndEffortAgainstCatalog({
+      profileName: profile.name,
+      catalog: profile.modelCatalog,
+      requestedModel: spec.model,
+      requestedEffort: spec.effort,
+      fallbackModel: profile.childDefaultModel ?? profile.defaultModel ?? null,
+    });
+    if (!normalizedOptions.ok) {
+      throw new CodeSessionError(400, 'INVALID_MODEL', normalizedOptions.error, {
+        field: normalizedOptions.field,
+        requested: normalizedOptions.requested,
+        validOptions: normalizedOptions.validOptions,
+      });
+    }
     const model =
-      spec.model != null && spec.model.trim() !== ''
-        ? spec.model.trim()
-        : (profile.childDefaultModel ?? profile.defaultModel ?? null);
+      normalizedOptions.model ?? profile.childDefaultModel ?? profile.defaultModel ?? null;
     const effort =
-      spec.effort != null && spec.effort.trim() !== ''
-        ? spec.effort.trim()
-        : (profile.childDefaultReasoningLevel ?? profile.defaultReasoningLevel ?? null);
+      normalizedOptions.effort ??
+      profile.childDefaultReasoningLevel ??
+      profile.defaultReasoningLevel ??
+      null;
 
     const slug = deriveCodeSessionSlug(spec.title);
     const now = new Date().toISOString();
@@ -682,25 +830,8 @@ export class CodeTreeOrchestrator {
     let createdWorktree: { path: string; branch: string | null } | null = null;
 
     if (project) {
-      const parentMounts = await this.host.hydrateMounts(parent.id);
-      const parentDefault = selectDefaultWorktree(parentMounts);
-      const baseBranch = spec.baseBranch ?? brief.baseBranch;
-      let resolvedBase = baseBranch;
-      if (!resolvedBase) {
-        if (parentDefault && parentDefault.projectId === project.id) {
-          const head = await this.host.gitWorktree.getCurrentBranch(parentDefault.path);
-          if (!head) {
-            throw new CodeSessionError(
-              409,
-              'PARENT_HEAD_UNAVAILABLE',
-              'Parent Default Worktree HEAD is missing or detached',
-            );
-          }
-          resolvedBase = head;
-        } else {
-          resolvedBase = project.defaultBranch;
-        }
-      }
+      const explicitBase = spec.baseBranch ?? brief.baseBranch;
+      const resolvedBase = explicitBase ?? project.defaultBranch;
 
       const intendedBranch = spec.branch?.trim() || `singularity/${slug}`;
       const existingWorktrees = await this.host.gitWorktree.listGitWorktrees(project.rootPath);
@@ -717,9 +848,10 @@ export class CodeTreeOrchestrator {
         project,
         appInternalRoot: this.host.appInternalRoot,
         slug,
-        baseBranch: resolvedBase,
+        ...(explicitBase ? { baseBranch: explicitBase } : { baseBranch: undefined }),
         ...(spec.branch?.trim() ? { explicitBranch: spec.branch.trim() } : {}),
       });
+      void resolvedBase;
       if (created.reusedExisting) {
         throw new CodeSessionError(
           409,
@@ -904,7 +1036,7 @@ export class CodeTreeOrchestrator {
     target: CodeSession,
     wakes: CodeSessionPendingWake[],
   ): Promise<string> {
-    const lines = ['## Queued Code Session wakes'];
+    const lines = ['## Queued Agent Wakes'];
     for (const wake of wakes) {
       if (wake.kind === 'message' && wake.codeMessageId) {
         const message = await this.host.storage.repos.codeMessages.getById(wake.codeMessageId);
@@ -924,10 +1056,33 @@ export class CodeTreeOrchestrator {
       } catch {
         // keep defaults
       }
-      lines.push(
-        `- ${wake.kind} from ${wake.sourceCodeSessionId}: ${payload.summary || '(no summary)'}`,
-      );
-      if (payload.branch) lines.push(`  Branch: ${payload.branch}`);
+      const headerTitle = payload.title
+        ? `${payload.title} (${wake.sourceCodeSessionId})`
+        : wake.sourceCodeSessionId;
+      const metaParts: string[] = [];
+      if (payload.branch) metaParts.push(`branch: ${payload.branch}`);
+      if (payload.commitSummary) metaParts.push(payload.commitSummary);
+      if (payload.diffStat) metaParts.push(payload.diffStat);
+      if (payload.checklistProgress) {
+        const cp = payload.checklistProgress;
+        metaParts.push(
+          `checklist: ${cp.completed}/${cp.total}${cp.currentStepTitle ? ` (${cp.currentStepTitle})` : ''}`,
+        );
+      }
+      const metaSuffix = metaParts.length > 0 ? ` [${metaParts.join(' · ')}]` : '';
+      lines.push(`- [${wake.kind}] ${headerTitle}${metaSuffix}`);
+      if (payload.pullRequests && payload.pullRequests.length > 0) {
+        for (const pr of payload.pullRequests) {
+          const basePart = pr.baseRefName ? ` -> ${pr.baseRefName}` : '';
+          lines.push(`  Pull Request #${pr.number} (${pr.glance}${basePart}): ${pr.url}`);
+        }
+      } else if (payload.pullRequestUrl) {
+        lines.push(`  Pull Request: ${payload.pullRequestUrl}`);
+      }
+      lines.push(`  Summary: ${payload.summary || '(no summary)'}`);
+      if (wake.kind === 'child_failed' && payload.remainingWork && payload.remainingWork !== payload.summary) {
+        lines.push(`  Remaining/Error: ${payload.remainingWork}`);
+      }
     }
 
     const children = await this.host.storage.repos.codeSessions.listChildren(target.id);

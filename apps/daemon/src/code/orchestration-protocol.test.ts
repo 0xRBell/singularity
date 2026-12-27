@@ -16,11 +16,16 @@ const brief = {
 };
 
 describe('orchestration protocol', () => {
-  it('includes solo work, wave splits, branch-ref inspection, and no silent guesses', () => {
+  it('includes solo work, branch topology, provider discovery, inspection, and safe archiving', () => {
     expect(ORCHESTRATION_PROTOCOL).toContain('Work solo');
     expect(ORCHESTRATION_PROTOCOL).toContain('1–12 children');
+    expect(ORCHESTRATION_PROTOCOL).toContain('do NOT merge unrelated child branches');
+    expect(ORCHESTRATION_PROTOCOL).toContain('list_providers');
+    expect(ORCHESTRATION_PROTOCOL).toContain('list_children');
+    expect(ORCHESTRATION_PROTOCOL).toContain('read_child_session');
     expect(ORCHESTRATION_PROTOCOL).toContain('git diff');
     expect(ORCHESTRATION_PROTOCOL).toContain('Never silently guess');
+    expect(ORCHESTRATION_PROTOCOL).toContain('Do NOT call `archive_code_session` while a child has an open Pull Request');
   });
 
   it('records a proposed split so a denial can leave it in the parent transcript', () => {
@@ -32,11 +37,16 @@ describe('orchestration protocol', () => {
     expect(text).toContain('Owns: src/denied');
   });
 
-  it('formats a snapshot Brief opening context', () => {
-    const text = formatBriefOpeningContext(brief);
+  it('formats a snapshot Brief opening context including delivery mode', () => {
+    const text = formatBriefOpeningContext({ ...brief, delivery: 'open_pr' });
     expect(text).toContain('Goal: Add the tree runtime');
     expect(text).toContain('Owns: apps/daemon/src/code');
+    expect(text).toContain('Delivery: open_pr');
     expect(text).toContain('This Brief is a snapshot');
+
+    expect(formatBriefOpeningContext({ ...brief, delivery: 'draft_pr' })).toContain('Delivery: draft_pr');
+    expect(formatBriefOpeningContext({ ...brief, delivery: 'branch_only' })).toContain('Delivery: branch_only');
+    expect(formatBriefOpeningContext({ ...brief, delivery: 'none' })).toContain('Delivery: none');
   });
 
   it('warns on overlapping owns without requiring a spawn block', () => {

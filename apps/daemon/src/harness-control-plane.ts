@@ -559,10 +559,15 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'list_providers',
     description:
-      'List installed ACP Provider Drivers and configured Provider Profiles (including available models; raw secrets are never returned).',
+      'List configured Provider Profiles (including available model/effort catalogs; raw secrets are never returned). Pass includeDetection: true to also probe installed ACP Driver binaries.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        includeDetection: {
+          type: 'boolean',
+          description: 'When true, probe installed ACP Driver binaries (default false).',
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -2224,20 +2229,23 @@ export async function executeControlPlaneTool(
     // -------------------------------------------------------------------------
     case 'list_providers': {
       const profiles = await deps.storage.repos.providerProfiles.list(session.workspaceId);
+      const includeDetection = args.includeDetection === true;
       const drivers = deps.runtime
         ? await Promise.all(
             deps.runtime.listDrivers().map(async (driver) => {
-              let detection: DetectionResult;
-              try {
-                detection = await driver.detectInstallation();
-              } catch {
-                detection = { driverId: driver.id, installed: false };
+              let detection: DetectionResult | undefined;
+              if (includeDetection) {
+                try {
+                  detection = await driver.detectInstallation();
+                } catch {
+                  detection = { driverId: driver.id, installed: false };
+                }
               }
               return {
                 id: driver.id,
                 displayName: driver.displayName,
                 transport: driver.transport,
-                detection,
+                ...(detection ? { detection } : {}),
               };
             }),
           )

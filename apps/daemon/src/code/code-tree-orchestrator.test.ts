@@ -634,10 +634,10 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     parentGate.release();
     await waitFor(
       () => promptsByCwd.get(heldParentCwd!) ?? [],
-      (prompts) => prompts.some((text) => text.includes('Queued Code Session wakes')),
+      (prompts) => prompts.some((text) => text.includes('Queued Agent Wakes')),
     );
     const wake = (promptsByCwd.get(heldParentCwd!) ?? []).find((text) =>
-      text.includes('Queued Code Session wakes'),
+      text.includes('Queued Agent Wakes'),
     )!;
     for (const child of spawned.children) {
       expect(wake).toContain(child.id);

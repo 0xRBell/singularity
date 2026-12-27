@@ -1450,9 +1450,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
   it('validates Phase 7 orchestration contracts, spawn pause default, and parent Pull Request rollup', async () => {
     const {
       ApprovalCategorySchema,
+      CodeBriefDeliverySchema,
       CodeBriefSchema,
       CodeSessionSchema,
-      CombinePullRequestInputSchema,
       EditedSplitPayloadSchema,
       ProviderProfileSchema,
       ResolveApprovalInputSchema,
@@ -1480,8 +1480,11 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       constraints: ['Do not change Phase 6 root launch'],
       acceptanceCheck: 'Migration v10 tests pass',
       sharedDecisions: ['One Code Session type'],
+      delivery: 'open_pr',
     });
     expect(brief.projectId).toBeUndefined();
+    expect(brief.delivery).toBe('open_pr');
+    expect(CodeBriefDeliverySchema.parse('draft_pr')).toBe('draft_pr');
     expect(
       SpawnChildSpecSchema.parse({
         title: 'Storage',
@@ -1499,9 +1502,6 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         editedSplit: { children: [{ title: 'Storage', brief }] },
       }).editedSplit?.children,
     ).toHaveLength(1);
-    expect(CombinePullRequestInputSchema.parse({ childSessionIds: ['cs_child'] }).childSessionIds).toEqual(
-      ['cs_child'],
-    );
 
     const session = CodeSessionSchema.parse({
       id: 'cs_1',
