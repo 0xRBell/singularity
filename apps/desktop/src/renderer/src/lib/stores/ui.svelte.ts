@@ -1,5 +1,11 @@
 import type { WsConnectionState } from '../api/client';
 import {
+  loadCollapsedProjects,
+  pruneCollapsedProjects as pruneCollapsedProjectsMap,
+  saveCollapsedProjects,
+  setProjectCollapsedInMap,
+} from '../code-rail-state';
+import {
   closeTabInList,
   isStandaloneTreeContextKey,
   loadTeamCollapsed,
@@ -49,11 +55,17 @@ function loadInitialTeamCollapsed(): boolean {
   return loadTeamCollapsed(window.localStorage);
 }
 
+function loadInitialCollapsedProjects(): Record<string, boolean> {
+  if (typeof window === 'undefined') return {};
+  return loadCollapsedProjects(window.localStorage);
+}
+
 class UiStore {
   theme = $state<AppTheme>(loadInitialTheme());
   activeView = $state<MainView>('chat');
   leftRailOpen = $state(true);
   leftRailTeamCollapsed = $state<boolean>(loadInitialTeamCollapsed());
+  collapsedProjects = $state<Record<string, boolean>>(loadInitialCollapsedProjects());
   inspectorOpen = $state(false);
   inspectorTab = $state<InspectorTab>('details');
   codeInspectorTab = $state<CodeInspectorTab>('worktree');
@@ -113,6 +125,41 @@ class UiStore {
 
   toggleLeftRailTeamCollapsed(): void {
     this.setLeftRailTeamCollapsed(!this.leftRailTeamCollapsed);
+  }
+
+  isProjectCollapsed(projectId: string): boolean {
+    return Boolean(this.collapsedProjects[projectId]);
+  }
+
+  setProjectCollapsed(projectId: string, collapsed: boolean): void {
+    if (!projectId) return;
+    if (Boolean(this.collapsedProjects[projectId]) === collapsed) return;
+    this.collapsedProjects = setProjectCollapsedInMap(
+      this.collapsedProjects,
+      projectId,
+      collapsed,
+    );
+    if (typeof window !== 'undefined') {
+      saveCollapsedProjects(window.localStorage, this.collapsedProjects);
+    }
+  }
+
+  toggleProjectCollapsed(projectId: string): void {
+    this.setProjectCollapsed(projectId, !this.isProjectCollapsed(projectId));
+  }
+
+  expandProject(projectId: string | null | undefined): void {
+    if (!projectId) return;
+    this.setProjectCollapsed(projectId, false);
+  }
+
+  pruneCollapsedProjects(validProjectIds: ReadonlySet<string>): void {
+    const next = pruneCollapsedProjectsMap(this.collapsedProjects, validProjectIds);
+    if (Object.keys(next).length === Object.keys(this.collapsedProjects).length) return;
+    this.collapsedProjects = next;
+    if (typeof window !== 'undefined') {
+      saveCollapsedProjects(window.localStorage, next);
+    }
   }
 
   openCommandPalette(): void {
@@ -286,6 +333,9 @@ class UiStore {
     this.selectedCodeSessionId = codeSessionId;
     if (opts.projectId !== undefined) {
       this.selectedProjectId = opts.projectId;
+      if (opts.projectId) {
+        this.expandProject(opts.projectId);
+      }
     }
     this.activeView = 'code_session';
     this.returnContext = null;
@@ -323,6 +373,9 @@ class UiStore {
     this.selectedCodeSessionId = targetCodeSessionId;
     if (projectId !== undefined) {
       this.selectedProjectId = projectId;
+      if (projectId) {
+        this.expandProject(projectId);
+      }
     }
     this.activeView = 'code_session';
     this.codeInspectorTab = 'worktree';
@@ -404,6 +457,9 @@ class UiStore {
       this.selectedProjectId = projectId;
     }
     if (codeSessionId) {
+      if (projectId) {
+        this.expandProject(projectId);
+      }
       this.activeView = 'code_session';
       this.codeInspectorTab = 'worktree';
       if (options?.returnContext !== undefined) {

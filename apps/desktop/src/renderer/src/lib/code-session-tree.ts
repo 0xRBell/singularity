@@ -114,7 +114,7 @@ function sessionMountedOnProject(session: CodeSessionSummary, projectId: string)
   return session.mounts.some((mount) => mount.worktree.projectId === projectId);
 }
 
-function isConversationManaged(
+export function isConversationManagedSession(
   session: CodeSessionSummary,
   byId: ReadonlyMap<string, CodeSessionSummary>,
 ): boolean {
@@ -143,7 +143,7 @@ export function flattenCodeSessionRail(
   const eligible = (session: CodeSessionSummary): boolean =>
     session.status === status &&
     sessionMountedOnProject(session, opts.projectId) &&
-    (!opts.excludeConversationManaged || !isConversationManaged(session, byId));
+    (!opts.excludeConversationManaged || !isConversationManagedSession(session, byId));
   const inProject = sessions.filter(eligible);
 
   const isTopLevel = (session: CodeSessionSummary): boolean => {
