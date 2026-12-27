@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import type { CodeSessionCreatedPayload } from '@singularity/contracts';
   import {
-    FolderOpen,
     PanelLeft,
     PanelRight,
     RefreshCw,
@@ -578,18 +577,6 @@
         <div
           class="floating-pill flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
         >
-          <button
-            type="button"
-            onclick={() => uiStore.openFilesInspector()}
-            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {uiStore.inspectorOpen &&
-            uiStore.inspectorTab === 'files'
-              ? 'bg-primary/15 text-primary'
-              : 'text-base-content/60 hover:bg-base-300/75 hover:text-base-content'}"
-            title="Workspace Files"
-            aria-label="Open Workspace Files"
-          >
-            <FolderOpen class="h-3.5 w-3.5" />
-          </button>
           <button
             type="button"
             onclick={() => uiStore.toggleInspector()}
