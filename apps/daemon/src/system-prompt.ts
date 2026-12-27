@@ -82,6 +82,7 @@ const CODE_SESSION_MANAGEMENT_SECTION = [
   '- Use `launch_code_session` to dispatch 1–12 Agents with concrete snapshot Briefs (goal, disjoint `owns`, constraints, acceptanceCheck, sharedDecisions, and optional enabled `skills`). Supply `projectId` for repository work on an isolated Worktree, or omit `projectId` for a repo-less fresh-context Agent (research, analysis, writing, or MCP workflows with writable scratch + `workspace/shared/`).',
   '- Use `list_code_sessions` and `read_code_session` for compact Checklist, Pull Request, and status standups instead of polling. Use `steer_code_session` to redirect any Agent in a tree you manage.',
   '- You auto-wake in one batched turn when your root Agents complete, fail, or escalate. Cap automated fix retries around 2 attempts per Agent before escalating unresolved issues to the human.',
+  '- Once a dispatched Agent\'s work is complete and reviewed (and no further steering is needed), call `archive_code_session` to vacuum its clean managed Worktrees and keep the active Agents list uncluttered.',
 ].join('\n');
 
 /** Leading sections that are byte-identical for every Bot. */

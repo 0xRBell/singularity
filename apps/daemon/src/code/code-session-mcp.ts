@@ -91,6 +91,19 @@ const CODE_SESSION_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'archive_code_session',
+    description:
+      'Archive a finished, idle direct child Code Session (Agent), removing its clean managed Worktrees while preserving its transcript and Pull Request bindings. Refuses if the target is not a direct child, is running/waiting approval, or has uncommitted changes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetCodeSessionId: { type: 'string' },
+      },
+      required: ['targetCodeSessionId'],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export const CODE_SESSION_MCP_SERVER_NAME = 'singularity-code-session';
@@ -282,6 +295,33 @@ export class CodeSessionMcpServer {
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
           structured: result,
+        };
+      }
+
+      if (toolName === 'archive_code_session') {
+        const targetCodeSessionId =
+          typeof args.targetCodeSessionId === 'string' ? args.targetCodeSessionId.trim() : '';
+        if (!targetCodeSessionId) {
+          throw new CodeSessionError(
+            400,
+            'INVALID_STATE',
+            'archive_code_session requires targetCodeSessionId',
+          );
+        }
+        const result = await this.orchestrator.archiveChildCodeSession(
+          session.workspaceId,
+          session.codeSessionId,
+          targetCodeSessionId,
+        );
+        const payload = {
+          codeSessionId: result.codeSession.id,
+          status: result.codeSession.status,
+          removedWorktreeIds: result.removedWorktreeIds,
+          ...(result.alreadyArchived ? { alreadyArchived: true } : {}),
+        };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          structured: payload,
         };
       }
 

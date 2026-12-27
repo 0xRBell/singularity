@@ -9,6 +9,7 @@ export const ORCHESTRATION_PROTOCOL = [
   '- Inspect a sibling or child branch with `git diff`, `git log`, and `git show` from your own Worktree. Do not check out a branch another Worktree holds.',
   '- Never silently guess unresolved product decisions. Ask the human or record the open question in the parent transcript.',
   '- Messaging is parent to direct child only. Later Brief edits reach a child only as messages.',
+  '- Once a child Agent\'s work is complete and integrated, call `archive_code_session` to vacuum its clean managed Worktrees.',
 ].join('\n');
 
 export function formatProposedSplitNote(children: readonly SpawnChildSpec[]): string {

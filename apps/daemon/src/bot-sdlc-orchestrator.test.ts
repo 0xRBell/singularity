@@ -330,6 +330,8 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
       settings: WorkspaceSettingsSchema.parse({
         codeSpawnPause: 3,
         botAutonomousCycleLimit: 2,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
       }),
       initialized: true,
       createdAt: now,

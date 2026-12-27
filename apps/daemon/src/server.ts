@@ -17,6 +17,7 @@ import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
 import { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
+import { AgentVacuumService } from './code/agent-vacuum.js';
 import { CodeGitMcpServer } from './code/code-git-mcp.js';
 import { CodeSessionMcpServer } from './code/code-session-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
@@ -80,6 +81,7 @@ export interface RunningDaemon {
   readonly orchestrator: TurnOrchestrator;
   readonly codeSessionOrchestrator: CodeSessionOrchestrator;
   readonly botSdlcOrchestrator: BotSdlcOrchestrator;
+  readonly agentVacuum: AgentVacuumService;
   readonly gitWorktree: GitWorktreeService;
   readonly harnessMcp: HarnessMcpServer;
   readonly codeSessionMcp: CodeSessionMcpServer;
@@ -98,6 +100,7 @@ export interface DaemonRuntimeContext {
   orchestrator: TurnOrchestrator;
   codeSessionOrchestrator: CodeSessionOrchestrator;
   botSdlcOrchestrator: BotSdlcOrchestrator;
+  agentVacuum: AgentVacuumService;
   gitWorktree: GitWorktreeService;
   harnessMcp: HarnessMcpServer;
   codeSessionMcp: CodeSessionMcpServer;
@@ -208,6 +211,14 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     wsHub,
     codeSessionOrchestrator,
     conversationHost: orchestrator,
+  });
+
+  const agentVacuum = new AgentVacuumService({
+    storage: options.storage,
+    codeSessionOrchestrator,
+  });
+  codeSessionOrchestrator.setOnPullRequestsRefreshed(async (workspaceId, codeSessionId) => {
+    await agentVacuum.vacuumSessionOnPullRequestUpdate(workspaceId, codeSessionId);
   });
 
   harnessMcp.setCodeSessionDependencies({
@@ -587,6 +598,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     orchestrator,
     codeSessionOrchestrator,
     botSdlcOrchestrator,
+    agentVacuum,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,
@@ -613,6 +625,7 @@ export async function startDaemonServer(
     orchestrator,
     codeSessionOrchestrator,
     botSdlcOrchestrator,
+    agentVacuum,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,
@@ -699,6 +712,7 @@ export async function startDaemonServer(
     orchestrator,
     codeSessionOrchestrator,
     botSdlcOrchestrator,
+    agentVacuum,
     gitWorktree,
     harnessMcp,
     codeSessionMcp,
@@ -709,6 +723,7 @@ export async function startDaemonServer(
     webhookServer,
     async close() {
       await webhookServer.close();
+      agentVacuum.close();
       routineScheduler.close();
       await routineEngine.close();
       await serviceManager.close();

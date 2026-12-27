@@ -25,6 +25,8 @@ const workspace: Workspace = {
     userAgentsEnabled: true,
     codeSpawnPause: 8,
     botAutonomousCycleLimit: 6,
+    autoVacuumMergedPullRequests: true,
+    agentIdleVacuumHours: 24,
   },
   initialized: true,
   createdAt: now,

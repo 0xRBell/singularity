@@ -350,7 +350,12 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     const mcpToken = sessionMcpToken();
     const listed = await callMcp(`${daemon.url}/internal/mcp/code-session`, mcpToken, 'tools/list');
     const names = listed.result?.tools?.map((tool) => tool.name) ?? [];
-    expect(names).toEqual(['spawn_code_session', 'message_code_session', 'message_manager']);
+    expect(names).toEqual([
+      'spawn_code_session',
+      'message_code_session',
+      'message_manager',
+      'archive_code_session',
+    ]);
 
     const autoSpawnCall = await callMcp(
       `${daemon.url}/internal/mcp/code-session`,

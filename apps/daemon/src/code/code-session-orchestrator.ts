@@ -468,6 +468,7 @@ export class CodeSessionOrchestrator {
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
   private readonly appInternalRoot: string;
+  private onPullRequestsRefreshed?: (workspaceId: string, codeSessionId: string) => Promise<void>;
   private readonly codeGitTokensBySession = new Map<string, string>();
   private readonly codeSessionTokensBySession = new Map<string, string>();
   private daemonBaseUrl: string | null = null;
@@ -547,6 +548,12 @@ export class CodeSessionOrchestrator {
 
   public setBotSdlcOrchestrator(orchestrator: BotSdlcOrchestrator): void {
     this.botSdlcOrchestrator = orchestrator;
+  }
+
+  public setOnPullRequestsRefreshed(
+    handler: (workspaceId: string, codeSessionId: string) => Promise<void>,
+  ): void {
+    this.onPullRequestsRefreshed = handler;
   }
 
   public hasDriver(driverId: string): boolean {
@@ -3944,6 +3951,72 @@ export class CodeSessionOrchestrator {
     return this.tree.archiveSubtree(workspaceId, codeSessionId, opts);
   }
 
+  /**
+   * Archives a finished, idle, clean direct child Agent on behalf of its parent Agent.
+   * Refuses if the target is not a direct child, is running/waiting approval, or has dirty managed Worktrees.
+   */
+  public async archiveChildCodeSession(
+    workspaceId: string,
+    parentCodeSessionId: string,
+    targetCodeSessionId: string,
+  ): Promise<ArchiveCodeSessionResponse & { alreadyArchived?: boolean }> {
+    const target = await this.options.storage.repos.codeSessions.getById(targetCodeSessionId);
+    if (!target || target.workspaceId !== workspaceId) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${targetCodeSessionId}`,
+      );
+    }
+    if (target.parentCodeSessionId !== parentCodeSessionId) {
+      throw new CodeSessionError(
+        403,
+        'FORBIDDEN',
+        `Not authorized to archive Code Session "${targetCodeSessionId}": archive_code_session is limited to direct child Agents.`,
+      );
+    }
+    if (target.status === 'archived') {
+      return { codeSession: target, removedWorktreeIds: [], alreadyArchived: true };
+    }
+    await this.assertSubtreeIdleForArchive(workspaceId, target.id);
+    return this.tree.archiveSubtree(workspaceId, target.id, { forceDirty: false });
+  }
+
+  /**
+   * Ensures every active member of a session subtree is idle and has no pending Approvals
+   * before an autonomous (Bot or parent Agent) archive proceeds.
+   */
+  public async assertSubtreeIdleForArchive(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<void> {
+    const subtree = await this.options.storage.repos.codeSessions.listSubtree(codeSessionId, {
+      includeArchived: true,
+    });
+    for (const member of subtree) {
+      if (member.status !== 'active') continue;
+      const runtimeState = this.getRuntimeState(member.id);
+      if (runtimeState !== 'idle') {
+        throw new CodeSessionError(
+          409,
+          'INVALID_STATE',
+          `Cannot archive Code Session "${codeSessionId}" while "${member.title}" is ${runtimeState}.`,
+        );
+      }
+      const pendingApprovals = await this.options.storage.repos.approvals.list(workspaceId, {
+        status: 'pending',
+        codeSessionId: member.id,
+      });
+      if (pendingApprovals.length > 0) {
+        throw new CodeSessionError(
+          409,
+          'INVALID_STATE',
+          `Cannot archive Code Session "${codeSessionId}" while "${member.title}" has pending Approvals.`,
+        );
+      }
+    }
+  }
+
   public async reopenCodeSession(
     workspaceId: string,
     codeSessionId: string,
@@ -4418,10 +4491,14 @@ export class CodeSessionOrchestrator {
 
   public async refreshPullRequestsForAllSessions(
     workspaceId: string,
-    opts?: { refresh?: boolean },
+    opts?: {
+      refresh?: boolean;
+      status?: 'active' | 'archived' | 'all';
+      skipVacuumHook?: boolean;
+    },
   ): Promise<void> {
     const sessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
-      status: 'all',
+      status: opts?.status ?? 'all',
     });
     const repo = this.options.storage.repos.pullRequestBindings;
     const limiter = createConcurrencyLimiter(4);
@@ -4489,6 +4566,14 @@ export class CodeSessionOrchestrator {
 
           const associations = await this.buildPullRequestAssociations(session.id, mounts);
           this.broadcastPullRequestsUpdated(workspaceId, session.id, associations);
+
+          if (!opts?.skipVacuumHook && session.status === 'active' && this.onPullRequestsRefreshed) {
+            try {
+              await this.onPullRequestsRefreshed(workspaceId, session.id);
+            } catch {
+              // Best-effort vacuum hook; never fail PR refresh.
+            }
+          }
         }),
       ),
     );
