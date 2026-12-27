@@ -597,7 +597,7 @@ export class DaemonClient {
     };
   }
 
-  async uploadAttachment(conversationId: string, file: File): Promise<Attachment> {
+  private async uploadMultipartAttachment(path: string, file: File): Promise<Attachment> {
     const config = await this.getConfig();
     const headers = new Headers();
     if (config.token) {
@@ -605,10 +605,11 @@ export class DaemonClient {
     }
     const body = new FormData();
     body.set('file', file);
-    const res = await this.fetchImpl(
-      `${config.url}/api/v1/conversations/${encodeURIComponent(conversationId)}/attachments`,
-      { method: 'POST', headers, body },
-    );
+    const res = await this.fetchImpl(`${config.url}/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      body,
+    });
     if (!res.ok) {
       let message = `HTTP ${res.status}`;
       try {
@@ -623,9 +624,50 @@ export class DaemonClient {
     return payload.attachment;
   }
 
+  uploadAttachment(conversationId: string, file: File): Promise<Attachment> {
+    return this.uploadMultipartAttachment(
+      `/conversations/${encodeURIComponent(conversationId)}/attachments`,
+      file,
+    );
+  }
+
   deleteStagedAttachment(conversationId: string, attachmentId: string): Promise<{ deleted: true }> {
     return this.request<{ deleted: true }>(
       `/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  uploadCodeSessionAttachment(codeSessionId: string, file: File): Promise<Attachment> {
+    return this.uploadMultipartAttachment(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/attachments`,
+      file,
+    );
+  }
+
+  deleteStagedCodeSessionAttachment(
+    codeSessionId: string,
+    attachmentId: string,
+  ): Promise<{ deleted: true }> {
+    return this.request<{ deleted: true }>(
+      `/code-sessions/${encodeURIComponent(codeSessionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  uploadCodeSessionDraftAttachment(draftId: string, file: File): Promise<Attachment> {
+    return this.uploadMultipartAttachment(
+      `/code-sessions/drafts/${encodeURIComponent(draftId)}/attachments`,
+      file,
+    );
+  }
+
+  deleteStagedCodeSessionDraftAttachment(
+    draftId: string,
+    attachmentId: string,
+  ): Promise<{ deleted: true }> {
+    return this.request<{ deleted: true }>(
+      `/code-sessions/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}`,
       { method: 'DELETE' },
     );
   }

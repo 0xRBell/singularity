@@ -664,6 +664,37 @@ export const attachmentDeliveriesTable = sqliteTable(
   ],
 );
 
+export const codeSessionAttachmentsTable = sqliteTable(
+  'code_session_attachments',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id').references(() => codeSessionsTable.id, {
+      onDelete: 'cascade',
+    }),
+    codeMessageId: text('code_message_id').references(() => codeMessagesTable.id, {
+      onDelete: 'cascade',
+    }),
+    draftKey: text('draft_key'),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    kind: text('kind').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    relativePath: text('relative_path').notNull(),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at'),
+  },
+  (table) => [
+    index('idx_code_session_attachments_session_msg').on(
+      table.codeSessionId,
+      table.codeMessageId,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const auditLogsTable = sqliteTable(
   'audit_logs',
   {

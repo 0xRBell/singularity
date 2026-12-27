@@ -2,9 +2,9 @@
   import type { Bot, Conversation } from '@singularity/contracts';
   import { daemonClient } from '$lib/api/client';
   import {
+    canSendComposerPayload,
     composerAttachmentIds,
-    composerAttachmentsReady,
-    formatAttachmentSize,
+    revokeComposerAttachmentPreviews,
     validateComposerFiles,
     type ComposerAttachmentChip,
   } from '$lib/attachments';
@@ -20,8 +20,8 @@
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
-  import CodeSessionRefPicker from '$lib/components/chat/CodeSessionRefPicker.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
+  import ComposerAttachmentStrip from '$lib/components/chat/ComposerAttachmentStrip.svelte';
   import ConversationSessionsChip from '$lib/components/chat/ConversationSessionsChip.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
@@ -140,6 +140,9 @@
     if (id !== lastThreadId) {
       lastThreadId = id;
       composerText = '';
+      revokeComposerAttachmentPreviews(attachmentChips);
+      attachmentChips = [];
+      attachmentError = null;
       sendError = null;
       pinnedToBottom = true;
       void conversationsStore.loadBotCycles(id).catch(() => {});
@@ -248,8 +251,7 @@
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     const attachmentIds = composerAttachmentIds(attachmentChips);
-    if ((!content && attachmentIds.length === 0) || sending) return;
-    if (!composerAttachmentsReady(attachmentChips)) return;
+    if (!canSendComposerPayload(composerText, attachmentChips) || sending) return;
     sending = true;
     sendError = null;
     pinnedToBottom = true;
@@ -264,9 +266,7 @@
         mode,
       });
       composerRef?.resetAfterSend();
-      for (const chip of attachmentChips) {
-        if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
-      }
+      revokeComposerAttachmentPreviews(attachmentChips);
       attachmentChips = [];
       attachmentError = null;
       uiStore.clearReferencedCodeSessions(thread.id);
@@ -541,28 +541,22 @@
       placeholder="Reply in Thread..."
       ariaLabel="Reply in Thread"
       showMentionTrigger={true}
+      showCodeSessionRefTrigger={true}
+      {referencedCodeSessionIds}
+      onToggleCodeSessionRef={toggleCodeSessionRef}
       attachmentsEnabled={true}
       onAttachFiles={(files) => void uploadComposerFiles(files)}
       onSend={() => void handleSend('queue')}
     >
       {#snippet attachmentStrip()}
-        {#if attachmentError}
-          <div class="mb-2 text-[12px] text-error">{attachmentError}</div>
-        {/if}
-        {#if attachmentChips.length > 0}
-          <div class="mb-2 flex flex-wrap gap-1.5">
-            {#each attachmentChips as chip (chip.localId)}
-              <div class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/10 bg-base-100 px-2 py-1 text-[11.5px]">
-                <span class="max-w-[140px] truncate">{chip.file.name}</span>
-                <span class="text-base-content/45">{formatAttachmentSize(chip.file.size)}</span>
-                {#if chip.status === 'failed'}
-                  <button type="button" class="text-error" onclick={() => void retryComposerAttachment(chip.localId)}>Retry</button>
-                {/if}
-                <button type="button" onclick={() => void dismissComposerAttachment(chip.localId)}>Dismiss</button>
-              </div>
-            {/each}
-          </div>
-        {/if}
+        <ComposerAttachmentStrip
+          chips={attachmentChips}
+          error={attachmentError}
+          compact={true}
+          onRetry={(id) => void retryComposerAttachment(id)}
+          onDismiss={(id) => void dismissComposerAttachment(id)}
+          onDismissError={() => (attachmentError = null)}
+        />
       {/snippet}
       {#snippet header()}
         {#if stagedCodeSessions.length > 0}
@@ -594,32 +588,27 @@
         {/if}
       {/snippet}
 
-      {#snippet toolbarLeft()}
-        <CodeSessionRefPicker
-          selectedIds={referencedCodeSessionIds}
-          onToggle={toggleCodeSessionRef}
-          compact={true}
-          align="left"
-        />
-        <ModelPicker
-          {selectedProfileId}
-          {selectedModelId}
-          {selectedReasoningLevel}
-          allowBotDefault={true}
-          fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
-          fallbackModelId={expectedResponderBot?.defaultModel ?? null}
-          fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
-          compact={true}
-          onChange={handleModelSelectionChange}
-        />
-      {/snippet}
-
       {#snippet toolbarRight()}
+        <div class="min-w-0 shrink">
+          <ModelPicker
+            {selectedProfileId}
+            {selectedModelId}
+            {selectedReasoningLevel}
+            allowBotDefault={true}
+            fallbackProfileId={expectedResponderBot?.defaultProviderProfileId ?? ''}
+            fallbackModelId={expectedResponderBot?.defaultModel ?? null}
+            fallbackReasoningLevel={expectedResponderBot?.defaultReasoningLevel ?? null}
+            compact={true}
+            minimal={true}
+            align="right"
+            onChange={handleModelSelectionChange}
+          />
+        </div>
         {#if activeTurn}
           <button
             type="button"
             onclick={handleCancelAllActive}
-            class="btn btn-soft btn-error btn-xs btn-circle"
+            class="btn btn-soft btn-error btn-xs btn-circle shrink-0"
             title="Stop active Thread turn(s)"
             aria-label="Stop active Thread turn"
           >
@@ -628,13 +617,9 @@
         {/if}
         <button
           type="button"
-          disabled={
-            sending ||
-            (!composerText.trim() && composerAttachmentIds(attachmentChips).length === 0) ||
-            !composerAttachmentsReady(attachmentChips)
-          }
+          disabled={sending || !canSendComposerPayload(composerText, attachmentChips)}
           onclick={() => handleSend('queue')}
-          class="btn btn-primary btn-xs btn-circle"
+          class="btn btn-primary btn-xs btn-circle shrink-0"
           aria-label="Send Thread reply"
         >
           <ArrowUp class="h-3.5 w-3.5" />

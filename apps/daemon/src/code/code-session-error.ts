@@ -16,15 +16,16 @@ export type CodeSessionErrorCode =
   | 'PR_BINDING_NOT_FOUND'
   | 'GH_UNAVAILABLE'
   | 'BRANCH_CHECKED_OUT'
-  | 'PARENT_HEAD_UNAVAILABLE';
+  | 'PARENT_HEAD_UNAVAILABLE'
+  | 'INVALID_ATTACHMENT';
 
 export class CodeSessionError extends Error {
-  public readonly status: 400 | 403 | 404 | 409 | 500 | 502;
+  public readonly status: 400 | 403 | 404 | 409 | 422 | 500 | 502;
   public readonly code: CodeSessionErrorCode | string;
   public readonly extra: Record<string, unknown>;
 
   constructor(
-    status: 400 | 403 | 404 | 409 | 500 | 502,
+    status: 400 | 403 | 404 | 409 | 422 | 500 | 502,
     code: CodeSessionErrorCode | string,
     message: string,
     extra: Record<string, unknown> = {},

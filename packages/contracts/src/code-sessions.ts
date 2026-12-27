@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { ApprovalSchema } from './approvals.js';
 import { ChecklistSchema, type Checklist } from './checklists.js';
-import { MessageBlockSchema, MessageStatusSchema } from './conversations.js';
+import {
+  ATTACHMENT_MAX_PER_MESSAGE,
+  AttachmentSchema,
+  MessageBlockSchema,
+  MessageStatusSchema,
+} from './conversations.js';
 
 export {
   BotDispatchInputSchema,
@@ -211,9 +216,12 @@ export const CodeMessageSchema = z.object({
   status: MessageStatusSchema.default('completed'),
   contentMd: z.string().default(''),
   blocks: z.array(MessageBlockSchema).default([]),
+  attachments: z.array(AttachmentSchema).default([]),
   createdAt: z.string().datetime(),
 });
-export type CodeMessage = z.infer<typeof CodeMessageSchema>;
+export type CodeMessage = Omit<z.infer<typeof CodeMessageSchema>, 'attachments'> & {
+  attachments?: z.infer<typeof CodeMessageSchema>['attachments'];
+};
 
 export const PullRequestStatusSchema = z.object({
   number: z.number().int().positive(),
@@ -546,21 +554,28 @@ export const GetCodeSessionTreeResponseSchema = z.object({
 });
 export type GetCodeSessionTreeResponse = z.infer<typeof GetCodeSessionTreeResponseSchema>;
 
-export const CreateCodeSessionInputSchema = z.object({
-  projectId: z.string().min(1).optional(),
-  prompt: z.string().trim().min(1, 'Prompt cannot be empty'),
-  title: z.string().trim().min(1).max(120).optional(),
-  providerProfileId: z.string().min(1).optional(),
-  model: z.string().nullable().optional(),
-  effort: z.string().nullable().optional(),
-  autonomyPolicy: CodeAutonomyPolicySchema.optional(),
-  codeMode: z.enum(['off', 'on']).optional(),
-  createWorktree: z.boolean().default(true),
-  baseBranch: z.string().trim().min(1).optional(),
-  branch: z.string().trim().min(1).optional(),
-  worktreeId: z.string().min(1).optional(),
-  linkedConversationId: z.string().min(1).nullable().optional(),
-});
+export const CreateCodeSessionInputSchema = z
+  .object({
+    projectId: z.string().min(1).optional(),
+    prompt: z.string().trim().default(''),
+    attachmentIds: z.array(z.string().min(1)).max(ATTACHMENT_MAX_PER_MESSAGE).optional(),
+    attachmentDraftId: z.string().min(1).optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+    providerProfileId: z.string().min(1).optional(),
+    model: z.string().nullable().optional(),
+    effort: z.string().nullable().optional(),
+    autonomyPolicy: CodeAutonomyPolicySchema.optional(),
+    codeMode: z.enum(['off', 'on']).optional(),
+    createWorktree: z.boolean().default(true),
+    baseBranch: z.string().trim().min(1).optional(),
+    branch: z.string().trim().min(1).optional(),
+    worktreeId: z.string().min(1).optional(),
+    linkedConversationId: z.string().min(1).nullable().optional(),
+  })
+  .refine(
+    (value) => value.prompt.trim().length > 0 || (value.attachmentIds?.length ?? 0) > 0,
+    'Prompt cannot be empty',
+  );
 export type CreateCodeSessionInput = z.infer<typeof CreateCodeSessionInputSchema>;
 
 export const CreateCodeSessionResponseSchema = z.object({
@@ -607,10 +622,16 @@ export const ListCodeMessagesResponseSchema = z.object({
 });
 export type ListCodeMessagesResponse = z.infer<typeof ListCodeMessagesResponseSchema>;
 
-export const SendCodeMessageInputSchema = z.object({
-  contentMd: z.string().trim().min(1, 'Message cannot be empty'),
-  writeWorktreeIds: z.array(z.string().min(1)).optional(),
-});
+export const SendCodeMessageInputSchema = z
+  .object({
+    contentMd: z.string().trim().default(''),
+    attachmentIds: z.array(z.string().min(1)).max(ATTACHMENT_MAX_PER_MESSAGE).optional(),
+    writeWorktreeIds: z.array(z.string().min(1)).optional(),
+  })
+  .refine(
+    (value) => value.contentMd.trim().length > 0 || (value.attachmentIds?.length ?? 0) > 0,
+    'Message cannot be empty',
+  );
 export type SendCodeMessageInput = z.infer<typeof SendCodeMessageInputSchema>;
 
 export const SendCodeMessageResponseSchema = z.object({

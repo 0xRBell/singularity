@@ -17,14 +17,12 @@ export class AttachmentSweeper {
       const workspace = await this.storage.repos.workspaces.getById(attachment.workspaceId);
       await this.storage.repos.attachments.deleteById(attachment.id);
       if (workspace?.rootPath) {
-        const dir = path.join(
-          workspace.rootPath,
-          'conversations',
-          attachment.conversationId,
-          'attachments',
-          attachment.id,
-        );
-        await fs.rm(dir, { recursive: true, force: true });
+        const root = path.resolve(workspace.rootPath);
+        const absFile = path.resolve(root, attachment.relativePath);
+        const dir = path.dirname(absFile);
+        if (dir.startsWith(`${root}${path.sep}`)) {
+          await fs.rm(dir, { recursive: true, force: true });
+        }
       }
       removed += 1;
     }

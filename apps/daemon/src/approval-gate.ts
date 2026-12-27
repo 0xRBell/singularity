@@ -70,6 +70,7 @@ export interface CodeSessionShellInspectContext {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
 }
@@ -91,6 +92,7 @@ export interface CodeSessionPolicyInput {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
 }
@@ -1928,12 +1930,17 @@ function inspectCodeLooseShellCommandInternal(
     ...(ctx.readOnlyExtraPaths && ctx.readOnlyExtraPaths.length > 0
       ? { readOnlyExtraPaths: ctx.readOnlyExtraPaths }
       : {}),
+    ...(ctx.conversationReadPaths && ctx.conversationReadPaths.length > 0
+      ? { conversationReadPaths: ctx.conversationReadPaths }
+      : {}),
   });
 
   const segments = splitShellChainRespectingSubstitutions(cleanedCommand);
   let effectiveCwd = initialCwd;
   const hasReadOnlyWorktrees =
-    ctx.readOnlyWorktreePaths.length > 0 || (ctx.readOnlyExtraPaths?.length ?? 0) > 0;
+    ctx.readOnlyWorktreePaths.length > 0 ||
+    (ctx.readOnlyExtraPaths?.length ?? 0) > 0 ||
+    (ctx.conversationReadPaths?.length ?? 0) > 0;
   const envVars = new Map<string, string>(initialEnvVars);
 
   for (const segment of segments) {
@@ -2478,6 +2485,9 @@ export function evaluateCodeSessionPolicy(
     ...(input.readOnlyExtraPaths && input.readOnlyExtraPaths.length > 0
       ? { readOnlyExtraPaths: input.readOnlyExtraPaths }
       : {}),
+    ...(input.conversationReadPaths && input.conversationReadPaths.length > 0
+      ? { conversationReadPaths: input.conversationReadPaths }
+      : {}),
   });
 
   const extracted = extractApprovalFields(input.category, input.payload, input.title ?? '');
@@ -2577,6 +2587,7 @@ export function evaluateCodeSessionPolicy(
         writableWorktreePaths: input.writableWorktreePaths,
         readOnlyWorktreePaths: input.readOnlyWorktreePaths,
         readOnlyExtraPaths: input.readOnlyExtraPaths,
+        conversationReadPaths: input.conversationReadPaths,
         workspaceRoot: input.workspaceRoot,
         appInternalRoot: input.appInternalRoot,
       });
@@ -2615,6 +2626,7 @@ export function evaluateCodeSessionPolicy(
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,
     });
@@ -3013,6 +3025,7 @@ export class ApprovalGate {
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,
     });

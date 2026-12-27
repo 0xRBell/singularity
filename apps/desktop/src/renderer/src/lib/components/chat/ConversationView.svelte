@@ -2,9 +2,9 @@
   import type { Bot, Conversation, Message } from '@singularity/contracts';
   import { daemonClient } from '$lib/api/client';
   import {
+    canSendComposerPayload,
     composerAttachmentIds,
-    composerAttachmentsReady,
-    formatAttachmentSize,
+    revokeComposerAttachmentPreviews,
     validateComposerFiles,
     type ComposerAttachmentChip,
   } from '$lib/attachments';
@@ -43,8 +43,8 @@
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import { deriveConversationWorkingStatus } from '$lib/working-status';
   import ChecklistStrip from './ChecklistStrip.svelte';
-  import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import Composer from './Composer.svelte';
+  import ComposerAttachmentStrip from './ComposerAttachmentStrip.svelte';
   import ComposerSessionsTray from './ComposerSessionsTray.svelte';
   import ConversationSessionsChip from './ConversationSessionsChip.svelte';
   import ModelPicker, { type ModelSelectionValue } from './ModelPicker.svelte';
@@ -224,6 +224,9 @@
     if (key !== lastContextKey) {
       lastContextKey = key;
       sendError = null;
+      revokeComposerAttachmentPreviews(attachmentChips);
+      attachmentChips = [];
+      attachmentError = null;
       pinnedToBottom = true;
       if (conversation) {
         void conversationsStore.loadBotCycles(conversation.id).catch(() => {});
@@ -373,8 +376,7 @@
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     const attachmentIds = composerAttachmentIds(attachmentChips);
-    if ((!content && attachmentIds.length === 0) || sending || !conversation) return;
-    if (!composerAttachmentsReady(attachmentChips)) return;
+    if (!canSendComposerPayload(composerText, attachmentChips) || sending || !conversation) return;
 
     sending = true;
     sendError = null;
@@ -393,9 +395,7 @@
         mode,
       });
       composerRef?.resetAfterSend();
-      for (const chip of attachmentChips) {
-        if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
-      }
+      revokeComposerAttachmentPreviews(attachmentChips);
       attachmentChips = [];
       attachmentError = null;
       uiStore.clearReferencedCodeSessions(conversation.id);
@@ -638,6 +638,9 @@
       placeholder={composerPlaceholder}
       disabled={!conversation}
       showMentionTrigger={isChannel}
+      showCodeSessionRefTrigger={Boolean(conversation)}
+      {referencedCodeSessionIds}
+      onToggleCodeSessionRef={toggleCodeSessionRef}
       attachmentsEnabled={Boolean(conversation)}
       onAttachFiles={(files) => void uploadComposerFiles(files)}
       onSend={() => void handleSend('queue')}
@@ -648,28 +651,13 @@
           : 'Message'}
     >
       {#snippet attachmentStrip()}
-        {#if attachmentError}
-          <div class="mb-2 text-[12px] text-error">{attachmentError}</div>
-        {/if}
-        {#if attachmentChips.length > 0}
-          <div class="mb-2 flex flex-wrap gap-1.5" data-testid="composer-attachment-chips">
-            {#each attachmentChips as chip (chip.localId)}
-              <div class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/10 bg-base-100 px-2 py-1 text-[11.5px]">
-                {#if chip.previewUrl}
-                  <img src={chip.previewUrl} alt="" class="h-7 w-7 rounded-md object-cover" />
-                {/if}
-                <span class="max-w-[140px] truncate">{chip.file.name}</span>
-                <span class="text-base-content/45">{formatAttachmentSize(chip.file.size)}</span>
-                {#if chip.status === 'uploading'}
-                  <span class="loading loading-spinner loading-xs"></span>
-                {:else if chip.status === 'failed'}
-                  <button type="button" class="text-error" onclick={() => void retryComposerAttachment(chip.localId)}>Retry</button>
-                {/if}
-                <button type="button" class="text-base-content/50" onclick={() => void dismissComposerAttachment(chip.localId)}>Dismiss</button>
-              </div>
-            {/each}
-          </div>
-        {/if}
+        <ComposerAttachmentStrip
+          chips={attachmentChips}
+          error={attachmentError}
+          onRetry={(id) => void retryComposerAttachment(id)}
+          onDismiss={(id) => void dismissComposerAttachment(id)}
+          onDismissError={() => (attachmentError = null)}
+        />
       {/snippet}
       {#snippet header()}
         {#if stagedCodeSessions.length > 0}
@@ -701,15 +689,6 @@
         {/if}
       {/snippet}
 
-      {#snippet toolbarLeft()}
-        <CodeSessionRefPicker
-          selectedIds={referencedCodeSessionIds}
-          onToggle={toggleCodeSessionRef}
-          disabled={!conversation}
-          align="left"
-        />
-      {/snippet}
-
       {#snippet toolbarRight()}
         <div class="min-w-0 shrink">
           <ModelPicker
@@ -731,7 +710,7 @@
           />
         </div>
 
-        {#if activeTurn && composerText.trim()}
+        {#if activeTurn && canSendComposerPayload(composerText, attachmentChips)}
           <button
             type="button"
             disabled={sending}
@@ -758,12 +737,7 @@
 
         <button
           type="button"
-          disabled={
-            sending ||
-            !conversation ||
-            (!composerText.trim() && composerAttachmentIds(attachmentChips).length === 0) ||
-            !composerAttachmentsReady(attachmentChips)
-          }
+          disabled={sending || !conversation || !canSendComposerPayload(composerText, attachmentChips)}
           onclick={() => handleSend('queue')}
           class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
           title={activeTurn ? 'Queue message for next turn' : 'Send message'}

@@ -22,6 +22,14 @@
     Trash2,
     X,
   } from '@lucide/svelte';
+  import { daemonClient } from '$lib/api/client';
+  import {
+    canSendComposerPayload,
+    composerAttachmentIds,
+    revokeComposerAttachmentPreviews,
+    validateComposerFiles,
+    type ComposerAttachmentChip,
+  } from '$lib/attachments';
   import {
     counterpartJumpTarget,
     counterpartRowLabel,
@@ -45,7 +53,9 @@
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
+  import ComposerAttachmentStrip from '$lib/components/chat/ComposerAttachmentStrip.svelte';
   import MarkdownContent from '$lib/components/chat/MarkdownContent.svelte';
+  import MessageAttachments from '$lib/components/chat/MessageAttachments.svelte';
   import ModelPicker, { type ModelSelectionValue } from '$lib/components/chat/ModelPicker.svelte';
   import TurnTimeline from '$lib/components/chat/TurnTimeline.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -63,6 +73,8 @@
   let { session, embeddedInTabBar = false }: Props = $props();
 
   let composerText = $state('');
+  let attachmentChips = $state<ComposerAttachmentChip[]>([]);
+  let attachmentError = $state<string | null>(null);
   let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
   let sending = $state(false);
   let stopping = $state(false);
@@ -137,6 +149,9 @@
     if (session.id !== lastSessionId) {
       lastSessionId = session.id;
       actionError = null;
+      revokeComposerAttachmentPreviews(attachmentChips);
+      attachmentChips = [];
+      attachmentError = null;
       editingTitle = false;
       sessionMenuOpen = false;
       dirtyDialog = null;
@@ -243,15 +258,99 @@
     }
   }
 
+  async function uploadComposerFiles(files: File[]): Promise<void> {
+    if (isArchived) return;
+    const targetSessionId = session.id;
+    const { accepted, error } = validateComposerFiles(attachmentChips, files);
+    attachmentError = error;
+    for (const file of accepted) {
+      const localId = `chip_${crypto.randomUUID()}`;
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+      attachmentChips = [
+        ...attachmentChips,
+        { localId, file, status: 'uploading', previewUrl },
+      ];
+      try {
+        const attachment = await daemonClient.uploadCodeSessionAttachment(targetSessionId, file);
+        if (session.id !== targetSessionId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId ? { ...chip, status: 'ready', attachment } : chip,
+        );
+      } catch (err) {
+        if (session.id !== targetSessionId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId
+            ? {
+                ...chip,
+                status: 'failed',
+                error: err instanceof Error ? err.message : 'Upload failed',
+              }
+            : chip,
+        );
+      }
+    }
+  }
+
+  async function retryComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip || isArchived) return;
+    const targetSessionId = session.id;
+    attachmentChips = attachmentChips.map((item) =>
+      item.localId === localId ? { ...item, status: 'uploading', error: undefined } : item,
+    );
+    try {
+      const attachment = await daemonClient.uploadCodeSessionAttachment(targetSessionId, chip.file);
+      if (session.id !== targetSessionId) return;
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId ? { ...item, status: 'ready', attachment } : item,
+      );
+    } catch (err) {
+      if (session.id !== targetSessionId) return;
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId
+          ? {
+              ...item,
+              status: 'failed',
+              error: err instanceof Error ? err.message : 'Upload failed',
+            }
+          : item,
+      );
+    }
+  }
+
+  async function dismissComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip) return;
+    if (chip.attachment) {
+      await daemonClient
+        .deleteStagedCodeSessionAttachment(session.id, chip.attachment.id)
+        .catch(() => undefined);
+    }
+    if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+    attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
+  }
+
   async function handleSend(): Promise<void> {
     const content = composerText.trim();
-    if (!content || sending || isRunning || isArchived) return;
+    const attachmentIds = composerAttachmentIds(attachmentChips);
+    if (!canSendComposerPayload(composerText, attachmentChips) || sending || isRunning || isArchived) {
+      return;
+    }
     sending = true;
     actionError = null;
     pinnedToBottom = true;
     try {
-      await codeSessionsStore.sendMessage(session.id, content);
+      await codeSessionsStore.sendMessage(session.id, content, { attachmentIds });
       composerRef?.resetAfterSend();
+      revokeComposerAttachmentPreviews(attachmentChips);
+      attachmentChips = [];
+      attachmentError = null;
     } catch (err) {
       actionError = formatError(err, 'Failed to send prompt');
     } finally {
@@ -679,16 +778,21 @@
             {:else if msg.authorKind === 'human' || msg.authorKind === 'bot'}
               {@const steerBot = msg.authorKind === 'bot' ? findBot(msg.authorId) : null}
               <div class="flex flex-col items-end pt-1">
-                <div
-                  class="human-bubble max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed text-base-content select-text"
-                >
-                  {#if msg.authorKind === 'bot'}
-                    <div class="mb-1 text-[10.5px] font-medium text-primary/80">
-                      {steerBot ? `@${steerBot.slug} prompt` : 'Bot prompt'}
-                    </div>
-                  {/if}
-                  <MarkdownContent content={msg.contentMd} />
-                </div>
+                {#if msg.contentMd.trim().length > 0 || msg.authorKind === 'bot'}
+                  <div
+                    class="human-bubble max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed text-base-content select-text"
+                  >
+                    {#if msg.authorKind === 'bot'}
+                      <div class="mb-1 text-[10.5px] font-medium text-primary/80">
+                        {steerBot ? `@${steerBot.slug} prompt` : 'Bot prompt'}
+                      </div>
+                    {/if}
+                    {#if msg.contentMd.trim().length > 0}
+                      <MarkdownContent content={msg.contentMd} />
+                    {/if}
+                  </div>
+                {/if}
+                <MessageAttachments attachments={msg.attachments ?? []} />
                 <span class="font-mono-tabular mt-1 px-1 text-[10px] text-base-content/35">
                   {formatTime(msg.createdAt)}
                 </span>
@@ -875,8 +979,20 @@
           ariaLabel="Prompt Agent"
           showMentionTrigger={workspaceStore.bots.length > 0}
           mentionTriggerTitle="Consult a Bot (@)"
+          attachmentsEnabled={!isArchived}
+          onAttachFiles={(files) => void uploadComposerFiles(files)}
           onSend={() => void handleSend()}
         >
+          {#snippet attachmentStrip()}
+            <ComposerAttachmentStrip
+              chips={attachmentChips}
+              error={attachmentError}
+              onRetry={(id) => void retryComposerAttachment(id)}
+              onDismiss={(id) => void dismissComposerAttachment(id)}
+              onDismissError={() => (attachmentError = null)}
+            />
+          {/snippet}
+
           {#snippet toolbarLeft()}
             {#if primaryMount}
               <span
@@ -972,7 +1088,7 @@
 
             <button
               type="button"
-              disabled={!composerText.trim() || sending || isRunning}
+              disabled={!canSendComposerPayload(composerText, attachmentChips) || sending || isRunning}
               onclick={handleSend}
               class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
               title={isRunning ? 'Wait for current turn to finish' : 'Send prompt'}

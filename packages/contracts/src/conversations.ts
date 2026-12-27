@@ -132,7 +132,8 @@ export const ATTACHMENT_STAGED_TTL_MS = 24 * 60 * 60 * 1000;
 export const AttachmentSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
-  conversationId: z.string().min(1),
+  conversationId: z.string().min(1).nullable().default(null),
+  codeSessionId: z.string().min(1).nullable().optional(),
   messageId: z.string().min(1).nullable(),
   filename: z.string().min(1),
   mimeType: z.string().min(1),

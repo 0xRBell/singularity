@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { composerAttachmentsReady, validateComposerFiles, type ComposerAttachmentChip } from './attachments';
+import {
+  canSendComposerPayload,
+  composerAttachmentsReady,
+  validateComposerFiles,
+  type ComposerAttachmentChip,
+} from './attachments';
 
 function chip(partial: Partial<ComposerAttachmentChip> & { file: File }): ComposerAttachmentChip {
   return {
@@ -19,5 +24,35 @@ describe('composer attachment helpers', () => {
         chip({ file: new File(['ok'], 'notes.md'), status: 'uploading' }),
       ]),
     ).toBe(false);
+  });
+
+  it('allows attachment-only sends once ready and blocks when failed or empty', () => {
+    const readyChip = chip({
+      file: new File(['ok'], 'notes.md'),
+      status: 'ready',
+      attachment: {
+        id: 'att_1',
+        workspaceId: 'ws_1',
+        conversationId: null,
+        codeSessionId: 'cs_1',
+        messageId: null,
+        filename: 'notes.md',
+        mimeType: 'text/markdown',
+        kind: 'text',
+        byteSize: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        expiresAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+    const failedChip = chip({
+      localId: 'chip_2',
+      file: new File(['bad'], 'bad.png'),
+      status: 'failed',
+      error: 'Upload failed',
+    });
+
+    expect(canSendComposerPayload('', [])).toBe(false);
+    expect(canSendComposerPayload('   ', [readyChip])).toBe(true);
+    expect(canSendComposerPayload('hello', [readyChip, failedChip])).toBe(false);
   });
 });

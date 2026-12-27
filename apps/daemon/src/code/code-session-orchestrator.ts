@@ -75,11 +75,21 @@ import {
   type ExecutionIsolator,
   type PermissionRequest,
   type PermissionResolution,
+  type PromptContentBlock,
   type ProviderDriver,
 } from '@singularity/acp';
 import { resolveHttpMcpProxyPath } from '@singularity/plugins';
-import type { StorageProvider } from '@singularity/storage';
+import {
+  resolveCodeSessionAttachmentPath,
+  type StorageProvider,
+  type StoredAttachment,
+} from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
+import { buildAttachmentPromptBlocks } from '../attachments/delivery.js';
+import {
+  createDefaultImageProcessor,
+  type ImageProcessor,
+} from '../attachments/image-processor.js';
 import type {
   BotSdlcOrchestrator,
   LaunchedDispatchedSession,
@@ -166,6 +176,7 @@ export interface CodeSessionOrchestratorOptions {
   codeGitMcp?: CodeGitMcpServer;
   codeSessionMcp?: CodeSessionMcpServer;
   isolator?: ExecutionIsolator;
+  imageProcessor?: ImageProcessor;
   appInternalRoot?: string;
   sessionIdleTtlMs?: number;
   sessionReapIntervalMs?: number;
@@ -212,6 +223,7 @@ export interface BotConsultRunParams {
   codeSessionId: string;
   bot: Bot;
   consultPrompt: string;
+  attachments?: StoredAttachment[];
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   primaryWorktreePath: string | null;
@@ -261,12 +273,12 @@ type DriverTerminalState =
   | { kind: 'failed'; error: string }
   | null;
 
-function deriveTitleFromPrompt(prompt: string): string {
+function deriveTitleFromPrompt(prompt: string, fallbackFilename?: string): string {
   const firstLine = prompt
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  const raw = firstLine ?? 'Code Session';
+  const raw = firstLine ?? fallbackFilename ?? 'Code Session';
   if (raw.length <= 80) return raw;
   return raw.slice(0, 80).trimEnd();
 }
@@ -302,10 +314,20 @@ function formatCodeMessageEntry(msg: CodeMessage): string | null {
     blockNotes.unshift(`edited files: ${Array.from(editedFiles).join(', ')}`);
   }
 
-  if (!content && blockNotes.length === 0) return null;
+  const attachments = msg.attachments ?? [];
+  if (!content && blockNotes.length === 0 && attachments.length === 0) return null;
   const parts = [content ? `${label}: ${content}` : `${label}: (no prose)`];
   if (blockNotes.length > 0) {
     parts.push(`  [actions: ${blockNotes.join('; ')}]`);
+  }
+  if (attachments.length > 0) {
+    const listed = attachments
+      .map(
+        (attachment) =>
+          `${attachment.filename} (${attachment.mimeType}) at code-sessions/${msg.codeSessionId}/attachments/${attachment.id}/${attachment.filename}`,
+      )
+      .join('; ');
+    parts.push(`  [attachments: ${listed}]`);
   }
   return parts.join('\n');
 }
@@ -321,7 +343,11 @@ export function buildCodeSessionHandoffContext(params: {
   const excludeSet = new Set(params.excludeMessageIds);
   const checklistBlock = formatChecklistForHandoff(params.checklist);
   const eligible = params.messages.filter(
-    (msg) => !excludeSet.has(msg.id) && (msg.contentMd.trim().length > 0 || msg.blocks.length > 0),
+    (msg) =>
+      !excludeSet.has(msg.id) &&
+      (msg.contentMd.trim().length > 0 ||
+        msg.blocks.length > 0 ||
+        (msg.attachments?.length ?? 0) > 0),
   );
   if (eligible.length === 0 && !checklistBlock) return null;
 
@@ -468,6 +494,7 @@ export class CodeSessionOrchestrator {
   private readonly checklistQueues = new Map<string, Promise<void>>();
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
+  private readonly imageProcessor: ImageProcessor;
   private readonly appInternalRoot: string;
   private onPullRequestsRefreshed?: (workspaceId: string, codeSessionId: string) => Promise<void>;
   private readonly codeGitTokensBySession = new Map<string, string>();
@@ -479,6 +506,7 @@ export class CodeSessionOrchestrator {
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
+    this.imageProcessor = options.imageProcessor ?? createDefaultImageProcessor();
     this.appInternalRoot =
       options.appInternalRoot ??
       process.env.SINGULARITY_HOME ??
@@ -1502,9 +1530,33 @@ export class CodeSessionOrchestrator {
       ? (input.codeMode ?? 'off')
       : 'unsupported';
 
-    const title = input.title?.trim() || deriveTitleFromPrompt(input.prompt);
-    const slug = deriveCodeSessionSlug(title);
+    const requestedAttachmentIds = input.attachmentIds ?? [];
     const now = new Date().toISOString();
+    let validatedDraftAttachments: StoredAttachment[] = [];
+    if (requestedAttachmentIds.length > 0) {
+      if (!input.attachmentDraftId) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_ATTACHMENT',
+          'attachmentDraftId is required when creating a Code Session with Attachments',
+        );
+      }
+      const validation = await this.options.storage.repos.attachments.validateStagedForCodeSession({
+        workspaceId,
+        draftKey: input.attachmentDraftId,
+        attachmentIds: requestedAttachmentIds,
+        nowIso: now,
+      });
+      if (!validation.ok) {
+        throw new CodeSessionError(validation.status, 'INVALID_ATTACHMENT', validation.error);
+      }
+      validatedDraftAttachments = validation.attachments;
+    }
+
+    const title =
+      input.title?.trim() ||
+      deriveTitleFromPrompt(input.prompt, validatedDraftAttachments[0]?.filename);
+    const slug = deriveCodeSessionSlug(title);
     const codeSessionId = `cs_${crypto.randomUUID()}`;
 
     let initialWorktree: Worktree | null = null;
@@ -1604,17 +1656,55 @@ export class CodeSessionOrchestrator {
       mounts,
     });
 
+    const attachmentRelativePathsById: Record<string, string> = {};
+    if (validatedDraftAttachments.length > 0) {
+      const ws =
+        (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+        (await this.options.storage.repos.workspaces.getDefault());
+      if (ws?.rootPath) {
+        for (const att of validatedDraftAttachments) {
+          const sourceAbs = path.resolve(ws.rootPath, att.relativePath);
+          const target = resolveCodeSessionAttachmentPath(
+            ws.rootPath,
+            codeSession.id,
+            att.id,
+            att.filename,
+          );
+          await fs.promises.mkdir(path.dirname(target.absolutePath), { recursive: true });
+          try {
+            await fs.promises.rename(sourceAbs, target.absolutePath);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+              await fs.promises.copyFile(sourceAbs, target.absolutePath);
+              await fs.promises.unlink(sourceAbs).catch(() => undefined);
+            } else {
+              throw err;
+            }
+          }
+          await fs.promises
+            .rm(path.dirname(sourceAbs), { recursive: true, force: true })
+            .catch(() => undefined);
+          attachmentRelativePathsById[att.id] = target.relativePath;
+        }
+      }
+    }
+
     // Trigger opening turn; if locked by another session, throws 409 leaving session created with 'reader' mount.
     const sent = await this.sendMessage(
       workspaceId,
       codeSession.id,
       {
         contentMd: input.prompt,
+        attachmentIds: requestedAttachmentIds,
         writeWorktreeIds: initialWorktree ? [initialWorktree.id] : [],
       },
       {
         authorKind: opts?.actorKind ?? 'human',
         authorId: opts?.actorId ?? null,
+        ...(input.attachmentDraftId ? { draftKey: input.attachmentDraftId } : {}),
+        ...(Object.keys(attachmentRelativePathsById).length > 0
+          ? { attachmentRelativePathsById }
+          : {}),
       },
     );
 
@@ -1777,7 +1867,12 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     codeSessionId: string,
     input: SendCodeMessageInput,
-    opts?: { authorKind?: 'human' | 'bot'; authorId?: string | null },
+    opts?: {
+      authorKind?: 'human' | 'bot';
+      authorId?: string | null;
+      draftKey?: string;
+      attachmentRelativePathsById?: Record<string, string>;
+    },
   ): Promise<SendCodeMessageResponse> {
     if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
       throw new CodeSessionError(
@@ -1808,6 +1903,22 @@ export class CodeSessionOrchestrator {
         );
       }
 
+      const attachmentIds = input.attachmentIds ?? [];
+      if (attachmentIds.length > 0) {
+        const validation = await this.options.storage.repos.attachments.validateStagedForCodeSession(
+          {
+            workspaceId,
+            codeSessionId: opts?.draftKey ? null : codeSessionId,
+            draftKey: opts?.draftKey ?? null,
+            attachmentIds,
+            nowIso: new Date().toISOString(),
+          },
+        );
+        if (!validation.ok) {
+          throw new CodeSessionError(validation.status, 'INVALID_ATTACHMENT', validation.error);
+        }
+      }
+
       // Human @bot mentions inside an active Code Session route to mentioned Workspace Bot(s)
       // in their own Bot sandboxes without locking Worktrees or waking the coding provider.
       const effectiveAuthorKind = opts?.authorKind ?? 'human';
@@ -1833,6 +1944,9 @@ export class CodeSessionOrchestrator {
               workspaceId,
               codeSession,
               contentMd: input.contentMd,
+              attachmentIds,
+              draftKey: opts?.draftKey,
+              attachmentRelativePathsById: opts?.attachmentRelativePathsById,
               authorId: opts?.authorId ?? null,
               bots: matchedBots,
             });
@@ -1886,7 +2000,8 @@ export class CodeSessionOrchestrator {
         );
         codeSession.lastTurnInitiator = initiator;
         const nowMs = Date.now();
-        const userMessage: CodeMessage = {
+        const nowIso = new Date(nowMs).toISOString();
+        let userMessage: CodeMessage = {
           id: `cmsg_${crypto.randomUUID()}`,
           workspaceId,
           codeSessionId,
@@ -1897,9 +2012,25 @@ export class CodeSessionOrchestrator {
           status: 'completed',
           contentMd: input.contentMd,
           blocks: [],
-          createdAt: new Date(nowMs).toISOString(),
+          attachments: [],
+          createdAt: nowIso,
         };
         await this.options.storage.repos.codeMessages.upsert(userMessage);
+        if (attachmentIds.length > 0) {
+          const bound = await this.options.storage.repos.attachments.bindToCodeMessage({
+            workspaceId,
+            codeSessionId,
+            codeMessageId: userMessage.id,
+            attachmentIds,
+            nowIso,
+            draftKey: opts?.draftKey ?? null,
+            relativePathsById: opts?.attachmentRelativePathsById,
+          });
+          if (!bound.ok) {
+            throw new CodeSessionError(bound.status, 'INVALID_ATTACHMENT', bound.error);
+          }
+          userMessage = { ...userMessage, attachments: bound.attachments };
+        }
         this.options.wsHub.broadcast(workspaceId, 'code_session.message_created', {
           codeSessionId,
           message: userMessage,
@@ -1958,7 +2089,7 @@ export class CodeSessionOrchestrator {
         });
 
         return {
-          message: userMessage,
+          message: { ...userMessage, attachments: userMessage.attachments ?? [] },
           turnId,
         };
       } catch (err) {
@@ -2528,6 +2659,9 @@ export class CodeSessionOrchestrator {
         ...workspaceMcpServers,
       ];
 
+      const sessionAttachmentReadPaths = ws?.rootPath
+        ? [path.join(ws.rootPath, 'code-sessions', codeSessionId, 'attachments')]
+        : [];
       const isolationPolicy = buildCodeSessionIsolationPolicy({
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
@@ -2535,6 +2669,9 @@ export class CodeSessionOrchestrator {
         readOnlyWorktreePaths: effectiveReadOnlyPaths,
         gitMetadataWritePaths,
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+        ...(sessionAttachmentReadPaths.length > 0
+          ? { conversationReadPaths: sessionAttachmentReadPaths }
+          : {}),
       });
 
       const handleEvent = (event: AcpTurnEvent) => {
@@ -2644,6 +2781,9 @@ export class CodeSessionOrchestrator {
           writableWorktreePaths: effectiveWritablePaths,
           readOnlyWorktreePaths: effectivePolicyReadOnlyPaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+          ...(sessionAttachmentReadPaths.length > 0
+            ? { conversationReadPaths: sessionAttachmentReadPaths }
+            : {}),
           workspaceRoot: ws?.rootPath ?? '',
           appInternalRoot: this.appInternalRoot,
           onWaitStateChange: async (state) => {
@@ -2797,7 +2937,26 @@ export class CodeSessionOrchestrator {
         }
       }
 
-      await acquired.handle.prompt(promptText, turnId);
+      const turnAttachments = await this.options.storage.repos.attachments.listByCodeMessageIds([
+        userMessage.id,
+      ]);
+      if (turnAttachments.length > 0 && ws?.rootPath) {
+        const attachmentBlocks = await buildAttachmentPromptBlocks({
+          attachments: turnAttachments,
+          workspaceRoot: ws.rootPath,
+          profile,
+          imageProcessor: this.imageProcessor,
+        });
+        const promptBlocks: PromptContentBlock[] = [
+          ...(promptText.trim().length > 0
+            ? [{ type: 'text' as const, text: promptText }]
+            : []),
+          ...attachmentBlocks,
+        ];
+        await acquired.handle.prompt(promptBlocks, turnId);
+      } else {
+        await acquired.handle.prompt(promptText, turnId);
+      }
       clearCheckpointTimer();
       await flushChecklistUpdates();
 
@@ -3273,6 +3432,9 @@ export class CodeSessionOrchestrator {
     workspaceId: string;
     codeSession: CodeSession;
     contentMd: string;
+    attachmentIds?: string[];
+    draftKey?: string;
+    attachmentRelativePathsById?: Record<string, string>;
     authorId: string | null;
     bots: Bot[];
   }): Promise<SendCodeMessageResponse> {
@@ -3280,8 +3442,9 @@ export class CodeSessionOrchestrator {
     const codeSessionId = codeSession.id;
     const runner = this.botConsultRunner!;
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
-    const userMessage: CodeMessage = {
+    let userMessage: CodeMessage = {
       id: `cmsg_${crypto.randomUUID()}`,
       workspaceId,
       codeSessionId,
@@ -3292,9 +3455,29 @@ export class CodeSessionOrchestrator {
       status: 'completed',
       contentMd,
       blocks: [],
-      createdAt: new Date(nowMs).toISOString(),
+      attachments: [],
+      createdAt: nowIso,
     };
     await this.options.storage.repos.codeMessages.upsert(userMessage);
+    let storedAttachments: StoredAttachment[] = [];
+    if (params.attachmentIds && params.attachmentIds.length > 0) {
+      const bound = await this.options.storage.repos.attachments.bindToCodeMessage({
+        workspaceId,
+        codeSessionId,
+        codeMessageId: userMessage.id,
+        attachmentIds: params.attachmentIds,
+        nowIso,
+        draftKey: params.draftKey ?? null,
+        relativePathsById: params.attachmentRelativePathsById,
+      });
+      if (!bound.ok) {
+        throw new CodeSessionError(bound.status, 'INVALID_ATTACHMENT', bound.error);
+      }
+      userMessage = { ...userMessage, attachments: bound.attachments };
+      storedAttachments = await this.options.storage.repos.attachments.listByCodeMessageIds([
+        userMessage.id,
+      ]);
+    }
     this.options.wsHub.broadcast(workspaceId, 'code_session.message_created', {
       codeSessionId,
       message: userMessage,
@@ -3439,6 +3622,7 @@ export class CodeSessionOrchestrator {
                 codeSessionId,
                 bot: entry.bot,
                 consultPrompt: promptSections.join('\n\n'),
+                ...(storedAttachments.length > 0 ? { attachments: storedAttachments } : {}),
                 writableWorktreePaths,
                 readOnlyWorktreePaths,
                 primaryWorktreePath,
@@ -3623,9 +3807,12 @@ export class CodeSessionOrchestrator {
     })();
 
     return {
-      message: userMessage,
+      message: { ...userMessage, attachments: userMessage.attachments ?? [] },
       turnId: botEntries[0]!.turnId,
-      botReplyMessages: botEntries.map((e) => e.replyMessage),
+      botReplyMessages: botEntries.map((e) => ({
+        ...e.replyMessage,
+        attachments: e.replyMessage.attachments ?? [],
+      })),
     };
   }
 
@@ -4203,6 +4390,18 @@ export class CodeSessionOrchestrator {
     await fs.promises
       .rm(this.getAgentScratchDir(codeSession.id), { recursive: true, force: true })
       .catch(() => undefined);
+
+    const ws =
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault());
+    if (ws?.rootPath) {
+      await fs.promises
+        .rm(path.join(ws.rootPath, 'code-sessions', codeSession.id), {
+          recursive: true,
+          force: true,
+        })
+        .catch(() => undefined);
+    }
 
     this.runtimeStates.delete(codeSession.id);
     this.pendingHandoffs.delete(codeSession.id);
