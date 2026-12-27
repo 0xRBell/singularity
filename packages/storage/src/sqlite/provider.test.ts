@@ -1102,7 +1102,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1630,7 +1630,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2355,7 +2355,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2575,7 +2575,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2760,7 +2760,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3071,6 +3071,396 @@ describe('SqliteStorageProvider', () => {
       expect(fs.existsSync(path.join(tmpRoot, 'conversations', 'chan_del'))).toBe(false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('applies Migration v14 (0014_bot_memory_and_session_rotation), filters FTS5 search by conversationIds, and persists memory garden runs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-v14-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+    const t0 = '2026-12-27T01:00:00.000Z';
+    const t1 = '2026-12-27T02:00:00.000Z';
+    const t2 = '2026-12-27T03:00:00.000Z';
+
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 13)) {
+        raw.exec(migration.sql);
+        raw
+          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(migration.version, migration.name, t0);
+      }
+      for (const wsId of ['ws_v11', 'ws_other']) {
+        raw
+          .prepare(
+            `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+             VALUES (?, 'WS', '/tmp/ws', 'base', 6, 1, '{}', 1, ?, ?)`,
+          )
+          .run(wsId, t0, t0);
+        raw
+          .prepare(
+            `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, args_json, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+             VALUES (?, ?, 'agy', 'Agy', '[]', '{}', '{}', 'authenticated', ?, ?)`,
+          )
+          .run(`prof_${wsId}`, wsId, t0, t0);
+        raw
+          .prepare(
+            `INSERT INTO bots (id, workspace_id, slug, name, description, avatar_json, default_provider_profile_id, instructions, override_base_prompt, autonomy_policy_json, isolation_enabled, mcp_overrides_json, skill_overrides_json, created_at, updated_at)
+             VALUES (?, ?, 'alpha', 'Alpha', '', '{"kind":"horizon","value":"cobalt"}', ?, '', 0, '{"mode":"workspace_auto","rules":[]}', 1, '{}', '{}', ?, ?)`,
+          )
+          .run(`bot_${wsId}`, wsId, `prof_${wsId}`, t0, t0);
+      }
+      raw
+        .prepare(
+          `INSERT INTO bots (id, workspace_id, slug, name, description, avatar_json, default_provider_profile_id, instructions, override_base_prompt, autonomy_policy_json, isolation_enabled, mcp_overrides_json, skill_overrides_json, created_at, updated_at)
+           VALUES ('bot_beta', 'ws_v11', 'beta', 'Beta', '', '{"kind":"horizon","value":"sage"}', 'prof_ws_v11', '', 0, '{"mode":"workspace_auto","rules":[]}', 1, '{}', '{}', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO conversations (id, workspace_id, kind, title, topic, created_at, updated_at)
+           VALUES ('ch_1', 'ws_v11', 'channel', 'General', '', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO sessions (id, workspace_id, bot_id, context_type, context_id, provider_profile_id, acp_session_id, state, last_active_at, created_at)
+           VALUES ('sess_v11', 'ws_v11', 'bot_ws_v11', 'channel', 'ch_1', 'prof_ws_v11', 'acp_1', 'parked', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO routines (id, workspace_id, name, enabled, trigger_json, precheck_json, target_json, unattended_approval_mode, created_at, updated_at)
+           VALUES ('rtn_v11', 'ws_v11', 'Legacy Routine', 1, '{"kind":"cron","expression":"0 9 * * *"}', NULL, '{"kind":"bot","botId":"bot_ws_v11","destination":{"kind":"direct_chat"},"promptTemplate":"Check status"}', 'pause_and_notify', ?, ?)`,
+        )
+        .run(t0, t0);
+
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+
+        // Legacy routine without sessionMode deserializes to 'fresh'
+        const legacyRoutine = await upgraded.repos.routines.getById('rtn_v11');
+        expect(legacyRoutine?.target.kind).toBe('bot');
+        if (legacyRoutine?.target.kind === 'bot') {
+          expect(legacyRoutine.target.sessionMode).toBe('fresh');
+        }
+
+        // Upgraded Bot has default memorySettings and null garden metadata
+        const bot0 = await upgraded.repos.bots.getById('bot_ws_v11');
+        expect(bot0?.memorySettings).toEqual({
+          rotationOverride: null,
+          gardening: {
+            enabled: true,
+            cron: '0 3 * * 0',
+            notifyOnContradictions: true,
+          },
+        });
+        expect(bot0?.lastGardenedAt).toBeNull();
+        expect(bot0?.lastGardenSummary).toBeNull();
+
+        await upgraded.repos.bots.upsert({
+          ...bot0!,
+          memorySettings: {
+            rotationOverride: { idleRotateHours: 12, maxTurnsPerSession: 20 },
+            gardening: { enabled: true, cron: '0 4 * * 0', notifyOnContradictions: false },
+          },
+          lastGardenedAt: t1,
+          lastGardenSummary: 'Consolidated 3 topic notes',
+          updatedAt: t1,
+        });
+        const bot1 = await upgraded.repos.bots.getById('bot_ws_v11');
+        expect(bot1?.memorySettings?.rotationOverride).toEqual({
+          idleRotateHours: 12,
+          maxTurnsPerSession: 20,
+        });
+        expect(bot1?.memorySettings?.gardening).toEqual({
+          enabled: true,
+          cron: '0 4 * * 0',
+          notifyOnContradictions: false,
+        });
+        expect(bot1?.lastGardenedAt).toBe(t1);
+        expect(bot1?.lastGardenSummary).toBe('Consolidated 3 topic notes');
+
+        // Legacy caller omitting memorySettings/lastGardenedAt/lastGardenSummary preserves persisted fields
+        const {
+          memorySettings: _ms,
+          lastGardenedAt: _lga,
+          lastGardenSummary: _lgs,
+          ...legacyBotShape
+        } = bot1!;
+        const botAfterLegacyUpsert = await upgraded.repos.bots.upsert({
+          ...legacyBotShape,
+          name: 'Alpha Renamed',
+          updatedAt: t2,
+        });
+        expect(botAfterLegacyUpsert.lastGardenedAt).toBe(t1);
+        expect(botAfterLegacyUpsert.lastGardenSummary).toBe('Consolidated 3 topic notes');
+        expect(botAfterLegacyUpsert.memorySettings?.rotationOverride).toEqual({
+          idleRotateHours: 12,
+          maxTurnsPerSession: 20,
+        });
+
+        // Upgraded session has turnCount=0, rotatedAt=null, lastRotatedMessageId=null
+        const sess0 = await upgraded.repos.sessions.getByKey(
+          'ws_v11',
+          'bot_ws_v11',
+          'channel',
+          'ch_1',
+        );
+        expect(sess0?.turnCount).toBe(0);
+        expect(sess0?.rotatedAt).toBeNull();
+        expect(sess0?.lastRotatedMessageId).toBeNull();
+
+        await upgraded.repos.sessions.upsert({
+          ...sess0!,
+          turnCount: 7,
+          rotatedAt: t1,
+          lastRotatedMessageId: 'msg_rot_1',
+          lastActiveAt: t1,
+        });
+        const sess1 = await upgraded.repos.sessions.getByKey(
+          'ws_v11',
+          'bot_ws_v11',
+          'channel',
+          'ch_1',
+        );
+        expect(sess1?.turnCount).toBe(7);
+        expect(sess1?.rotatedAt).toBe(t1);
+        expect(sess1?.lastRotatedMessageId).toBe('msg_rot_1');
+
+        // Legacy session upsert omitting rotation fields preserves persisted turnCount/rotatedAt/lastRotatedMessageId
+        const {
+          turnCount: _tc,
+          rotatedAt: _ra,
+          lastRotatedMessageId: _lrm,
+          ...legacySessionShape
+        } = sess1!;
+        const sessAfterPark = await upgraded.repos.sessions.upsert({
+          ...legacySessionShape,
+          state: 'warm',
+          lastActiveAt: t2,
+        });
+        expect(sessAfterPark.turnCount).toBe(7);
+        expect(sessAfterPark.rotatedAt).toBe(t1);
+        expect(sessAfterPark.lastRotatedMessageId).toBe('msg_rot_1');
+
+        // Multi-bot channel session listing
+        await upgraded.repos.sessions.upsert({
+          id: 'sess_beta_ch1',
+          workspaceId: 'ws_v11',
+          botId: 'bot_beta',
+          contextType: 'channel',
+          contextId: 'ch_1',
+          providerProfileId: 'prof_ws_v11',
+          acpSessionId: 'acp_beta',
+          state: 'parked',
+          turnCount: 2,
+          rotatedAt: null,
+          lastRotatedMessageId: null,
+          lastActiveAt: t1,
+          createdAt: t1,
+        });
+        await upgraded.repos.sessions.upsert({
+          id: 'sess_other_code',
+          workspaceId: 'ws_v11',
+          botId: null,
+          contextType: 'code_session',
+          contextId: 'ch_1',
+          providerProfileId: 'prof_ws_v11',
+          acpSessionId: null,
+          state: 'parked',
+          lastActiveAt: t2,
+          createdAt: t2,
+        });
+        const channelSessions = await upgraded.repos.sessions.listByConversation('ws_v11', 'ch_1');
+        expect(channelSessions.map((s) => s.botId)).toEqual(['bot_ws_v11', 'bot_beta']);
+
+        // MessageRepository.search conversationIds ACL filtering
+        await upgraded.repos.conversations.upsert({
+          id: 'dc_alpha',
+          workspaceId: 'ws_v11',
+          kind: 'direct_chat',
+          title: 'Alpha',
+          topic: '',
+          parentConversationId: null,
+          parentMessageId: null,
+          defaultResponderBotId: 'bot_ws_v11',
+          archivedAt: null,
+          createdAt: t0,
+          updatedAt: t0,
+        });
+        await upgraded.repos.conversations.upsert({
+          id: 'dc_beta',
+          workspaceId: 'ws_v11',
+          kind: 'direct_chat',
+          title: 'Beta',
+          topic: '',
+          parentConversationId: null,
+          parentMessageId: null,
+          defaultResponderBotId: 'bot_beta',
+          archivedAt: null,
+          createdAt: t0,
+          updatedAt: t0,
+        });
+        await upgraded.repos.messages.upsert({
+          id: 'm_ch1',
+          workspaceId: 'ws_v11',
+          conversationId: 'ch_1',
+          actor: { kind: 'human', id: 'owner' },
+          turnId: null,
+          providerProfileId: null,
+          status: 'completed',
+          contentMd: 'Quarterly budget roadmap in channel',
+          blocks: [],
+          traceId: null,
+          hopCount: 0,
+          parentDelegationId: null,
+          createdAt: t0,
+          updatedAt: t0,
+        });
+        await upgraded.repos.messages.upsert({
+          id: 'm_alpha',
+          workspaceId: 'ws_v11',
+          conversationId: 'dc_alpha',
+          actor: { kind: 'bot', id: 'bot_ws_v11' },
+          turnId: null,
+          providerProfileId: null,
+          status: 'completed',
+          contentMd: 'Private alpha budget draft',
+          blocks: [],
+          traceId: null,
+          hopCount: 0,
+          parentDelegationId: null,
+          createdAt: t1,
+          updatedAt: t1,
+        });
+        await upgraded.repos.messages.upsert({
+          id: 'm_beta',
+          workspaceId: 'ws_v11',
+          conversationId: 'dc_beta',
+          actor: { kind: 'bot', id: 'bot_beta' },
+          turnId: null,
+          providerProfileId: null,
+          status: 'completed',
+          contentMd: 'Secret beta budget notes',
+          blocks: [],
+          traceId: null,
+          hopCount: 0,
+          parentDelegationId: null,
+          createdAt: t2,
+          updatedAt: t2,
+        });
+
+        expect((await upgraded.repos.messages.search('ws_v11', 'budget')).map((h) => h.messageId).sort()).toEqual([
+          'm_alpha',
+          'm_beta',
+          'm_ch1',
+        ]);
+        expect(
+          (
+            await upgraded.repos.messages.search('ws_v11', 'budget', 25, {
+              conversationIds: ['ch_1', 'dc_alpha'],
+            })
+          )
+            .map((h) => h.messageId)
+            .sort(),
+        ).toEqual(['m_alpha', 'm_ch1']);
+        expect(
+          await upgraded.repos.messages.search('ws_v11', 'budget', 25, { conversationIds: [] }),
+        ).toEqual([]);
+
+        // MemoryGardenRunRepository CRUD + markRunningFailedOnBoot
+        await upgraded.repos.memoryGardenRuns.upsert({
+          id: 'mg_done',
+          workspaceId: 'ws_v11',
+          botId: 'bot_ws_v11',
+          trigger: 'scheduled',
+          status: 'completed',
+          summary: 'Archived 1 stale note',
+          filesUpdated: 2,
+          filesArchived: 1,
+          contradictionsFlagged: 0,
+          error: null,
+          startedAt: t0,
+          finishedAt: t0,
+        });
+        await upgraded.repos.memoryGardenRuns.upsert({
+          id: 'mg_running',
+          workspaceId: 'ws_v11',
+          botId: 'bot_ws_v11',
+          trigger: 'manual',
+          status: 'running',
+          summary: '',
+          filesUpdated: 0,
+          filesArchived: 0,
+          contradictionsFlagged: 0,
+          error: null,
+          startedAt: t1,
+          finishedAt: null,
+        });
+        await upgraded.repos.memoryGardenRuns.upsert({
+          id: 'mg_other_ws',
+          workspaceId: 'ws_other',
+          botId: 'bot_ws_other',
+          trigger: 'scheduled',
+          status: 'running',
+          summary: '',
+          filesUpdated: 0,
+          filesArchived: 0,
+          contradictionsFlagged: 0,
+          error: null,
+          startedAt: t1,
+          finishedAt: null,
+        });
+
+        expect((await upgraded.repos.memoryGardenRuns.getById('mg_done'))?.filesArchived).toBe(1);
+        expect(
+          (await upgraded.repos.memoryGardenRuns.getRunningByBot('ws_v11', 'bot_ws_v11'))?.id,
+        ).toBe('mg_running');
+        expect(
+          (await upgraded.repos.memoryGardenRuns.listByBot('ws_v11', 'bot_ws_v11')).map((r) => r.id),
+        ).toEqual(['mg_running', 'mg_done']);
+        expect(
+          (await upgraded.repos.memoryGardenRuns.listByBot('ws_v11', 'bot_ws_v11', 1)).map(
+            (r) => r.id,
+          ),
+        ).toEqual(['mg_running']);
+
+        expect(await upgraded.repos.memoryGardenRuns.markRunningFailedOnBoot('ws_v11')).toBe(1);
+        const recoveredRun = await upgraded.repos.memoryGardenRuns.getById('mg_running');
+        expect(recoveredRun?.status).toBe('failed');
+        expect(recoveredRun?.error).toBe('Interrupted by daemon restart');
+        expect(recoveredRun?.finishedAt).not.toBeNull();
+        expect(
+          await upgraded.repos.memoryGardenRuns.getRunningByBot('ws_v11', 'bot_ws_v11'),
+        ).toBeNull();
+        // Completed run and other workspace's running run remain untouched
+        expect((await upgraded.repos.memoryGardenRuns.getById('mg_done'))?.status).toBe('completed');
+        expect((await upgraded.repos.memoryGardenRuns.getById('mg_other_ws'))?.status).toBe(
+          'running',
+        );
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

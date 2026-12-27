@@ -18,6 +18,7 @@
     GitBranch,
     Hash,
     Pencil,
+    RotateCw,
     Settings2,
     Sparkles,
     Square,
@@ -63,6 +64,9 @@
   let attachmentError = $state<string | null>(null);
   let lastContextKey = '';
   let sending = $state(false);
+  let rotatingSession = $state(false);
+  let rotationNotice = $state<string | null>(null);
+  let rotationNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   let cancelling = $state(false);
   let steeringTurnId = $state<string | null>(null);
   let continuingTraceId = $state<string | null>(null);
@@ -227,6 +231,7 @@
       revokeComposerAttachmentPreviews(attachmentChips);
       attachmentChips = [];
       attachmentError = null;
+      rotationNotice = null;
       pinnedToBottom = true;
       if (conversation) {
         void conversationsStore.loadBotCycles(conversation.id).catch(() => {});
@@ -236,6 +241,15 @@
         }
       }
     }
+  });
+
+  $effect(() => {
+    return () => {
+      if (rotationNoticeTimer) {
+        clearTimeout(rotationNoticeTimer);
+        rotationNoticeTimer = null;
+      }
+    };
   });
 
   // Scroll highlighted search target message into view
@@ -373,13 +387,48 @@
     attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
   }
 
+  async function handleRotateSession(): Promise<void> {
+    if (!conversation || rotatingSession) return;
+    if (activeTurns.length > 0) {
+      sendError = 'A Bot turn is currently streaming; wait for completion or stop it before rotating.';
+      return;
+    }
+
+    rotatingSession = true;
+    sendError = null;
+    rotationNotice = null;
+    pinnedToBottom = true;
+    try {
+      const result = await conversationsStore.rotateConversationSession(conversation.id);
+      if (result.rotated.length === 0) {
+        rotationNotice = 'No active session to rotate yet.';
+        if (rotationNoticeTimer) clearTimeout(rotationNoticeTimer);
+        rotationNoticeTimer = setTimeout(() => {
+          rotationNotice = null;
+          rotationNoticeTimer = null;
+        }, 3000);
+      }
+    } catch (err) {
+      sendError = err instanceof Error ? err.message : 'Failed to rotate session';
+    } finally {
+      rotatingSession = false;
+    }
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
     const attachmentIds = composerAttachmentIds(attachmentChips);
     if (!canSendComposerPayload(composerText, attachmentChips) || sending || !conversation) return;
 
+    if (content === '/reset') {
+      composerRef?.resetAfterSend();
+      await handleRotateSession();
+      return;
+    }
+
     sending = true;
     sendError = null;
+    rotationNotice = null;
     pinnedToBottom = true;
     try {
       const targetProfileId = isChannel
@@ -609,8 +658,12 @@
     {/if}
 
     {#if sendError}
-      <div class="mb-2 px-2 text-[12px] text-error">
+      <div class="mb-2 px-2 text-[12px] text-error" role="alert">
         {sendError}
+      </div>
+    {:else if rotationNotice}
+      <div class="mb-2 px-2 text-[12px] text-base-content/60">
+        {rotationNotice}
       </div>
     {/if}
 
@@ -841,6 +894,22 @@
         {/if}
 
         {#if conversation}
+          <button
+            type="button"
+            onclick={() => void handleRotateSession()}
+            disabled={rotatingSession || activeTurns.length > 0}
+            data-testid="rotate-session-btn"
+            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-base-content/8 bg-base-200/60 px-2 text-[11.5px] font-medium text-base-content/60 transition-colors hover:border-base-content/15 hover:bg-base-200 hover:text-base-content disabled:cursor-not-allowed disabled:opacity-45"
+            title={activeTurns.length > 0
+              ? 'Wait for the active Bot turn to finish before rotating the session'
+              : 'Compact & Fresh Session — distill key facts into memory and start a fresh context (/reset)'}
+          >
+            <RotateCw class="h-3 w-3 shrink-0 {rotatingSession ? 'animate-spin text-primary' : ''}" />
+            <span class="hidden sm:inline">
+              {rotatingSession ? 'Rotating…' : 'Compact & Fresh Session'}
+            </span>
+          </button>
+
           <ConversationSessionsChip
             {conversation}
             bot={activeBot}

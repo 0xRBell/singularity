@@ -16,6 +16,7 @@ import type {
   ConversationKind,
   ConversationMember,
   McpServerRecord,
+  MemoryGardenRun,
   Message,
   MessageStatus,
   PluginRecord,
@@ -110,7 +111,12 @@ export interface MessageRepository {
   deleteById(id: string): Promise<void>;
   markInFlightInterrupted(workspaceId: string): Promise<number>;
   updateStatus(id: string, status: MessageStatus): Promise<void>;
-  search(workspaceId: string, query: string, limit?: number): Promise<MessageSearchHit[]>;
+  search(
+    workspaceId: string,
+    query: string,
+    limit?: number,
+    opts?: { conversationIds?: string[] },
+  ): Promise<MessageSearchHit[]>;
 }
 
 export interface StoredAttachment extends Attachment {
@@ -178,6 +184,7 @@ export interface SessionRepository {
     contextId: string,
   ): Promise<SessionPointer | null>;
   listByBot(botId: string): Promise<SessionPointer[]>;
+  listByConversation(workspaceId: string, contextId: string): Promise<SessionPointer[]>;
   upsert(session: SessionPointer): Promise<SessionPointer>;
   markAllParked(workspaceId: string): Promise<number>;
   markCodeSessionsParked(workspaceId: string): Promise<number>;
@@ -487,6 +494,14 @@ export interface AuditLogRepository {
   listRecent(workspaceId: string, limit?: number): Promise<AuditLog[]>;
 }
 
+export interface MemoryGardenRunRepository {
+  listByBot(workspaceId: string, botId: string, limit?: number): Promise<MemoryGardenRun[]>;
+  getById(id: string): Promise<MemoryGardenRun | null>;
+  getRunningByBot(workspaceId: string, botId: string): Promise<MemoryGardenRun | null>;
+  upsert(run: MemoryGardenRun): Promise<MemoryGardenRun>;
+  markRunningFailedOnBoot(workspaceId: string): Promise<number>;
+}
+
 export interface StorageRepositories {
   workspaces: WorkspaceRepository;
   providerProfiles: ProviderProfileRepository;
@@ -495,6 +510,7 @@ export interface StorageRepositories {
   messages: MessageRepository;
   attachments: AttachmentRepository;
   sessions: SessionRepository;
+  memoryGardenRuns: MemoryGardenRunRepository;
   plugins: PluginRepository;
   routines: RoutineRepository;
   services: ServiceRepository;

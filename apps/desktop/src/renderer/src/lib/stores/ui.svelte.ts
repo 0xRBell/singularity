@@ -90,6 +90,7 @@ class UiStore {
   wsState = $state<WsConnectionState>('disconnected');
   newBotModalOpen = $state(false);
   editingBotId = $state<string | null>(null);
+  editingBotInitialTab = $state<'general' | 'memory'>('general');
   newChannelModalOpen = $state(false);
   globalError = $state<string | null>(null);
 
@@ -241,17 +242,20 @@ class UiStore {
 
   openNewBotModal(): void {
     this.editingBotId = null;
+    this.editingBotInitialTab = 'general';
     this.newBotModalOpen = true;
   }
 
-  openEditBotModal(botId: string): void {
+  openEditBotModal(botId: string, tab: 'general' | 'memory' = 'general'): void {
     this.editingBotId = botId;
+    this.editingBotInitialTab = tab;
     this.newBotModalOpen = true;
   }
 
   closeBotModal(): void {
     this.newBotModalOpen = false;
     this.editingBotId = null;
+    this.editingBotInitialTab = 'general';
   }
 
   highlightMessage(messageId: string): void {

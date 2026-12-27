@@ -1,6 +1,7 @@
 import type {
   Bot,
   BotDeletedPayload,
+  BotMemoryGardenedPayload,
   BotUpsertedPayload,
   CreateBotInput,
   CreateProviderProfileInput,
@@ -36,6 +37,7 @@ class WorkspaceStore {
   modelRefreshError = $state<string | null>(null);
   hydratedOnce = $state(false);
   error = $state<string | null>(null);
+  memoryGardenVersionByBot = $state<Record<string, number>>({});
   private autoProbedProfileIds = new Set<string>();
 
   initialized = $derived(Boolean(this.health?.initialized));
@@ -254,6 +256,30 @@ class WorkspaceStore {
       const payload = event.payload as BotDeletedPayload;
       if (payload?.botId) {
         this.bots = this.bots.filter((b) => b.id !== payload.botId);
+      }
+      return;
+    }
+    if (event.type === 'bot.memory_gardened') {
+      const payload = event.payload as BotMemoryGardenedPayload;
+      if (payload?.botId) {
+        this.bots = this.bots.map((bot) => {
+          if (bot.id !== payload.botId) return bot;
+          return {
+            ...bot,
+            lastGardenedAt:
+              payload.lastGardenedAt !== undefined
+                ? payload.lastGardenedAt
+                : (payload.run?.finishedAt ?? bot.lastGardenedAt ?? null),
+            lastGardenSummary:
+              payload.summary !== undefined
+                ? payload.summary
+                : (payload.run?.summary ?? bot.lastGardenSummary ?? null),
+          };
+        });
+        this.memoryGardenVersionByBot = {
+          ...this.memoryGardenVersionByBot,
+          [payload.botId]: (this.memoryGardenVersionByBot[payload.botId] ?? 0) + 1,
+        };
       }
       return;
     }

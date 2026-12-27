@@ -85,6 +85,8 @@ export const RoutineTargetSchema = z.discriminatedUnion('kind', [
     }),
     promptTemplate: z.string().min(1),
     providerProfileId: z.string().optional(),
+    sessionMode: z.enum(['fresh', 'reuse']).default('fresh').optional(),
+    recentContextMessages: z.number().int().min(0).max(12).optional(),
   }),
   z.object({
     kind: z.literal('service'),

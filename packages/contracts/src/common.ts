@@ -41,6 +41,26 @@ export const DEFAULT_APP_BASE_PROMPT = [
   'Respect workspace file boundaries and store sensitive personal scratch files inside your private/ directory.',
 ].join('\n');
 
+const SessionRotationPolicyFieldsShape = {
+  idleRotateHours: z.number().int().min(1).max(720).nullable(),
+  maxTurnsPerSession: z.number().int().min(5).max(500).nullable(),
+  distillMinTurns: z.number().int().min(1).max(50),
+  handoffTailMessages: z.number().int().min(0).max(20),
+};
+
+export const SessionRotationPolicySchema = z.object({
+  idleRotateHours: SessionRotationPolicyFieldsShape.idleRotateHours.default(24),
+  maxTurnsPerSession: SessionRotationPolicyFieldsShape.maxTurnsPerSession.default(40),
+  distillMinTurns: SessionRotationPolicyFieldsShape.distillMinTurns.default(4),
+  handoffTailMessages: SessionRotationPolicyFieldsShape.handoffTailMessages.default(6),
+});
+export type SessionRotationPolicy = z.infer<typeof SessionRotationPolicySchema>;
+
+export const SessionRotationPolicyOverrideSchema = z
+  .object(SessionRotationPolicyFieldsShape)
+  .partial();
+export type SessionRotationPolicyOverride = z.infer<typeof SessionRotationPolicyOverrideSchema>;
+
 export const WorkspaceSettingsSchema = z.object({
   keepDaemonOnQuit: z.boolean().default(true),
   launchAtLogin: z.boolean().default(false),
@@ -52,6 +72,7 @@ export const WorkspaceSettingsSchema = z.object({
   botAutonomousCycleLimit: z.number().int().min(1).max(50).default(6),
   autoVacuumMergedPullRequests: z.boolean().default(true),
   agentIdleVacuumHours: z.number().int().min(0).max(720).default(24),
+  sessionRotation: SessionRotationPolicySchema.prefault({}).optional(),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

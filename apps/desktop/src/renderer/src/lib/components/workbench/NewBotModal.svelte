@@ -13,6 +13,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
+  import BotMemoryPanel from './BotMemoryPanel.svelte';
 
   let editingBot = $derived(
     uiStore.editingBotId
@@ -20,6 +21,7 @@
       : null,
   );
   let isEditMode = $derived(Boolean(editingBot));
+  let activeTab = $state<'general' | 'memory'>('general');
 
   let name = $state('');
   let slug = $state('');
@@ -138,6 +140,7 @@
     showBasePromptPreview = false;
 
     if (editingBot) {
+      activeTab = uiStore.editingBotInitialTab;
       name = editingBot.name;
       slug = editingBot.slug;
       slugEdited = true;
@@ -164,6 +167,7 @@
       autonomyMode = editingBot.autonomyPolicy.mode;
       policyRules = [...editingBot.autonomyPolicy.rules];
     } else {
+      activeTab = 'general';
       name = '';
       slug = '';
       slugEdited = false;
@@ -422,7 +426,10 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="bot-modal-title"
-    class="floating-panel flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/95"
+    class="floating-panel flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/95 transition-[max-width] duration-150 {activeTab ===
+    'memory'
+      ? 'max-w-3xl'
+      : 'max-w-lg'}"
   >
     <div class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
       <div class="flex items-center gap-2">
@@ -435,16 +442,54 @@
           </span>
         {/if}
       </div>
-      <button
-        type="button"
-        onclick={close}
-        aria-label="Close"
-        class="btn btn-ghost btn-sm btn-circle text-base-content/55 hover:text-base-content"
-      >
-        <X class="h-4 w-4" />
-      </button>
+      <div class="flex items-center gap-2">
+        {#if isEditMode}
+          <div class="inline-flex gap-0.5 rounded-xl border border-base-content/8 bg-base-100/75 p-0.5">
+            <button
+              type="button"
+              onclick={() => (activeTab = 'general')}
+              data-testid="bot-modal-tab-general"
+              class="rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors {activeTab ===
+              'general'
+                ? 'bg-base-300/90 text-base-content'
+                : 'text-base-content/55 hover:text-base-content'}"
+            >
+              General
+            </button>
+            <button
+              type="button"
+              onclick={() => (activeTab = 'memory')}
+              data-testid="bot-modal-tab-memory"
+              class="rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors {activeTab ===
+              'memory'
+                ? 'bg-base-300/90 text-base-content'
+                : 'text-base-content/55 hover:text-base-content'}"
+            >
+              Memory
+            </button>
+          </div>
+        {/if}
+        <button
+          type="button"
+          onclick={close}
+          aria-label="Close"
+          class="btn btn-ghost btn-sm btn-circle text-base-content/55 hover:text-base-content"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
     </div>
 
+    {#if isEditMode && editingBot && activeTab === 'memory'}
+      <div class="min-h-0 flex-1 overflow-y-auto px-6 py-2 pb-5">
+        <BotMemoryPanel bot={editingBot} />
+      </div>
+      <div
+        class="flex shrink-0 items-center justify-end gap-2 border-t border-base-content/8 px-6 py-3.5"
+      >
+        <Button variant="secondary" size="sm" onclick={close}>Done</Button>
+      </div>
+    {:else}
     <form class="flex min-h-0 flex-1 flex-col" onsubmit={handleSubmit}>
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-2">
         {#if errorMsg}
@@ -980,5 +1025,6 @@
         </div>
       </div>
     </form>
+    {/if}
   </div>
 </div>

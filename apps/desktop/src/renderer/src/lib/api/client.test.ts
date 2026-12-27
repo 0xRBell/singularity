@@ -1164,4 +1164,147 @@ describe('DaemonClient Bot Autonomous Cycles & Implementor Defaults', () => {
       'http://127.0.0.1:43010/api/v1/code-sessions/drafts/draft_1/attachments/att_cs_1',
     );
   });
+
+  it('calls session rotation and Bot memory API endpoints cleanly', async () => {
+    const configProvider = async () => ({
+      url: 'http://127.0.0.1:43010',
+      token: 'tok',
+      defaultWorkspacePath: '/tmp/ws',
+    });
+
+    const memoryOverview = {
+      indexPath: 'MEMORY.md',
+      indexContent: '# Memory\n- Prefer pnpm',
+      indexChars: 23,
+      indexMaxChars: 6000,
+      activeFiles: ['MEMORY.md', 'preferences.md'],
+      activeFilesCap: 30,
+      archiveFiles: ['archive/2026-01-01-old.md'],
+      budgetPressure: false,
+      memorySettings: {
+        rotationOverride: null,
+        gardening: {
+          enabled: true,
+          cron: '0 3 * * 0',
+          notifyOnContradictions: true,
+        },
+      },
+      lastGardenedAt: '2026-12-26T03:00:00.000Z',
+      lastGardenSummary: 'Consolidated 2 notes.',
+      recentRuns: [],
+    };
+
+    const gardenRun = {
+      id: 'mg_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      trigger: 'manual' as const,
+      status: 'completed' as const,
+      summary: 'Pruned stale notes',
+      filesUpdated: 1,
+      filesArchived: 1,
+      contradictionsFlagged: 0,
+      error: null,
+      startedAt: '2026-12-27T01:00:00.000Z',
+      finishedAt: '2026-12-27T01:00:05.000Z',
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          rotated: [
+            {
+              botId: 'bot_1',
+              botSlug: 'atlas',
+              distilled: true,
+              archivePath: 'bots/atlas/memory/archive/handoff-conv_1.md',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(memoryOverview))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          path: 'preferences.md',
+          content: '# Preferences',
+          byteSize: 13,
+          updatedAt: '2026-12-27T00:00:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          path: 'preferences.md',
+          byteSize: 24,
+          updatedAt: '2026-12-27T00:05:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          archivedPath: 'archive/2026-12-27-preferences.md',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ run: gardenRun }));
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
+
+    const rotated = await client.rotateConversationSession('conv_1', {
+      botId: 'bot_1',
+      skipDistillation: false,
+    });
+    expect(rotated.rotated).toHaveLength(1);
+    expect(rotated.rotated[0]?.distilled).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/conversations/conv_1/rotate-session',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      botId: 'bot_1',
+      skipDistillation: false,
+    });
+
+    const overview = await client.getBotMemory('bot_1', { includeArchive: true });
+    expect(overview.indexChars).toBe(23);
+    expect(overview.archiveFiles).toEqual(['archive/2026-01-01-old.md']);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/bots/bot_1/memory?includeArchive=true',
+    );
+
+    const file = await client.getBotMemoryFile('bot_1', 'preferences.md');
+    expect(file.content).toBe('# Preferences');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/bots/bot_1/memory/file?path=preferences.md',
+    );
+
+    const putRes = await client.putBotMemoryFile('bot_1', {
+      path: 'preferences.md',
+      content: '# Preferences\n- Concise',
+    });
+    expect(putRes.byteSize).toBe(24);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/bots/bot_1/memory/file',
+    );
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+      path: 'preferences.md',
+      content: '# Preferences\n- Concise',
+    });
+
+    const delRes = await client.deleteBotMemoryFile('bot_1', 'preferences.md', {
+      archive: true,
+    });
+    expect(delRes.archivedPath).toBe('archive/2026-12-27-preferences.md');
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/bots/bot_1/memory/file?path=preferences.md&archive=true',
+    );
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe('DELETE');
+
+    const gardenRes = await client.triggerBotMemoryGarden('bot_1');
+    expect(gardenRes.run.id).toBe('mg_1');
+    expect(fetchMock.mock.calls[5]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/bots/bot_1/memory/garden',
+    );
+    expect(fetchMock.mock.calls[5]?.[1]?.method).toBe('POST');
+  });
 });

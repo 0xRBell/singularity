@@ -74,6 +74,11 @@ export interface AcquireSessionResult {
   handoffFromProfileName?: string | null;
 }
 
+export interface SpawnEphemeralSessionParams {
+  driver: ProviderDriver;
+  spawnParams: SpawnSessionParams;
+}
+
 /**
  * Manages warm ACP subprocess sessions with idle TTL reaping, lazy session/load
  * rehydration, and clean provider profile switching.
@@ -268,6 +273,37 @@ export class SessionPool {
       handoffFromProfileId,
       handoffFromProfileName,
     };
+  }
+
+  /**
+   * Spawns a one-shot ephemeral ACP session directly via the driver without
+   * inserting it into the persistent pool or touching any pooled session key.
+   * Callers are responsible for closing the returned handle in a `finally` block.
+   */
+  public async spawnEphemeral(
+    params: SpawnEphemeralSessionParams,
+  ): Promise<AcpSessionHandle> {
+    return params.driver.spawnSession(params.spawnParams);
+  }
+
+  /**
+   * Runs `fn` inside a one-shot ephemeral ACP session and guarantees `handle.close()`
+   * runs in `finally` without touching the persistent pool.
+   */
+  public async withEphemeralSession<T>(
+    params: SpawnEphemeralSessionParams,
+    fn: (handle: AcpSessionHandle) => Promise<T>,
+  ): Promise<T> {
+    const handle = await this.spawnEphemeral(params);
+    try {
+      return await fn(handle);
+    } finally {
+      try {
+        await handle.close();
+      } catch {
+        // Ignore close errors on ephemeral handle
+      }
+    }
   }
 
   public async reapIdle(nowMs?: number): Promise<PooledSessionEntry[]> {

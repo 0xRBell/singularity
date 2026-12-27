@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Blocks,
+    BookOpen,
     Check,
     FileText,
     Hash,
@@ -771,6 +772,15 @@
         </div>
 
         <div class="mt-3 space-y-1.5 border-t border-base-content/6 pt-2.5">
+          <button
+            type="button"
+            onclick={() => uiStore.openEditBotModal(selectedBot.id, 'memory')}
+            data-testid="inspector-open-bot-memory-btn"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-base-content/8 bg-base-200/80 px-3 py-1.5 text-[11px] font-medium text-base-content/80 transition-colors hover:bg-base-300/75 hover:text-base-content"
+          >
+            <BookOpen class="h-3.5 w-3.5" />
+            <span>Memory &amp; Gardening</span>
+          </button>
           <button
             type="button"
             onclick={() => uiStore.openEditBotModal(selectedBot.id)}
