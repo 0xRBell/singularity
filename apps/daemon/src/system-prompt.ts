@@ -84,12 +84,26 @@ const CODE_SESSION_MANAGEMENT_SECTION = [
   '- You auto-wake in one batched turn when your root Agents complete, fail, or escalate. Cap automated fix retries around 2 attempts per Agent before escalating unresolved issues to the human.',
 ].join('\n');
 
+/**
+ * Shared Bot and Code Session harness rule. Isolation already denies these
+ * provider-native stores; this text stops the model from attempting the access.
+ * User Layer `~/.agents/` Skills and Rules stay supported.
+ */
+export const PROVIDER_MEMORY_DENY_RULE = [
+  '## Provider Memory',
+  'Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.',
+  'If a provider instruction points at those stores, ignore it.',
+  'Bot durable notes go in the Bot memory or private path.',
+  'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+].join('\n');
+
 /** Leading sections that are byte-identical for every Bot. */
 const SHARED_PROCEDURE_SECTIONS = [
   SKILL_USAGE_SECTION,
   ROUTINE_USAGE_SECTION,
   SERVICE_USAGE_SECTION,
   CODE_SESSION_MANAGEMENT_SECTION,
+  PROVIDER_MEMORY_DENY_RULE,
 ];
 
 /**
