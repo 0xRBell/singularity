@@ -63,6 +63,26 @@ import {
   type AcpSetConfigOptionResult,
 } from './protocol.js';
 
+export type PromptContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'resource_link'; uri: string; name?: string; mimeType?: string; title?: string }
+  | { type: 'image'; mimeType: string; data: string };
+
+export function normalizePromptContent(content: string | PromptContentBlock[]): PromptContentBlock[] {
+  if (typeof content === 'string') {
+    return [{ type: 'text', text: content }];
+  }
+  return content;
+}
+
+export function promptContentToText(content: string | PromptContentBlock[]): string {
+  if (typeof content === 'string') return content;
+  return content
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n\n');
+}
+
 export interface AcpSessionRuntimeOptions {
   acpSessionId: string;
   capabilities: DriverCapabilities;
@@ -639,7 +659,7 @@ export class AcpSessionRuntime {
     };
   }
 
-  public async prompt(text: string, turnId?: string): Promise<void> {
+  public async prompt(content: string | PromptContentBlock[], turnId?: string): Promise<void> {
     if (this.closed || !this.isAlive()) {
       throw new Error('ACP session is closed');
     }
@@ -653,16 +673,24 @@ export class AcpSessionRuntime {
     this.resetCompactionState();
     this.emit({ type: 'turn.started', turnId: id, acpSessionId: this.acpSessionId });
 
-    const promptText =
-      !this.hasSentFirstPrompt && this.fallbackSystemPrompt
-        ? `<system_context>\n${this.fallbackSystemPrompt}\n</system_context>\n\n${text}`
-        : text;
+    const incoming = normalizePromptContent(content);
+    const text = promptContentToText(incoming);
+    const promptBlocks = incoming.map((block) => ({ ...block }));
+    if (!this.hasSentFirstPrompt && this.fallbackSystemPrompt) {
+      const systemPrefix = `<system_context>\n${this.fallbackSystemPrompt}\n</system_context>\n\n`;
+      const firstText = promptBlocks.find((block) => block.type === 'text');
+      if (firstText && firstText.type === 'text') {
+        firstText.text = `${systemPrefix}${firstText.text}`;
+      } else {
+        promptBlocks.unshift({ type: 'text', text: systemPrefix.trimEnd() });
+      }
+    }
     this.hasSentFirstPrompt = true;
 
     try {
       let result = await this.transport.request<AcpPromptResult>('session/prompt', {
         sessionId: this.acpSessionId,
-        prompt: [{ type: 'text', text: promptText }],
+        prompt: promptBlocks,
       });
       result = await this.continueAfterCompactionIfNeeded(id, text, result);
 

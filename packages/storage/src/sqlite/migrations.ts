@@ -595,6 +595,71 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON bot_autonomous_state(workspace_id, conversation_id);
     `,
   },
+  {
+    version: 12,
+    name: '0012_chat_attachments',
+    sql: `
+      ALTER TABLE messages ADD COLUMN attachment_names TEXT NOT NULL DEFAULT '';
+
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        relative_path TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_attachments_conversation_message
+        ON attachments(conversation_id, message_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_attachments_staged_expiry
+        ON attachments(expires_at) WHERE message_id IS NULL;
+
+      CREATE TABLE IF NOT EXISTS attachment_deliveries (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        delivered_at TEXT NOT NULL,
+        PRIMARY KEY (attachment_id, bot_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_attachment_deliveries_bot_conv
+        ON attachment_deliveries(bot_id, conversation_id);
+
+      DROP TRIGGER IF EXISTS trg_messages_fts_insert;
+      DROP TRIGGER IF EXISTS trg_messages_fts_update;
+      CREATE TRIGGER trg_messages_fts_insert
+      AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(message_id, workspace_id, conversation_id, content_md)
+        VALUES (
+          new.id,
+          new.workspace_id,
+          new.conversation_id,
+          trim(new.content_md || ' ' || new.attachment_names)
+        );
+      END;
+      CREATE TRIGGER trg_messages_fts_update
+      AFTER UPDATE OF content_md, attachment_names ON messages BEGIN
+        DELETE FROM messages_fts WHERE message_id = old.id;
+        INSERT INTO messages_fts(message_id, workspace_id, conversation_id, content_md)
+        VALUES (
+          new.id,
+          new.workspace_id,
+          new.conversation_id,
+          trim(new.content_md || ' ' || new.attachment_names)
+        );
+      END;
+
+      DELETE FROM messages_fts;
+      INSERT INTO messages_fts(message_id, workspace_id, conversation_id, content_md)
+      SELECT id, workspace_id, conversation_id, trim(content_md || ' ' || attachment_names)
+      FROM messages;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

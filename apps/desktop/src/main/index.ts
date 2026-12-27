@@ -405,6 +405,22 @@ app.whenReady().then(async () => {
     shell.showItemInFolder(safeTarget);
     return true;
   });
+  ipcMain.handle('singularity:open-attachment', async (_event, attachmentId: unknown, filename: unknown) => {
+    if (typeof attachmentId !== 'string' || typeof filename !== 'string') {
+      return false;
+    }
+    const config = readLocalDaemonConfig();
+    if (!config.token) return false;
+    const safeName = path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
+    const res = await fetch(`${config.url}/api/v1/attachments/${encodeURIComponent(attachmentId)}`, {
+      headers: { Authorization: `Bearer ${config.token}` },
+    });
+    if (!res.ok) return false;
+    const tempPath = path.join(os.tmpdir(), `singularity-attachment-${attachmentId}-${safeName}`);
+    fs.writeFileSync(tempPath, Buffer.from(await res.arrayBuffer()));
+    const opened = await shell.openPath(tempPath);
+    return opened === '';
+  });
 
   // Start or attach to local daemon before showing window
   const initialStatus = await daemonManager.ensureRunning();

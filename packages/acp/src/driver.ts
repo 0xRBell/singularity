@@ -111,7 +111,7 @@ export interface AcpSessionHandle {
   setModel?(modelId: string): Promise<boolean>;
   setReasoningLevel?(level: string): Promise<boolean>;
   setPermissionMode?(mode: AcpPermissionMode): Promise<boolean>;
-  prompt(text: string, turnId?: string): Promise<void>;
+  prompt(content: string | import('./session.js').PromptContentBlock[], turnId?: string): Promise<void>;
   cancel(): Promise<void>;
   close(): Promise<void>;
 }

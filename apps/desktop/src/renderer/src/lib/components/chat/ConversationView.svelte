@@ -1,5 +1,13 @@
 <script lang="ts">
   import type { Bot, Conversation, Message } from '@singularity/contracts';
+  import { daemonClient } from '$lib/api/client';
+  import {
+    composerAttachmentIds,
+    composerAttachmentsReady,
+    formatAttachmentSize,
+    validateComposerFiles,
+    type ComposerAttachmentChip,
+  } from '$lib/attachments';
   import {
     AlertTriangle,
     ArrowDown,
@@ -51,6 +59,8 @@
   let { conversation, bot = null, hideHeader = false }: Props = $props();
 
   let composerText = $state('');
+  let attachmentChips = $state<ComposerAttachmentChip[]>([]);
+  let attachmentError = $state<string | null>(null);
   let lastContextKey = '';
   let sending = $state(false);
   let cancelling = $state(false);
@@ -300,9 +310,71 @@
     });
   }
 
+  async function uploadComposerFiles(files: File[]): Promise<void> {
+    if (!conversation) return;
+    const { accepted, error } = validateComposerFiles(attachmentChips, files);
+    attachmentError = error;
+    for (const file of accepted) {
+      const localId = `chip_${crypto.randomUUID()}`;
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+      attachmentChips = [
+        ...attachmentChips,
+        { localId, file, status: 'uploading', previewUrl },
+      ];
+      try {
+        const attachment = await daemonClient.uploadAttachment(conversation.id, file);
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId ? { ...chip, status: 'ready', attachment } : chip,
+        );
+      } catch (err) {
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId
+            ? {
+                ...chip,
+                status: 'failed',
+                error: err instanceof Error ? err.message : 'Upload failed',
+              }
+            : chip,
+        );
+      }
+    }
+  }
+
+  async function retryComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip || !conversation) return;
+    attachmentChips = attachmentChips.map((item) =>
+      item.localId === localId ? { ...item, status: 'uploading', error: undefined } : item,
+    );
+    try {
+      const attachment = await daemonClient.uploadAttachment(conversation.id, chip.file);
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId ? { ...item, status: 'ready', attachment } : item,
+      );
+    } catch (err) {
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId
+          ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+          : item,
+      );
+    }
+  }
+
+  async function dismissComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip || !conversation) return;
+    if (chip.attachment) {
+      await daemonClient.deleteStagedAttachment(conversation.id, chip.attachment.id).catch(() => undefined);
+    }
+    if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+    attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
-    if (!content || sending || !conversation) return;
+    const attachmentIds = composerAttachmentIds(attachmentChips);
+    if ((!content && attachmentIds.length === 0) || sending || !conversation) return;
+    if (!composerAttachmentsReady(attachmentChips)) return;
 
     sending = true;
     sendError = null;
@@ -313,6 +385,7 @@
         : selectedProfileId || activeBot?.defaultProviderProfileId || undefined;
       await conversationsStore.sendMessage(conversation.id, {
         contentMd: content,
+        attachmentIds,
         ...(targetProfileId ? { providerProfileId: targetProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
@@ -320,6 +393,11 @@
         mode,
       });
       composerRef?.resetAfterSend();
+      for (const chip of attachmentChips) {
+        if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+      }
+      attachmentChips = [];
+      attachmentError = null;
       uiStore.clearReferencedCodeSessions(conversation.id);
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send message';
@@ -560,6 +638,8 @@
       placeholder={composerPlaceholder}
       disabled={!conversation}
       showMentionTrigger={isChannel}
+      attachmentsEnabled={Boolean(conversation)}
+      onAttachFiles={(files) => void uploadComposerFiles(files)}
       onSend={() => void handleSend('queue')}
       ariaLabel={isChannel && conversation
         ? `Message #${conversation.title}`
@@ -567,6 +647,30 @@
           ? `Message @${activeBot.slug}`
           : 'Message'}
     >
+      {#snippet attachmentStrip()}
+        {#if attachmentError}
+          <div class="mb-2 text-[12px] text-error">{attachmentError}</div>
+        {/if}
+        {#if attachmentChips.length > 0}
+          <div class="mb-2 flex flex-wrap gap-1.5" data-testid="composer-attachment-chips">
+            {#each attachmentChips as chip (chip.localId)}
+              <div class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/10 bg-base-100 px-2 py-1 text-[11.5px]">
+                {#if chip.previewUrl}
+                  <img src={chip.previewUrl} alt="" class="h-7 w-7 rounded-md object-cover" />
+                {/if}
+                <span class="max-w-[140px] truncate">{chip.file.name}</span>
+                <span class="text-base-content/45">{formatAttachmentSize(chip.file.size)}</span>
+                {#if chip.status === 'uploading'}
+                  <span class="loading loading-spinner loading-xs"></span>
+                {:else if chip.status === 'failed'}
+                  <button type="button" class="text-error" onclick={() => void retryComposerAttachment(chip.localId)}>Retry</button>
+                {/if}
+                <button type="button" class="text-base-content/50" onclick={() => void dismissComposerAttachment(chip.localId)}>Dismiss</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
       {#snippet header()}
         {#if stagedCodeSessions.length > 0}
           <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
@@ -654,7 +758,12 @@
 
         <button
           type="button"
-          disabled={!composerText.trim() || sending || !conversation}
+          disabled={
+            sending ||
+            !conversation ||
+            (!composerText.trim() && composerAttachmentIds(attachmentChips).length === 0) ||
+            !composerAttachmentsReady(attachmentChips)
+          }
           onclick={() => handleSend('queue')}
           class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
           title={activeTurn ? 'Queue message for next turn' : 'Send message'}

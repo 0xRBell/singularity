@@ -279,6 +279,12 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(SendMessageInputSchema.safeParse({ contentMd: '   \n\t  ' }).success).toBe(false);
     expect(SendMessageInputSchema.parse({ contentMd: 'Hello!' })).toEqual({
       contentMd: 'Hello!',
+      attachmentIds: [],
+      mode: 'queue',
+    });
+    expect(SendMessageInputSchema.parse({ contentMd: '', attachmentIds: ['att_1'] })).toEqual({
+      contentMd: '',
+      attachmentIds: ['att_1'],
       mode: 'queue',
     });
     expect(

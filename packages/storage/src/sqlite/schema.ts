@@ -141,6 +141,7 @@ export const messagesTable = sqliteTable(
     reasoningLevel: text('reasoning_level'),
     status: text('status').notNull(),
     contentMd: text('content_md').notNull(),
+    attachmentNames: text('attachment_names').notNull().default(''),
     blocksJson: text('blocks_json').notNull(),
     traceId: text('trace_id'),
     hopCount: integer('hop_count').notNull().default(0),
@@ -609,6 +610,57 @@ export const approvalsTable = sqliteTable(
     ),
     index('idx_approvals_conversation').on(table.conversationId),
     index('idx_approvals_code_session').on(table.codeSessionId, table.status),
+  ],
+);
+
+export const attachmentsTable = sqliteTable(
+  'attachments',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    messageId: text('message_id').references(() => messagesTable.id, { onDelete: 'cascade' }),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    kind: text('kind').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    relativePath: text('relative_path').notNull(),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at'),
+  },
+  (table) => [
+    index('idx_attachments_conversation_message').on(
+      table.conversationId,
+      table.messageId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const attachmentDeliveriesTable = sqliteTable(
+  'attachment_deliveries',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    attachmentId: text('attachment_id')
+      .notNull()
+      .references(() => attachmentsTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id')
+      .notNull()
+      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id')
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: 'cascade' }),
+    deliveredAt: text('delivered_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.attachmentId, table.botId] }),
+    index('idx_attachment_deliveries_bot_conv').on(table.botId, table.conversationId),
   ],
 );
 

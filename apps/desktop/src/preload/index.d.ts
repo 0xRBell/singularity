@@ -51,6 +51,7 @@ export interface SingularityBridge {
   selectDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<boolean>;
   revealWorkspacePath(relativePath: string): Promise<boolean>;
+  openAttachment(attachmentId: string, filename: string): Promise<boolean>;
 }
 
 declare global {
