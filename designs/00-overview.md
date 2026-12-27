@@ -155,6 +155,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | [`00-overview.md`](./00-overview.md) | System architecture, monorepo layout, cross-cutting seams |
 | [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, interaction, **Bot** work, and UI anti-patterns |
 | [`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md) | **Implemented.** **Bot** memory lifecycle, **Session Rotation**, ephemeral **Routine** runs, **Memory Gardening**, and Warm search MCP tools |
+| [`browser-inspection.md`](./browser-inspection.md) | **Ready.** Built-in automated browser inspection (`singularity-browser`, `packages/browser`, daemon-owned headless Chromium via CDP pipe) |
 
 ### Archive
 
