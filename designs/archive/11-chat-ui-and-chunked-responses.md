@@ -14,7 +14,7 @@
 - Do **NOT** split a single **Bot** or **Code Session** turn into multiple separate `Message` or `CodeMessage` rows (`ADR-0014`).
 - Do **NOT** add an LLM summarizer call or require a custom prompt protocol to generate progress summaries (all step summaries and live status labels are derived deterministically from the ACP event stream).
 - Do **NOT** drop `contentMd` from `Message`, `CodeMessage`, or SQLite (`ADR-0014` retains `contentMd` as a derived projection for search, previews, legacy readers, and **Session Handoff**).
-- Do **NOT** implement chat **Attachments** upload or rendering (scoped separately in [09-attachments.md](../09-attachments.md)).
+- Do **NOT** implement chat **Attachments** upload or rendering (scoped separately in [09-attachments.md](./09-attachments.md)).
 - Do **NOT** replace the Composer `<textarea>` with a `contenteditable` / WYSIWYG rich-text editor, and do **NOT** add a permanent keyboard-shortcut hint bar to the resting Composer.
 - Do **NOT** convert non-GitHub PR URLs (GitLab, Bitbucket) or bare `#123` / `owner/repo#123` tokens without a full GitHub PR URL into PR chips.
 - Do **NOT** add Shiki syntax highlighting to fenced code blocks in this spec.

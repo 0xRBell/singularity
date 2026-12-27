@@ -115,7 +115,6 @@ All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm
 - [Architecture decisions](./docs/adr/)
 - [Architecture overview](./designs/00-overview.md)
 - [UI principles](./designs/ui-principles.md)
-- Unfinished plan: [Attachments](./designs/09-attachments.md) (not yet implemented)
 - [Archived implementation specs](./designs/archive/)
 
 ## Contributing

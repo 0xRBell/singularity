@@ -27,7 +27,7 @@ export interface StorageRepositories {
   bots: BotRepository;
   conversations: ConversationRepository;   // Direct Chats, Channels, Threads
   messages: MessageRepository;             // Canonical message log + full-text search
-  // attachments: AttachmentRepository is not yet implemented. See ../09-attachments.md.
+  attachments: AttachmentRepository;       // Human Attachment metadata. See ./09-attachments.md.
   sessions: SessionRepository;             // ACP session pointers & handoff records
   plugins: PluginRepository;               // Installed Plugins, MCP Servers, Connectors
   routines: RoutineRepository;             // Routine definitions & RoutineRun history
@@ -75,9 +75,9 @@ Every table carries `workspace_id` (future multi-user seam), ISO-8601 UTC timest
 | `conversations` | `id`, `workspace_id`, `kind` (`direct_chat` \| `channel` \| `thread`), `title`, `topic`, `parent_conversation_id`, `parent_message_id`, `default_responder_bot_id`, `archived_at`, `created_at` | Unified table for **Direct Chats**, **Channels**, and **Threads** |
 | `conversation_members` | `conversation_id`, `actor_kind`, `actor_id`, `role`, `joined_at` | **Channel** / **Direct Chat** membership (ready for multi-human members later) |
 | `messages` | `id`, `workspace_id`, `conversation_id`, `actor_kind`, `actor_id`, `turn_id`, `provider_profile_id`, `status` (`streaming` \| `completed` \| `interrupted` \| `failed`), `content_md`, `blocks_json`, `trace_id`, `hop_count`, `parent_delegation_id`, `created_at` | Indexed on `(conversation_id, created_at)` and `trace_id`; `blocks_json` stores normalized thoughts, tool calls, diffs, and delegation refs. **Attachments** are a separate table, not a `blocks_json` kind |
-| `attachments` | not yet implemented | Planned metadata for human **Attachments**. See [`09-attachments.md`](../09-attachments.md). The live schema is `packages/storage`. |
-| `attachment_deliveries` | not yet implemented | Planned delivery tracking for **Attachments**. See [`09-attachments.md`](../09-attachments.md). |
-| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search. Indexing **Attachment** filenames is not yet implemented. |
+| `attachments` | `id`, `workspace_id`, `conversation_id`, `message_id?`, `filename`, `mime_type`, `kind`, `byte_size`, `relative_path`, `created_at`, `expires_at?` | Metadata for human **Attachments**. See [`09-attachments.md`](./09-attachments.md). The live schema is `packages/storage`. |
+| `attachment_deliveries` | `workspace_id`, `attachment_id`, `bot_id`, `conversation_id`, `delivered_at` | Delivery tracking for **Attachments**. See [`09-attachments.md`](./09-attachments.md). |
+| `messages_fts` *(FTS5)* | `message_id`, `conversation_id`, `content_md` | SQLite FTS5 virtual table kept in sync via triggers for instant `Cmd+K` search. Bound **Attachment** filenames are indexed with the message. |
 | `sessions` | `id`, `workspace_id`, `bot_id?`, `context_type`, `context_id`, `provider_profile_id`, `acp_session_id`, `state` (`warm` \| `parked` \| `closed`), `last_active_at` | Live ACP **Session**. `bot_id` is null when `context_type = code_session`. |
 | `plugins` | `id`, `workspace_id`, `plugin_id`, `source_kind`, `source_uri`, `version`, `enabled`, `manifest_json`, `install_path`, `installed_at` | Installed **Plugins** and contribution metadata |
 | `mcp_servers` | `id`, `workspace_id`, `plugin_id?`, `name`, `transport`, `config_json`, `enabled`, `last_health_json` | App-level shared **MCP Servers** (standalone or plugin-contributed) |
