@@ -96,6 +96,7 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
   let otherBot: Bot;
   let profile: ProviderProfile;
   let prStateByNumber: Map<number, 'OPEN' | 'CLOSED' | 'MERGED'>;
+  let openPrsByHead: Map<string, Array<{ number: number; state: 'OPEN' | 'CLOSED' | 'MERGED' }>>;
 
   beforeEach(async () => {
     tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'singularity-vacuum-'));
@@ -103,6 +104,7 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
     await fs.promises.mkdir(internalRoot, { recursive: true });
     repoRoot = await initTempGitRepo(tmpDir, 'demo-repo');
     prStateByNumber = new Map();
+    openPrsByHead = new Map();
 
     const ghAwareRunner: ExecFileRunner = async (file, args, options) => {
       if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
@@ -126,7 +128,25 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
         };
       }
       if (file === 'gh' && args[0] === 'pr' && args[1] === 'list') {
-        return { stdout: '[]', stderr: '' };
+        const headIdx = args.indexOf('--head');
+        const stateIdx = args.indexOf('--state');
+        const head = headIdx >= 0 ? args[headIdx + 1] ?? '' : '';
+        const requestedState = stateIdx >= 0 ? args[stateIdx + 1] ?? 'open' : 'open';
+        const candidates = openPrsByHead.get(head) ?? [];
+        const matched = candidates
+          .filter((pr) => requestedState === 'all' || pr.state === 'OPEN')
+          .map((pr) => ({
+            number: pr.number,
+            title: `PR #${pr.number}`,
+            url: `https://github.com/acme/demo-repo/pull/${pr.number}`,
+            state: pr.state,
+            isDraft: false,
+            reviewDecision: pr.state === 'MERGED' ? 'APPROVED' : null,
+            headRefName: head,
+            baseRefName: 'main',
+            updatedAt: new Date().toISOString(),
+          }));
+        return { stdout: JSON.stringify(matched), stderr: '' };
       }
       const res = await execFileAsync(file, args, {
         cwd: options?.cwd,
@@ -528,6 +548,196 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
     expect(fs.existsSync(child.worktreePath)).toBe(false);
     expect((await storage.repos.codeSessions.getById(parent.session.id))?.status).toBe('active');
     expect(fs.existsSync(parent.worktreePath)).toBe(true);
+  });
+
+  it('never auto-vacuums idle-expired Agents (or subtrees) while any bound PR is still OPEN', async () => {
+    const fixedNow = Date.parse('2026-12-27T20:00:00.000Z');
+    const oldTs = '2026-12-25T10:00:00.000Z'; // 58 hours ago (> 24h TTL)
+
+    // 1. Old root with a single OPEN PR -> must stay active.
+    const oldOpen = await createSessionWithManagedWorktree({
+      id: 'cs_old_open',
+      title: 'Old Open PR',
+      branch: 'feat/old-open',
+      updatedAt: oldTs,
+    });
+    await bindPr(oldOpen.session.id, 101, 'OPEN');
+
+    // 2. Old root with mixed MERGED + OPEN PRs -> must stay active.
+    const oldMixed = await createSessionWithManagedWorktree({
+      id: 'cs_old_mixed',
+      title: 'Old Mixed PRs',
+      branch: 'feat/old-mixed',
+      updatedAt: oldTs,
+    });
+    await bindPr(oldMixed.session.id, 102, 'MERGED');
+    await bindPr(oldMixed.session.id, 103, 'OPEN');
+
+    // 3. Old root with NO PRs, whose active child has an OPEN PR -> both must stay active.
+    const oldParentNoPr = await createSessionWithManagedWorktree({
+      id: 'cs_old_parent_no_pr',
+      title: 'Old Parent No PR',
+      branch: 'feat/old-parent-no-pr',
+      updatedAt: oldTs,
+    });
+    const oldChildOpen = await createSessionWithManagedWorktree({
+      id: 'cs_old_child_open',
+      title: 'Old Child Open PR',
+      branch: 'feat/old-child-open',
+      parentCodeSessionId: oldParentNoPr.session.id,
+      updatedAt: oldTs,
+    });
+    await bindPr(oldChildOpen.session.id, 104, 'OPEN');
+
+    // 4. Old root with an OPEN PR, whose active child has a MERGED PR -> root stays active, child vacuums.
+    const oldParentOpen = await createSessionWithManagedWorktree({
+      id: 'cs_old_parent_open',
+      title: 'Old Parent Open PR',
+      branch: 'feat/old-parent-open',
+      updatedAt: oldTs,
+    });
+    await bindPr(oldParentOpen.session.id, 105, 'OPEN');
+    const oldChildMerged = await createSessionWithManagedWorktree({
+      id: 'cs_old_child_merged',
+      title: 'Old Child Merged PR',
+      branch: 'feat/old-child-merged',
+      parentCodeSessionId: oldParentOpen.session.id,
+      updatedAt: oldTs,
+    });
+    await bindPr(oldChildMerged.session.id, 106, 'MERGED');
+
+    // 5. Old root with NO PRs and NO children -> still reaped by idle_ttl.
+    const oldPlain = await createSessionWithManagedWorktree({
+      id: 'cs_old_plain',
+      title: 'Old Plain',
+      branch: 'feat/old-plain',
+      updatedAt: oldTs,
+    });
+
+    const vacuum = new AgentVacuumService({
+      storage,
+      codeSessionOrchestrator: daemon.codeSessionOrchestrator,
+      now: () => fixedNow,
+    });
+
+    const sweep = await vacuum.sweepWorkspace(workspaceId);
+    expect(sweep.archived).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ codeSessionId: oldPlain.session.id, reason: 'idle_ttl' }),
+        expect.objectContaining({
+          codeSessionId: oldChildMerged.session.id,
+          reason: 'pull_request_completed',
+        }),
+      ]),
+    );
+    expect(sweep.archived).toHaveLength(2);
+
+    // Every session with an open PR (and its parent) remains active with worktree intact.
+    for (const kept of [oldOpen, oldMixed, oldParentNoPr, oldChildOpen, oldParentOpen]) {
+      expect((await storage.repos.codeSessions.getById(kept.session.id))?.status).toBe('active');
+      expect(fs.existsSync(kept.worktreePath)).toBe(true);
+    }
+    expect((await storage.repos.codeSessions.getById(oldPlain.session.id))?.status).toBe('archived');
+    expect(fs.existsSync(oldPlain.worktreePath)).toBe(false);
+    expect((await storage.repos.codeSessions.getById(oldChildMerged.session.id))?.status).toBe(
+      'archived',
+    );
+    expect(fs.existsSync(oldChildMerged.worktreePath)).toBe(false);
+  });
+
+  it('refreshes PRs before idle-TTL vacuum even when autoVacuumMergedPullRequests is disabled, and respects reopened PRs', async () => {
+    const fixedNow = Date.parse('2026-12-27T20:00:00.000Z');
+    const oldTs = '2026-12-25T10:00:00.000Z';
+
+    const ws = (await storage.repos.workspaces.getById(workspaceId))!;
+    await storage.repos.workspaces.upsert({
+      ...ws,
+      settings: {
+        ...ws.settings,
+        autoVacuumMergedPullRequests: false,
+        agentIdleVacuumHours: 24,
+      },
+    });
+
+    // Unbound branch with a newly opened PR on GitHub -> must be discovered and preserved.
+    const discoveredOpen = await createSessionWithManagedWorktree({
+      id: 'cs_discovered_open',
+      title: 'Discovered Open PR',
+      branch: 'feat/discovered-open',
+      updatedAt: oldTs,
+    });
+    openPrsByHead.set('feat/discovered-open', [{ number: 201, state: 'OPEN' }]);
+    prStateByNumber.set(201, 'OPEN');
+
+    // Previously CLOSED PR that was just reopened on GitHub (after populating the 30s cache).
+    const reopened = await createSessionWithManagedWorktree({
+      id: 'cs_reopened',
+      title: 'Reopened PR',
+      branch: 'feat/reopened',
+      updatedAt: oldTs,
+    });
+    await bindPr(reopened.session.id, 202, 'CLOSED');
+    // Prime the PR identity cache with CLOSED, then flip GitHub to OPEN.
+    await daemon.codeSessionOrchestrator.refreshPullRequestsForAllSessions(workspaceId, {
+      skipVacuumHook: true,
+    });
+    prStateByNumber.set(202, 'OPEN');
+
+    // Old session with a MERGED PR (no open PRs) -> allowed to vacuum via idle_ttl.
+    const oldMerged = await createSessionWithManagedWorktree({
+      id: 'cs_old_merged_idle',
+      title: 'Old Merged',
+      branch: 'feat/old-merged-idle',
+      updatedAt: oldTs,
+    });
+    await bindPr(oldMerged.session.id, 203, 'MERGED');
+
+    const vacuum = new AgentVacuumService({
+      storage,
+      codeSessionOrchestrator: daemon.codeSessionOrchestrator,
+      now: () => fixedNow,
+    });
+
+    const sweep = await vacuum.sweepWorkspace(workspaceId, { refreshPullRequests: true });
+    expect(sweep.archived).toHaveLength(1);
+    expect(sweep.archived[0]).toMatchObject({
+      codeSessionId: oldMerged.session.id,
+      reason: 'idle_ttl',
+    });
+
+    expect((await storage.repos.codeSessions.getById(discoveredOpen.session.id))?.status).toBe(
+      'active',
+    );
+    expect(fs.existsSync(discoveredOpen.worktreePath)).toBe(true);
+    expect((await storage.repos.codeSessions.getById(reopened.session.id))?.status).toBe('active');
+    expect(fs.existsSync(reopened.worktreePath)).toBe(true);
+  });
+
+  it('refreshes every session in a subtree before running the PR-refresh vacuum hook', async () => {
+    const parent = await createSessionWithManagedWorktree({
+      id: 'cs_refresh_parent',
+      title: 'Refresh Parent',
+      branch: 'feat/refresh-parent',
+    });
+    const child = await createSessionWithManagedWorktree({
+      id: 'cs_refresh_child',
+      title: 'Refresh Child',
+      branch: 'feat/refresh-child',
+      parentCodeSessionId: parent.session.id,
+    });
+    await bindPr(parent.session.id, 301, 'MERGED');
+    // Child was previously cached as CLOSED, but has been reopened to OPEN on GitHub.
+    await bindPr(child.session.id, 302, 'CLOSED');
+    prStateByNumber.set(302, 'OPEN');
+
+    await daemon.codeSessionOrchestrator.refreshPullRequestsForAllSessions(workspaceId, {
+      refresh: true,
+    });
+
+    expect((await storage.repos.codeSessions.getById(parent.session.id))?.status).toBe('active');
+    expect(fs.existsSync(parent.worktreePath)).toBe(true);
+    expect((await storage.repos.codeSessions.getById(child.session.id))?.status).toBe('active');
+    expect(fs.existsSync(child.worktreePath)).toBe(true);
   });
 
   it('allows a managing Bot to archive clean idle Agents via archive_code_session and refuses unauthorized or dirty archives', async () => {

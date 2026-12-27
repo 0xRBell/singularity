@@ -31,9 +31,10 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 
 /**
  * Automatically archives idle, clean Agents once their Pull Requests are
- * MERGED/CLOSED or after a configurable idle TTL, reclaiming managed Worktrees
- * and keeping the active Agents list uncluttered while preserving transcripts
- * and Pull Request bindings (ADR-0005, ADR-0009).
+ * MERGED/CLOSED or after a configurable idle TTL (never archiving any subtree
+ * that still has an OPEN Pull Request), reclaiming managed Worktrees and
+ * keeping the active Agents list uncluttered while preserving transcripts and
+ * Pull Request bindings (ADR-0005, ADR-0009).
  */
 export class AgentVacuumService {
   private readonly intervalMs: number;
@@ -124,11 +125,11 @@ export class AgentVacuumService {
         return { archived: [], skippedDirty: [], skippedBusy: [] };
       }
 
-      if (opts?.refreshPullRequests && autoVacuumPr) {
+      if (opts?.refreshPullRequests) {
         try {
           await this.options.codeSessionOrchestrator.refreshPullRequestsForAllSessions(
             workspaceId,
-            { status: 'active', skipVacuumHook: true },
+            { refresh: true, status: 'active', skipVacuumHook: true },
           );
         } catch {
           // Best-effort PR refresh; still proceed with cached PR bindings & idle TTL.
@@ -162,10 +163,15 @@ export class AgentVacuumService {
           continue;
         }
 
+        const prState = await this.inspectSubtreePullRequests(subtree);
         let reason: AgentVacuumReason | null = null;
-        if (autoVacuumPr && (await this.areAllSubtreePullRequestsTerminal(subtree))) {
+        if (autoVacuumPr && prState.allTerminal) {
           reason = 'pull_request_completed';
-        } else if (cutoffMs !== null && this.isSubtreePastIdleTtl(subtree, cutoffMs)) {
+        } else if (
+          cutoffMs !== null &&
+          !prState.hasOpen &&
+          this.isSubtreePastIdleTtl(subtree, cutoffMs)
+        ) {
           reason = 'idle_ttl';
         }
 
@@ -196,7 +202,8 @@ export class AgentVacuumService {
             skippedBusy.push(child.id);
             continue;
           }
-          if (!(await this.areAllSubtreePullRequestsTerminal(subtree))) {
+          const prState = await this.inspectSubtreePullRequests(subtree);
+          if (!prState.allTerminal) {
             continue;
           }
           const outcome = await this.tryArchiveClean(
@@ -231,7 +238,8 @@ export class AgentVacuumService {
     if (!(await this.isSubtreeIdle(workspaceId, subtree))) {
       return null;
     }
-    if (!(await this.areAllSubtreePullRequestsTerminal(subtree))) {
+    const prState = await this.inspectSubtreePullRequests(subtree);
+    if (!prState.allTerminal) {
       return null;
     }
     const outcome = await this.tryArchiveClean(
@@ -262,10 +270,13 @@ export class AgentVacuumService {
     return true;
   }
 
-  private async areAllSubtreePullRequestsTerminal(
+  private async inspectSubtreePullRequests(
     subtree: readonly CodeSession[],
-  ): Promise<boolean> {
+  ): Promise<{ hasOpen: boolean; allTerminal: boolean }> {
     let activeMemberCount = 0;
+    let hasOpen = false;
+    let allHaveTerminalBindings = true;
+
     for (const member of subtree) {
       if (member.status !== 'active') continue;
       activeMemberCount += 1;
@@ -273,15 +284,21 @@ export class AgentVacuumService {
         member.id,
       );
       if (bindings.length === 0) {
-        return false;
+        allHaveTerminalBindings = false;
+        continue;
       }
       for (const binding of bindings) {
         if (binding.state !== 'MERGED' && binding.state !== 'CLOSED') {
-          return false;
+          hasOpen = true;
+          allHaveTerminalBindings = false;
         }
       }
     }
-    return activeMemberCount > 0;
+
+    return {
+      hasOpen,
+      allTerminal: activeMemberCount > 0 && allHaveTerminalBindings && !hasOpen,
+    };
   }
 
   private isSubtreePastIdleTtl(subtree: readonly CodeSession[], cutoffMs: number): boolean {
