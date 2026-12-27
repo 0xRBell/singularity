@@ -1,9 +1,21 @@
 <script lang="ts">
-  import { Check, Copy, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
+  import { Brain, Check, Copy, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
+  import type { ProviderProfile, UpdateProviderProfileInput } from '@singularity/contracts';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
+  import {
+    buildChildDefaultModelUpdatePatch,
+    buildDefaultModelUpdatePatch,
+    buildModelCatalogOptions,
+    buildReasoningCatalogOptions,
+    findSelectedCatalogOption,
+    resolveChildReasoningState,
+    resolveDefaultReasoningState,
+    type CatalogComboboxOption,
+  } from '$lib/provider-catalog-options';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
+  import CatalogCombobox from '$lib/components/ui/CatalogCombobox.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
 
   let scanning = $state(false);
@@ -28,6 +40,30 @@
   let customCommand = $state('');
   let customArgs = $state('');
   let addingCustom = $state(false);
+
+  $effect(() => {
+    if (workspaceStore.profiles.length > 0) {
+      void workspaceStore.ensureModelsProbed();
+    }
+  });
+
+  function handleCatalogDropdownOpen(profile: ProviderProfile): void {
+    if ((profile.modelCatalog?.models.length ?? 0) === 0 && !profile.modelCatalog?.probedAt) {
+      void workspaceStore.ensureModelsProbed();
+    }
+  }
+
+  async function updateProfileField(
+    profileId: string,
+    patch: UpdateProviderProfileInput,
+  ): Promise<void> {
+    actionError = null;
+    try {
+      await workspaceStore.updateProfile(profileId, patch);
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Failed to update Provider Profile';
+    }
+  }
 
   async function rescan(): Promise<void> {
     scanning = true;
@@ -258,6 +294,46 @@
               (b) => b.defaultProviderProfileId === profile.id,
             )}
             {@const authFlow = authHints[profile.id]}
+            {@const modelOptions = buildModelCatalogOptions(profile)}
+            {@const defaultReasoningState = resolveDefaultReasoningState(profile)}
+            {@const defaultReasoningOptions = buildReasoningCatalogOptions(defaultReasoningState)}
+            {@const childReasoningState = resolveChildReasoningState(profile)}
+            {@const childReasoningOptions = buildReasoningCatalogOptions(childReasoningState)}
+            {@const currentCatalogModelOption = findSelectedCatalogOption(
+              modelOptions,
+              profile.modelCatalog?.currentModelId,
+            )}
+            {@const selectedDefaultModelOption = findSelectedCatalogOption(
+              modelOptions,
+              profile.defaultModel,
+            )}
+            {@const selectedChildModelOption = findSelectedCatalogOption(
+              modelOptions,
+              profile.childDefaultModel,
+            )}
+            {@const effectiveDefaultModelLabel =
+              selectedDefaultModelOption?.label ??
+              profile.defaultModel ??
+              currentCatalogModelOption?.label ??
+              null}
+            {@const defaultReasoningDefaultOption = findSelectedCatalogOption(
+              defaultReasoningOptions,
+              defaultReasoningState.defaultLevelId,
+            )}
+            {@const childReasoningDefaultOption = findSelectedCatalogOption(
+              childReasoningOptions,
+              childReasoningState.defaultLevelId,
+            )}
+            {@const isCatalogLoading = Boolean(
+              testingIds[profile.id] || workspaceStore.refreshingModels,
+            )}
+            {@const catalogProbed = Boolean(profile.modelCatalog?.probedAt)}
+            {@const emptyModelsText = catalogProbed
+              ? 'No models reported by this provider. Type a custom ID to set one.'
+              : 'Catalog not probed yet. Type a custom ID or test to load models.'}
+            {@const emptyReasoningText = catalogProbed
+              ? 'No reasoning levels reported. Type a custom ID to set one.'
+              : 'Catalog not probed yet. Type a custom ID or test to load options.'}
             <div class="rounded-2xl bg-base-200/75 p-4 ring-1 ring-base-content/6">
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="min-w-0">
@@ -387,51 +463,215 @@
                 </div>
               {/if}
 
-              <div class="mt-3 grid grid-cols-2 gap-2">
-                <label class="block text-[11px] text-base-content/60">
-                  Default model
-                  <input
-                    value={profile.defaultModel ?? ''}
-                    onchange={(e) =>
-                      void workspaceStore.updateProfile(profile.id, {
-                        defaultModel: e.currentTarget.value.trim() || null,
+              <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div class="min-w-0">
+                  <label
+                    for="prov-{profile.id}-default-model"
+                    class="block text-[11px] text-base-content/60"
+                  >
+                    Default model
+                  </label>
+                  <CatalogCombobox
+                    id="prov-{profile.id}-default-model"
+                    value={profile.defaultModel}
+                    options={modelOptions}
+                    placeholder={currentCatalogModelOption
+                      ? `Provider default (${currentCatalogModelOption.label})`
+                      : 'Provider default'}
+                    ariaLabel="{profile.name} default model"
+                    defaultOptionLabel="Provider default"
+                    defaultOptionDescription={currentCatalogModelOption
+                      ? `Use ${currentCatalogModelOption.label}`
+                      : "Use provider's default model"}
+                    loading={isCatalogLoading}
+                    emptyText={emptyModelsText}
+                    refreshLabel={catalogProbed ? 'Refresh' : 'Test & load'}
+                    onOpen={() => handleCatalogDropdownOpen(profile)}
+                    onRefresh={() => void testProfile(profile.id)}
+                    onSelect={(nextModel) =>
+                      void updateProfileField(
+                        profile.id,
+                        buildDefaultModelUpdatePatch(profile, nextModel),
+                      )}
+                  >
+                    {#snippet leadingIcon()}
+                      <ModelIcon
+                        modelId={profile.defaultModel || profile.modelCatalog?.currentModelId || null}
+                        modelName={selectedDefaultModelOption?.label ??
+                          currentCatalogModelOption?.label ??
+                          null}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5"
+                      />
+                    {/snippet}
+                    {#snippet defaultIcon()}
+                      <ModelIcon
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5 opacity-75"
+                      />
+                    {/snippet}
+                    {#snippet optionIcon(opt: CatalogComboboxOption)}
+                      <ModelIcon
+                        modelId={opt.modelId ?? opt.id}
+                        modelName={opt.modelName ?? opt.label}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5"
+                      />
+                    {/snippet}
+                  </CatalogCombobox>
+                </div>
+
+                <div class="min-w-0">
+                  <label
+                    for="prov-{profile.id}-default-reasoning"
+                    class="block text-[11px] text-base-content/60"
+                  >
+                    Default reasoning
+                  </label>
+                  <CatalogCombobox
+                    id="prov-{profile.id}-default-reasoning"
+                    value={profile.defaultReasoningLevel}
+                    options={defaultReasoningOptions}
+                    placeholder={defaultReasoningDefaultOption
+                      ? `Provider default (${defaultReasoningDefaultOption.label})`
+                      : 'Provider default'}
+                    ariaLabel="{profile.name} default reasoning"
+                    defaultOptionLabel="Provider default"
+                    defaultOptionDescription={defaultReasoningDefaultOption
+                      ? `Use ${defaultReasoningDefaultOption.label}`
+                      : "Use model's default reasoning"}
+                    unsupported={defaultReasoningState.unsupported}
+                    unsupportedText={defaultReasoningState.effectiveModel
+                      ? `Not supported by ${defaultReasoningState.effectiveModel.name}`
+                      : 'Not supported by selected model'}
+                    loading={isCatalogLoading}
+                    emptyText={emptyReasoningText}
+                    refreshLabel={catalogProbed ? 'Refresh' : 'Test & load'}
+                    onOpen={() => handleCatalogDropdownOpen(profile)}
+                    onRefresh={() => void testProfile(profile.id)}
+                    onSelect={(nextLevel) =>
+                      void updateProfileField(profile.id, {
+                        defaultReasoningLevel: nextLevel,
                       })}
-                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
-                  />
-                </label>
-                <label class="block text-[11px] text-base-content/60">
-                  Default reasoning
-                  <input
-                    value={profile.defaultReasoningLevel ?? ''}
-                    onchange={(e) =>
-                      void workspaceStore.updateProfile(profile.id, {
-                        defaultReasoningLevel: e.currentTarget.value.trim() || null,
+                  >
+                    {#snippet leadingIcon()}
+                      <Brain
+                        class="h-3.5 w-3.5 shrink-0 {defaultReasoningState.unsupported
+                          ? 'text-base-content/30'
+                          : 'text-base-content/50'}"
+                      />
+                    {/snippet}
+                  </CatalogCombobox>
+                </div>
+
+                <div class="min-w-0">
+                  <label
+                    for="prov-{profile.id}-child-default-model"
+                    class="block text-[11px] text-base-content/60"
+                  >
+                    Child default model
+                  </label>
+                  <CatalogCombobox
+                    id="prov-{profile.id}-child-default-model"
+                    value={profile.childDefaultModel}
+                    options={modelOptions}
+                    placeholder={effectiveDefaultModelLabel
+                      ? `Inherit default (${effectiveDefaultModelLabel})`
+                      : 'Inherit default'}
+                    ariaLabel="{profile.name} child default model"
+                    defaultOptionLabel="Inherit default"
+                    defaultOptionDescription={effectiveDefaultModelLabel
+                      ? `Use ${effectiveDefaultModelLabel}`
+                      : 'Use Default model'}
+                    loading={isCatalogLoading}
+                    emptyText={emptyModelsText}
+                    refreshLabel={catalogProbed ? 'Refresh' : 'Test & load'}
+                    onOpen={() => handleCatalogDropdownOpen(profile)}
+                    onRefresh={() => void testProfile(profile.id)}
+                    onSelect={(nextModel) =>
+                      void updateProfileField(
+                        profile.id,
+                        buildChildDefaultModelUpdatePatch(profile, nextModel),
+                      )}
+                  >
+                    {#snippet leadingIcon()}
+                      <ModelIcon
+                        modelId={profile.childDefaultModel ||
+                          profile.defaultModel ||
+                          profile.modelCatalog?.currentModelId ||
+                          null}
+                        modelName={selectedChildModelOption?.label ?? effectiveDefaultModelLabel}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5"
+                      />
+                    {/snippet}
+                    {#snippet defaultIcon()}
+                      <ModelIcon
+                        modelId={profile.defaultModel || profile.modelCatalog?.currentModelId || null}
+                        modelName={effectiveDefaultModelLabel}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5 opacity-75"
+                      />
+                    {/snippet}
+                    {#snippet optionIcon(opt: CatalogComboboxOption)}
+                      <ModelIcon
+                        modelId={opt.modelId ?? opt.id}
+                        modelName={opt.modelName ?? opt.label}
+                        driverId={profile.driverId}
+                        profileName={profile.name}
+                        class="h-3.5 w-3.5"
+                      />
+                    {/snippet}
+                  </CatalogCombobox>
+                </div>
+
+                <div class="min-w-0">
+                  <label
+                    for="prov-{profile.id}-child-default-reasoning"
+                    class="block text-[11px] text-base-content/60"
+                  >
+                    Child default reasoning
+                  </label>
+                  <CatalogCombobox
+                    id="prov-{profile.id}-child-default-reasoning"
+                    value={profile.childDefaultReasoningLevel}
+                    options={childReasoningOptions}
+                    placeholder={childReasoningDefaultOption
+                      ? `Inherit default (${childReasoningDefaultOption.label})`
+                      : 'Inherit default'}
+                    ariaLabel="{profile.name} child default reasoning"
+                    defaultOptionLabel="Inherit default"
+                    defaultOptionDescription={childReasoningDefaultOption
+                      ? `Use ${childReasoningDefaultOption.label}`
+                      : 'Use Default reasoning or model default'}
+                    unsupported={childReasoningState.unsupported}
+                    unsupportedText={childReasoningState.effectiveModel
+                      ? `Not supported by ${childReasoningState.effectiveModel.name}`
+                      : 'Not supported by selected model'}
+                    loading={isCatalogLoading}
+                    emptyText={emptyReasoningText}
+                    refreshLabel={catalogProbed ? 'Refresh' : 'Test & load'}
+                    onOpen={() => handleCatalogDropdownOpen(profile)}
+                    onRefresh={() => void testProfile(profile.id)}
+                    onSelect={(nextLevel) =>
+                      void updateProfileField(profile.id, {
+                        childDefaultReasoningLevel: nextLevel,
                       })}
-                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
-                  />
-                </label>
-                <label class="block text-[11px] text-base-content/60">
-                  Child default model
-                  <input
-                    value={profile.childDefaultModel ?? ''}
-                    onchange={(e) =>
-                      void workspaceStore.updateProfile(profile.id, {
-                        childDefaultModel: e.currentTarget.value.trim() || null,
-                      })}
-                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
-                  />
-                </label>
-                <label class="block text-[11px] text-base-content/60">
-                  Child default reasoning
-                  <input
-                    value={profile.childDefaultReasoningLevel ?? ''}
-                    onchange={(e) =>
-                      void workspaceStore.updateProfile(profile.id, {
-                        childDefaultReasoningLevel: e.currentTarget.value.trim() || null,
-                      })}
-                    class="input input-xs mt-1 h-7 w-full rounded-lg bg-base-100 text-[11px]"
-                  />
-                </label>
+                  >
+                    {#snippet leadingIcon()}
+                      <Brain
+                        class="h-3.5 w-3.5 shrink-0 {childReasoningState.unsupported
+                          ? 'text-base-content/30'
+                          : 'text-base-content/50'}"
+                      />
+                    {/snippet}
+                  </CatalogCombobox>
+                </div>
               </div>
 
               {#if testErrors[profile.id]}
