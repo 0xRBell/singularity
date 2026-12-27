@@ -126,6 +126,10 @@ export const HARD_DENIED_SYSTEM_LITERALS = [
  * Personal / credential trees a Node ACP agent does not need in order to boot.
  * Do not deny $HOME itself: Node realpath/module resolution lstats every
  * ancestor of cwd, including the home directory node.
+ *
+ * `~/Library/Keychains` stays in this list so ACP file tools and User Layer
+ * symlink grants cannot read keychain databases. Seatbelt does not deny it:
+ * provider CLIs need Security.framework read/write on the login keychain.
  */
 function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] } {
   const home = os.homedir();
@@ -145,6 +149,32 @@ function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] 
     ],
     literals: [path.join(home, '.netrc')],
   };
+}
+
+function loginKeychainDirs(): string[] {
+  return expandCanonicalPaths([path.join(os.homedir(), 'Library', 'Keychains')]);
+}
+
+function seatbeltSensitiveReadDenySubpaths(): string[] {
+  const keychainDirs = new Set(loginKeychainDirs().map((dir) => normalizeForComparison(dir)));
+  return sensitiveHostReadDenyPaths().subpaths.filter((subpath) => {
+    const candidates = expandCanonicalPaths([subpath]);
+    return !candidates.some((candidate) => keychainDirs.has(normalizeForComparison(candidate)));
+  });
+}
+
+/**
+ * Provider CLIs store OAuth logins in the macOS login keychain. Seatbelt must
+ * allow Security.framework to read and write `~/Library/Keychains`; a read-only
+ * grant is not enough for login or token refresh. ACP `checkPathAccess` still
+ * denies these paths so harness Read/Write cannot dump `login.keychain-db`.
+ */
+function appendLoginKeychainSeatbeltRules(lines: string[]): void {
+  for (const resolved of loginKeychainDirs()) {
+    lines.push(
+      `(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`,
+    );
+  }
 }
 
 function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
@@ -261,9 +291,10 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     }
   }
 
-  // Deny credential/personal host trees and sensitive /etc files
+  // Deny credential/personal host trees and sensitive /etc files.
+  // Login Keychains are omitted here and granted at the end of the profile.
   const sensitive = sensitiveHostReadDenyPaths();
-  for (const resolved of expandCanonicalPaths(sensitive.subpaths)) {
+  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
     lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
@@ -302,6 +333,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
   appendConversationAttachmentSeatbeltRules(lines, policy);
   appendGrokCompactionSeatbeltRules(lines);
+  appendLoginKeychainSeatbeltRules(lines);
 
   return `${lines.join('\n')}\n`;
 }
@@ -446,8 +478,9 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   // Host-wide default still allows most of $HOME (agents must lstat it to boot).
   // Deny only credential/personal trees, then re-allow Workspace + granted paths
   // in case the Workspace lives under one of those trees.
+  // Login Keychains are omitted here and granted at the end of the profile.
   const sensitive = sensitiveHostReadDenyPaths();
-  for (const resolved of expandCanonicalPaths(sensitive.subpaths)) {
+  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
     lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
@@ -490,6 +523,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
 
   appendConversationAttachmentSeatbeltRules(lines, policy);
   appendGrokCompactionSeatbeltRules(lines);
+  appendLoginKeychainSeatbeltRules(lines);
 
   return `${lines.join('\n')}\n`;
 }
