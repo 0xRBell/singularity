@@ -1,11 +1,13 @@
 {
   "name": "@singularity/desktop",
+  "productName": "Singularity",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
-    "postinstall": "node node_modules/electron/install.js",
+    "postinstall": "node node_modules/electron/install.js && node scripts/brand-dev-electron.mjs",
+    "predev": "node scripts/brand-dev-electron.mjs",
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.web.config.ts",
     "build": "electron-vite build",

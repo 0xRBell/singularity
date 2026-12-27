@@ -10,6 +10,12 @@ import {
 import { SingularityTray } from './tray';
 import type { TrayAction, TrayStateSnapshot } from './tray-model';
 
+const APP_NAME = 'Singularity';
+
+if (process.platform === 'darwin') {
+  app.setName(APP_NAME);
+}
+
 let mainWindow: BrowserWindow | null = null;
 let tray: SingularityTray | null = null;
 let daemonManager: DaemonLifecycleManager | null = null;
