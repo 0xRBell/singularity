@@ -4567,17 +4567,20 @@ export class CodeSessionOrchestrator {
 
           const associations = await this.buildPullRequestAssociations(session.id, mounts);
           this.broadcastPullRequestsUpdated(workspaceId, session.id, associations);
-
-          if (!opts?.skipVacuumHook && session.status === 'active' && this.onPullRequestsRefreshed) {
-            try {
-              await this.onPullRequestsRefreshed(workspaceId, session.id);
-            } catch {
-              // Best-effort vacuum hook; never fail PR refresh.
-            }
-          }
         }),
       ),
     );
+
+    if (!opts?.skipVacuumHook && this.onPullRequestsRefreshed) {
+      for (const session of sessions) {
+        if (session.status !== 'active') continue;
+        try {
+          await this.onPullRequestsRefreshed(workspaceId, session.id);
+        } catch {
+          // Best-effort vacuum hook; never fail PR refresh.
+        }
+      }
+    }
   }
 
   public async getPrStatus(
