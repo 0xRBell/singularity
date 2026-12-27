@@ -10,9 +10,15 @@
     Users,
     X,
   } from '@lucide/svelte';
-  import { projectChatCodeSessions } from '$lib/chat-code-sessions';
+  import {
+    projectChatCodeSessions,
+    projectTreeChildCodeSessions,
+  } from '$lib/chat-code-sessions';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
-  import { isStandaloneTreeContextKey } from '$lib/workbench-state';
+  import {
+    findRootCodeSessionId,
+    isStandaloneTreeContextKey,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -59,6 +65,14 @@
         sessionsScopedConversation,
     ),
   );
+  let standaloneInspectorRoot = $derived.by(() => {
+    if (!isCodeInspector || hasConversationTabContext || !selectedCodeSession) return null;
+    const rootId = findRootCodeSessionId(selectedCodeSession.id, codeSessionsStore.sessions);
+    return rootId ? (codeSessionsStore.getSession(rootId) ?? null) : null;
+  });
+  let hasAgentsInspectorContext = $derived(
+    hasConversationTabContext || Boolean(standaloneInspectorRoot),
+  );
   let sessionsScopedParent = $derived(
     sessionsScopedConversation?.parentConversationId
       ? (conversationsStore.findById(sessionsScopedConversation.parentConversationId) ?? null)
@@ -83,20 +97,27 @@
               : null)),
   );
   let sessionsProjection = $derived(
-    projectChatCodeSessions({
-      conversationId: sessionsScopedConversation?.id ?? '',
-      conversationKind:
-        sessionsScopedConversation?.kind ?? (sessionsScopedBot ? 'direct_chat' : 'channel'),
-      parentConversationKind: sessionsScopedParent?.kind ?? null,
-      directChatBotId:
-        sessionsScopedConversation?.kind === 'direct_chat' ||
-        (!sessionsScopedConversation && sessionsScopedBot)
-          ? (sessionsScopedBot?.id ?? sessionsScopedConversation?.defaultResponderBotId ?? null)
-          : null,
-      sessions: codeSessionsStore.sessions,
-      approvals: approvalsStore.approvals,
-      approvalsHydrated: approvalsStore.hydrated,
-    }),
+    standaloneInspectorRoot
+      ? projectTreeChildCodeSessions({
+          rootCodeSessionId: standaloneInspectorRoot.id,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        })
+      : projectChatCodeSessions({
+          conversationId: sessionsScopedConversation?.id ?? '',
+          conversationKind:
+            sessionsScopedConversation?.kind ?? (sessionsScopedBot ? 'direct_chat' : 'channel'),
+          parentConversationKind: sessionsScopedParent?.kind ?? null,
+          directChatBotId:
+            sessionsScopedConversation?.kind === 'direct_chat' ||
+            (!sessionsScopedConversation && sessionsScopedBot)
+              ? (sessionsScopedBot?.id ?? sessionsScopedConversation?.defaultResponderBotId ?? null)
+              : null,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        }),
   );
   let sessionsChipStatus = $derived(
     deriveSessionsChipWorkingStatus({
@@ -242,7 +263,7 @@
   class="floating-panel flex h-full w-[312px] xl:w-[348px] shrink-0 flex-col rounded-2xl border border-base-content/8 bg-base-200/95 p-3.5 text-[13px]"
 >
   {#if isCodeInspector && selectedCodeSession}
-    {#if hasConversationTabContext && hasWorktreeMounts}
+    {#if hasAgentsInspectorContext && hasWorktreeMounts}
       <div class="mb-3 flex items-center gap-1.5">
         <div
           class="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
@@ -287,14 +308,15 @@
 
       {#if uiStore.codeInspectorTab === 'sessions'}
         <ConversationCodeSessionsPanel
-          conversation={sessionsScopedConversation}
-          bot={sessionsScopedBot}
-          parentConversationKind={sessionsScopedParent?.kind ?? null}
+          conversation={hasConversationTabContext ? sessionsScopedConversation : null}
+          standaloneRoot={standaloneInspectorRoot}
+          bot={hasConversationTabContext ? sessionsScopedBot : null}
+          parentConversationKind={hasConversationTabContext ? (sessionsScopedParent?.kind ?? null) : null}
         />
       {:else}
         <WorktreeInspector session={selectedCodeSession} />
       {/if}
-    {:else if hasConversationTabContext && !hasWorktreeMounts}
+    {:else if hasAgentsInspectorContext && !hasWorktreeMounts}
       <div class="mb-2.5 flex items-center justify-between gap-2">
         <div class="truncate text-[12px] font-semibold text-base-content">Agents</div>
         <button
@@ -308,9 +330,10 @@
         </button>
       </div>
       <ConversationCodeSessionsPanel
-        conversation={sessionsScopedConversation}
-        bot={sessionsScopedBot}
-        parentConversationKind={sessionsScopedParent?.kind ?? null}
+        conversation={hasConversationTabContext ? sessionsScopedConversation : null}
+        standaloneRoot={standaloneInspectorRoot}
+        bot={hasConversationTabContext ? sessionsScopedBot : null}
+        parentConversationKind={hasConversationTabContext ? (sessionsScopedParent?.kind ?? null) : null}
       />
     {:else if hasWorktreeMounts}
       <div class="mb-2.5 flex items-center justify-between gap-2">

@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { Bot, Conversation } from '@singularity/contracts';
+  import type { Bot, CodeSessionSummary, Conversation } from '@singularity/contracts';
   import { PanelRight, X } from '@lucide/svelte';
   import {
     projectChatCodeSessions,
+    projectTreeChildCodeSessions,
     type ChatCodeSessionsChipTone,
   } from '$lib/chat-code-sessions';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -14,7 +15,8 @@
   import ConversationCodeSessionsPanel from '$lib/components/workbench/ConversationCodeSessionsPanel.svelte';
 
   interface Props {
-    conversation: Conversation;
+    conversation?: Conversation | null;
+    standaloneRoot?: CodeSessionSummary | null;
     bot?: Bot | null;
     directChatBotId?: string | null;
     parentConversationKind?: Conversation['kind'] | null;
@@ -22,7 +24,8 @@
   }
 
   let {
-    conversation,
+    conversation = null,
+    standaloneRoot = null,
     bot = null,
     directChatBotId = null,
     parentConversationKind = null,
@@ -32,11 +35,11 @@
   let sheetOpen = $state(false);
   let isNarrowViewport = $state(false);
   let triggerEl = $state<HTMLButtonElement | null>(null);
-  let lastConversationId = '';
+  let lastScopeId = '';
 
   let effectiveDirectBotId = $derived(
     directChatBotId ??
-      (conversation.kind === 'direct_chat'
+      (conversation?.kind === 'direct_chat'
         ? (bot?.id ?? conversation.defaultResponderBotId ?? null)
         : null),
   );
@@ -48,15 +51,22 @@
   );
 
   let projection = $derived(
-    projectChatCodeSessions({
-      conversationId: conversation.id,
-      conversationKind: conversation.kind,
-      parentConversationKind,
-      directChatBotId: effectiveDirectBotId,
-      sessions: codeSessionsStore.sessions,
-      approvals: approvalsStore.approvals,
-      approvalsHydrated: approvalsStore.hydrated,
-    }),
+    standaloneRoot
+      ? projectTreeChildCodeSessions({
+          rootCodeSessionId: standaloneRoot.id,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        })
+      : projectChatCodeSessions({
+          conversationId: conversation?.id ?? '',
+          conversationKind: conversation?.kind ?? 'channel',
+          parentConversationKind,
+          directChatBotId: effectiveDirectBotId,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        }),
   );
 
   let chipWorkingStatus = $derived(
@@ -77,17 +87,17 @@
         ? uiStore.codeInspectorTab === 'sessions'
         : uiStore.inspectorTab === 'sessions' &&
           (variant === 'thread'
-            ? uiStore.sessionsScopeConversationId === conversation.id
+            ? uiStore.sessionsScopeConversationId === conversation?.id
             : !uiStore.sessionsScopeConversationId ||
-              uiStore.sessionsScopeConversationId === conversation.id)),
+              uiStore.sessionsScopeConversationId === conversation?.id)),
   );
 
   let expanded = $derived(isNarrowViewport ? sheetOpen : desktopActive);
 
   $effect(() => {
-    const id = conversation.id;
-    if (id !== lastConversationId) {
-      lastConversationId = id;
+    const id = standaloneRoot?.id ?? conversation?.id ?? '';
+    if (id !== lastScopeId) {
+      lastScopeId = id;
       sheetOpen = false;
     }
   });
@@ -136,7 +146,7 @@
     if (desktopActive) {
       uiStore.closeInspector();
     } else {
-      uiStore.openSessionsInspector(variant === 'thread' ? conversation.id : null);
+      uiStore.openSessionsInspector(variant === 'thread' && conversation ? conversation.id : null);
     }
   }
 
@@ -223,6 +233,7 @@
 
         <ConversationCodeSessionsPanel
           {conversation}
+          {standaloneRoot}
           bot={effectiveBot}
           {parentConversationKind}
           compactSheet={true}

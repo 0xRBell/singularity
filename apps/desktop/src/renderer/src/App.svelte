@@ -285,6 +285,8 @@
             activeView: uiStore.activeView,
             selectedConversationId: selectedConversation?.id ?? uiStore.selectedConversationId,
             selectedBotId: selectedBot?.id ?? uiStore.selectedBotId,
+            selectedCodeSessionId: uiStore.selectedCodeSessionId,
+            sessions: codeSessionsStore.sessions,
             inspectorOpen: uiStore.inspectorOpen,
             inspectorTab: uiStore.inspectorTab,
             dismissedForVisit: uiStore.inspectorDismissedForVisit,

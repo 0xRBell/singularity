@@ -1,7 +1,11 @@
 <script lang="ts">
   import type { Bot, CodeSessionSummary, Conversation } from '@singularity/contracts';
   import { Hash, Pencil, Plus, Search, X } from '@lucide/svelte';
-  import { projectChatCodeSessions } from '$lib/chat-code-sessions';
+  import {
+    projectChatCodeSessions,
+    projectTreeChildCodeSessions,
+  } from '$lib/chat-code-sessions';
+  import { descendantSessions } from '$lib/code-session-tree';
   import { standaloneTreeContextKey } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -63,14 +67,47 @@
           approvals: approvalsStore.approvals,
           approvalsHydrated: approvalsStore.hydrated,
         })
-      : null,
+      : standaloneRoot
+        ? projectTreeChildCodeSessions({
+            rootCodeSessionId: standaloneRoot.id,
+            sessions: codeSessionsStore.sessions,
+            approvals: approvalsStore.approvals,
+            approvalsHydrated: approvalsStore.hydrated,
+          })
+        : null,
   );
 
-  let pickerRows = $derived.by(() => {
-    const rows = pickerProjection?.activeRows ?? [];
+  let pickerItems = $derived.by(() => {
     const q = pickerQuery.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(
+    if (isConversationMode) {
+      const rows = pickerProjection?.activeRows ?? [];
+      const sessions = rows.map((r) => ({
+        session: r.session,
+        primaryBranch: r.primaryBranch,
+        primaryProjectName: r.primaryProjectName,
+      }));
+      if (!q) return sessions;
+      return sessions.filter(
+        (r) =>
+          r.session.title.toLowerCase().includes(q) ||
+          (r.primaryBranch?.toLowerCase().includes(q) ?? false) ||
+          (r.primaryProjectName?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    if (!standaloneRoot) return [];
+    const descendants = descendantSessions(codeSessionsStore.sessions, standaloneRoot.id)
+      .filter((s) => s.status === 'active')
+      .map((session) => {
+        const mount =
+          session.mounts.find((m) => m.worktree.origin === 'managed') ?? session.mounts[0] ?? null;
+        return {
+          session,
+          primaryBranch: mount?.worktree.branch ?? null,
+          primaryProjectName: mount?.projectName ?? null,
+        };
+      });
+    if (!q) return descendants;
+    return descendants.filter(
       (r) =>
         r.session.title.toLowerCase().includes(q) ||
         (r.primaryBranch?.toLowerCase().includes(q) ?? false) ||
@@ -168,7 +205,9 @@
         keepInspectorOnSessions: uiStore.codeInspectorTab === 'sessions',
       });
     } else if (standaloneRoot) {
-      uiStore.openStandaloneTreeTab(standaloneRoot.id, session.id, projectId);
+      uiStore.openStandaloneTreeTab(standaloneRoot.id, session.id, projectId, {
+        keepInspectorOnSessions: uiStore.codeInspectorTab === 'sessions',
+      });
     }
     void codeSessionsStore.openSession(session.id).catch(() => {});
   }
@@ -230,10 +269,10 @@
   function handlePickerKeydown(e: KeyboardEvent): void {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const first = pickerRows[0];
+      const first = pickerItems[0];
       if (first) {
         activateSessionTab(first.session);
-      } else {
+      } else if (isConversationMode) {
         openNewAgentTab();
       }
     }
@@ -393,8 +432,8 @@
         {/each}
       </div>
 
-      <!-- + Agent Tab Picker & New Agent Popover (outside overflow-x-auto so dropdown never clips) -->
-      {#if isConversationMode && conversation}
+      <!-- + Agent Tab Picker Popover (outside overflow-x-auto so dropdown never clips) -->
+      {#if (isConversationMode && conversation) || standaloneRoot}
         <div class="titlebar-no-drag relative shrink-0">
           <button
             bind:this={pickerTriggerEl}
@@ -407,8 +446,8 @@
             isNewTabActive
               ? 'bg-base-200/95 text-base-content ring-1 ring-base-content/8'
               : 'text-base-content/45 hover:bg-base-200/75 hover:text-base-content'}"
-            title="Open or create Agent tab"
-            aria-label="Open or create Agent tab"
+            title={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
+            aria-label={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
           >
             <Plus class="h-3.5 w-3.5" />
           </button>
@@ -437,11 +476,11 @@
               </div>
 
               <div class="max-h-60 overflow-y-auto p-1.5">
-                {#if pickerRows.length > 0}
+                {#if pickerItems.length > 0}
                   <div class="px-2 pt-1 pb-1 text-[10.5px] font-medium text-base-content/45">
                     Agents
                   </div>
-                  {#each pickerRows as row (row.session.id)}
+                  {#each pickerItems as row (row.session.id)}
                     {@const tabOpen = openTabSet.has(row.session.id)}
                     {@const pickerStatus = sessionWorkingStatus(row.session)}
                     <button
@@ -467,28 +506,33 @@
                   <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
                     No Agents match "{pickerQuery.trim()}"
                   </div>
+                {:else}
+                  <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
+                    No active child Agents yet
+                  </div>
                 {/if}
               </div>
 
-              <div class="border-t border-base-content/8 p-1.5">
-                <button
-                  type="button"
-                  onclick={openNewAgentTab}
-                  data-testid="workspace-tab-picker-new"
-                  class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
-                >
-                  <Plus class="h-3.5 w-3.5 shrink-0 opacity-75" />
-                  <span>New Agent</span>
-                </button>
-              </div>
+              {#if isConversationMode}
+                <div class="border-t border-base-content/8 p-1.5">
+                  <button
+                    type="button"
+                    onclick={openNewAgentTab}
+                    data-testid="workspace-tab-picker-new"
+                    class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
+                  >
+                    <Plus class="h-3.5 w-3.5 shrink-0 opacity-75" />
+                    <span>New Agent</span>
+                  </button>
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
-
       {/if}
       </div>
 
-      <!-- Persistent Agents Pill for the Conversation -->
+      <!-- Persistent Agents Pill for the Conversation or Standalone Root Agent -->
       {#if isConversationMode && conversation}
         <div class="titlebar-no-drag shrink-0">
           <ConversationSessionsChip
@@ -497,6 +541,10 @@
             directChatBotId={effectiveDirectBotId}
             variant="header"
           />
+        </div>
+      {:else if standaloneRoot}
+        <div class="titlebar-no-drag shrink-0">
+          <ConversationSessionsChip {standaloneRoot} variant="header" />
         </div>
       {/if}
     </div>

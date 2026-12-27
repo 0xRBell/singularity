@@ -96,6 +96,13 @@ export interface ProjectChatCodeSessionsOptions {
   approvalsHydrated?: boolean;
 }
 
+export interface ProjectTreeChildCodeSessionsOptions {
+  rootCodeSessionId: string;
+  sessions: readonly CodeSessionSummary[];
+  approvals?: readonly Approval[];
+  approvalsHydrated?: boolean;
+}
+
 const ATTENTION_RANK: Record<ChatCodeSessionAttentionState, number> = {
   waiting_approval: 0,
   running: 1,
@@ -352,25 +359,25 @@ function matchesConversationScope(
   return Boolean(options.conversationId) && session.linkedConversationId === options.conversationId;
 }
 
-export function projectChatCodeSessions(
-  options: ProjectChatCodeSessionsOptions,
-): ChatCodeSessionsProjection {
-  const attributionMode = resolveBotAttributionMode(
-    options.conversationKind,
-    options.parentConversationKind,
-  );
-
-  const rootLinked = options.sessions.filter((s) => matchesConversationScope(s, options));
-
-  const activeRows = rootLinked
+function buildProjectionFromRoots(params: {
+  rootSessions: readonly CodeSessionSummary[];
+  allSessions: readonly CodeSessionSummary[];
+  approvals?: readonly Approval[];
+  approvalsHydrated?: boolean;
+  attributionMode: BotAttributionMode;
+  directChatBotId?: string | null;
+  conversationId?: string;
+  splitByOrigin?: boolean;
+}): ChatCodeSessionsProjection {
+  const activeRows = params.rootSessions
     .filter((s) => s.status === 'active')
     .map((session) =>
       buildRow(session, {
-        approvals: options.approvals,
-        approvalsHydrated: options.approvalsHydrated,
-        attributionMode,
-        directChatBotId: options.directChatBotId,
-        sessions: options.sessions,
+        approvals: params.approvals,
+        approvalsHydrated: params.approvalsHydrated,
+        attributionMode: params.attributionMode,
+        directChatBotId: params.directChatBotId,
+        sessions: params.allSessions,
       }),
     )
     .sort((a, b) => {
@@ -382,15 +389,15 @@ export function projectChatCodeSessions(
       return a.session.id.localeCompare(b.session.id);
     });
 
-  const archivedRows = rootLinked
+  const archivedRows = params.rootSessions
     .filter((s) => s.status === 'archived')
     .map((session) =>
       buildRow(session, {
-        approvals: options.approvals,
-        approvalsHydrated: options.approvalsHydrated,
-        attributionMode,
-        directChatBotId: options.directChatBotId,
-        sessions: options.sessions,
+        approvals: params.approvals,
+        approvalsHydrated: params.approvalsHydrated,
+        attributionMode: params.attributionMode,
+        directChatBotId: params.directChatBotId,
+        sessions: params.allSessions,
       }),
     )
     .sort((a, b) => {
@@ -399,26 +406,24 @@ export function projectChatCodeSessions(
       return a.session.id.localeCompare(b.session.id);
     });
 
-  const thisChatRows =
-    options.conversationKind === 'direct_chat'
-      ? activeRows.filter(
-          (row) =>
-            Boolean(options.conversationId) &&
-            row.session.linkedConversationId === options.conversationId,
-        )
-      : activeRows;
+  const thisChatRows = params.splitByOrigin
+    ? activeRows.filter(
+        (row) =>
+          Boolean(params.conversationId) &&
+          row.session.linkedConversationId === params.conversationId,
+      )
+    : activeRows;
 
-  const fromChannelsRows =
-    options.conversationKind === 'direct_chat'
-      ? activeRows.filter(
-          (row) =>
-            !options.conversationId ||
-            row.session.linkedConversationId !== options.conversationId,
-        )
-      : [];
+  const fromChannelsRows = params.splitByOrigin
+    ? activeRows.filter(
+        (row) =>
+          !params.conversationId ||
+          row.session.linkedConversationId !== params.conversationId,
+      )
+    : [];
 
   const hasOriginGroups =
-    options.conversationKind === 'direct_chat' &&
+    Boolean(params.splitByOrigin) &&
     thisChatRows.length > 0 &&
     fromChannelsRows.length > 0;
 
@@ -501,4 +506,41 @@ export function projectChatCodeSessions(
       idleCount,
     },
   };
+}
+
+export function projectChatCodeSessions(
+  options: ProjectChatCodeSessionsOptions,
+): ChatCodeSessionsProjection {
+  const attributionMode = resolveBotAttributionMode(
+    options.conversationKind,
+    options.parentConversationKind,
+  );
+  const rootLinked = options.sessions.filter((s) => matchesConversationScope(s, options));
+  return buildProjectionFromRoots({
+    rootSessions: rootLinked,
+    allSessions: options.sessions,
+    approvals: options.approvals,
+    approvalsHydrated: options.approvalsHydrated,
+    attributionMode,
+    directChatBotId: options.directChatBotId,
+    conversationId: options.conversationId,
+    splitByOrigin: options.conversationKind === 'direct_chat',
+  });
+}
+
+export function projectTreeChildCodeSessions(
+  options: ProjectTreeChildCodeSessionsOptions,
+): ChatCodeSessionsProjection {
+  const directChildren = options.sessions.filter(
+    (s) => s.parentCodeSessionId === options.rootCodeSessionId,
+  );
+  return buildProjectionFromRoots({
+    rootSessions: directChildren,
+    allSessions: options.sessions,
+    approvals: options.approvals,
+    approvalsHydrated: options.approvalsHydrated,
+    attributionMode: 'mismatch_only',
+    directChatBotId: null,
+    splitByOrigin: false,
+  });
 }
