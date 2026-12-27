@@ -43,10 +43,21 @@ import {
   type IsolationPolicy,
   type PermissionRequest,
   type PermissionResolution,
+  type PromptContentBlock,
   type ProviderDriver,
   type SpawnSessionParams,
 } from '@singularity/acp';
-import type { StorageProvider } from '@singularity/storage';
+import type { StorageProvider, StoredAttachment } from '@singularity/storage';
+import {
+  attachmentHookMetadata,
+  buildAttachmentDeliveryPlan,
+  collectConversationIdsForDelivery,
+  listMemberConversationReadPaths,
+} from './attachments/delivery.js';
+import {
+  createDefaultImageProcessor,
+  type ImageProcessor,
+} from './attachments/image-processor.js';
 import {
   extractApprovalFields,
   inspectCodeLooseShellCommand,
@@ -101,6 +112,7 @@ export interface TurnOrchestratorOptions {
   harnessMcp?: HarnessMcpServer;
   pluginManager?: PluginManager;
   isolator?: ExecutionIsolator;
+  imageProcessor?: ImageProcessor;
   appInternalRoot?: string;
   sessionIdleTtlMs?: number;
   sessionReapIntervalMs?: number;
@@ -148,6 +160,8 @@ interface QueuedTurnJob {
   forceFreshSession?: boolean;
   suppressAutoMentions?: boolean;
   readOnlyWorktreePaths?: string[];
+  extraConversationReadPaths?: string[];
+  extraAttachments?: StoredAttachment[];
   routineContext?: RoutineTurnContext;
   onTurnEvent?: (event: AcpTurnEvent) => void;
 }
@@ -275,6 +289,7 @@ export class TurnOrchestrator {
   private globalConfigEpoch = 0;
   private readonly sessionPool: SessionPool;
   private readonly explicitIsolator?: ExecutionIsolator;
+  private readonly imageProcessor: ImageProcessor;
   private readonly appInternalRoot: string;
   private daemonBaseUrl: string | null = null;
   private codeSessionOrchestrator?: CodeSessionOrchestrator;
@@ -282,6 +297,7 @@ export class TurnOrchestrator {
 
   constructor(private readonly options: TurnOrchestratorOptions) {
     this.explicitIsolator = options.isolator;
+    this.imageProcessor = options.imageProcessor ?? createDefaultImageProcessor();
     this.appInternalRoot =
       options.appInternalRoot ??
       process.env.SINGULARITY_HOME ??
@@ -737,6 +753,7 @@ export class TurnOrchestrator {
     reasoningLevel?: string;
     mode?: 'queue' | 'steer';
     referencedCodeSessionIds?: string[];
+    attachmentIds?: string[];
   }): Promise<{
     userMessage: Message;
     assistantMessage?: Message;
@@ -832,6 +849,7 @@ export class TurnOrchestrator {
       status: 'completed',
       contentMd: params.contentMd,
       blocks: refBlocks,
+      attachments: [],
       traceId,
       hopCount: 0,
       parentDelegationId: null,
@@ -840,9 +858,15 @@ export class TurnOrchestrator {
     };
 
     await this.options.storage.repos.messages.upsert(userMessage);
+    const boundUserMessage = await this.bindHumanAttachments(
+      params.workspaceId,
+      params.conversation.id,
+      userMessage,
+      params.attachmentIds ?? [],
+    );
     this.options.wsHub.broadcast(params.workspaceId, 'message.created', {
       conversationId: params.conversation.id,
-      message: userMessage,
+      message: boundUserMessage,
     });
     if (this.botSdlcOrchestrator) {
       await this.botSdlcOrchestrator
@@ -862,9 +886,10 @@ export class TurnOrchestrator {
         {
           workspaceId: params.workspaceId,
           conversationId: params.conversation.id,
-          messageId: userMessage.id,
-          actor: userMessage.actor,
-          contentMd: userMessage.contentMd,
+          messageId: boundUserMessage.id,
+          actor: boundUserMessage.actor,
+          contentMd: boundUserMessage.contentMd,
+          attachments: attachmentHookMetadata(boundUserMessage.attachments ?? []),
         },
         { target: params.conversation.title },
       )
@@ -909,7 +934,7 @@ export class TurnOrchestrator {
           mode,
           readOnlyWorktreePaths:
             referencedReadOnlyPaths.size > 0 ? Array.from(referencedReadOnlyPaths) : undefined,
-          triggeringUserMessageId: userMessage.id,
+          triggeringUserMessageId: boundUserMessage.id,
           createdAtMs: nowMs + 1 + index,
         }),
       ),
@@ -926,7 +951,7 @@ export class TurnOrchestrator {
     }
 
     return {
-      userMessage,
+      userMessage: boundUserMessage,
       assistantMessage: assistantMessages[0],
       assistantMessages,
       turnId: turns[0]?.turnId ?? null,
@@ -934,6 +959,55 @@ export class TurnOrchestrator {
       traceId,
       queued: turns.length > 0 && turns.every((t) => t.queued),
     };
+  }
+
+  private async collectDelegatedAttachments(session: {
+    workspaceId: string;
+    conversationId: string;
+  }): Promise<{ attachments: StoredAttachment[]; readPaths: string[] }> {
+    const ws = await this.resolveWorkspace(session.workspaceId);
+    const history = await this.options.storage.repos.messages.listByConversation(
+      session.conversationId,
+      { limit: 50 },
+    );
+    const triggering = [...history]
+      .reverse()
+      .find((message) => message.actor.kind === 'human' && (message.attachments?.length ?? 0) > 0);
+    if (!triggering || !ws?.rootPath) {
+      return { attachments: [], readPaths: [] };
+    }
+    const attachments = await this.options.storage.repos.attachments.listByMessageIds([
+      triggering.id,
+    ]);
+    return {
+      attachments,
+      readPaths: attachments.map((attachment) => path.join(ws.rootPath, attachment.relativePath)),
+    };
+  }
+
+  private async bindHumanAttachments(
+    workspaceId: string,
+    conversationId: string,
+    userMessage: Message,
+    attachmentIds: string[],
+  ): Promise<Message> {
+    if (attachmentIds.length === 0) {
+      return { ...userMessage, attachments: userMessage.attachments ?? [] };
+    }
+    const bound = await this.options.storage.repos.attachments.bindToMessage({
+      workspaceId,
+      conversationId,
+      messageId: userMessage.id,
+      attachmentIds,
+      nowIso: new Date().toISOString(),
+    });
+    if (!bound.ok) {
+      await this.options.storage.repos.messages.deleteById(userMessage.id);
+      const err = new Error(bound.error);
+      (err as unknown as { status: number }).status = bound.status;
+      throw err;
+    }
+    return { ...userMessage, attachments: bound.attachments };
   }
 
   /**
@@ -1011,6 +1085,7 @@ export class TurnOrchestrator {
       status: 'completed',
       contentMd: params.contentMd,
       blocks: refBlocks,
+      attachments: [],
       traceId,
       hopCount: 0,
       parentDelegationId: null,
@@ -1684,6 +1759,7 @@ export class TurnOrchestrator {
     const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
       writableWorktreePaths: params.writableWorktreePaths,
       readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+      conversation: directChat,
     });
     const isolator =
       this.explicitIsolator ??
@@ -2128,6 +2204,8 @@ export class TurnOrchestrator {
     createdAtMs?: number;
     suppressAutoMentions?: boolean;
     readOnlyWorktreePaths?: string[];
+    extraConversationReadPaths?: string[];
+    extraAttachments?: StoredAttachment[];
     routineContext?: RoutineTurnContext;
     onTurnEvent?: (event: AcpTurnEvent) => void;
   }): Promise<{
@@ -2204,6 +2282,8 @@ export class TurnOrchestrator {
       triggeringUserMessageId: params.triggeringUserMessageId,
       suppressAutoMentions: params.suppressAutoMentions,
       readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+      extraConversationReadPaths: params.extraConversationReadPaths,
+      extraAttachments: params.extraAttachments,
       routineContext: params.routineContext,
       onTurnEvent: params.onTurnEvent,
     };
@@ -2800,6 +2880,7 @@ export class TurnOrchestrator {
     this.activeDelegations.set(delegationId, activeDelegation);
 
     const delegationPrompt = `Delegated task from @${session.botSlug} (id: ${delegationId}):\n\n${task}`;
+    const delegated = await this.collectDelegatedAttachments(session);
 
     // Primary path: run inside the target Bot's Direct Chat session so messages,
     // streaming blocks, approvals, and cross-turn memory stay unified in that Bot's chat.
@@ -2821,6 +2902,8 @@ export class TurnOrchestrator {
           triggeringUserMessageId: requestMessage.id,
           createdAtMs: nowMs + 1,
           suppressAutoMentions: true,
+          extraAttachments: delegated.attachments,
+          extraConversationReadPaths: delegated.readPaths,
           onTurnEvent: (event) => {
             if (activeDelegation.cancelled) return;
             if (event.type === 'tool.started' && event.callId && event.name) {
@@ -2994,7 +3077,10 @@ export class TurnOrchestrator {
     const cwd = ws?.rootPath
       ? path.join(ws.rootPath, 'bots', targetBot.slug)
       : process.cwd();
-    const isolationPolicy = await this.buildIsolationPolicy(ws, session.workspaceId, targetBot);
+    const isolationPolicy = await this.buildIsolationPolicy(ws, session.workspaceId, targetBot, {
+      extraConversationReadPaths: delegated.readPaths,
+      conversation: targetDirectChat,
+    });
     const isolator =
       this.explicitIsolator ??
       createExecutionIsolator(
@@ -3217,7 +3303,25 @@ export class TurnOrchestrator {
         throw new Error('Delegation cancelled');
       }
 
-      await handle.prompt(delegationPrompt, delegationTurnId);
+      const cyclicDelivery =
+        ws?.rootPath
+          ? await buildAttachmentDeliveryPlan({
+              storage: this.options.storage,
+              imageProcessor: this.imageProcessor,
+              workspaceRoot: ws.rootPath,
+              botId: targetBot.id,
+              conversation: targetDirectChat,
+              profile,
+              extraAttachments: delegated.attachments,
+              extraReadPaths: delegated.readPaths,
+            })
+          : { attachments: [], promptBlocks: [] as PromptContentBlock[], conversationReadPaths: [] };
+      await handle.prompt(
+        cyclicDelivery.promptBlocks.length > 0
+          ? [{ type: 'text', text: delegationPrompt }, ...cyclicDelivery.promptBlocks]
+          : delegationPrompt,
+        delegationTurnId,
+      );
       await flushAndStopDelegationChecklist();
 
       const terminal = driverTerminal as DriverTerminalState;
@@ -3242,6 +3346,15 @@ export class TurnOrchestrator {
         updatedAt: new Date().toISOString(),
       };
       await this.options.storage.repos.messages.upsert(completed);
+      if (cyclicDelivery.attachments.length > 0) {
+        await this.options.storage.repos.attachments.markDelivered({
+          workspaceId: session.workspaceId,
+          botId: targetBot.id,
+          conversationId: targetDirectChat.id,
+          attachmentIds: cyclicDelivery.attachments.map((attachment) => attachment.id),
+          deliveredAt: new Date().toISOString(),
+        });
+      }
       this.options.wsHub.broadcast(session.workspaceId, 'turn.completed', {
         conversationId: targetDirectChat.id,
         messageId: completed.id,
@@ -3642,6 +3755,7 @@ export class TurnOrchestrator {
           handoffReason,
           forceFreshSession: job.forceFreshSession,
           readOnlyWorktreePaths: job.readOnlyWorktreePaths,
+          extraConversationReadPaths: job.extraConversationReadPaths,
           routineTriggerPayload: job.routineContext?.routineTriggerPayload,
           onEvent: handleEvent,
           onPermissionRequest: async (request) => {
@@ -3651,6 +3765,8 @@ export class TurnOrchestrator {
               : process.cwd();
             const policy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
               readOnlyWorktreePaths: job.readOnlyWorktreePaths,
+              extraConversationReadPaths: job.extraConversationReadPaths,
+              conversation,
             });
             const checkMode = payload.readOnly === true ? 'read' : 'write';
             if (
@@ -3757,6 +3873,14 @@ export class TurnOrchestrator {
             botSlug: bot.slug,
             turnId: activeTurn.turnId,
             prompt: effectivePrompt,
+            attachments: attachmentHookMetadata(
+              (
+                await this.options.storage.repos.attachments.listUnseenForBot(
+                  bot.id,
+                  await collectConversationIdsForDelivery(this.options.storage, conversation),
+                )
+              ).map((item) => item),
+            ),
           },
           { target: bot.slug },
         );
@@ -3787,7 +3911,24 @@ export class TurnOrchestrator {
         }
       }
 
-      await handle.prompt(effectivePrompt, activeTurn.turnId);
+      const delivery =
+        ws?.rootPath
+          ? await buildAttachmentDeliveryPlan({
+              storage: this.options.storage,
+              imageProcessor: this.imageProcessor,
+              workspaceRoot: ws.rootPath,
+              botId: bot.id,
+              conversation,
+              profile,
+              extraAttachments: job.extraAttachments,
+              extraReadPaths: job.extraConversationReadPaths,
+            })
+          : { attachments: [], promptBlocks: [] as PromptContentBlock[], conversationReadPaths: [] };
+      const promptContent: string | PromptContentBlock[] =
+        delivery.promptBlocks.length > 0
+          ? [{ type: 'text', text: effectivePrompt }, ...delivery.promptBlocks]
+          : effectivePrompt;
+      await handle.prompt(promptContent, activeTurn.turnId);
       await flushAndStopCheckpoints();
 
       const terminal = driverTerminal as DriverTerminalState;
@@ -3824,6 +3965,15 @@ export class TurnOrchestrator {
         updatedAt: new Date().toISOString(),
       };
       await this.options.storage.repos.messages.upsert(completed);
+      if (delivery.attachments.length > 0) {
+        await this.options.storage.repos.attachments.markDelivered({
+          workspaceId,
+          botId: bot.id,
+          conversationId: conversation.id,
+          attachmentIds: delivery.attachments.map((attachment) => attachment.id),
+          deliveredAt: new Date().toISOString(),
+        });
+      }
       completedForMentions = completed;
       releaseSessionSlot();
       this.options.wsHub.broadcast(workspaceId, 'turn.completed', {
@@ -4065,6 +4215,7 @@ export class TurnOrchestrator {
     handoffReason?: 'provider_switch' | 'rehydrate' | 'resume';
     forceFreshSession?: boolean;
     readOnlyWorktreePaths?: string[];
+    extraConversationReadPaths?: string[];
     routineTriggerPayload?: unknown;
     onEvent: (event: AcpTurnEvent) => void;
     onPermissionRequest: (
@@ -4093,6 +4244,7 @@ export class TurnOrchestrator {
     const requestedRoFingerprint = JSON.stringify({
       worktrees: requestedRoPaths,
       userLayer: Array.from(new Set(userLayerRoPaths.filter(Boolean))).sort(),
+      conversation: Array.from(new Set((params.extraConversationReadPaths ?? []).filter(Boolean))).sort(),
     });
     const prevRoFingerprint = this.sessionReadOnlyFingerprint.get(params.sessionKey) ?? '';
     const readOnlyPathsChanged =
@@ -4127,7 +4279,11 @@ export class TurnOrchestrator {
       params.workspace,
       params.workspaceId,
       params.bot,
-      { readOnlyWorktreePaths: requestedRoPaths },
+      {
+        readOnlyWorktreePaths: requestedRoPaths,
+        extraConversationReadPaths: params.extraConversationReadPaths,
+        conversation: params.conversation,
+      },
     );
     const isolator =
       this.explicitIsolator ??
@@ -4375,7 +4531,9 @@ export class TurnOrchestrator {
     const eligible = history.filter(
       (m) =>
         !excludeSet.has(m.id) &&
-        (m.contentMd.trim().length > 0 || m.blocks.length > 0),
+        (m.contentMd.trim().length > 0 ||
+          m.blocks.length > 0 ||
+          (m.attachments?.length ?? 0) > 0),
     );
     if (eligible.length === 0 && (!checklist || isChecklistResolved(checklist))) {
       return undefined;
@@ -4392,6 +4550,7 @@ export class TurnOrchestrator {
         params.workspace,
         params.conversation.workspaceId,
         params.bot,
+        { conversation: params.conversation },
       );
       const writeCheck = policy
         ? checkPathAccess(absArchive, 'write', policy, params.workspace.rootPath)
@@ -4438,6 +4597,8 @@ export class TurnOrchestrator {
     worktreeAccess?: {
       writableWorktreePaths?: string[];
       readOnlyWorktreePaths?: string[];
+      extraConversationReadPaths?: string[];
+      conversation?: Conversation;
     },
   ): Promise<IsolationPolicy | undefined> {
     if (!workspace?.rootPath) return undefined;
@@ -4458,6 +4619,18 @@ export class TurnOrchestrator {
     const readOnlyExtraPaths = this.options.pluginManager
       ? await this.options.pluginManager.getReadOnlyUserLayerPaths(workspaceId)
       : [];
+    const conversationReadPaths = Array.from(
+      new Set([
+        ...(await listMemberConversationReadPaths(
+          this.options.storage,
+          workspace.rootPath,
+          workspaceId,
+          bot.id,
+          worktreeAccess?.conversation,
+        )),
+        ...(worktreeAccess?.extraConversationReadPaths ?? []),
+      ]),
+    );
     return {
       workspaceRoot: workspace.rootPath,
       appInternalRoot: this.appInternalRoot,
@@ -4474,6 +4647,7 @@ export class TurnOrchestrator {
       ...(writableWorktreePaths.length > 0 ? { writableWorktreePaths } : {}),
       ...(readOnlyWorktreePaths.length > 0 ? { readOnlyWorktreePaths } : {}),
       ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+      ...(conversationReadPaths.length > 0 ? { conversationReadPaths } : {}),
     };
   }
 

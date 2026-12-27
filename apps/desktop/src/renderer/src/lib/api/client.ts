@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   Approval,
   Bot,
   BotCyclePausedState,
@@ -594,6 +595,56 @@ export class DaemonClient {
       messages: obj.messages ?? [],
       nextCursor: obj.nextCursor ?? null,
     };
+  }
+
+  async uploadAttachment(conversationId: string, file: File): Promise<Attachment> {
+    const config = await this.getConfig();
+    const headers = new Headers();
+    if (config.token) {
+      headers.set('Authorization', `Bearer ${config.token}`);
+    }
+    const body = new FormData();
+    body.set('file', file);
+    const res = await this.fetchImpl(
+      `${config.url}/api/v1/conversations/${encodeURIComponent(conversationId)}/attachments`,
+      { method: 'POST', headers, body },
+    );
+    if (!res.ok) {
+      let message = `HTTP ${res.status}`;
+      try {
+        const payload = (await res.json()) as { error?: string };
+        if (payload.error) message = payload.error;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new DaemonApiError(message, res.status);
+    }
+    const payload = (await res.json()) as { attachment: Attachment };
+    return payload.attachment;
+  }
+
+  deleteStagedAttachment(conversationId: string, attachmentId: string): Promise<{ deleted: true }> {
+    return this.request<{ deleted: true }>(
+      `/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async getAttachmentBlobUrl(attachmentId: string): Promise<string> {
+    const config = await this.getConfig();
+    const headers = new Headers();
+    if (config.token) {
+      headers.set('Authorization', `Bearer ${config.token}`);
+    }
+    const res = await this.fetchImpl(
+      `${config.url}/api/v1/attachments/${encodeURIComponent(attachmentId)}`,
+      { headers },
+    );
+    if (!res.ok) {
+      throw new DaemonApiError(`HTTP ${res.status}`, res.status);
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
   }
 
   sendMessage(conversationId: string, input: SendMessageInput): Promise<SendMessageResponse> {

@@ -85,7 +85,7 @@ export interface SpawnSessionParams {
    - `terminal`: optional client-managed terminal execution (also wrapped by `ExecutionIsolator`).
 3. Inspect `agentCapabilities` returned by the agent:
    - Record `loadSession`, `sessionCapabilities.systemPrompt`, supported MCP transports, and `promptCapabilities.image` (`supportsMultimodal`).
-   - Chat **Attachment** delivery uses that flag: image pixels go out as ACP `image` blocks only when it is true. See [`09-attachments.md`](../09-attachments.md).
+   - Chat **Attachment** delivery uses that flag: image pixels go out as ACP `image` blocks only when it is true. See [`09-attachments.md`](./09-attachments.md).
 4. If the agent signals `auth_required`, emit an auth challenge event to the UI instead of silently failing.
 
 ### 3.2 System Prompt Delivery Strategy
@@ -182,7 +182,7 @@ sequenceDiagram
 ### 5.3 Deterministic Handoff Context Pack
 
 To keep handoffs fast, token-efficient, and faithful without needing an extra LLM summarization call on every switch:
-- **Recent Window**: Verbatim last *N* messages (configurable, default last 12 turns or ~12k chars) with **Actor** attribution (`[Human]`, `[@Researcher]`, `[@Coder]`) and key tool outcomes (file paths edited, command exit summaries — not raw multi-megabyte stdout). Messages in that window also list **Attachment** filenames and **Workspace** paths. Image pixels are re-sent only for **Attachments** on the current triggering message ([`09-attachments.md`](../09-attachments.md)).
+- **Recent Window**: Verbatim last *N* messages (configurable, default last 12 turns or ~12k chars) with **Actor** attribution (`[Human]`, `[@Researcher]`, `[@Coder]`) and key tool outcomes (file paths edited, command exit summaries — not raw multi-megabyte stdout). Messages in that window also list **Attachment** filenames and **Workspace** paths. Image pixels are re-sent only for **Attachments** on the current triggering message ([`09-attachments.md`](./09-attachments.md)).
 - **Older History**: Rolling compact summary (if the thread exceeded the recent window) plus a pointer to the full archived transcript file in the **Workspace** if the new **Provider Profile** wants to inspect older turns.
 - **Explicit Handoff Header**: Tells the new **Session** which **Bot** it is, which **Channel**/**Thread** it is continuing, and that control was handed off from the previous **Provider Profile**.
 

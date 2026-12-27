@@ -17,6 +17,7 @@ function makeMessage(overrides: Partial<Message> & { id: string }): Message {
     status: 'completed',
     contentMd: '',
     blocks: [],
+    attachments: [],
     traceId: null,
     hopCount: 0,
     parentDelegationId: null,

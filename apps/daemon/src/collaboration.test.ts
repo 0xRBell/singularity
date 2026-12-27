@@ -10,11 +10,13 @@ import type {
   ProviderProfile,
   WsEventEnvelope,
 } from '@singularity/contracts';
-import type {
-  AcpSessionHandle,
-  DetectionResult,
-  ProviderDriver,
-  SpawnSessionParams,
+import {
+  promptContentToText,
+  type AcpSessionHandle,
+  type DetectionResult,
+  type PromptContentBlock,
+  type ProviderDriver,
+  type SpawnSessionParams,
 } from '@singularity/acp';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
 import { LocalTokenAuthStrategy } from './auth.js';
@@ -70,10 +72,10 @@ function createScriptedDriver(opts: {
           supportsModelSelection: false,
           supportsPermissionRequests: true,
         },
-        async prompt(text: string, turnId?: string) {
+        async prompt(content: string | PromptContentBlock[], turnId?: string) {
           cancelSignal.cancelled = false;
           cancelCbs = [];
-          await opts.onPrompt(text, params, turnId ?? 'turn', cancelSignal);
+          await opts.onPrompt(promptContentToText(content), params, turnId ?? 'turn', cancelSignal);
         },
         async cancel() {
           cancelSignal.cancelled = true;

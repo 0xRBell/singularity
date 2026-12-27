@@ -18,6 +18,7 @@ export interface WorkspaceFilesystemPaths {
   sharedSkillsDir: string;
   botsDir: string;
   servicesDir: string;
+  conversationsDir: string;
 }
 
 export interface BotWorkspacePaths {
@@ -92,7 +93,48 @@ export function resolveWorkspacePaths(rootPath: string): WorkspaceFilesystemPath
     sharedSkillsDir: path.join(resolvedRoot, 'shared', 'skills'),
     botsDir: path.join(resolvedRoot, 'bots'),
     servicesDir: path.join(resolvedRoot, 'services'),
+    conversationsDir: path.join(resolvedRoot, 'conversations'),
   };
+}
+
+export function isConversationAttachmentRelativePath(relativePosixPath: string): boolean {
+  const normalized = relativePosixPath.replace(/^\/+|\/+$/g, '');
+  return normalized === 'conversations' || normalized.startsWith('conversations/');
+}
+
+export function resolveConversationAttachmentPath(
+  workspaceRoot: string,
+  conversationId: string,
+  attachmentId: string,
+  filename: string,
+): { absolutePath: string; relativePath: string } {
+  if (!conversationId.trim() || !attachmentId.trim() || !filename.trim()) {
+    throw new Error('Attachment path segments must not be empty');
+  }
+  if (
+    conversationId.includes('/') ||
+    conversationId.includes('\\') ||
+    conversationId.includes('..') ||
+    attachmentId.includes('/') ||
+    attachmentId.includes('\\') ||
+    attachmentId.includes('..') ||
+    filename.includes('/') ||
+    filename.includes('\\') ||
+    filename.includes('..') ||
+    filename.includes('\0')
+  ) {
+    throw new Error('Attachment path segments must be a single safe path segment');
+  }
+  const paths = resolveWorkspacePaths(workspaceRoot);
+  const absolutePath = assertPathWithin(
+    paths.conversationsDir,
+    path.join(paths.conversationsDir, conversationId, 'attachments', attachmentId, filename),
+  );
+  const relativePath = path
+    .relative(paths.rootPath, absolutePath)
+    .split(path.sep)
+    .join('/');
+  return { absolutePath, relativePath };
 }
 
 /**
@@ -334,6 +376,10 @@ export async function listWorkspaceTree(
     relativePath,
   );
 
+  if (isConversationAttachmentRelativePath(baseRel)) {
+    throw new Error('Conversation Attachments are excluded from the File Browser');
+  }
+
   const stat = await fs.stat(absolutePath);
   if (!stat.isDirectory()) {
     throw new Error(`Path "${relativePath}" is not a directory`);
@@ -349,6 +395,8 @@ export async function listWorkspaceTree(
 
     for (const dirent of dirents) {
       if (dirent.name === '.DS_Store') continue;
+      const entryRelPreview = dirRel ? `${dirRel}/${dirent.name}` : dirent.name;
+      if (isConversationAttachmentRelativePath(entryRelPreview)) continue;
       const entryAbs = path.join(dirAbs, dirent.name);
       let entryReal: string;
       try {
@@ -426,6 +474,9 @@ export async function readWorkspaceFile(
     workspaceRoot,
     relativePath,
   );
+  if (isConversationAttachmentRelativePath(rel)) {
+    throw new Error('Conversation Attachments are excluded from the File Browser');
+  }
 
   const stat = await fs.stat(absolutePath);
   if (!stat.isFile()) {
@@ -475,6 +526,9 @@ export async function writeWorkspaceFile(
   );
   if (!rel) {
     throw new Error('Cannot write to workspace root directory');
+  }
+  if (isConversationAttachmentRelativePath(rel)) {
+    throw new Error('Conversation Attachments are excluded from the File Browser');
   }
 
   try {
@@ -549,6 +603,8 @@ export async function searchWorkspaceFiles(
     for (const dirent of dirents) {
       if (scanned >= maxEntriesScanned) return;
       if (dirent.name === '.DS_Store' || IGNORED_SEARCH_DIRS.has(dirent.name)) continue;
+      const previewRel = dirRel ? `${dirRel}/${dirent.name}` : dirent.name;
+      if (isConversationAttachmentRelativePath(previewRel)) continue;
 
       const entryAbs = path.join(dirAbs, dirent.name);
       let entryReal: string;

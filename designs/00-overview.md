@@ -85,7 +85,7 @@ Singularity uses a `pnpm` workspace monorepo so domain contracts, storage adapte
 ```text
 singularity/
 ├── GLOSSARY.md                     # Canonical domain vocabulary
-├── designs/                        # Current map, UI craft, unfinished plans
+├── designs/                        # Current map and UI craft
 │   └── archive/                    # Completed implementation specs
 ├── docs/
 │   └── adr/                        # Architecture Decision Records
@@ -154,7 +154,6 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | --- | --- |
 | [`00-overview.md`](./00-overview.md) | System architecture, monorepo layout, cross-cutting seams |
 | [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, interaction, **Bot** work, and UI anti-patterns |
-| [`09-attachments.md`](./09-attachments.md) | **Not yet implemented.** Human **Attachments** on **Direct Chat**, **Channel**, and **Thread** messages |
 
 ### Archive
 
@@ -164,6 +163,4 @@ Completed implementation specs live in [`archive/`](./archive/). Do not read tha
 
 ## 6. Implementation Status
 
-Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, and the unified workbench & Bot-managed **Agents** are implemented. Their specs are in [`archive/`](./archive/).
-
-Chat **Attachments** remain unimplemented. The current plan is [`09-attachments.md`](./09-attachments.md).
+Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, and chat **Attachments** are implemented. Their specs are in [`archive/`](./archive/).

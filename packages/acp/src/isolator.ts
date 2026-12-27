@@ -18,6 +18,8 @@ export interface IsolationPolicy {
   readOnlyWorktreePaths?: string[];
   gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
+  /** Conversation attachment directories or delegated single files the Bot may read. */
+  conversationReadPaths?: string[];
 }
 
 export function buildCodeSessionIsolationPolicy(params: {
@@ -294,6 +296,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // Allow scoped writes there while keeping hooks/ and config write-denied (last-match-wins)
   // so a sandboxed agent cannot plant host-executed hooks or rewrite remotes/helpers.
   appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
+  appendConversationAttachmentSeatbeltRules(lines, policy);
   appendGrokCompactionSeatbeltRules(lines);
 
   return `${lines.join('\n')}\n`;
@@ -481,9 +484,25 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
+  appendConversationAttachmentSeatbeltRules(lines, policy);
   appendGrokCompactionSeatbeltRules(lines);
 
   return `${lines.join('\n')}\n`;
+}
+
+function appendConversationAttachmentSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
+  if (!policy.workspaceRoot) return;
+  const conversationsRoot = path.join(policy.workspaceRoot, 'conversations');
+  for (const resolved of expandCanonicalPaths([conversationsRoot])) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  const allowed = expandCanonicalPaths(policy.conversationReadPaths ?? []);
+  for (const resolved of allowed) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
 }
 
 export class MacOsSeatbeltIsolator implements ExecutionIsolator {
@@ -850,6 +869,28 @@ export function checkPathAccess(
 
   const readOnlyExtraRoots = (policy.readOnlyExtraPaths ?? []).filter(Boolean);
   const inReadOnlyExtra = readOnlyExtraRoots.some((root) => isSubpath(resolved, root));
+
+  if (policy.workspaceRoot) {
+    const conversationsRoot = path.join(policy.workspaceRoot, 'conversations');
+    if (isSubpath(resolved, conversationsRoot)) {
+      if (mode === 'write') {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Write access denied under conversations/: ${resolved}`,
+        };
+      }
+      const allowed = (policy.conversationReadPaths ?? []).some((root) => root && isSubpath(resolved, root));
+      if (!allowed) {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Read access denied to conversation Attachments: ${resolved}`,
+        };
+      }
+      return { allowed: true, resolvedPath: resolved };
+    }
+  }
 
   if (isGrokCompactionPath(resolved)) {
     return { allowed: true, resolvedPath: resolved };

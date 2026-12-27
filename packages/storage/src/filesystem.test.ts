@@ -12,6 +12,7 @@ import {
   listWorkspaceTree,
   readWorkspaceFile,
   resolveBotWorkspacePaths,
+  resolveConversationAttachmentPath,
   resolveWorkspacePaths,
   searchWorkspaceFiles,
   writeWorkspaceFile,
@@ -173,5 +174,25 @@ describe('Workspace filesystem initialization & path safety', () => {
     expect(hits[1]?.badge).toBe('private');
 
     expect(await searchWorkspaceFiles(wsRoot, '   ')).toEqual([]);
+  });
+
+  it('excludes conversation Attachments from File Browser listing and search', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-att-fs-'));
+    createdDirs.push(tmpRoot);
+    const wsRoot = path.join(tmpRoot, 'workspace');
+    await initWorkspaceFilesystem(wsRoot);
+    const stored = resolveConversationAttachmentPath(wsRoot, 'conv_1', 'att_1', 'notes.md');
+    await fs.mkdir(path.dirname(stored.absolutePath), { recursive: true });
+    await fs.writeFile(stored.absolutePath, 'hello', 'utf8');
+    await writeWorkspaceFile(wsRoot, 'shared/visible.md', '# Visible');
+
+    const tree = await listWorkspaceTree(wsRoot);
+    expect(tree.map((entry) => entry.name)).not.toContain('conversations');
+    await expect(listWorkspaceTree(wsRoot, 'conversations')).rejects.toThrow(/excluded/i);
+    await expect(readWorkspaceFile(wsRoot, stored.relativePath)).rejects.toThrow(/excluded/i);
+    expect((await searchWorkspaceFiles(wsRoot, 'notes')).map((hit) => hit.path)).toEqual([]);
+    expect((await searchWorkspaceFiles(wsRoot, 'visible')).map((hit) => hit.path)).toEqual([
+      'shared/visible.md',
+    ]);
   });
 });

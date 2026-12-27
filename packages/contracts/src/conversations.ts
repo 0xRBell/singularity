@@ -121,6 +121,33 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 
+export const AttachmentKindSchema = z.enum(['image', 'pdf', 'text']);
+export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
+
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const ATTACHMENT_MAX_PER_MESSAGE = 8;
+export const ATTACHMENT_MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
+export const ATTACHMENT_STAGED_TTL_MS = 24 * 60 * 60 * 1000;
+
+export const AttachmentSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1).nullable(),
+  filename: z.string().min(1),
+  mimeType: z.string().min(1),
+  kind: AttachmentKindSchema,
+  byteSize: z.number().int().min(0).max(ATTACHMENT_MAX_BYTES),
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime().nullable(),
+});
+export type Attachment = z.infer<typeof AttachmentSchema>;
+
+export const UploadAttachmentResponseSchema = z.object({
+  attachment: AttachmentSchema,
+});
+export type UploadAttachmentResponse = z.infer<typeof UploadAttachmentResponseSchema>;
+
 export const MessageSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -133,13 +160,16 @@ export const MessageSchema = z.object({
   status: MessageStatusSchema.default('completed'),
   contentMd: z.string().default(''),
   blocks: z.array(MessageBlockSchema).default([]),
+  attachments: z.array(AttachmentSchema).default([]),
   traceId: z.string().nullable().default(null),
   hopCount: z.number().int().min(0).default(0),
   parentDelegationId: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
-export type Message = z.infer<typeof MessageSchema>;
+export type Message = Omit<z.infer<typeof MessageSchema>, 'attachments'> & {
+  attachments?: z.infer<typeof MessageSchema>['attachments'];
+};
 
 export const CreateConversationInputSchema = z.object({
   kind: ConversationKindSchema,
@@ -182,17 +212,20 @@ export const ListConversationsResponseSchema = z.object({
 });
 export type ListConversationsResponse = z.infer<typeof ListConversationsResponseSchema>;
 
-export const SendMessageInputSchema = z.object({
-  contentMd: z
-    .string()
-    .min(1)
-    .refine((value) => value.trim().length > 0, 'Message cannot be empty'),
-  providerProfileId: z.string().optional(),
-  model: z.string().trim().min(1).optional(),
-  reasoningLevel: z.string().trim().min(1).optional(),
-  mode: z.enum(['queue', 'steer']).default('queue'),
-  referencedCodeSessionIds: z.array(z.string().min(1)).max(10).optional(),
-});
+export const SendMessageInputSchema = z
+  .object({
+    contentMd: z.string().default(''),
+    attachmentIds: z.array(z.string().min(1)).max(ATTACHMENT_MAX_PER_MESSAGE).default([]),
+    providerProfileId: z.string().optional(),
+    model: z.string().trim().min(1).optional(),
+    reasoningLevel: z.string().trim().min(1).optional(),
+    mode: z.enum(['queue', 'steer']).default('queue'),
+    referencedCodeSessionIds: z.array(z.string().min(1)).max(10).optional(),
+  })
+  .refine(
+    (value) => value.contentMd.trim().length > 0 || value.attachmentIds.length > 0,
+    'Message cannot be empty',
+  );
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 
 export const TriggeredTurnSummarySchema = z.object({

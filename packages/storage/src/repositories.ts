@@ -2,6 +2,7 @@ import type {
   ActorRef,
   Approval,
   ApprovalStatus,
+  Attachment,
   AuditLog,
   Bot,
   Checklist,
@@ -105,10 +106,44 @@ export interface MessageRepository {
   ): Promise<Message[]>;
   getById(id: string): Promise<Message | null>;
   getByTurnId(conversationId: string, turnId: string): Promise<Message | null>;
-  upsert(message: Message): Promise<Message>;
+  upsert(message: Omit<Message, 'attachments'> & { attachments?: Message['attachments'] }): Promise<Message>;
+  deleteById(id: string): Promise<void>;
   markInFlightInterrupted(workspaceId: string): Promise<number>;
   updateStatus(id: string, status: MessageStatus): Promise<void>;
   search(workspaceId: string, query: string, limit?: number): Promise<MessageSearchHit[]>;
+}
+
+export interface StoredAttachment extends Attachment {
+  relativePath: string;
+}
+
+export type BindAttachmentsResult =
+  | { ok: true; attachments: Attachment[] }
+  | { ok: false; status: 400 | 409 | 422; error: string };
+
+export interface AttachmentRepository {
+  getById(id: string): Promise<StoredAttachment | null>;
+  listByMessageIds(messageIds: string[]): Promise<StoredAttachment[]>;
+  listBoundByConversation(conversationId: string): Promise<StoredAttachment[]>;
+  listStagedByConversation(conversationId: string): Promise<StoredAttachment[]>;
+  listExpiredStaged(nowIso: string): Promise<StoredAttachment[]>;
+  insertStaged(attachment: StoredAttachment): Promise<StoredAttachment>;
+  deleteById(id: string): Promise<StoredAttachment | null>;
+  bindToMessage(params: {
+    workspaceId: string;
+    conversationId: string;
+    messageId: string;
+    attachmentIds: string[];
+    nowIso: string;
+  }): Promise<BindAttachmentsResult>;
+  listUnseenForBot(botId: string, conversationIds: string[]): Promise<StoredAttachment[]>;
+  markDelivered(params: {
+    workspaceId: string;
+    botId: string;
+    conversationId: string;
+    attachmentIds: string[];
+    deliveredAt: string;
+  }): Promise<void>;
 }
 
 export interface SessionRepository {
@@ -434,6 +469,7 @@ export interface StorageRepositories {
   bots: BotRepository;
   conversations: ConversationRepository;
   messages: MessageRepository;
+  attachments: AttachmentRepository;
   sessions: SessionRepository;
   plugins: PluginRepository;
   routines: RoutineRepository;

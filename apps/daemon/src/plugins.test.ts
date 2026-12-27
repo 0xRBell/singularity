@@ -139,7 +139,8 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
         return {
           acpSessionId: sid,
           capabilities: params.profile.capabilities,
-          async prompt(text, turnId = 'turn_mock') {
+          async prompt(content, turnId = 'turn_mock') {
+            const text = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
             record.prompts.push(text);
             if (nextTurnBehavior) {
               await nextTurnBehavior(params, text, turnId, sid);
@@ -799,7 +800,8 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
         return {
           acpSessionId: sid,
           capabilities: params.profile.capabilities,
-          async prompt(text, turnId = 'turn_ul') {
+          async prompt(content, turnId = 'turn_ul') {
+            const text = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
             record.prompts.push(text);
             if (nextTurnBehavior) {
               await nextTurnBehavior(params, text, turnId);

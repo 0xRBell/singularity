@@ -484,6 +484,7 @@ export function createConversationRoutes(
       reasoningLevel: body.data.reasoningLevel,
       mode: body.data.mode,
       referencedCodeSessionIds: body.data.referencedCodeSessionIds,
+      attachmentIds: body.data.attachmentIds,
     });
 
     return c.json(result, 201);

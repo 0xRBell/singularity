@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   ChecklistSchema,
@@ -10,8 +10,12 @@ import {
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
   WorkspaceSettingsSchema,
+  ATTACHMENT_MAX_MESSAGE_BYTES,
+  ATTACHMENT_MAX_PER_MESSAGE,
   type ActorKind,
   type Approval,
+  type Attachment,
+  type AttachmentKind,
   type ApprovalCategory,
   type ApprovalStatus,
   type AuditLog,
@@ -76,8 +80,10 @@ import type {
   ClaimWriterLocksResult,
   CodeSessionPendingWake,
   CodeSessionPendingWakeKind,
+  BindAttachmentsResult,
   DeleteChannelResult,
   MessageSearchHit,
+  StoredAttachment,
   PullRequestBindingRecord,
   PullRequestUnbindRecord,
   StorageProvider,
@@ -243,7 +249,41 @@ function toConversation(row: typeof schema.conversationsTable.$inferSelect): Con
   };
 }
 
-function toMessage(row: typeof schema.messagesTable.$inferSelect): Message {
+function toPublicAttachment(attachment: StoredAttachment): Attachment {
+  return {
+    id: attachment.id,
+    workspaceId: attachment.workspaceId,
+    conversationId: attachment.conversationId,
+    messageId: attachment.messageId,
+    filename: attachment.filename,
+    mimeType: attachment.mimeType,
+    kind: attachment.kind,
+    byteSize: attachment.byteSize,
+    createdAt: attachment.createdAt,
+    expiresAt: attachment.expiresAt,
+  };
+}
+
+function toStoredAttachment(row: typeof schema.attachmentsTable.$inferSelect): StoredAttachment {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    conversationId: row.conversationId,
+    messageId: row.messageId,
+    filename: row.filename,
+    mimeType: row.mimeType,
+    kind: row.kind as AttachmentKind,
+    byteSize: row.byteSize,
+    relativePath: row.relativePath,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  };
+}
+
+function toMessage(
+  row: typeof schema.messagesTable.$inferSelect,
+  attachments: Attachment[] = [],
+): Message {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -260,12 +300,41 @@ function toMessage(row: typeof schema.messagesTable.$inferSelect): Message {
     status: row.status as MessageStatus,
     contentMd: row.contentMd,
     blocks: parseJson<MessageBlock[]>(row.blocksJson),
+    attachments,
     traceId: row.traceId,
     hopCount: row.hopCount,
     parentDelegationId: row.parentDelegationId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+function attachmentNamesFrom(attachments: Attachment[] | undefined): string {
+  return (attachments ?? []).map((attachment) => attachment.filename).join(' ');
+}
+
+async function hydrateMessages(
+  db: BetterSQLite3Database<typeof schema>,
+  rows: Array<typeof schema.messagesTable.$inferSelect>,
+): Promise<Message[]> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((row) => row.id);
+  const attachmentRows =
+    ids.length === 0
+      ? []
+      : db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(inArray(schema.attachmentsTable.messageId, ids))
+          .all();
+  const byMessage = new Map<string, Attachment[]>();
+  for (const row of attachmentRows) {
+    if (!row.messageId) continue;
+    const list = byMessage.get(row.messageId) ?? [];
+    list.push(toPublicAttachment(toStoredAttachment(row)));
+    byMessage.set(row.messageId, list);
+  }
+  return rows.map((row) => toMessage(row, byMessage.get(row.id) ?? []));
 }
 
 function toSession(row: typeof schema.sessionsTable.$inferSelect): SessionPointer {
@@ -977,7 +1046,7 @@ function buildRepositories(
         })();
       },
       async deleteChannel(workspaceId, id) {
-        return sqlite.transaction((): DeleteChannelResult => {
+        const result = sqlite.transaction((): DeleteChannelResult => {
           const channel = db.select({ kind: schema.conversationsTable.kind })
             .from(schema.conversationsTable)
             .where(and(eq(schema.conversationsTable.id, id), eq(schema.conversationsTable.workspaceId, workspaceId)))
@@ -1021,6 +1090,20 @@ function buildRepositories(
           )).run();
           return { status: 'deleted', conversationIds };
         })();
+        if (result.status === 'deleted') {
+          const workspace = db
+            .select({ rootPath: schema.workspacesTable.rootPath })
+            .from(schema.workspacesTable)
+            .where(eq(schema.workspacesTable.id, workspaceId))
+            .get();
+          if (workspace?.rootPath) {
+            for (const conversationId of result.conversationIds) {
+              const dir = path.join(workspace.rootPath, 'conversations', conversationId);
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          }
+        }
+        return result;
       },
       async listMembers(conversationId) {
         return db
@@ -1092,7 +1175,7 @@ function buildRepositories(
           .limit(limit)
           .all()
           .reverse();
-        return rows.map(toMessage);
+        return hydrateMessages(db, rows);
       },
       async getById(id) {
         const row = db
@@ -1100,7 +1183,9 @@ function buildRepositories(
           .from(schema.messagesTable)
           .where(eq(schema.messagesTable.id, id))
           .get();
-        return row ? toMessage(row) : null;
+        if (!row) return null;
+        const [message] = await hydrateMessages(db, [row]);
+        return message ?? null;
       },
       async getByTurnId(conversationId, turnId) {
         const row = db
@@ -1115,7 +1200,9 @@ function buildRepositories(
           .orderBy(desc(schema.messagesTable.createdAt), sql`rowid DESC`)
           .limit(1)
           .get();
-        return row ? toMessage(row) : null;
+        if (!row) return null;
+        const [message] = await hydrateMessages(db, [row]);
+        return message ?? null;
       },
       async upsert(message) {
         const values = {
@@ -1131,6 +1218,7 @@ function buildRepositories(
           reasoningLevel: message.reasoningLevel ?? null,
           status: message.status,
           contentMd: message.contentMd,
+          attachmentNames: attachmentNamesFrom(message.attachments ?? []),
           blocksJson: JSON.stringify(message.blocks),
           traceId: message.traceId,
           hopCount: message.hopCount,
@@ -1146,6 +1234,7 @@ function buildRepositories(
               turnId: values.turnId,
               status: values.status,
               contentMd: values.contentMd,
+              attachmentNames: values.attachmentNames,
               blocksJson: values.blocksJson,
               providerProfileId: values.providerProfileId,
               model: values.model,
@@ -1154,7 +1243,18 @@ function buildRepositories(
             },
           })
           .run();
-        return message;
+        const [hydrated] = await hydrateMessages(
+          db,
+          db
+            .select()
+            .from(schema.messagesTable)
+            .where(eq(schema.messagesTable.id, message.id))
+            .all(),
+        );
+        return hydrated ?? { ...message, attachments: message.attachments ?? [] };
+      },
+      async deleteById(id) {
+        db.delete(schema.messagesTable).where(eq(schema.messagesTable.id, id)).run();
       },
       async markInFlightInterrupted(workspaceId) {
         return sqlite.transaction(() => {
@@ -1244,6 +1344,212 @@ function buildRepositories(
           snippet: row.snippet,
           createdAt: row.createdAt,
         }));
+      },
+    },
+
+    attachments: {
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(eq(schema.attachmentsTable.id, id))
+          .get();
+        return row ? toStoredAttachment(row) : null;
+      },
+      async listByMessageIds(messageIds) {
+        if (messageIds.length === 0) return [];
+        return db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(inArray(schema.attachmentsTable.messageId, messageIds))
+          .all()
+          .map(toStoredAttachment);
+      },
+      async listBoundByConversation(conversationId) {
+        return db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(
+            and(
+              eq(schema.attachmentsTable.conversationId, conversationId),
+              isNotNull(schema.attachmentsTable.messageId),
+            ),
+          )
+          .orderBy(asc(schema.attachmentsTable.createdAt))
+          .all()
+          .map(toStoredAttachment);
+      },
+      async listStagedByConversation(conversationId) {
+        return db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(
+            and(
+              eq(schema.attachmentsTable.conversationId, conversationId),
+              isNull(schema.attachmentsTable.messageId),
+            ),
+          )
+          .orderBy(asc(schema.attachmentsTable.createdAt))
+          .all()
+          .map(toStoredAttachment);
+      },
+      async listExpiredStaged(nowIso) {
+        return db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(
+            and(
+              isNull(schema.attachmentsTable.messageId),
+              isNotNull(schema.attachmentsTable.expiresAt),
+              lte(schema.attachmentsTable.expiresAt, nowIso),
+            ),
+          )
+          .all()
+          .map(toStoredAttachment);
+      },
+      async insertStaged(attachment) {
+        db.insert(schema.attachmentsTable)
+          .values({
+            id: attachment.id,
+            workspaceId: attachment.workspaceId,
+            conversationId: attachment.conversationId,
+            messageId: null,
+            filename: attachment.filename,
+            mimeType: attachment.mimeType,
+            kind: attachment.kind,
+            byteSize: attachment.byteSize,
+            relativePath: attachment.relativePath,
+            createdAt: attachment.createdAt,
+            expiresAt: attachment.expiresAt,
+          })
+          .run();
+        return attachment;
+      },
+      async deleteById(id) {
+        const existing = db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(eq(schema.attachmentsTable.id, id))
+          .get();
+        if (!existing) return null;
+        db.delete(schema.attachmentsTable).where(eq(schema.attachmentsTable.id, id)).run();
+        return toStoredAttachment(existing);
+      },
+      async bindToMessage(params) {
+        return sqlite.transaction((): BindAttachmentsResult => {
+          if (params.attachmentIds.length === 0) {
+            return { ok: true, attachments: [] };
+          }
+          if (params.attachmentIds.length > ATTACHMENT_MAX_PER_MESSAGE) {
+            return { ok: false, status: 422, error: 'A message can include at most 8 Attachments' };
+          }
+          const uniqueIds = Array.from(new Set(params.attachmentIds));
+          if (uniqueIds.length !== params.attachmentIds.length) {
+            return { ok: false, status: 400, error: 'Duplicate Attachment IDs are not allowed' };
+          }
+
+          const rows = db
+            .select()
+            .from(schema.attachmentsTable)
+            .where(inArray(schema.attachmentsTable.id, uniqueIds))
+            .all();
+          if (rows.length !== uniqueIds.length) {
+            return { ok: false, status: 400, error: 'One or more Attachments were not found' };
+          }
+
+          let totalBytes = 0;
+          for (const row of rows) {
+            if (row.workspaceId !== params.workspaceId || row.conversationId !== params.conversationId) {
+              return {
+                ok: false,
+                status: 400,
+                error: 'Attachment does not belong to this conversation',
+              };
+            }
+            if (row.messageId) {
+              return { ok: false, status: 409, error: 'Attachment is already bound to a message' };
+            }
+            if (row.expiresAt && row.expiresAt <= params.nowIso) {
+              return { ok: false, status: 409, error: 'Attachment has expired' };
+            }
+            totalBytes += row.byteSize;
+          }
+          if (totalBytes > ATTACHMENT_MAX_MESSAGE_BYTES) {
+            return {
+              ok: false,
+              status: 422,
+              error: 'Attachments exceed the 25 MB per-message limit',
+            };
+          }
+
+          const ordered = uniqueIds.map((id) => rows.find((row) => row.id === id)!);
+          for (const row of ordered) {
+            db.update(schema.attachmentsTable)
+              .set({ messageId: params.messageId, expiresAt: null })
+              .where(eq(schema.attachmentsTable.id, row.id))
+              .run();
+          }
+          db.update(schema.messagesTable)
+            .set({
+              attachmentNames: ordered.map((row) => row.filename).join(' '),
+            })
+            .where(eq(schema.messagesTable.id, params.messageId))
+            .run();
+
+          return {
+            ok: true,
+            attachments: ordered.map((row) =>
+              toPublicAttachment({ ...toStoredAttachment(row), messageId: params.messageId, expiresAt: null }),
+            ),
+          };
+        })();
+      },
+      async listUnseenForBot(botId, conversationIds) {
+        if (conversationIds.length === 0) return [];
+        const bound = db
+          .select()
+          .from(schema.attachmentsTable)
+          .where(
+            and(
+              inArray(schema.attachmentsTable.conversationId, conversationIds),
+              isNotNull(schema.attachmentsTable.messageId),
+            ),
+          )
+          .orderBy(asc(schema.attachmentsTable.createdAt))
+          .all();
+        if (bound.length === 0) return [];
+        const delivered = new Set(
+          db
+            .select({ attachmentId: schema.attachmentDeliveriesTable.attachmentId })
+            .from(schema.attachmentDeliveriesTable)
+            .where(
+              and(
+                eq(schema.attachmentDeliveriesTable.botId, botId),
+                inArray(
+                  schema.attachmentDeliveriesTable.attachmentId,
+                  bound.map((row) => row.id),
+                ),
+              ),
+            )
+            .all()
+            .map((row) => row.attachmentId),
+        );
+        return bound.filter((row) => !delivered.has(row.id)).map(toStoredAttachment);
+      },
+      async markDelivered(params) {
+        if (params.attachmentIds.length === 0) return;
+        for (const attachmentId of params.attachmentIds) {
+          db.insert(schema.attachmentDeliveriesTable)
+            .values({
+              workspaceId: params.workspaceId,
+              attachmentId,
+              botId: params.botId,
+              conversationId: params.conversationId,
+              deliveredAt: params.deliveredAt,
+            })
+            .onConflictDoNothing()
+            .run();
+        }
       },
     },
 

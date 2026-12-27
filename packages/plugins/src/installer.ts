@@ -450,7 +450,7 @@ export class LocalPluginWatcher {
     try {
       const watcher = fsSync.watch(
         resolved,
-        { recursive: process.platform === 'darwin' || process.platform === 'win32' },
+        { recursive: true },
         (_eventType, filename) => {
           schedule(typeof filename === 'string' ? filename : null);
         },

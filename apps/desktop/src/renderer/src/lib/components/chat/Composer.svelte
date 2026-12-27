@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
-  import { AtSign, Plus, Slash } from '@lucide/svelte';
+  import { AtSign, Paperclip, Plus, Slash } from '@lucide/svelte';
   import {
     appendComposerTrigger,
     buildMentionCandidates,
@@ -49,6 +49,9 @@
     mentionTriggerTitle?: string;
     autofocus?: boolean;
     onSend?: () => void;
+    attachmentsEnabled?: boolean;
+    attachmentStrip?: Snippet;
+    onAttachFiles?: (files: File[]) => void;
     header?: Snippet;
     toolbarLeft?: Snippet;
     toolbarRight?: Snippet;
@@ -76,6 +79,9 @@
     mentionTriggerTitle = 'Mention a Bot (@)',
     autofocus = false,
     onSend,
+    attachmentsEnabled = false,
+    attachmentStrip,
+    onAttachFiles,
     header,
     toolbarLeft,
     toolbarRight,
@@ -88,6 +94,8 @@
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
   let plusMenuOpen = $state(false);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
+  let dragActive = $state(false);
   let plusMenuEl = $state<HTMLDivElement | null>(null);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastResetKey = '';
@@ -456,6 +464,21 @@
     }
   }
 
+  function emitFiles(fileList: FileList | File[] | null | undefined): void {
+    if (!attachmentsEnabled || !onAttachFiles || !fileList) return;
+    const files = Array.from(fileList);
+    if (files.length > 0) onAttachFiles(files);
+  }
+
+  function handlePaste(event: ClipboardEvent): void {
+    if (!attachmentsEnabled) return;
+    const files = event.clipboardData?.files;
+    if (files && files.length > 0) {
+      event.preventDefault();
+      emitFiles(files);
+    }
+  }
+
   function handleBeforeInput(e: InputEvent): void {
     if (
       suppressNextLineBreak &&
@@ -490,9 +513,34 @@
     {@render autocompletePopups()}
   {/if}
 
-  <div class={shellClass}>
+  <div
+    class={shellClass}
+    role="group"
+    ondragover={(event) => {
+      if (!attachmentsEnabled) return;
+      event.preventDefault();
+      dragActive = true;
+    }}
+    ondragleave={() => {
+      dragActive = false;
+    }}
+    ondrop={(event) => {
+      if (!attachmentsEnabled) return;
+      event.preventDefault();
+      dragActive = false;
+      emitFiles(event.dataTransfer?.files);
+    }}
+  >
+    {#if dragActive}
+      <div class="mb-2 rounded-xl border border-dashed border-base-content/20 bg-base-100/70 px-3 py-2 text-[12px] text-base-content/60">
+        Drop files to attach
+      </div>
+    {/if}
     {#if header}
       {@render header()}
+    {/if}
+    {#if attachmentStrip}
+      {@render attachmentStrip()}
     {/if}
 
     <SkillComposerMirror
@@ -518,6 +566,7 @@
         onselect={updateCursor}
         onkeyup={updateCursor}
         onkeydown={handleKeydown}
+        onpaste={handlePaste}
         onscroll={handleScroll}
         {placeholder}
         {disabled}
@@ -528,6 +577,28 @@
 
     <div class={toolbarClass}>
       <div class={toolbarLeftClass}>
+        {#if attachmentsEnabled}
+          <input
+            bind:this={fileInputEl}
+            type="file"
+            class="hidden"
+            multiple
+            onchange={(event) => {
+              emitFiles((event.currentTarget as HTMLInputElement).files);
+              (event.currentTarget as HTMLInputElement).value = '';
+            }}
+          />
+          <button
+            type="button"
+            {disabled}
+            onclick={() => fileInputEl?.click()}
+            class={triggerButtonClass}
+            title="Attach files"
+            aria-label="Attach files"
+          >
+            <Paperclip class="h-3.5 w-3.5" />
+          </button>
+        {/if}
         {#if hasPlusMenu}
           <div bind:this={plusMenuEl} class="relative shrink-0">
             <button

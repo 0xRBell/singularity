@@ -1102,7 +1102,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1630,7 +1630,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2355,7 +2355,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2575,7 +2575,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2760,7 +2760,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2886,6 +2886,191 @@ describe('SqliteStorageProvider', () => {
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('binds staged Attachments atomically and indexes filenames for search', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_att',
+      name: 'Default Workspace',
+      rootPath: '/tmp/singularity-att',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+        codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_att',
+      workspaceId: 'ws_att',
+      kind: 'direct_chat',
+      title: 'files',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_other',
+      workspaceId: 'ws_att',
+      kind: 'direct_chat',
+      title: 'other',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await storage.repos.attachments.insertStaged({
+      id: 'att_1',
+      workspaceId: 'ws_att',
+      conversationId: 'conv_att',
+      messageId: null,
+      filename: 'notes.md',
+      mimeType: 'text/markdown',
+      kind: 'text',
+      byteSize: 12,
+      relativePath: 'conversations/conv_att/attachments/att_1/notes.md',
+      createdAt: now,
+      expiresAt: '2026-12-14T12:00:00.000Z',
+    });
+    await storage.repos.attachments.insertStaged({
+      id: 'att_other',
+      workspaceId: 'ws_att',
+      conversationId: 'conv_other',
+      messageId: null,
+      filename: 'other.md',
+      mimeType: 'text/markdown',
+      kind: 'text',
+      byteSize: 8,
+      relativePath: 'conversations/conv_other/attachments/att_other/other.md',
+      createdAt: now,
+      expiresAt: '2026-12-14T12:00:00.000Z',
+    });
+
+    const cross = await storage.repos.attachments.bindToMessage({
+      workspaceId: 'ws_att',
+      conversationId: 'conv_att',
+      messageId: 'msg_missing',
+      attachmentIds: ['att_other'],
+      nowIso: now,
+    });
+    expect(cross.ok).toBe(false);
+    if (!cross.ok) expect(cross.status).toBe(400);
+
+    await storage.repos.messages.upsert({
+      id: 'msg_att',
+      workspaceId: 'ws_att',
+      conversationId: 'conv_att',
+      actor: { kind: 'human', id: 'human_1' },
+      turnId: null,
+      providerProfileId: null,
+      status: 'completed',
+      contentMd: '',
+      blocks: [],
+      attachments: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const bound = await storage.transaction(async (repos) =>
+      repos.attachments.bindToMessage({
+        workspaceId: 'ws_att',
+        conversationId: 'conv_att',
+        messageId: 'msg_att',
+        attachmentIds: ['att_1'],
+        nowIso: now,
+      }),
+    );
+    expect(bound.ok).toBe(true);
+
+    const hydrated = await storage.repos.messages.getById('msg_att');
+    expect((hydrated?.attachments ?? []).map((attachment) => attachment.filename)).toEqual(['notes.md']);
+
+    const hits = await storage.repos.messages.search('ws_att', 'notes.md');
+    expect(hits.map((hit) => hit.messageId)).toContain('msg_att');
+
+    const rebound = await storage.repos.attachments.bindToMessage({
+      workspaceId: 'ws_att',
+      conversationId: 'conv_att',
+      messageId: 'msg_att',
+      attachmentIds: ['att_1'],
+      nowIso: now,
+    });
+    expect(rebound.ok).toBe(false);
+    if (!rebound.ok) expect(rebound.status).toBe(409);
+  });
+
+  it('removes conversation Attachment directories when a Channel is deleted', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-att-del-'));
+    try {
+      await storage.repos.workspaces.upsert({
+        id: 'ws_del',
+        name: 'Default Workspace',
+        rootPath: tmpRoot,
+        baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+        maxAutonomousHops: 6,
+        isolationGlobalEnabled: true,
+        settings: {
+          keepDaemonOnQuit: true,
+          launchAtLogin: false,
+          webhookPort: 43020,
+          tunnelProvider: 'none',
+          tunnelConfig: {},
+          userAgentsEnabled: true,
+          codeSpawnPause: 8,
+          botAutonomousCycleLimit: 6,
+          autoVacuumMergedPullRequests: true,
+          agentIdleVacuumHours: 24,
+        },
+        initialized: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await storage.repos.conversations.upsert({
+        id: 'chan_del',
+        workspaceId: 'ws_del',
+        kind: 'channel',
+        title: 'launch',
+        topic: '',
+        parentConversationId: null,
+        parentMessageId: null,
+        defaultResponderBotId: null,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const attachDir = path.join(tmpRoot, 'conversations', 'chan_del', 'attachments', 'att_x');
+      fs.mkdirSync(attachDir, { recursive: true });
+      fs.writeFileSync(path.join(attachDir, 'notes.md'), 'hello');
+
+      const result = await storage.repos.conversations.deleteChannel('ws_del', 'chan_del');
+      expect(result.status).toBe('deleted');
+      expect(fs.existsSync(path.join(tmpRoot, 'conversations', 'chan_del'))).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

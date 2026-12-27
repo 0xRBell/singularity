@@ -1,5 +1,13 @@
 <script lang="ts">
   import type { Bot, Conversation } from '@singularity/contracts';
+  import { daemonClient } from '$lib/api/client';
+  import {
+    composerAttachmentIds,
+    composerAttachmentsReady,
+    formatAttachmentSize,
+    validateComposerFiles,
+    type ComposerAttachmentChip,
+  } from '$lib/attachments';
   import { AlertTriangle, ArrowUp, Clock, Code2, GitBranch, MessageSquare, Square, X, Zap } from '@lucide/svelte';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractPromptHistory } from '$lib/prompt-history';
@@ -26,6 +34,8 @@
   let { thread }: Props = $props();
 
   let composerText = $state('');
+  let attachmentChips = $state<ComposerAttachmentChip[]>([]);
+  let attachmentError = $state<string | null>(null);
   let sending = $state(false);
   let busyCycleBotId = $state<string | null>(null);
   let sendError = $state<string | null>(null);
@@ -183,15 +193,70 @@
     });
   }
 
+  async function uploadComposerFiles(files: File[]): Promise<void> {
+    const { accepted, error } = validateComposerFiles(attachmentChips, files);
+    attachmentError = error;
+    for (const file of accepted) {
+      const localId = `chip_${crypto.randomUUID()}`;
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+      attachmentChips = [...attachmentChips, { localId, file, status: 'uploading', previewUrl }];
+      try {
+        const attachment = await daemonClient.uploadAttachment(thread.id, file);
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId ? { ...chip, status: 'ready', attachment } : chip,
+        );
+      } catch (err) {
+        attachmentChips = attachmentChips.map((chip) =>
+          chip.localId === localId
+            ? { ...chip, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+            : chip,
+        );
+      }
+    }
+  }
+
+  async function retryComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip) return;
+    attachmentChips = attachmentChips.map((item) =>
+      item.localId === localId ? { ...item, status: 'uploading', error: undefined } : item,
+    );
+    try {
+      const attachment = await daemonClient.uploadAttachment(thread.id, chip.file);
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId ? { ...item, status: 'ready', attachment } : item,
+      );
+    } catch (err) {
+      attachmentChips = attachmentChips.map((item) =>
+        item.localId === localId
+          ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+          : item,
+      );
+    }
+  }
+
+  async function dismissComposerAttachment(localId: string): Promise<void> {
+    const chip = attachmentChips.find((item) => item.localId === localId);
+    if (!chip) return;
+    if (chip.attachment) {
+      await daemonClient.deleteStagedAttachment(thread.id, chip.attachment.id).catch(() => undefined);
+    }
+    if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+    attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
+  }
+
   async function handleSend(mode: 'queue' | 'steer' = 'queue'): Promise<void> {
     const content = composerText.trim();
-    if (!content || sending) return;
+    const attachmentIds = composerAttachmentIds(attachmentChips);
+    if ((!content && attachmentIds.length === 0) || sending) return;
+    if (!composerAttachmentsReady(attachmentChips)) return;
     sending = true;
     sendError = null;
     pinnedToBottom = true;
     try {
       await conversationsStore.sendMessage(thread.id, {
         contentMd: content,
+        attachmentIds,
         ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { reasoningLevel: selectedReasoningLevel } : {}),
@@ -199,6 +264,11 @@
         mode,
       });
       composerRef?.resetAfterSend();
+      for (const chip of attachmentChips) {
+        if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+      }
+      attachmentChips = [];
+      attachmentError = null;
       uiStore.clearReferencedCodeSessions(thread.id);
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to send Thread reply';
@@ -471,8 +541,29 @@
       placeholder="Reply in Thread..."
       ariaLabel="Reply in Thread"
       showMentionTrigger={true}
+      attachmentsEnabled={true}
+      onAttachFiles={(files) => void uploadComposerFiles(files)}
       onSend={() => void handleSend('queue')}
     >
+      {#snippet attachmentStrip()}
+        {#if attachmentError}
+          <div class="mb-2 text-[12px] text-error">{attachmentError}</div>
+        {/if}
+        {#if attachmentChips.length > 0}
+          <div class="mb-2 flex flex-wrap gap-1.5">
+            {#each attachmentChips as chip (chip.localId)}
+              <div class="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-base-content/10 bg-base-100 px-2 py-1 text-[11.5px]">
+                <span class="max-w-[140px] truncate">{chip.file.name}</span>
+                <span class="text-base-content/45">{formatAttachmentSize(chip.file.size)}</span>
+                {#if chip.status === 'failed'}
+                  <button type="button" class="text-error" onclick={() => void retryComposerAttachment(chip.localId)}>Retry</button>
+                {/if}
+                <button type="button" onclick={() => void dismissComposerAttachment(chip.localId)}>Dismiss</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
       {#snippet header()}
         {#if stagedCodeSessions.length > 0}
           <div class="mb-2 flex flex-wrap items-center gap-1">
@@ -537,7 +628,11 @@
         {/if}
         <button
           type="button"
-          disabled={!composerText.trim() || sending}
+          disabled={
+            sending ||
+            (!composerText.trim() && composerAttachmentIds(attachmentChips).length === 0) ||
+            !composerAttachmentsReady(attachmentChips)
+          }
           onclick={() => handleSend('queue')}
           class="btn btn-primary btn-xs btn-circle"
           aria-label="Send Thread reply"

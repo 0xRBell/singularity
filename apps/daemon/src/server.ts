@@ -28,6 +28,9 @@ import { PluginManager } from './plugin-manager.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createBotRoutes } from './routes/bots.js';
 import { createCodeSessionRoutes } from './routes/code-sessions.js';
+import { AttachmentSweeper } from './attachments/sweeper.js';
+import type { ImageProcessor } from './attachments/image-processor.js';
+import { createAttachmentRoutes } from './routes/attachments.js';
 import { createConversationRoutes } from './routes/conversations.js';
 import { createFileRoutes } from './routes/files.js';
 import type { DaemonAppEnv } from './routes/helpers.js';
@@ -64,6 +67,7 @@ export interface DaemonServerOptions {
   gitRunner?: GitCommandRunner;
   gitWorktree?: GitWorktreeService;
   fetchImpl?: typeof fetch;
+  imageProcessor?: ImageProcessor;
   appInternalRoot?: string;
   userAgentsDir?: string;
   wsBufferSize?: number;
@@ -86,6 +90,7 @@ export interface RunningDaemon {
   readonly harnessMcp: HarnessMcpServer;
   readonly codeSessionMcp: CodeSessionMcpServer;
   readonly pluginManager: PluginManager;
+  readonly attachmentSweeper: AttachmentSweeper;
   readonly routineEngine: RoutineEngine;
   readonly routineScheduler: RoutineScheduler;
   readonly serviceManager: ServiceManager;
@@ -105,6 +110,7 @@ export interface DaemonRuntimeContext {
   harnessMcp: HarnessMcpServer;
   codeSessionMcp: CodeSessionMcpServer;
   pluginManager: PluginManager;
+  attachmentSweeper: AttachmentSweeper;
   routineEngine: RoutineEngine;
   routineScheduler: RoutineScheduler;
   serviceManager: ServiceManager;
@@ -177,6 +183,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     harnessMcp,
     pluginManager,
     isolator: options.isolator,
+    imageProcessor: options.imageProcessor,
     appInternalRoot,
     sessionIdleTtlMs: options.sessionIdleTtlMs,
     sessionReapIntervalMs: options.sessionReapIntervalMs,
@@ -346,6 +353,8 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     onCloseBotSessions: (botId) => orchestrator.closeSessionsForBot(botId),
   });
 
+  const attachmentSweeper = new AttachmentSweeper(options.storage);
+
   const resolvedWebhookPort =
     options.webhookPort ?? (options.port === 0 ? 0 : 43020);
   const webhookServer = new WebhookReceiverServer({
@@ -479,6 +488,14 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   );
 
   app.route(
+    '/api/v1',
+    createAttachmentRoutes({
+      storage: options.storage,
+      imageProcessor: options.imageProcessor,
+    }),
+  );
+
+  app.route(
     '/api/v1/approvals',
     createApprovalRoutes({
       storage: options.storage,
@@ -603,6 +620,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     harnessMcp,
     codeSessionMcp,
     pluginManager,
+    attachmentSweeper,
     routineEngine,
     routineScheduler,
     serviceManager,
@@ -630,11 +648,14 @@ export async function startDaemonServer(
     harnessMcp,
     codeSessionMcp,
     pluginManager,
+    attachmentSweeper,
     routineEngine,
     routineScheduler,
     serviceManager,
     webhookServer,
   } = createDaemonContext(options);
+
+  attachmentSweeper.start();
 
   const server = await new Promise<http.Server>((resolve) => {
     const srv = serve(
@@ -717,11 +738,13 @@ export async function startDaemonServer(
     harnessMcp,
     codeSessionMcp,
     pluginManager,
+    attachmentSweeper,
     routineEngine,
     routineScheduler,
     serviceManager,
     webhookServer,
     async close() {
+      attachmentSweeper.stop();
       await webhookServer.close();
       agentVacuum.close();
       routineScheduler.close();

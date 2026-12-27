@@ -96,8 +96,9 @@ function formatMessageEntry(
   const label = formatActorLabel(msg, botSlugById);
   const content = msg.contentMd.trim();
   const blockNotes = summarizeBlocksForHandoff(msg.blocks);
+  const attachments = msg.attachments ?? [];
 
-  if (!content && blockNotes.length === 0) {
+  if (!content && blockNotes.length === 0 && attachments.length === 0) {
     return null;
   }
 
@@ -110,6 +111,16 @@ function formatMessageEntry(
 
   if (blockNotes.length > 0) {
     parts.push(`  [actions: ${blockNotes.join('; ')}]`);
+  }
+
+  if (attachments.length > 0) {
+    const listed = attachments
+      .map(
+        (attachment) =>
+          `${attachment.filename} (${attachment.mimeType}) at conversations/${attachment.conversationId}/attachments/${attachment.id}/${attachment.filename}`,
+      )
+      .join('; ');
+    parts.push(`  [attachments: ${listed}]`);
   }
 
   return parts.join('\n');
@@ -232,7 +243,11 @@ export function buildHandoffContextPack(
 
   const eligible = input.messages.filter((msg) => {
     if (excludeSet.has(msg.id)) return false;
-    return msg.contentMd.trim().length > 0 || msg.blocks.length > 0;
+    return (
+      msg.contentMd.trim().length > 0 ||
+      msg.blocks.length > 0 ||
+      (msg.attachments?.length ?? 0) > 0
+    );
   });
 
   if (eligible.length === 0 && !checklistBlock) {

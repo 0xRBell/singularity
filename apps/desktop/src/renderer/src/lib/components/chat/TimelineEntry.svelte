@@ -29,6 +29,7 @@
   import { deriveTurnWorkingStatus } from '$lib/working-status';
   import DelegationCard from './DelegationCard.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
+  import MessageAttachments from './MessageAttachments.svelte';
   import TurnTimeline from './TurnTimeline.svelte';
 
   interface Props {
@@ -264,11 +265,14 @@
           {/each}
         </div>
       {/if}
-      <div
-        class="human-bubble {compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl leading-relaxed text-base-content select-text"
-      >
-        <MarkdownContent content={message.contentMd} />
-      </div>
+      {#if message.contentMd.trim().length > 0}
+        <div
+          class="human-bubble {compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl leading-relaxed text-base-content select-text"
+        >
+          <MarkdownContent content={message.contentMd} />
+        </div>
+      {/if}
+      <MessageAttachments attachments={message.attachments ?? []} />
       <div class="mt-1 flex items-center gap-2 px-1">
         {#if onOpenThread}
           <button
