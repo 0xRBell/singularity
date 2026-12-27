@@ -11,6 +11,10 @@ import {
   BotCycleLimitReachedPayloadSchema,
   BotCyclePausedStateSchema,
   BotDispatchInputSchema,
+  BotMemoryFileResponseSchema,
+  BotMemoryGardenedPayloadSchema,
+  BotMemoryOverviewSchema,
+  BotMemorySettingsSchema,
   BotSchema,
   BotSlugSchema,
   CapabilityReviewSchema,
@@ -43,6 +47,7 @@ import {
   CreateServiceInputSchema,
   DaemonConfigSchema,
   DEFAULT_APP_BASE_PROMPT,
+  DeleteBotMemoryFileResponseSchema,
   DeleteCodeSessionInputSchema,
   DirtyWorktreeInfoSchema,
   DiscoveredSkillSchema,
@@ -66,6 +71,10 @@ import {
   ListWorktreesResponseSchema,
   MAX_IMAGE_AVATAR_DATA_URL_LENGTH,
   McpHealthResultSchema,
+  MemoryGardenRunSchema,
+  MemoryGardenRunStatusSchema,
+  MemoryGardenRunTriggerSchema,
+  MemoryGardeningPolicySchema,
   MessageBlockSchema,
   MessageSchema,
   OpenPullRequestInputSchema,
@@ -79,13 +88,18 @@ import {
   PullRequestStatusSchema,
   PushWorktreeBranchInputSchema,
   PushWorktreeBranchResponseSchema,
+  PutBotMemoryFileInputSchema,
+  PutBotMemoryFileResponseSchema,
   PutSecretInputSchema,
   RegisterProjectInputSchema,
   ResolveApprovalInputSchema,
+  RotateConversationSessionInputSchema,
+  RotateConversationSessionResponseSchema,
   RoutinePreCheckOutputSchema,
   RoutineRunSchema,
   RoutineRunUpdatedPayloadSchema,
   RoutineSchema,
+  RoutineTargetSchema,
   RulesDocumentSchema,
   SecretMetadataSchema,
   SendCodeMessageInputSchema,
@@ -100,7 +114,10 @@ import {
   ServiceStatusChangedPayloadSchema,
   SessionContextTypeSchema,
   SessionPointerSchema,
+  SessionRotatedPayloadSchema,
+  SessionRotationPolicySchema,
   StopAllResponseSchema,
+  TriggerMemoryGardenResponseSchema,
   TriggerRoutineInputSchema,
   TurnEventSchema,
   UpdateCodeSessionInputSchema,
@@ -844,6 +861,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       ListCodeMessagesResponseSchema.parse({ messages: [codeMsg], hasMore: true }).hasMore,
     ).toBe(true);
     expect(CodeMessageAuthorKindSchema.parse('bot_reply')).toBe('bot_reply');
+    expect(CodeMessageAuthorKindSchema.parse('system')).toBe('system');
     const botReplyMsg = CodeMessageSchema.parse({
       id: 'cmsg_bot_1',
       workspaceId: 'ws_1',
@@ -1450,9 +1468,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
   it('validates Phase 7 orchestration contracts, spawn pause default, and parent Pull Request rollup', async () => {
     const {
       ApprovalCategorySchema,
+      CodeBriefDeliverySchema,
       CodeBriefSchema,
       CodeSessionSchema,
-      CombinePullRequestInputSchema,
       EditedSplitPayloadSchema,
       ProviderProfileSchema,
       ResolveApprovalInputSchema,
@@ -1480,8 +1498,11 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       constraints: ['Do not change Phase 6 root launch'],
       acceptanceCheck: 'Migration v10 tests pass',
       sharedDecisions: ['One Code Session type'],
+      delivery: 'open_pr',
     });
     expect(brief.projectId).toBeUndefined();
+    expect(brief.delivery).toBe('open_pr');
+    expect(CodeBriefDeliverySchema.parse('draft_pr')).toBe('draft_pr');
     expect(
       SpawnChildSpecSchema.parse({
         title: 'Storage',
@@ -1499,9 +1520,6 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         editedSplit: { children: [{ title: 'Storage', brief }] },
       }).editedSplit?.children,
     ).toHaveLength(1);
-    expect(CombinePullRequestInputSchema.parse({ childSessionIds: ['cs_child'] }).childSessionIds).toEqual(
-      ['cs_child'],
-    );
 
     const session = CodeSessionSchema.parse({
       id: 'cs_1',
@@ -1725,5 +1743,237 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         }),
       ).pendingWakeCount,
     ).toBe(2);
+  });
+
+  it('validates Bot memory lifecycle, session rotation, routine sessionMode, and WS schemas', () => {
+    const now = '2026-12-27T02:30:00.000Z';
+
+    const rotationDefaults = SessionRotationPolicySchema.parse({});
+    expect(rotationDefaults).toEqual({
+      idleRotateHours: 24,
+      maxTurnsPerSession: 40,
+      distillMinTurns: 4,
+      handoffTailMessages: 6,
+    });
+    expect(
+      SessionRotationPolicySchema.parse({
+        idleRotateHours: null,
+        maxTurnsPerSession: null,
+        distillMinTurns: 1,
+        handoffTailMessages: 0,
+      }),
+    ).toEqual({
+      idleRotateHours: null,
+      maxTurnsPerSession: null,
+      distillMinTurns: 1,
+      handoffTailMessages: 0,
+    });
+    expect(SessionRotationPolicySchema.safeParse({ idleRotateHours: 0 }).success).toBe(false);
+    expect(SessionRotationPolicySchema.safeParse({ idleRotateHours: 721 }).success).toBe(false);
+    expect(SessionRotationPolicySchema.safeParse({ maxTurnsPerSession: 4 }).success).toBe(false);
+    expect(SessionRotationPolicySchema.safeParse({ maxTurnsPerSession: 501 }).success).toBe(false);
+    expect(SessionRotationPolicySchema.safeParse({ distillMinTurns: 0 }).success).toBe(false);
+    expect(SessionRotationPolicySchema.safeParse({ handoffTailMessages: 21 }).success).toBe(false);
+
+    const wsSettings = WorkspaceSettingsSchema.parse({});
+    expect(wsSettings.sessionRotation).toEqual(rotationDefaults);
+
+    const gardeningDefaults = MemoryGardeningPolicySchema.parse({});
+    expect(gardeningDefaults).toEqual({
+      enabled: true,
+      cron: '0 3 * * 0',
+      notifyOnContradictions: true,
+    });
+    expect(MemoryGardeningPolicySchema.safeParse({ cron: '   ' }).success).toBe(false);
+
+    const botMemorySettings = BotMemorySettingsSchema.parse({});
+    expect(botMemorySettings).toEqual({
+      rotationOverride: null,
+      gardening: gardeningDefaults,
+    });
+
+    const botWithDefaults = BotSchema.parse({
+      id: 'bot_mem',
+      workspaceId: 'ws_1',
+      slug: 'keeper',
+      name: 'Keeper',
+      avatar: { kind: 'horizon', value: 'cobalt' },
+      defaultProviderProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(botWithDefaults.memorySettings).toEqual(botMemorySettings);
+    expect(botWithDefaults.lastGardenedAt).toBeNull();
+    expect(botWithDefaults.lastGardenSummary).toBeNull();
+
+    const createBotInput = CreateBotInputSchema.parse({
+      slug: 'keeper',
+      name: 'Keeper',
+      avatar: { kind: 'horizon', value: 'cobalt' },
+      defaultProviderProfileId: 'prof_1',
+      memorySettings: {
+        rotationOverride: { maxTurnsPerSession: 25 },
+        gardening: { enabled: false, cron: '0 4 * * 1', notifyOnContradictions: false },
+      },
+    });
+    expect(createBotInput.memorySettings?.rotationOverride).toEqual({
+      maxTurnsPerSession: 25,
+    });
+    expect(createBotInput.memorySettings?.rotationOverride?.idleRotateHours).toBeUndefined();
+    expect(createBotInput.memorySettings?.rotationOverride?.distillMinTurns).toBeUndefined();
+    expect(createBotInput.memorySettings?.rotationOverride?.handoffTailMessages).toBeUndefined();
+
+    const updateBotInput = UpdateBotInputSchema.parse({
+      memorySettings: {
+        gardening: { enabled: false },
+      },
+    });
+    expect(updateBotInput.memorySettings?.gardening?.enabled).toBe(false);
+
+    expect(MemoryGardenRunStatusSchema.parse('completed')).toBe('completed');
+    expect(MemoryGardenRunTriggerSchema.parse('scheduled')).toBe('scheduled');
+    const gardenRun = MemoryGardenRunSchema.parse({
+      id: 'mg_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_mem',
+      trigger: 'manual',
+      status: 'completed',
+      startedAt: now,
+    });
+    expect(gardenRun.summary).toBe('');
+    expect(gardenRun.filesUpdated).toBe(0);
+    expect(gardenRun.filesArchived).toBe(0);
+    expect(gardenRun.contradictionsFlagged).toBe(0);
+    expect(gardenRun.error).toBeNull();
+    expect(gardenRun.finishedAt).toBeNull();
+
+    expect(
+      BotMemoryOverviewSchema.parse({
+        indexPath: 'bots/keeper/memory/MEMORY.md',
+        indexContent: '# Memory',
+        indexChars: 8,
+        indexMaxChars: 6000,
+        activeFiles: ['MEMORY.md', 'projects.md'],
+        activeFilesCap: 30,
+        archiveFiles: ['archive/handoff-1.md'],
+        budgetPressure: false,
+        memorySettings: botMemorySettings,
+        lastGardenedAt: now,
+        lastGardenSummary: 'Consolidated 2 notes',
+        recentRuns: [gardenRun],
+      }).activeFilesCap,
+    ).toBe(30);
+    expect(
+      BotMemoryFileResponseSchema.parse({
+        path: 'MEMORY.md',
+        content: '# Memory',
+        byteSize: 8,
+        updatedAt: now,
+      }).path,
+    ).toBe('MEMORY.md');
+    expect(
+      PutBotMemoryFileInputSchema.parse({ path: '  projects.md  ', content: '# Projects' }).path,
+    ).toBe('projects.md');
+    expect(
+      PutBotMemoryFileResponseSchema.parse({ path: 'projects.md', byteSize: 10, updatedAt: now })
+        .byteSize,
+    ).toBe(10);
+    expect(
+      DeleteBotMemoryFileResponseSchema.parse({ ok: true, archivedPath: 'archive/projects.md' }).ok,
+    ).toBe(true);
+    expect(TriggerMemoryGardenResponseSchema.parse({ run: gardenRun }).run.id).toBe('mg_1');
+
+    const pointer = SessionPointerSchema.parse({
+      id: 'sess_1',
+      workspaceId: 'ws_1',
+      botId: 'bot_mem',
+      contextType: 'direct_chat',
+      contextId: 'dc_1',
+      providerProfileId: 'prof_1',
+      lastActiveAt: now,
+      createdAt: now,
+    });
+    expect(pointer.turnCount).toBe(0);
+    expect(pointer.rotatedAt).toBeNull();
+    expect(pointer.lastRotatedMessageId).toBeNull();
+
+    const legacyRoutineTarget = RoutineTargetSchema.parse({
+      kind: 'bot',
+      botId: 'bot_mem',
+      destination: { kind: 'direct_chat' },
+      promptTemplate: 'Daily check-in',
+    });
+    expect(legacyRoutineTarget.kind).toBe('bot');
+    if (legacyRoutineTarget.kind === 'bot') {
+      expect(legacyRoutineTarget.sessionMode).toBe('fresh');
+      expect(legacyRoutineTarget.recentContextMessages).toBeUndefined();
+    }
+
+    const reuseRoutineTarget = RoutineTargetSchema.parse({
+      kind: 'bot',
+      botId: 'bot_mem',
+      destination: { kind: 'channel', id: 'ch_1' },
+      promptTemplate: 'Check channel',
+      sessionMode: 'reuse',
+      recentContextMessages: 5,
+    });
+    if (reuseRoutineTarget.kind === 'bot') {
+      expect(reuseRoutineTarget.sessionMode).toBe('reuse');
+      expect(reuseRoutineTarget.recentContextMessages).toBe(5);
+    }
+    expect(
+      RoutineTargetSchema.safeParse({
+        kind: 'bot',
+        botId: 'bot_mem',
+        destination: { kind: 'run_log' },
+        promptTemplate: 'Too much context',
+        recentContextMessages: 13,
+      }).success,
+    ).toBe(false);
+
+    const rotationBlock = MessageBlockSchema.parse({
+      kind: 'session_rotation',
+      botId: 'bot_mem',
+      botSlug: 'keeper',
+      reason: 'turn_limit',
+      distilled: false,
+      distillationSkippedReason: 'timeout',
+      archivePath: 'bots/keeper/memory/archive/handoff-dc_1.md',
+    });
+    expect(rotationBlock.kind).toBe('session_rotation');
+
+    expect(
+      RotateConversationSessionInputSchema.parse({ botId: 'bot_mem', skipDistillation: true }),
+    ).toEqual({ botId: 'bot_mem', skipDistillation: true });
+    expect(
+      RotateConversationSessionResponseSchema.parse({
+        rotated: [
+          {
+            botId: 'bot_mem',
+            botSlug: 'keeper',
+            distilled: false,
+            skippedReason: 'below_min_turns',
+          },
+        ],
+      }).rotated,
+    ).toHaveLength(1);
+
+    expect(WsEventTypeSchema.parse('session.rotated')).toBe('session.rotated');
+    expect(WsEventTypeSchema.parse('bot.memory_gardened')).toBe('bot.memory_gardened');
+    expect(
+      SessionRotatedPayloadSchema.parse({
+        conversationId: 'dc_1',
+        botId: 'bot_mem',
+        botSlug: 'keeper',
+        reason: 'manual',
+        distilled: true,
+      }).distilled,
+    ).toBe(true);
+    expect(
+      BotMemoryGardenedPayloadSchema.parse({
+        botId: 'bot_mem',
+        run: gardenRun,
+      }).run.id,
+    ).toBe('mg_1');
   });
 });

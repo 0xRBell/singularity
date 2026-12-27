@@ -978,7 +978,7 @@
           <span class="pill pill-cobalt">Singularity-Owned State &amp; Trees</span>
           <span class="pill">ACP-First BYO-Sub</span>
           <span class="pill">6 Orchestration Layers</span>
-          <span class="pill">ADR-0002 &ndash; ADR-0017</span>
+          <span class="pill">ADR-0002 &ndash; ADR-0018</span>
           <span class="pill">GLOSSARY.md Canonical</span>
         </div>
       </header>
@@ -1720,11 +1720,14 @@
               <code>buildCodeSessionSeatbeltProfile()</code> wraps ACP agent subprocesses in
               <code>sandbox-exec</code> (with <code>NoopIsolator</code> toggleable in settings). It
               denies writes everywhere except mounted writable Worktrees, their git metadata dirs,
-              temp paths, and driver runtime dirs; denies reading sensitive host trees
+              temp paths, driver runtime dirs, and the login Keychain
+              (<code>~/Library/Keychains</code>, so provider CLIs can keep using macOS Keychain
+              logins); denies reading sensitive host trees
               (<code>~/.ssh</code>, <code>~/.gnupg</code>, <code>~/.aws</code>, <code>~/.kube</code>,
-              <code>~/Library/Keychains</code>, <code>~/.netrc</code>, <code>~/.singularity/</code>) and
+              <code>~/.netrc</code>, <code>~/.singularity/</code>) and
               <code>~/Singularity/{bots,shared,services}</code> while re-allowing enabled Workspace
-              <strong>Skills</strong> and <strong>User Layer</strong> paths read-only.
+              <strong>Skills</strong> and <strong>User Layer</strong> paths read-only. ACP file tools
+              still cannot Read or Write Keychain databases (ADR-0018).
             </p>
           </div>
           <div class="card">
@@ -2376,7 +2379,7 @@
 
       <footer class="doc-footer">
         <span>Singularity Orchestration Model &middot; Self-contained offline documentation</span>
-        <span>Grounded in <code>GLOSSARY.md</code>, <code>docs/adr/0002&ndash;0017</code>, <code>apps/daemon</code>, and <code>packages/acp</code></span>
+        <span>Grounded in <code>GLOSSARY.md</code>, <code>docs/adr/0002&ndash;0018</code>, <code>apps/daemon</code>, and <code>packages/acp</code></span>
       </footer>
     </main>
   </div>

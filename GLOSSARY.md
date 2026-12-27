@@ -94,6 +94,10 @@ _Avoid_: Code Session, context window, run
 The transition of an ongoing conversation from one **Provider Profile** to another by rehydrating a fresh **Session** from the canonical conversation history.
 _Avoid_: Provider switch, context transfer
 
+**Session Rotation**:
+The intentional transition of a **Bot**'s **Direct Chat**, **Channel**, or **Thread** off an aging **Session** onto a fresh **Session**, optionally distilling durable facts into the **Bot**'s memory and archiving the older transcript first.
+_Avoid_: Context wipe, chat clear, hard reset, thread restart
+
 ### Extensions
 
 **User Layer**:
@@ -121,6 +125,10 @@ _Avoid_: Integration, bridge, channel adapter
 **Routine**:
 A scheduled or event-driven trigger that runs a deterministic check or wakes a **Bot**.
 _Avoid_: Job, automation, cron task
+
+**Memory Gardening**:
+A scheduled or on-demand maintenance pass over a **Bot**'s memory files that consolidates duplicates, archives completed or stale items, enforces Hot memory budgets, and surfaces unresolved contradictions to the human.
+_Avoid_: Memory cleanup, GC, memory compaction, cache purge
 
 **Service**:
 A supervised, always-on deterministic local process that **Bots** can create, monitor, and invoke without consuming LLM turns.

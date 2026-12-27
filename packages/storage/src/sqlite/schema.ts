@@ -75,6 +75,9 @@ export const botsTable = sqliteTable(
       .default(true),
     mcpOverridesJson: text('mcp_overrides_json').notNull(),
     skillOverridesJson: text('skill_overrides_json').notNull(),
+    memorySettingsJson: text('memory_settings_json').notNull().default('{}'),
+    lastGardenedAt: text('last_gardened_at'),
+    lastGardenSummary: text('last_garden_summary'),
     archivedAt: text('archived_at'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -168,6 +171,9 @@ export const sessionsTable = sqliteTable(
     providerProfileId: text('provider_profile_id').notNull(),
     acpSessionId: text('acp_session_id'),
     state: text('state').notNull(),
+    turnCount: integer('turn_count').notNull().default(0),
+    rotatedAt: text('rotated_at'),
+    lastRotatedMessageId: text('last_rotated_message_id'),
     lastActiveAt: text('last_active_at').notNull(),
     createdAt: text('created_at').notNull(),
   },
@@ -711,4 +717,33 @@ export const auditLogsTable = sqliteTable(
     createdAt: text('created_at').notNull(),
   },
   (table) => [index('idx_audit_logs_workspace_created').on(table.workspaceId, table.createdAt)],
+);
+
+export const memoryGardenRunsTable = sqliteTable(
+  'memory_garden_runs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    botId: text('bot_id')
+      .notNull()
+      .references(() => botsTable.id, { onDelete: 'cascade' }),
+    trigger: text('trigger').notNull(),
+    status: text('status').notNull(),
+    summary: text('summary').notNull().default(''),
+    filesUpdated: integer('files_updated').notNull().default(0),
+    filesArchived: integer('files_archived').notNull().default(0),
+    contradictionsFlagged: integer('contradictions_flagged').notNull().default(0),
+    error: text('error'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+  },
+  (table) => [
+    index('idx_memory_garden_runs_bot_started').on(
+      table.workspaceId,
+      table.botId,
+      table.startedAt,
+    ),
+  ],
 );

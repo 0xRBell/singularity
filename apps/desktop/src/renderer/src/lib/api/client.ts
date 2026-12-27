@@ -3,18 +3,26 @@ import type {
   Approval,
   Bot,
   BotCyclePausedState,
+  BotMemoryFileResponse,
+  BotMemoryOverview,
   ContinueBotCycleResponse,
   Conversation,
   CreateBotInput,
   CreateProviderProfileInput,
+  DeleteBotMemoryFileResponse,
   DismissBotCycleResponse,
   GenerateBotAvatarInput,
   GenerateBotAvatarResponse,
   Message,
   ProviderProfile,
+  PutBotMemoryFileInput,
+  PutBotMemoryFileResponse,
   ResolveApprovalInput,
+  RotateConversationSessionInput,
+  RotateConversationSessionResponse,
   SendMessageInput,
   SystemHealth,
+  TriggerMemoryGardenResponse,
   UpdateBotInput,
   Workspace,
   WorkspaceSettings,
@@ -34,8 +42,6 @@ import type {
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
   CodeSessionSummary,
-  CombinePullRequestInput,
-  CombinePullRequestResponse,
   ContinueTraceInput,
   ContinueTraceResponse,
   ConversationKind,
@@ -502,6 +508,64 @@ export class DaemonClient {
     });
   }
 
+  getBotMemory(botId: string, opts?: { includeArchive?: boolean }): Promise<BotMemoryOverview> {
+    const params = new URLSearchParams();
+    if (opts?.includeArchive !== undefined) {
+      params.set('includeArchive', String(opts.includeArchive));
+    }
+    const qs = params.toString();
+    return this.request<BotMemoryOverview>(
+      `/bots/${encodeURIComponent(botId)}/memory${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  getBotMemoryFile(botId: string, relPath: string): Promise<BotMemoryFileResponse> {
+    const params = new URLSearchParams();
+    params.set('path', relPath);
+    return this.request<BotMemoryFileResponse>(
+      `/bots/${encodeURIComponent(botId)}/memory/file?${params.toString()}`,
+    );
+  }
+
+  putBotMemoryFile(
+    botId: string,
+    input: PutBotMemoryFileInput,
+  ): Promise<PutBotMemoryFileResponse> {
+    return this.request<PutBotMemoryFileResponse>(
+      `/bots/${encodeURIComponent(botId)}/memory/file`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  deleteBotMemoryFile(
+    botId: string,
+    relPath: string,
+    opts?: { archive?: boolean },
+  ): Promise<DeleteBotMemoryFileResponse> {
+    const params = new URLSearchParams();
+    params.set('path', relPath);
+    if (opts?.archive !== undefined) {
+      params.set('archive', String(opts.archive));
+    }
+    return this.request<DeleteBotMemoryFileResponse>(
+      `/bots/${encodeURIComponent(botId)}/memory/file?${params.toString()}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  triggerBotMemoryGarden(botId: string): Promise<TriggerMemoryGardenResponse> {
+    return this.request<TriggerMemoryGardenResponse>(
+      `/bots/${encodeURIComponent(botId)}/memory/garden`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
   // ---- Conversations & Turns ----
   async listConversations(opts?: {
     kind?: ConversationKind;
@@ -695,6 +759,19 @@ export class DaemonClient {
       {
         method: 'POST',
         body: JSON.stringify(input),
+      },
+    );
+  }
+
+  rotateConversationSession(
+    conversationId: string,
+    input?: RotateConversationSessionInput,
+  ): Promise<RotateConversationSessionResponse> {
+    return this.request<RotateConversationSessionResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/rotate-session`,
+      {
+        method: 'POST',
+        ...(input ? { body: JSON.stringify(input) } : {}),
       },
     );
   }
@@ -1277,19 +1354,6 @@ export class DaemonClient {
     return this.request<{ stoppedSessionIds: string[] }>(
       `/code-sessions/${encodeURIComponent(id)}/stop-children`,
       { method: 'POST' },
-    );
-  }
-
-  combineCodeSessionPullRequest(
-    id: string,
-    input: CombinePullRequestInput,
-  ): Promise<CombinePullRequestResponse> {
-    return this.request<CombinePullRequestResponse>(
-      `/code-sessions/${encodeURIComponent(id)}/combine-pr`,
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
     );
   }
 

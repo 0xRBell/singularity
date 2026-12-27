@@ -226,6 +226,9 @@ export const SessionPointerSchema = z.object({
   providerProfileId: z.string().min(1),
   acpSessionId: z.string().nullable().default(null),
   state: SessionStateSchema.default('parked'),
+  turnCount: z.number().int().min(0).default(0).optional(),
+  rotatedAt: z.string().datetime().nullable().default(null).optional(),
+  lastRotatedMessageId: z.string().nullable().default(null).optional(),
   lastActiveAt: z.string().datetime(),
   createdAt: z.string().datetime(),
 });

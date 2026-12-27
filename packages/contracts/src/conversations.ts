@@ -118,6 +118,17 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     summary: z.string().optional(),
     error: z.string().optional(),
   }),
+  z.object({
+    kind: z.literal('session_rotation'),
+    botId: z.string().min(1),
+    botSlug: z.string().min(1),
+    reason: z.enum(['manual', 'idle_age', 'turn_limit']),
+    distilled: z.boolean(),
+    distillationSkippedReason: z
+      .enum(['below_min_turns', 'failed', 'timeout'])
+      .optional(),
+    archivePath: z.string().optional(),
+  }),
 ]);
 export type MessageBlock = z.infer<typeof MessageBlockSchema>;
 
@@ -304,3 +315,27 @@ export const PaginatedMessagesResponseSchema = z.object({
   nextCursor: z.string().nullable().optional(),
 });
 export type PaginatedMessagesResponse = z.infer<typeof PaginatedMessagesResponseSchema>;
+
+export const RotateConversationSessionInputSchema = z.object({
+  botId: z.string().min(1).optional(),
+  skipDistillation: z.boolean().optional(),
+});
+export type RotateConversationSessionInput = z.infer<
+  typeof RotateConversationSessionInputSchema
+>;
+
+export const RotatedSessionSummarySchema = z.object({
+  botId: z.string().min(1),
+  botSlug: z.string().min(1),
+  distilled: z.boolean(),
+  skippedReason: z.enum(['below_min_turns', 'failed', 'timeout']).optional(),
+  archivePath: z.string().optional(),
+});
+export type RotatedSessionSummary = z.infer<typeof RotatedSessionSummarySchema>;
+
+export const RotateConversationSessionResponseSchema = z.object({
+  rotated: z.array(RotatedSessionSummarySchema),
+});
+export type RotateConversationSessionResponse = z.infer<
+  typeof RotateConversationSessionResponseSchema
+>;

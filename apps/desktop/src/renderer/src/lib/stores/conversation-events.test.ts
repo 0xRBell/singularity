@@ -1053,4 +1053,51 @@ describe('bot autonomous cycle WS events', () => {
     });
     expect(state.pausedBotCyclesByConversation?.chan_eng).toEqual([]);
   });
+
+  it('attaches session.rotated block to active Bot turn without duplicating it', () => {
+    let state = emptyState();
+    state = applyConversationWsEvent(state, {
+      seq: 1,
+      ts: '2026-12-27T01:00:00.000Z',
+      workspaceId: 'ws_1',
+      type: 'turn.started',
+      payload: {
+        conversationId: 'conv_1',
+        messageId: 'msg_1',
+        turnId: 'turn_1',
+        botId: 'bot_1',
+        providerProfileId: 'prof_1',
+      },
+    });
+
+    const rotatedEvent: WsEventEnvelope = {
+      seq: 2,
+      ts: '2026-12-27T01:00:01.000Z',
+      workspaceId: 'ws_1',
+      type: 'session.rotated',
+      payload: {
+        conversationId: 'conv_1',
+        botId: 'bot_1',
+        botSlug: 'atlas',
+        reason: 'turn_limit',
+        distilled: true,
+        archivePath: 'bots/atlas/memory/archive/handoff-conv_1.md',
+      },
+    };
+
+    state = applyConversationWsEvent(state, rotatedEvent);
+    state = applyConversationWsEvent(state, { ...rotatedEvent, seq: 3 });
+
+    const msg = state.messagesByConversation.conv_1?.find((m) => m.id === 'msg_1');
+    const rotationBlocks = (msg?.blocks ?? []).filter((b) => b.kind === 'session_rotation');
+    expect(rotationBlocks).toHaveLength(1);
+    expect(rotationBlocks[0]).toMatchObject({
+      kind: 'session_rotation',
+      botId: 'bot_1',
+      botSlug: 'atlas',
+      reason: 'turn_limit',
+      distilled: true,
+      archivePath: 'bots/atlas/memory/archive/handoff-conv_1.md',
+    });
+  });
 });

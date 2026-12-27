@@ -8,6 +8,8 @@ import type {
   DismissBotCycleResponse,
   Message,
   QueuedTurnSummary,
+  RotateConversationSessionInput,
+  RotateConversationSessionResponse,
   SendMessageInput,
   TraceHopLimitReachedPayload,
   UpdateConversationInput,
@@ -600,6 +602,13 @@ class ConversationsStore {
       conversationId,
       null,
     );
+  }
+
+  async rotateConversationSession(
+    conversationId: string,
+    input?: RotateConversationSessionInput,
+  ): Promise<RotateConversationSessionResponse> {
+    return daemonClient.rotateConversationSession(conversationId, input);
   }
 
   clearPausedAndQueued(): void {

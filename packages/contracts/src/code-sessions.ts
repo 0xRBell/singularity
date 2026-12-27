@@ -11,6 +11,7 @@ import {
 export {
   BotDispatchInputSchema,
   BotDispatchSessionSpecSchema,
+  CodeBriefDeliverySchema,
   CodeBriefSchema,
   EditedSplitPayloadSchema,
   SpawnChildSpecSchema,
@@ -18,6 +19,7 @@ export {
   type BotDispatchInput,
   type BotDispatchSessionSpec,
   type CodeBrief,
+  type CodeBriefDelivery,
   type EditedSplitPayload,
   type SpawnChildSpec,
   type SpawnCodeSessionInput,
@@ -173,20 +175,6 @@ export const MessageCodeSessionInputSchema = z.object({
 });
 export type MessageCodeSessionInput = z.infer<typeof MessageCodeSessionInputSchema>;
 
-export const CombinePullRequestInputSchema = z.object({
-  childSessionIds: z.array(z.string().min(1)).min(1),
-  title: z.string().trim().min(1).max(200).optional(),
-  baseBranch: z.string().trim().min(1).optional(),
-  branch: z.string().trim().min(1).optional(),
-});
-export type CombinePullRequestInput = z.infer<typeof CombinePullRequestInputSchema>;
-
-export const CombinePullRequestResponseSchema = z.object({
-  turnId: z.string().min(1),
-  worktreeId: z.string().min(1),
-});
-export type CombinePullRequestResponse = z.infer<typeof CombinePullRequestResponseSchema>;
-
 export const CodeSessionMountSchema = z.object({
   workspaceId: z.string().min(1),
   codeSessionId: z.string().min(1),
@@ -202,7 +190,13 @@ export const CodeSessionMountDetailSchema = CodeSessionMountSchema.extend({
 });
 export type CodeSessionMountDetail = z.infer<typeof CodeSessionMountDetailSchema>;
 
-export const CodeMessageAuthorKindSchema = z.enum(['human', 'bot', 'provider', 'bot_reply']);
+export const CodeMessageAuthorKindSchema = z.enum([
+  'human',
+  'bot',
+  'provider',
+  'bot_reply',
+  'system',
+]);
 export type CodeMessageAuthorKind = z.infer<typeof CodeMessageAuthorKindSchema>;
 
 export const CodeMessageSchema = z.object({

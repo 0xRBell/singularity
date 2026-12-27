@@ -10,6 +10,15 @@ import {
 
 export const DEFAULT_HANDOFF_MAX_MESSAGES = 12;
 export const DEFAULT_HANDOFF_MAX_CHARS = 12_000;
+export const DEFAULT_ROTATION_HANDOFF_MAX_CHARS = 6_000;
+export const DEFAULT_ROUTINE_CONTEXT_MAX_CHARS = 3_000;
+
+export type HandoffReason =
+  | 'provider_switch'
+  | 'rehydrate'
+  | 'resume'
+  | 'session_rotation'
+  | 'routine_context';
 
 export interface HandoffContextPackInput {
   botSlug: string;
@@ -19,7 +28,7 @@ export interface HandoffContextPackInput {
   conversationTopic?: string;
   fromProviderProfileName?: string | null;
   toProviderProfileName: string;
-  reason?: 'provider_switch' | 'rehydrate' | 'resume';
+  reason?: HandoffReason;
   /** Canonical messages ordered chronologically (oldest -> newest). */
   messages: Message[];
   /** Optional message IDs to exclude (e.g. current streaming placeholder and triggering user prompt). */
@@ -312,6 +321,14 @@ export function buildHandoffContextPack(
   } else if (reason === 'resume') {
     sections.push(
       `Resuming an interrupted turn as @${input.botSlug} in "${input.conversationTitle}" (${input.conversationKind}) using "${input.toProviderProfileName}".`,
+    );
+  } else if (reason === 'session_rotation') {
+    sections.push(
+      `Session rotated for context hygiene. You are @${input.botSlug} continuing "${input.conversationTitle}" (${input.conversationKind}) using "${input.toProviderProfileName}". Durable notes live in your memory/ files; only the most recent tail is shown below.`,
+    );
+  } else if (reason === 'routine_context') {
+    sections.push(
+      `Recent conversation context from "${input.conversationTitle}" (${input.conversationKind}) for this fresh Routine run.`,
     );
   } else {
     sections.push(

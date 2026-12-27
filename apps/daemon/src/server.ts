@@ -12,6 +12,7 @@ import type { GitCommandRunner, SecretStore } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
 import { extractBearerToken, type AuthStrategy } from './auth.js';
+import { MemoryGardener } from './automation/memory-gardener.js';
 import { RoutineEngine } from './automation/routine-engine.js';
 import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
@@ -55,6 +56,7 @@ export interface DaemonServerOptions {
   port: number;
   webhookPort?: number;
   startWebhookListener?: boolean;
+  startMemoryGardener?: boolean;
   version?: string;
   buildMtimeMs?: number;
   onShutdown?: () => Promise<void> | void;
@@ -93,6 +95,7 @@ export interface RunningDaemon {
   readonly attachmentSweeper: AttachmentSweeper;
   readonly routineEngine: RoutineEngine;
   readonly routineScheduler: RoutineScheduler;
+  readonly memoryGardener: MemoryGardener;
   readonly serviceManager: ServiceManager;
   readonly webhookServer: WebhookReceiverServer;
   close(): Promise<void>;
@@ -113,6 +116,7 @@ export interface DaemonRuntimeContext {
   attachmentSweeper: AttachmentSweeper;
   routineEngine: RoutineEngine;
   routineScheduler: RoutineScheduler;
+  memoryGardener: MemoryGardener;
   serviceManager: ServiceManager;
   webhookServer: WebhookReceiverServer;
 }
@@ -342,6 +346,20 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   });
   schedulerRef = routineScheduler;
 
+  const memoryGardener = new MemoryGardener({
+    storage: options.storage,
+    runtime,
+    wsHub,
+    orchestrator,
+    isBotBusy: (botId) => orchestrator.hasActiveWorkForBot(botId),
+    resolveProviderEnv: (workspaceId, profile) =>
+      pluginManager.resolveProviderProfileEnv(workspaceId, profile),
+    redactText: (text) => pluginManager.redactText(text),
+    isolator: options.isolator,
+    appInternalRoot,
+  });
+  orchestrator.setBotGardeningCheck((botId) => memoryGardener.isBotGardening(botId));
+
   harnessMcp.setControlPlaneDependencies({
     wsHub,
     approvalGate,
@@ -472,6 +490,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       getSecretStore: (workspaceId) => pluginManager.getSecretStore(workspaceId),
       resolveProfileEnv: (workspaceId, profile) =>
         pluginManager.resolveProviderProfileEnv(workspaceId, profile),
+      memoryGardener,
       onBotCreated: () => orchestrator.invalidateWarmSessions(),
       onBotUpdated: (botId) => orchestrator.invalidateWarmSessions(botId),
       onBotDeleted: (botId) => orchestrator.closeSessionsForBot(botId),
@@ -624,6 +643,7 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     attachmentSweeper,
     routineEngine,
     routineScheduler,
+    memoryGardener,
     serviceManager,
     webhookServer,
   };
@@ -652,6 +672,7 @@ export async function startDaemonServer(
     attachmentSweeper,
     routineEngine,
     routineScheduler,
+    memoryGardener,
     serviceManager,
     webhookServer,
   } = createDaemonContext(options);
@@ -724,6 +745,11 @@ export async function startDaemonServer(
     await webhookServer.start();
   }
 
+  const shouldStartMemoryGardener = options.startMemoryGardener ?? true;
+  if (shouldStartMemoryGardener) {
+    await memoryGardener.start();
+  }
+
   return {
     url: baseUrl,
     port: actualPort,
@@ -742,10 +768,12 @@ export async function startDaemonServer(
     attachmentSweeper,
     routineEngine,
     routineScheduler,
+    memoryGardener,
     serviceManager,
     webhookServer,
     async close() {
       attachmentSweeper.stop();
+      memoryGardener.stop();
       await webhookServer.close();
       agentVacuum.close();
       routineScheduler.close();

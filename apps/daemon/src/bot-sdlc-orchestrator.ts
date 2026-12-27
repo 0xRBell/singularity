@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { resolveModelAndEffortAgainstCatalog } from '@singularity/acp';
 import {
   BotDispatchInputSchema,
   BotDispatchSessionSpecSchema,
@@ -22,6 +23,7 @@ import type { GitWorktreeService } from './code/git-worktree.js';
 import {
   detectOwnsOverlapWarnings,
   formatBotDispatchNote,
+  parseStoredBrief,
 } from './code/orchestration-protocol.js';
 import { selectDefaultWorktree } from './code/pull-request-bindings.js';
 import type { WsHub } from './ws-hub.js';
@@ -61,22 +63,32 @@ export type BotDispatchResult =
       status: 'launched';
       sessions: LaunchedDispatchedSession[];
       overlapWarnings: string[];
+      warnings?: string[];
     }
   | {
       status: 'pending_approval';
       approvalId: string;
       overlapWarnings: string[];
+      warnings?: string[];
     }
   | {
       status: 'paused_spawn_limit';
       approvalId: string;
       unattendedDispatchCount: number;
       overlapWarnings: string[];
+      warnings?: string[];
     };
 
 export interface MessageManagerResult {
   wakeId: string;
   delivered: 'queued' | 'triggered' | 'paused_cycle_limit';
+}
+
+interface BotWakePrSummary {
+  number: number;
+  url: string;
+  glance: string;
+  state: string;
 }
 
 interface BotWakePayload {
@@ -86,13 +98,10 @@ interface BotWakePayload {
   updateKind?: 'escalation' | 'update';
   error?: string;
   branch: string | null;
+  commitSummary?: string | null;
   diffStat: string | null;
-  primaryPr: {
-    number: number;
-    url: string;
-    glance: string;
-    state: string;
-  } | null;
+  primaryPr: BotWakePrSummary | null;
+  childPrs?: BotWakePrSummary[];
   checklistProgress: ChecklistProgressSummary | null;
 }
 
@@ -100,7 +109,7 @@ function parseBotWakePayload(raw: string): BotWakePayload {
   try {
     const parsed = JSON.parse(raw) as Partial<BotWakePayload>;
     return {
-      title: typeof parsed.title === 'string' ? parsed.title : 'Code Session',
+      title: typeof parsed.title === 'string' ? parsed.title : 'Agent',
       summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
       message: typeof parsed.message === 'string' ? parsed.message : undefined,
       updateKind:
@@ -109,14 +118,17 @@ function parseBotWakePayload(raw: string): BotWakePayload {
           : undefined,
       error: typeof parsed.error === 'string' ? parsed.error : undefined,
       branch: typeof parsed.branch === 'string' ? parsed.branch : null,
+      commitSummary: typeof parsed.commitSummary === 'string' ? parsed.commitSummary : null,
       diffStat: typeof parsed.diffStat === 'string' ? parsed.diffStat : null,
       primaryPr: parsed.primaryPr ?? null,
+      childPrs: Array.isArray(parsed.childPrs) ? parsed.childPrs : undefined,
       checklistProgress: parsed.checklistProgress ?? null,
     };
   } catch {
     return {
-      title: 'Code Session',
+      title: 'Agent',
       branch: null,
+      commitSummary: null,
       diffStat: null,
       primaryPr: null,
       checklistProgress: null,
@@ -153,6 +165,7 @@ function normalizeSpecsForComparison(raw: unknown): string {
 export class BotSdlcOrchestrator {
   private readonly delivering = new Set<string>();
   private readonly retryDelivery = new Set<string>();
+  private readonly launchingTargets = new Set<string>();
   private readonly dispatchQueues = new Map<string, Promise<unknown>>();
 
   constructor(private readonly options: BotSdlcOrchestratorOptions) {}
@@ -196,7 +209,7 @@ export class BotSdlcOrchestrator {
 
       const sessions = parsed.data.sessions;
       const overlapWarnings = detectOwnsOverlapWarnings(sessions);
-      await this.validateDispatchSpecs(workspaceId, bot, sessions);
+      const warnings = await this.validateDispatchSpecs(workspaceId, bot, sessions);
 
       if (bot.autonomyPolicy.mode !== 'full_auto') {
         const approval = await this.options.approvalGate.createStandaloneApproval({
@@ -220,6 +233,7 @@ export class BotSdlcOrchestrator {
           status: 'pending_approval',
           approvalId: approval.id,
           overlapWarnings,
+          ...(warnings.length > 0 ? { warnings } : {}),
         };
       }
 
@@ -253,6 +267,7 @@ export class BotSdlcOrchestrator {
           approvalId: approval.id,
           unattendedDispatchCount: currentCount,
           overlapWarnings,
+          ...(warnings.length > 0 ? { warnings } : {}),
         };
       }
 
@@ -267,6 +282,7 @@ export class BotSdlcOrchestrator {
         status: 'launched',
         sessions: launched,
         overlapWarnings,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     });
   }
@@ -448,18 +464,18 @@ export class BotSdlcOrchestrator {
     return { wakeId: wake.id, delivered };
   }
 
-  public async onRootTurnSettled(
+  public async recordRootTurnSettledWake(
     workspaceId: string,
     codeSession: CodeSession,
     outcome: 'completed' | 'failed',
     summary: string,
-  ): Promise<void> {
-    if (codeSession.parentCodeSessionId !== null) return;
-    if (!codeSession.linkedBotId) return;
-    if (codeSession.lastTurnInitiator !== 'bot') return;
+  ): Promise<{ botId: string; conversationId: string } | null> {
+    if (codeSession.parentCodeSessionId !== null) return null;
+    if (!codeSession.linkedBotId) return null;
+    if (codeSession.lastTurnInitiator !== 'bot') return null;
 
     const bot = await this.options.storage.repos.bots.getById(codeSession.linkedBotId);
-    if (!bot || bot.workspaceId !== workspaceId || bot.archivedAt) return;
+    if (!bot || bot.workspaceId !== workspaceId || bot.archivedAt) return null;
 
     const targetConversation = await this.resolveWakeDestination(workspaceId, bot, codeSession);
     const payload = await this.buildWakePayload(workspaceId, codeSession, {
@@ -478,6 +494,32 @@ export class BotSdlcOrchestrator {
       createdAt: new Date().toISOString(),
     };
     await this.options.storage.repos.botPendingWakes.insert(wake);
+    return { botId: bot.id, conversationId: targetConversation.id };
+  }
+
+  public async onRootTurnSettled(
+    workspaceId: string,
+    codeSession: CodeSession,
+    outcome: 'completed' | 'failed',
+    summary: string,
+  ): Promise<void> {
+    const target = await this.recordRootTurnSettledWake(workspaceId, codeSession, outcome, summary);
+    if (!target) return;
+    await this.deliverPendingWakes(workspaceId, target.botId, target.conversationId);
+  }
+
+  public async onRootTurnInterrupted(
+    workspaceId: string,
+    codeSession: CodeSession,
+  ): Promise<void> {
+    if (codeSession.parentCodeSessionId !== null) return;
+    if (!codeSession.linkedBotId) return;
+    if (codeSession.lastTurnInitiator !== 'bot') return;
+
+    const bot = await this.options.storage.repos.bots.getById(codeSession.linkedBotId);
+    if (!bot || bot.workspaceId !== workspaceId || bot.archivedAt) return;
+
+    const targetConversation = await this.resolveWakeDestination(workspaceId, bot, codeSession);
     await this.deliverPendingWakes(workspaceId, bot.id, targetConversation.id);
   }
 
@@ -487,6 +529,9 @@ export class BotSdlcOrchestrator {
     conversationId: string,
   ): Promise<'queued' | 'triggered' | 'paused_cycle_limit'> {
     const key = `${botId}:${conversationId}`;
+    if (this.launchingTargets.has(key)) {
+      return 'queued';
+    }
     if (this.delivering.has(key)) {
       this.retryDelivery.add(key);
       return 'queued';
@@ -500,6 +545,26 @@ export class BotSdlcOrchestrator {
       conversationId,
     );
     if (wakes.length === 0) return 'queued';
+
+    // Wave-coalesced wakes: hold `completed` wakes while sibling managed roots
+    // targeting this conversation are still running; failures and escalations wake immediately.
+    const allCompletedOnly = wakes.every((w) => w.kind === 'completed');
+    if (allCompletedOnly) {
+      const ownedSessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
+        status: 'active',
+        linkedBotId: botId,
+      });
+      const anySiblingStillRunning = ownedSessions.some((s) => {
+        if (s.parentCodeSessionId !== null) return false;
+        if (s.lastTurnInitiator !== 'bot') return false;
+        const targetConv = s.linkedConversationId ?? conversationId;
+        if (targetConv !== conversationId) return false;
+        return this.options.codeSessionOrchestrator.getRuntimeState(s.id) !== 'idle';
+      });
+      if (anySiblingStillRunning) {
+        return 'queued';
+      }
+    }
 
     this.delivering.add(key);
     let outcome: 'queued' | 'triggered' | 'paused_cycle_limit' = 'queued';
@@ -707,9 +772,10 @@ export class BotSdlcOrchestrator {
     workspaceId: string,
     bot: Bot,
     sessions: BotDispatchSessionSpec[],
-  ): Promise<void> {
+  ): Promise<string[]> {
     const worktreesByProject = new Map<string, Awaited<ReturnType<GitWorktreeService['listGitWorktrees']>>>();
     const seenExplicitBranches = new Set<string>();
+    const warnings: string[] = [];
 
     for (const spec of sessions) {
       const validSpec = BotDispatchSessionSpecSchema.parse(spec);
@@ -744,6 +810,23 @@ export class BotSdlcOrchestrator {
       if (!this.options.codeSessionOrchestrator.hasDriver(profile.driverId)) {
         throw new CodeSessionError(400, 'INVALID_STATE', `Driver not found: ${profile.driverId}`);
       }
+
+      const fallbackModel = profile.childDefaultModel ?? profile.defaultModel ?? null;
+      const modelCheck = resolveModelAndEffortAgainstCatalog({
+        profileName: profile.name,
+        catalog: profile.modelCatalog,
+        requestedModel: validSpec.model,
+        requestedEffort: validSpec.effort,
+        fallbackModel,
+      });
+      if (!modelCheck.ok) {
+        throw new CodeSessionError(400, 'INVALID_MODEL', modelCheck.error, {
+          field: modelCheck.field,
+          requested: modelCheck.requested,
+          validOptions: modelCheck.validOptions,
+        });
+      }
+      warnings.push(...modelCheck.warnings);
 
       if (!resolvedProjectId) {
         continue;
@@ -794,6 +877,8 @@ export class BotSdlcOrchestrator {
         }
       }
     }
+
+    return warnings;
   }
 
   private async resolveDispatchProfile(
@@ -834,16 +919,22 @@ export class BotSdlcOrchestrator {
     const canUseBotCodeModel =
       !spec.providerProfileId || spec.providerProfileId === botDefaultProfileId;
 
-    const explicitModel = spec.model != null && spec.model.trim() !== '' ? spec.model.trim() : null;
-    const explicitEffort =
-      spec.effort != null && spec.effort.trim() !== '' ? spec.effort.trim() : null;
+    const fallbackModel =
+      canUseBotCodeModel && bot.defaultCodeModel != null && bot.defaultCodeModel.trim() !== ''
+        ? bot.defaultCodeModel.trim()
+        : (profile.childDefaultModel ?? profile.defaultModel ?? null);
 
-    const model =
-      explicitModel !== null
-        ? explicitModel
-        : canUseBotCodeModel && bot.defaultCodeModel != null && bot.defaultCodeModel.trim() !== ''
-          ? bot.defaultCodeModel.trim()
-          : (profile.childDefaultModel ?? profile.defaultModel ?? null);
+    const normalized = resolveModelAndEffortAgainstCatalog({
+      profileName: profile.name,
+      catalog: profile.modelCatalog,
+      requestedModel: spec.model,
+      requestedEffort: spec.effort,
+      fallbackModel,
+    });
+    const explicitModel = normalized.ok ? normalized.model : null;
+    const explicitEffort = normalized.ok ? normalized.effort : null;
+
+    const model = explicitModel !== null ? explicitModel : fallbackModel;
 
     const effort =
       explicitEffort !== null
@@ -864,26 +955,33 @@ export class BotSdlcOrchestrator {
     sessions: BotDispatchSessionSpec[],
   ): Promise<LaunchedDispatchedSession[]> {
     const launched: LaunchedDispatchedSession[] = [];
-    for (const spec of sessions) {
-      const profile = await this.resolveDispatchProfile(workspaceId, bot, spec.providerProfileId);
-      const { model, effort } = this.resolveDispatchModelAndEffort(bot, spec, profile);
-      const result = await this.options.codeSessionOrchestrator.createDispatchedRootSession(
-        workspaceId,
-        {
-          title: spec.title,
-          projectId: spec.projectId ?? spec.brief.projectId,
-          baseBranch: spec.baseBranch ?? spec.brief.baseBranch,
-          branch: spec.branch,
-          providerProfileId: profile.id,
-          model,
-          effort,
-          brief: CodeBriefSchema.parse(spec.brief),
-          linkedBotId: bot.id,
-          linkedConversationId: conversationId,
-        },
-      );
-      launched.push(result);
+    const launchKey = `${bot.id}:${conversationId}`;
+    this.launchingTargets.add(launchKey);
+    try {
+      for (const spec of sessions) {
+        const profile = await this.resolveDispatchProfile(workspaceId, bot, spec.providerProfileId);
+        const { model, effort } = this.resolveDispatchModelAndEffort(bot, spec, profile);
+        const result = await this.options.codeSessionOrchestrator.createDispatchedRootSession(
+          workspaceId,
+          {
+            title: spec.title,
+            projectId: spec.projectId ?? spec.brief.projectId,
+            baseBranch: spec.baseBranch ?? spec.brief.baseBranch,
+            branch: spec.branch,
+            providerProfileId: profile.id,
+            model,
+            effort,
+            brief: CodeBriefSchema.parse(spec.brief),
+            linkedBotId: bot.id,
+            linkedConversationId: conversationId,
+          },
+        );
+        launched.push(result);
+      }
+    } finally {
+      this.launchingTargets.delete(launchKey);
     }
+    void this.deliverPendingWakes(workspaceId, bot.id, conversationId).catch(() => undefined);
     return launched;
   }
 
@@ -919,26 +1017,53 @@ export class BotSdlcOrchestrator {
         : never
       : never = [];
     let primaryPr: PullRequestBinding | null = null;
+    let descendantPrs: PullRequestBinding[] = [];
     try {
-      const detail = await this.options.codeSessionOrchestrator.getCodeSession(
-        workspaceId,
-        session.id,
-      );
+      const [detail, tree] = await Promise.all([
+        this.options.codeSessionOrchestrator.getCodeSession(workspaceId, session.id),
+        this.options.codeSessionOrchestrator.getCodeSessionTree(workspaceId, session.id, {
+          includeArchived: true,
+        }),
+      ]);
       mounts = detail?.mounts ?? [];
-      primaryPr = detail?.primaryPullRequest ?? null;
+      primaryPr = tree?.root.primaryPullRequest ?? detail?.primaryPullRequest ?? null;
+      descendantPrs = tree?.root.descendantPullRequestBindings ?? [];
     } catch {
       mounts = [];
       primaryPr = null;
+      descendantPrs = [];
     }
     const defaultWt = selectDefaultWorktree(mounts);
+    let commitSummary: string | null = null;
     let diffStat: string | null = null;
     if (defaultWt) {
+      const brief = parseStoredBrief(session.briefJson);
+      const project = await this.options.storage.repos.projects.getById(defaultWt.projectId);
+      const baseRef = brief?.baseBranch ?? project?.defaultBranch ?? 'main';
+      try {
+        const commits = await this.options.gitWorktree.getBranchCommitSummary(
+          defaultWt.path,
+          baseRef,
+        );
+        if (commits) {
+          if (commits.commitsAhead > 0) {
+            const pushNote = commits.pushed
+              ? 'pushed'
+              : `${commits.unpushedCommits} unpushed`;
+            commitSummary = `${commits.commitsAhead} commit${commits.commitsAhead === 1 ? '' : 's'} ahead of ${commits.baseRef} (${commits.filesChanged} file${commits.filesChanged === 1 ? '' : 's'}, +${commits.insertions}/-${commits.deletions}, ${pushNote})`;
+          } else {
+            commitSummary = `0 commits ahead of ${commits.baseRef}`;
+          }
+        }
+      } catch {
+        commitSummary = null;
+      }
       try {
         const diff = await this.options.gitWorktree.getWorktreeDiff(defaultWt.path);
         const files = diff.summary.filesChanged;
         if (files > 0) {
-          diffStat = `${files} file${files === 1 ? '' : 's'} changed (+${diff.summary.insertions}/-${diff.summary.deletions})`;
-        } else {
+          diffStat = `${files} uncommitted file${files === 1 ? '' : 's'} (+${diff.summary.insertions}/-${diff.summary.deletions})`;
+        } else if (!commitSummary) {
           diffStat = 'clean working tree';
         }
       } catch {
@@ -946,13 +1071,31 @@ export class BotSdlcOrchestrator {
       }
     }
 
+    const childPrSummaries: BotWakePrSummary[] = [];
+    const seenPrKeys = new Set<string>();
+    if (primaryPr) {
+      seenPrKeys.add(`${primaryPr.host}/${primaryPr.owner}/${primaryPr.repo}#${primaryPr.number}`);
+    }
+    for (const pr of descendantPrs) {
+      const key = `${pr.host}/${pr.owner}/${pr.repo}#${pr.number}`;
+      if (seenPrKeys.has(key)) continue;
+      seenPrKeys.add(key);
+      childPrSummaries.push({
+        number: pr.number,
+        url: pr.url,
+        glance: pr.glance,
+        state: pr.state,
+      });
+    }
+
     return {
       title: session.title,
-      ...(extra.summary ? { summary: extra.summary.slice(0, 600) } : {}),
-      ...(extra.error ? { error: extra.error.slice(0, 600) } : {}),
-      ...(extra.message ? { message: extra.message.slice(0, 1200) } : {}),
+      ...(extra.summary ? { summary: extra.summary.slice(0, 1800) } : {}),
+      ...(extra.error ? { error: extra.error.slice(0, 1200) } : {}),
+      ...(extra.message ? { message: extra.message.slice(0, 1800) } : {}),
       ...(extra.updateKind ? { updateKind: extra.updateKind } : {}),
       branch: defaultWt?.branch ?? null,
+      commitSummary,
       diffStat,
       primaryPr: primaryPr
         ? {
@@ -962,6 +1105,7 @@ export class BotSdlcOrchestrator {
             state: primaryPr.state,
           }
         : null,
+      ...(childPrSummaries.length > 0 ? { childPrs: childPrSummaries } : {}),
       checklistProgress: summarizeChecklistProgress(session.checklist),
     };
   }
@@ -972,8 +1116,8 @@ export class BotSdlcOrchestrator {
     wakes: BotPendingWake[],
   ): Promise<string> {
     const lines = [
-      `## Code Session Updates for @${bot.slug}`,
-      'The following managed root Code Session update(s) settled since your last turn (compact summaries only; use `read_code_session` or inspect branches read-only if you need deeper details):',
+      `## Agent Updates for @${bot.slug}`,
+      'The following managed root Agent update(s) settled since your last turn (compact summaries only; use `read_code_session` or inspect branches read-only if you need deeper details):',
     ];
 
     for (const wake of wakes) {
@@ -988,9 +1132,12 @@ export class BotSdlcOrchestrator {
             : 'Completed';
       const metaParts: string[] = [`id: ${wake.sourceCodeSessionId}`];
       if (payload.branch) metaParts.push(`branch: ${payload.branch}`);
+      if (payload.commitSummary) metaParts.push(payload.commitSummary);
       if (payload.diffStat) metaParts.push(payload.diffStat);
       if (payload.primaryPr) {
-        metaParts.push(`PR #${payload.primaryPr.number} (${payload.primaryPr.glance}) ${payload.primaryPr.url}`);
+        metaParts.push(
+          `Pull Request #${payload.primaryPr.number} (${payload.primaryPr.glance}) ${payload.primaryPr.url}`,
+        );
       }
       if (payload.checklistProgress) {
         const cp = payload.checklistProgress;
@@ -999,6 +1146,11 @@ export class BotSdlcOrchestrator {
         );
       }
       lines.push(`- [${label}] ${payload.title} (${metaParts.join(' · ')})`);
+      if (payload.childPrs && payload.childPrs.length > 0) {
+        lines.push(
+          `  Child Pull Requests: ${payload.childPrs.map((pr) => `#${pr.number} (${pr.glance}) ${pr.url}`).join(', ')}`,
+        );
+      }
       if (payload.message) {
         lines.push(`  Message: ${payload.message}`);
       } else if (payload.error) {

@@ -3,7 +3,6 @@ import {
   AddCodeSessionMountInputSchema,
   ArchiveCodeSessionInputSchema,
   BindPullRequestInputSchema,
-  CombinePullRequestInputSchema,
   CreateCodeSessionInputSchema,
   DeleteCodeSessionInputSchema,
   OpenPullRequestInputSchema,
@@ -206,26 +205,6 @@ export function createCodeSessionRoutes(
     try {
       const result = await options.orchestrator.stopChildren(workspaceId, c.req.param('id'));
       return c.json(result);
-    } catch (err) {
-      return handleError(c, err);
-    }
-  });
-
-  router.post('/:id/combine-pr', async (c) => {
-    const ctx = c.get('requestContext');
-    if ((ctx.actor.kind as string) !== 'human') {
-      return c.json({ error: 'Only human actors may combine Pull Requests', code: 'FORBIDDEN' }, 403);
-    }
-    const body = await parseJsonBody(c, CombinePullRequestInputSchema);
-    if (!body.ok) return body.response;
-    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
-    try {
-      const result = await options.orchestrator.combinePullRequest(
-        workspaceId,
-        c.req.param('id'),
-        body.data,
-      );
-      return c.json(result, 202);
     } catch (err) {
       return handleError(c, err);
     }

@@ -634,16 +634,24 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     parentGate.release();
     await waitFor(
       () => promptsByCwd.get(heldParentCwd!) ?? [],
-      (prompts) => prompts.some((text) => text.includes('Queued Code Session wakes')),
+      (prompts) => prompts.some((text) => text.includes('## Queued Agent Wakes')),
     );
     const wake = (promptsByCwd.get(heldParentCwd!) ?? []).find((text) =>
-      text.includes('Queued Code Session wakes'),
+      text.includes('## Queued Agent Wakes'),
     )!;
     for (const child of spawned.children) {
-      expect(wake).toContain(child.id);
+      expect(wake).toContain(`### ${child.title} — Completed (Agent ID: \`${child.id}\`)`);
+      expect(wake).toContain(`- Branch: \`${child.branch}\``);
     }
-    expect(wake).toContain('Still running: none');
+    expect(wake).toContain('\n\nStill running: none');
     await waitIdle(daemon, parent.codeSession.id);
+    const parentMessages = await storage.repos.codeMessages.listByCodeSession(parent.codeSession.id);
+    const persistedWake = parentMessages.messages.find((m) =>
+      m.contentMd.startsWith('## Queued Agent Wakes'),
+    );
+    expect(persistedWake).toBeDefined();
+    expect(persistedWake?.authorKind).toBe('system');
+    expect(persistedWake?.authorId).toBeNull();
     expect(await storage.repos.codeSessionPendingWakes.listByTarget(parent.codeSession.id)).toEqual(
       [],
     );
@@ -823,5 +831,211 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     );
     expect(archived.codeSession.status).toBe('archived');
     expect((await storage.repos.codeSessions.getById(childId))?.status).toBe('archived');
+  });
+
+  it('formats completed, failed, and message wakes with human-readable Agent titles, PR links, and still-running children', async () => {
+    const parentGate = { release: () => undefined as void };
+    let releaseRunnerChild = () => undefined as void;
+    const runnerChildHold = new Promise<void>((resolve) => {
+      releaseRunnerChild = resolve;
+    });
+    let heldParentCwd: string | null = null;
+    let runnerChildCwd: string | null = null;
+    let failChildCwd: string | null = null;
+    const promptsByCwd = new Map<string, string[]>();
+    let holdParent = false;
+
+    const daemon = await bootDaemon({
+      drivers: [
+        createMockDriver({
+          id: 'mock-tree',
+          onPrompt: async (text, params, turnId, cancelSignal) => {
+            const list = promptsByCwd.get(params.cwd) ?? [];
+            list.push(text);
+            promptsByCwd.set(params.cwd, list);
+            if (holdParent && (heldParentCwd === null || params.cwd === heldParentCwd)) {
+              heldParentCwd = params.cwd;
+              await new Promise<void>((resolve) => {
+                parentGate.release = resolve;
+              });
+            }
+            if (runnerChildCwd && params.cwd === runnerChildCwd) {
+              await Promise.race([
+                runnerChildHold,
+                new Promise<void>((resolve) => cancelSignal.onCancel(() => resolve())),
+              ]);
+            }
+            if (cancelSignal.cancelled) return;
+            if (failChildCwd && params.cwd === failChildCwd) {
+              params.onEvent?.({
+                type: 'turn.failed',
+                turnId: turnId ?? 't1',
+                error: 'Typecheck failed on schema export',
+              });
+              return;
+            }
+            params.onEvent?.({
+              type: 'message.delta',
+              turnId: turnId ?? 't1',
+              delta: 'Implemented slice cleanly.',
+            });
+            params.onEvent?.({
+              type: 'turn.completed',
+              turnId: turnId ?? 't1',
+            });
+          },
+        }),
+      ],
+    });
+    const profile = await createProfile(daemon);
+    const repoPath = await initTempGitRepo(tmpDir, 'wake-rich-repo');
+    const registered = await registerProject(daemon, repoPath);
+
+    holdParent = true;
+    const parent = await createRoot(daemon, registered.project.id, profile.id, 'Hold parent');
+    heldParentCwd = parent.mounts[0]!.worktree.path;
+    await waitFor(
+      () => daemon.codeSessionOrchestrator.getRuntimeState(parent.codeSession.id),
+      (state) => state === 'running',
+    );
+
+    const spawned = await daemon.codeSessionOrchestrator.spawnChildren(
+      'ws_default',
+      parent.codeSession.id,
+      {
+        children: [
+          { title: 'Auth API Slice', brief: brief({ owns: ['src/auth'] }) },
+          { title: 'Schema Migration', brief: brief({ owns: ['src/schema'] }) },
+          { title: 'UI Polish', brief: brief({ owns: ['src/ui'] }) },
+        ],
+      },
+      { caller: 'tool', autonomous: true },
+    );
+    const [completedChild, failedChild, runningChild] = spawned.children;
+    const failedMounts = await storage.repos.codeSessions.listMounts(failedChild!.id);
+    const failedWt = await storage.repos.worktrees.getById(failedMounts[0]!.worktreeId);
+    failChildCwd = failedWt!.path;
+    const runningMounts = await storage.repos.codeSessions.listMounts(runningChild!.id);
+    const runningWt = await storage.repos.worktrees.getById(runningMounts[0]!.worktreeId);
+    runnerChildCwd = runningWt!.path;
+
+    // Wait for completedChild and failedChild to finish before inserting deterministic wakes
+    await waitIdle(daemon, completedChild!.id);
+    await waitIdle(daemon, failedChild!.id);
+    await storage.repos.pullRequestBindings.insertIfAbsent({
+      id: 'prb_42',
+      workspaceId: 'ws_default',
+      codeSessionId: completedChild!.id,
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'wake-rich-repo',
+      number: 42,
+      url: 'https://github.com/acme/wake-rich-repo/pull/42',
+      title: 'Auth API Slice',
+      state: 'OPEN',
+      isDraft: false,
+      reviewDecision: null,
+      checksStatus: 'passing',
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      headRefName: completedChild!.branch,
+      baseRefName: 'main',
+      githubUpdatedAt: new Date().toISOString(),
+      origin: 'session_action',
+      fetchedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+    });
+
+    // Clear auto-inserted wakes and insert deterministic completed (without payload title to verify repo lookup), failed, and message wakes
+    const existingWakes = await storage.repos.codeSessionPendingWakes.listByTarget(
+      parent.codeSession.id,
+    );
+    if (existingWakes.length > 0) {
+      await storage.repos.codeSessionPendingWakes.deleteByIds(existingWakes.map((w) => w.id));
+    }
+
+    await daemon.codeSessionOrchestrator.messageCodeSession(
+      'ws_default',
+      completedChild!.id,
+      parent.codeSession.id,
+      'Ready for review on PR #42.',
+    );
+
+    const now = new Date().toISOString();
+    await storage.repos.codeSessionPendingWakes.insert({
+      id: 'csw_completed_repo_title',
+      workspaceId: 'ws_default',
+      targetCodeSessionId: parent.codeSession.id,
+      sourceCodeSessionId: completedChild!.id,
+      kind: 'child_completed',
+      codeMessageId: null,
+      payloadJson: JSON.stringify({
+        summary: 'Implemented auth endpoints and tests.',
+        branch: completedChild!.branch,
+        pullRequestUrl: 'https://github.com/acme/wake-rich-repo/pull/42',
+        pullRequestNumber: 42,
+        remainingWork: '',
+      }),
+      createdAt: now,
+    });
+    await storage.repos.codeSessionPendingWakes.insert({
+      id: 'csw_failed_repo_title',
+      workspaceId: 'ws_default',
+      targetCodeSessionId: parent.codeSession.id,
+      sourceCodeSessionId: failedChild!.id,
+      kind: 'child_failed',
+      codeMessageId: null,
+      payloadJson: JSON.stringify({
+        summary: 'Typecheck failed on schema export',
+        branch: failedChild!.branch,
+        pullRequestUrl: null,
+        remainingWork: 'Typecheck failed on schema export',
+      }),
+      createdAt: now,
+    });
+
+    // Ensure runningChild is still running when parent wakes (if it already finished before runnerChildCwd was set, start a new turn on it)
+    if (daemon.codeSessionOrchestrator.getRuntimeState(runningChild!.id) === 'idle') {
+      await daemon.codeSessionOrchestrator.sendMessage('ws_default', runningChild!.id, {
+        contentMd: 'Keep working on UI polish',
+      });
+      await waitFor(
+        () => daemon.codeSessionOrchestrator.getRuntimeState(runningChild!.id),
+        (state) => state === 'running',
+      );
+    }
+
+    holdParent = false;
+    parentGate.release();
+
+    await waitFor(
+      () => promptsByCwd.get(heldParentCwd!) ?? [],
+      (prompts) => prompts.some((text) => text.includes('## Queued Agent Wakes')),
+    );
+    const wakePrompt = (promptsByCwd.get(heldParentCwd!) ?? []).find((text) =>
+      text.includes('## Queued Agent Wakes'),
+    )!;
+
+    expect(wakePrompt).toContain(`### Auth API Slice — Message (Agent ID: \`${completedChild!.id}\`)`);
+    expect(wakePrompt).toContain('Ready for review on PR #42.');
+    expect(wakePrompt).toContain(
+      `### Auth API Slice — Completed (Agent ID: \`${completedChild!.id}\`)`,
+    );
+    expect(wakePrompt).toContain(`- Branch: \`${completedChild!.branch}\``);
+    expect(wakePrompt).toContain(
+      '- Pull Request: #42 (https://github.com/acme/wake-rich-repo/pull/42)',
+    );
+    expect(wakePrompt).toContain(
+      `### Schema Migration — Failed (Agent ID: \`${failedChild!.id}\`)`,
+    );
+    expect(wakePrompt).toContain('Typecheck failed on schema export');
+    expect(wakePrompt).toContain(
+      `Still running:\n- UI Polish (Agent ID: \`${runningChild!.id}\`)`,
+    );
+
+    releaseRunnerChild();
+    await waitIdle(daemon, runningChild!.id);
+    await waitIdle(daemon, failedChild!.id);
+    await waitIdle(daemon, parent.codeSession.id);
   });
 });

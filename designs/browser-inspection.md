@@ -3,7 +3,7 @@
 **One-liner:** `packages/browser` owns the transport-agnostic CDP automation engine and `--remote-debugging-pipe` Chromium launcher; `apps/daemon` owns browser session lifecycle, URL/autonomy governance, screenshot artifacts, and the built-in `singularity-browser` **MCP Server**; the web renderer (`apps/desktop/src/renderer`) owns inline screenshot previews and browser settings. Zero Electron main-process involvement.
 **Status:** Ready
 **Depends on:** None (builds on existing internal HTTP MCP servers, `ApprovalGate`, `ImageProcessor`, and daemon HTTP/WS routes).
-**References:** [`GLOSSARY.md`](../GLOSSARY.md), [`ADR-0001`](../docs/adr/0001-decoupled-local-daemon.md), [`ADR-0003`](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [`ADR-0007`](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [`ADR-0018`](../docs/adr/0018-daemon-cdp-headless-browser.md), [`designs/ui-principles.md`](./ui-principles.md).
+**References:** [`GLOSSARY.md`](../GLOSSARY.md), [`ADR-0001`](../docs/adr/0001-decoupled-local-daemon.md), [`ADR-0003`](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [`ADR-0007`](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [`ADR-0019`](../docs/adr/0019-daemon-cdp-headless-browser.md), [`designs/ui-principles.md`](./ui-principles.md).
 
 ---
 
@@ -22,7 +22,7 @@
 
 ## 2. Invariants & Security Boundaries
 
-1. **100% Electron-free & service-standalone (ADR-0001, ADR-0018):** `packages/browser` and `apps/daemon` have zero Electron imports and zero runtime dependency on `apps/desktop`. Browser inspection works identically from Electron, a regular web browser, CLI, and unattended **Routines**.
+1. **100% Electron-free & service-standalone (ADR-0001, ADR-0019):** `packages/browser` and `apps/daemon` have zero Electron imports and zero runtime dependency on `apps/desktop`. Browser inspection works identically from Electron, a regular web browser, CLI, and unattended **Routines**.
 2. **Zero exposed TCP debug ports:** `PipeCdpBrowserHost` spawns Chromium with `--headless=new --remote-debugging-pipe` and communicates exclusively over inherited anonymous pipes (FD 3 write, FD 4 read, `\0`-delimited JSON-RPC). Sandboxed **Agents** and local processes cannot attach to CDP over localhost.
 3. **Never touch the user's personal browser profile:** Every spawned Chromium process uses a fresh ephemeral `--user-data-dir` under `os.tmpdir()` (`singularity-chromium-<random>`), deleted recursively on process exit and on daemon shutdown.
 4. **Strict per-owner session isolation:**

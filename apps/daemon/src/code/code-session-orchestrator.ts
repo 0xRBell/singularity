@@ -53,6 +53,7 @@ import {
   SendCodeMessageInput,
   SendCodeMessageResponse,
   StopCodeSessionResponse,
+  summarizeChecklistProgress,
   UpdateCodeSessionInput,
   UpdateCodeSessionResponse,
   Worktree,
@@ -116,6 +117,7 @@ import { CodeTreeOrchestrator } from './code-tree-orchestrator.js';
 import {
   deriveCodeSessionSlug,
   GitWorktreeError,
+  type BranchCommitSummary,
   type GitWorktreeService,
 } from './git-worktree.js';
 import {
@@ -204,6 +206,7 @@ export interface CodeSessionContextSnapshot {
     role: 'writer' | 'reader';
     prStatus: PullRequestStatus | null;
     diffSummary: CodeSessionDiffSummary | null;
+    branchCommitSummary?: BranchCommitSummary | null;
   }>;
   pullRequestBindings: PullRequestBinding[];
   pinnedPullRequest: PullRequestIdentity | null;
@@ -289,6 +292,49 @@ function truncateLine(text: string, maxLen: number): string {
   return `${singleLine.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
 }
 
+function capSummaryPreservingTail(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const headChars = Math.min(450, Math.floor(maxChars * 0.25));
+  const tailChars = Math.max(0, maxChars - headChars - 5);
+  return `${trimmed.slice(0, headChars).trimEnd()}\n…\n${trimmed.slice(trimmed.length - tailChars).trimStart()}`;
+}
+
+/**
+ * Extracts the high-signal final assistant prose from a settled turn:
+ * takes the trailing text blocks after the last tool_call/diff/plan block so
+ * opening narration does not crowd out final verification output and PR URLs.
+ */
+export function extractFinalTurnSummary(
+  message: Pick<CodeMessage, 'contentMd' | 'blocks'>,
+  maxChars = 1800,
+): string {
+  const blocks = message.blocks ?? [];
+  if (blocks.length > 0) {
+    let lastNonTextIdx = -1;
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const kind = blocks[i]?.kind;
+      if (kind && kind !== 'text' && kind !== 'thought') {
+        lastNonTextIdx = i;
+        break;
+      }
+    }
+    const trailingText = blocks
+      .slice(lastNonTextIdx + 1)
+      .filter((b): b is Extract<MessageBlock, { kind: 'text' }> => b.kind === 'text')
+      .map((b) => b.text.trim())
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    if (trailingText.length > 0) {
+      return capSummaryPreservingTail(trailingText, maxChars);
+    }
+  }
+  const fallback = message.contentMd.trim();
+  if (!fallback) return '';
+  return capSummaryPreservingTail(fallback, maxChars);
+}
+
 function formatCodeMessageEntry(msg: CodeMessage): string | null {
   const label =
     msg.authorKind === 'human'
@@ -297,7 +343,9 @@ function formatCodeMessageEntry(msg: CodeMessage): string | null {
         ? `[Bot:${msg.authorId ?? 'bot'}]`
         : msg.authorKind === 'bot_reply'
           ? `[BotReply:${msg.authorId ?? 'bot'}]`
-          : '[Provider]';
+          : msg.authorKind === 'system'
+            ? '[System]'
+            : '[Provider]';
   const content = msg.contentMd.trim();
   const blockNotes: string[] = [];
   const editedFiles = new Set<string>();
@@ -537,6 +585,7 @@ export class CodeSessionOrchestrator {
       approvalGate: options.approvalGate,
       wsHub: options.wsHub,
       appInternalRoot: this.appInternalRoot,
+      hasDriver: (driverId) => this.hasDriver(driverId),
       getRuntimeState: (codeSessionId) => this.getRuntimeState(codeSessionId),
       isTurnActive: (codeSessionId) =>
         this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId),
@@ -954,9 +1003,11 @@ export class CodeSessionOrchestrator {
       prMap = {};
     }
 
+    const storedBrief = parseStoredBrief(detail.codeSession.briefJson);
     const worktrees = await Promise.all(
       detail.mounts.map(async (mount) => {
         let diffSummary: CodeSessionDiffSummary | null = null;
+        let branchCommitSummary: BranchCommitSummary | null = null;
         try {
           const diff = await this.options.gitWorktree.getWorktreeDiff(mount.worktree.path);
           diffSummary = {
@@ -969,6 +1020,16 @@ export class CodeSessionOrchestrator {
         } catch {
           diffSummary = null;
         }
+        try {
+          const proj = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+          const baseRef = storedBrief?.baseBranch ?? proj?.defaultBranch ?? 'main';
+          branchCommitSummary = await this.options.gitWorktree.getBranchCommitSummary(
+            mount.worktree.path,
+            baseRef,
+          );
+        } catch {
+          branchCommitSummary = null;
+        }
 
         return {
           id: mount.worktree.id,
@@ -979,6 +1040,7 @@ export class CodeSessionOrchestrator {
           role: mount.role,
           prStatus: prMap[mount.worktree.id] ?? null,
           diffSummary,
+          branchCommitSummary,
         };
       }),
     );
@@ -998,18 +1060,14 @@ export class CodeSessionOrchestrator {
     const recentMessages = nonEmpty.slice(-5).map((m) => ({
       authorKind: m.authorKind,
       authorId: m.authorId,
-      contentMd: truncateLine(m.contentMd, 400),
+      contentMd: truncateLine(m.contentMd, 1200),
       createdAt: m.createdAt,
     }));
 
     const latest = nonEmpty[nonEmpty.length - 1];
-    const rawLatest = latest?.contentMd.trim() ?? '';
-    const lastMessageSummary =
-      rawLatest.length > 0
-        ? rawLatest.length > 500
-          ? `${rawLatest.slice(0, 499).trimEnd()}…`
-          : rawLatest
-        : null;
+    const lastMessageSummary = latest
+      ? extractFinalTurnSummary(latest, 2000) || null
+      : null;
 
     return {
       codeSession: detail.codeSession,
@@ -1073,7 +1131,9 @@ export class CodeSessionOrchestrator {
               ? 'Coding Provider'
               : msg.authorKind === 'bot_reply'
                 ? `Bot(${msg.authorId ?? 'bot'})`
-                : `BotPrompt(${msg.authorId ?? 'bot'})`;
+                : msg.authorKind === 'system'
+                  ? 'System'
+                  : `BotPrompt(${msg.authorId ?? 'bot'})`;
         lines.push(`  [${who}]: ${msg.contentMd}`);
       }
     }
@@ -1284,16 +1344,18 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     opts?: { status?: CodeSessionStatus | 'all'; projectId?: string; linkedBotId?: string },
   ): Promise<CodeSessionSummary[]> {
-    const [sessions, allBindings, allPins, latestProviderStatuses] = await Promise.all([
-      this.options.storage.repos.codeSessions.list(workspaceId, {
-        status: opts?.status,
-        projectId: opts?.projectId,
-        linkedBotId: opts?.linkedBotId,
-      }),
-      this.options.storage.repos.pullRequestBindings.listByWorkspace(workspaceId),
-      this.options.storage.repos.pullRequestBindings.listPinsByWorkspace(workspaceId),
-      this.options.storage.repos.codeMessages.getLatestProviderStatusesByWorkspace(workspaceId),
-    ]);
+    const [sessions, allWorkspaceSessions, allBindings, allPins, latestProviderStatuses] =
+      await Promise.all([
+        this.options.storage.repos.codeSessions.list(workspaceId, {
+          status: opts?.status,
+          projectId: opts?.projectId,
+          linkedBotId: opts?.linkedBotId,
+        }),
+        this.options.storage.repos.codeSessions.list(workspaceId, { status: 'all' }),
+        this.options.storage.repos.pullRequestBindings.listByWorkspace(workspaceId),
+        this.options.storage.repos.pullRequestBindings.listPinsByWorkspace(workspaceId),
+        this.options.storage.repos.codeMessages.getLatestProviderStatusesByWorkspace(workspaceId),
+      ]);
 
     const bindingsBySession = new Map<string, PullRequestBinding[]>();
     for (const record of allBindings) {
@@ -1301,6 +1363,33 @@ export class CodeSessionOrchestrator {
       list.push(toPullRequestBinding(record));
       bindingsBySession.set(record.codeSessionId, list);
     }
+
+    const childrenByParent = new Map<string, string[]>();
+    for (const s of allWorkspaceSessions) {
+      if (!s.parentCodeSessionId) continue;
+      const list = childrenByParent.get(s.parentCodeSessionId) ?? [];
+      list.push(s.id);
+      childrenByParent.set(s.parentCodeSessionId, list);
+    }
+    const collectDescendantBindings = (sessionId: string): PullRequestBinding[] => {
+      const out: PullRequestBinding[] = [];
+      const stack = [...(childrenByParent.get(sessionId) ?? [])];
+      const visited = new Set<string>([sessionId]);
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (visited.has(cur)) continue;
+        visited.add(cur);
+        const bindings = bindingsBySession.get(cur);
+        if (bindings && bindings.length > 0) {
+          out.push(...bindings);
+        }
+        const kids = childrenByParent.get(cur);
+        if (kids) {
+          for (const k of kids) stack.push(k);
+        }
+      }
+      return out;
+    };
 
     return Promise.all(
       sessions.map(async (session) => {
@@ -1311,11 +1400,20 @@ export class CodeSessionOrchestrator {
         const defaultHeadRefName = await this.getDefaultHeadRefName(mounts);
         const pullRequestBindings = bindingsBySession.get(session.id) ?? [];
         const pinnedPullRequest = allPins[session.id] ?? null;
-        const primaryPullRequest = selectPrimaryPullRequest(
-          pullRequestBindings,
-          pinnedPullRequest,
-          defaultHeadRefName,
-        );
+        const descendantBindings = collectDescendantBindings(session.id);
+        const primaryPullRequest =
+          descendantBindings.length > 0
+            ? selectParentPrimaryPullRequest(
+                pullRequestBindings,
+                pinnedPullRequest,
+                defaultHeadRefName,
+                descendantBindings,
+              )
+            : selectPrimaryPullRequest(
+                pullRequestBindings,
+                pinnedPullRequest,
+                defaultHeadRefName,
+              );
         return {
           ...session,
           mounts,
@@ -1338,15 +1436,37 @@ export class CodeSessionOrchestrator {
     if (!codeSession || codeSession.workspaceId !== workspaceId) {
       return null;
     }
-    const [mounts, pendingApprovals, lastTurnStatus] = await Promise.all([
+    const [mounts, pendingApprovals, lastTurnStatus, subtree] = await Promise.all([
       this.hydrateMounts(codeSession.id),
       this.options.storage.repos.approvals.list(workspaceId, {
         status: 'pending',
         codeSessionId: codeSession.id,
       }),
       this.options.storage.repos.codeMessages.getLatestProviderStatus(codeSession.id),
+      this.options.storage.repos.codeSessions.listSubtree(codeSession.id, {
+        includeArchived: true,
+      }),
     ]);
     const associations = await this.buildPullRequestAssociations(codeSession.id, mounts);
+    let primaryPullRequest = associations.primaryPullRequest;
+    const descendants = subtree.filter((s) => s.id !== codeSession.id);
+    if (descendants.length > 0) {
+      const descBindingLists = await Promise.all(
+        descendants.map((d) =>
+          this.options.storage.repos.pullRequestBindings.listByCodeSession(d.id),
+        ),
+      );
+      const descendantBindings = descBindingLists.flat().map(toPullRequestBinding);
+      if (descendantBindings.length > 0) {
+        const defaultHeadRefName = await this.getDefaultHeadRefName(mounts);
+        primaryPullRequest = selectParentPrimaryPullRequest(
+          associations.pullRequestBindings,
+          associations.pinnedPullRequest,
+          defaultHeadRefName,
+          descendantBindings,
+        );
+      }
+    }
     return {
       codeSession,
       mounts,
@@ -1354,6 +1474,7 @@ export class CodeSessionOrchestrator {
       lastTurnStatus,
       pendingApprovals,
       ...associations,
+      primaryPullRequest,
     };
   }
 
@@ -2267,12 +2388,165 @@ export class CodeSessionOrchestrator {
     return this.tree.stopChildren(workspaceId, codeSessionId);
   }
 
-  public async combinePullRequest(
+  public async listProviderProfilesForAgent(workspaceId: string): Promise<{
+    profiles: Array<{
+      id: string;
+      name: string;
+      driverId: string;
+      authStatus: ProviderProfile['authStatus'];
+      defaultModel: string | null;
+      childDefaultModel: string | null;
+      defaultReasoningLevel: string | null;
+      childDefaultReasoningLevel: string | null;
+      models: Array<{
+        id: string;
+        name: string;
+        description?: string;
+        supportsReasoning?: boolean;
+        reasoningLevels?: string[];
+      }>;
+      reasoningLevels: string[];
+    }>;
+  }> {
+    const profiles = await this.options.storage.repos.providerProfiles.list(workspaceId);
+    return {
+      profiles: profiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        driverId: p.driverId,
+        authStatus: p.authStatus,
+        defaultModel: p.defaultModel,
+        childDefaultModel: p.childDefaultModel,
+        defaultReasoningLevel: p.defaultReasoningLevel ?? null,
+        childDefaultReasoningLevel: p.childDefaultReasoningLevel ?? null,
+        models: (p.modelCatalog?.models ?? []).map((m) => ({
+          id: m.id,
+          name: m.name,
+          ...(m.description ? { description: m.description } : {}),
+          ...(m.supportsReasoning !== undefined ? { supportsReasoning: m.supportsReasoning } : {}),
+          ...(m.reasoningLevels && m.reasoningLevels.length > 0
+            ? { reasoningLevels: m.reasoningLevels.map((r) => r.id) }
+            : {}),
+        })),
+        reasoningLevels: (p.modelCatalog?.reasoningLevels ?? []).map((r) => r.id),
+      })),
+    };
+  }
+
+  public async listDirectChildrenForParent(
     workspaceId: string,
-    codeSessionId: string,
-    input: { childSessionIds: string[]; title?: string; baseBranch?: string; branch?: string },
-  ) {
-    return this.tree.combinePullRequest(workspaceId, codeSessionId, input);
+    parentCodeSessionId: string,
+    opts?: { includeArchived?: boolean },
+  ): Promise<{
+    children: Array<{
+      id: string;
+      title: string;
+      status: CodeSessionStatus;
+      runtimeState: CodeSessionRuntimeState;
+      lastTurnStatus: string | null;
+      branch: string | null;
+      commitSummary: BranchCommitSummary | null;
+      checklistProgress: ReturnType<typeof summarizeChecklistProgress>;
+      primaryPullRequest: PullRequestBinding | null;
+      pullRequestBindings: PullRequestBinding[];
+      pendingApprovalCount: number;
+    }>;
+  }> {
+    const parent = await this.options.storage.repos.codeSessions.getById(parentCodeSessionId);
+    if (!parent || parent.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${parentCodeSessionId}`);
+    }
+    const children = await this.options.storage.repos.codeSessions.listChildren(parent.id, {
+      includeArchived: Boolean(opts?.includeArchived),
+    });
+    const results = await Promise.all(
+      children.map(async (child) => {
+        const detail = await this.getCodeSession(workspaceId, child.id);
+        const defaultWt = detail ? selectDefaultWorktree(detail.mounts) : null;
+        let commitSummary: BranchCommitSummary | null = null;
+        if (defaultWt) {
+          const brief = parseStoredBrief(child.briefJson);
+          const proj = await this.options.storage.repos.projects.getById(defaultWt.projectId);
+          const baseRef = brief?.baseBranch ?? proj?.defaultBranch ?? 'main';
+          try {
+            commitSummary = await this.options.gitWorktree.getBranchCommitSummary(
+              defaultWt.path,
+              baseRef,
+            );
+          } catch {
+            commitSummary = null;
+          }
+        }
+        return {
+          id: child.id,
+          title: child.title,
+          status: child.status,
+          runtimeState: this.getRuntimeState(child.id),
+          lastTurnStatus: detail?.lastTurnStatus ?? null,
+          branch: defaultWt?.branch ?? null,
+          commitSummary,
+          checklistProgress: summarizeChecklistProgress(child.checklist),
+          primaryPullRequest: detail?.primaryPullRequest ?? null,
+          pullRequestBindings: detail?.pullRequestBindings ?? [],
+          pendingApprovalCount: detail?.pendingApprovals.length ?? 0,
+        };
+      }),
+    );
+    return { children: results };
+  }
+
+  public async readDirectChildForParent(
+    workspaceId: string,
+    parentCodeSessionId: string,
+    targetCodeSessionId: string,
+  ): Promise<{
+    codeSessionId: string;
+    title: string;
+    status: CodeSessionStatus;
+    runtimeState: CodeSessionRuntimeState;
+    lastTurnStatus: string | null;
+    checklistProgress: ReturnType<typeof summarizeChecklistProgress>;
+    brief: CodeBrief | null;
+    worktrees: CodeSessionContextSnapshot['worktrees'];
+    pullRequestBindings: PullRequestBinding[];
+    primaryPullRequest: PullRequestBinding | null;
+    pendingApprovalCount: number;
+    lastMessageSummary: string | null;
+    recentMessages: CodeSessionContextSnapshot['recentMessages'];
+  }> {
+    const target = await this.options.storage.repos.codeSessions.getById(targetCodeSessionId);
+    if (!target || target.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+    }
+    if (target.parentCodeSessionId !== parentCodeSessionId) {
+      throw new CodeSessionError(
+        403,
+        'FORBIDDEN',
+        `Not authorized to read Code Session "${targetCodeSessionId}": read_child_session is limited to direct child Agents.`,
+      );
+    }
+    const [snapshot, detail] = await Promise.all([
+      this.buildCodeSessionContextSnapshot(workspaceId, target.id),
+      this.getCodeSession(workspaceId, target.id),
+    ]);
+    if (!snapshot) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+    }
+    return {
+      codeSessionId: snapshot.codeSession.id,
+      title: snapshot.codeSession.title,
+      status: snapshot.codeSession.status,
+      runtimeState: snapshot.runtimeState,
+      lastTurnStatus: detail?.lastTurnStatus ?? null,
+      checklistProgress: summarizeChecklistProgress(snapshot.codeSession.checklist),
+      brief: parseStoredBrief(snapshot.codeSession.briefJson),
+      worktrees: snapshot.worktrees,
+      pullRequestBindings: snapshot.pullRequestBindings,
+      primaryPullRequest: snapshot.primaryPullRequest,
+      pendingApprovalCount: snapshot.pendingApprovalCount,
+      lastMessageSummary: snapshot.lastMessageSummary,
+      recentMessages: snapshot.recentMessages,
+    };
   }
 
   private async buildCodeSessionSystemPrompt(
@@ -2287,6 +2561,53 @@ export class CodeSessionOrchestrator {
     },
   ): Promise<string | undefined> {
     const sections: string[] = [PROVIDER_MEMORY_DENY_RULE];
+
+    // 0. Agent identity, role, provider/model, and mounted Project metadata
+    if (codeSession) {
+      const ctxLines: string[] = ['## Agent Context'];
+      if (codeSession.parentCodeSessionId) {
+        const parent = await this.options.storage.repos.codeSessions.getById(
+          codeSession.parentCodeSessionId,
+        );
+        ctxLines.push(
+          `Role: child Agent (parent: ${parent ? `"${parent.title}" (${parent.id})` : codeSession.parentCodeSessionId})`,
+        );
+      } else if (codeSession.linkedBotId) {
+        const bot = await this.options.storage.repos.bots.getById(codeSession.linkedBotId);
+        ctxLines.push(
+          `Role: Bot-managed root Agent (manager: ${bot ? `@${bot.slug}` : codeSession.linkedBotId})`,
+        );
+      } else {
+        ctxLines.push('Role: root Agent');
+      }
+      const activeProfile = await this.options.storage.repos.providerProfiles.getById(
+        codeSession.providerProfileId,
+      );
+      if (activeProfile) {
+        const modelLabel = codeSession.model ?? activeProfile.defaultModel ?? 'provider default';
+        const effortLabel =
+          codeSession.effort ?? activeProfile.defaultReasoningLevel ?? 'default';
+        ctxLines.push(
+          `Provider Profile: ${activeProfile.name} (id: ${activeProfile.id}, driver: ${activeProfile.driverId}, model: ${modelLabel}, effort: ${effortLabel})`,
+        );
+      }
+      const allMounted = [...writableWorktrees, ...readOnlyWorktrees];
+      if (allMounted.length > 0) {
+        ctxLines.push('Mounted Projects:');
+        const seenProjects = new Set<string>();
+        for (const wt of allMounted) {
+          if (seenProjects.has(wt.projectId)) continue;
+          seenProjects.add(wt.projectId);
+          const proj = await this.options.storage.repos.projects.getById(wt.projectId);
+          if (proj) {
+            ctxLines.push(
+              `- ${proj.name} (projectId: ${proj.id}, defaultBranch: ${proj.defaultBranch}, currentBranch: ${wt.branch ?? 'detached'})`,
+            );
+          }
+        }
+      }
+      sections.push(ctxLines.join('\n'));
+    }
 
     // 1. Enabled Workspace, User Layer & Plugin Skills ONLY (NO botId!)
     if (this.options.pluginManager) {
@@ -2860,6 +3181,38 @@ export class CodeSessionOrchestrator {
           .catch(() => false);
       }
 
+      // Persist newly discovered model catalogs back onto the Provider Profile so
+      // future list_providers calls and spawn validations have up-to-date catalog IDs.
+      if (
+        acquired.handle.modelCatalog &&
+        acquired.handle.modelCatalog.models.length > 0 &&
+        (!profile.modelCatalog || profile.modelCatalog.models.length === 0)
+      ) {
+        await this.options.storage.repos.providerProfiles
+          .upsert({
+            ...profile,
+            modelCatalog: acquired.handle.modelCatalog,
+            updatedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+      }
+
+      // Reconcile persisted model/effort when the driver had to fall back from
+      // an unapplicable override so the Agent header reflects the actual active model.
+      if (acquired.handle.optionWarnings && acquired.handle.optionWarnings.length > 0) {
+        const nextModel = acquired.handle.activeModel ?? codeSession.model;
+        const nextEffort = acquired.handle.activeReasoningLevel ?? codeSession.effort;
+        if (nextModel !== codeSession.model || nextEffort !== codeSession.effort) {
+          codeSession = await this.options.storage.repos.codeSessions.upsert({
+            ...codeSession,
+            model: nextModel,
+            effort: nextEffort,
+            updatedAt: new Date().toISOString(),
+          });
+          await this.broadcastUpdated(workspaceId, codeSession);
+        }
+      }
+
       await this.options.storage.repos.sessions.upsert({
         id: existingPointer?.id ?? `sess_${crypto.randomUUID()}`,
         workspaceId,
@@ -3003,7 +3356,16 @@ export class CodeSessionOrchestrator {
 
       if (activeTurn.sawPrTriggerCommand) {
         void this.refreshPrStatusesAndBroadcast(workspaceId, codeSessionId, mountDetails.map((d) => d.worktree)).catch(() => undefined);
-        void this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, mountDetails).catch(() => undefined);
+        // Bound the lookup wait so shell-created PRs are persisted before wake payloads are assembled.
+        await Promise.race([
+          this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, mountDetails).catch(
+            () => undefined,
+          ),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 3_000);
+            timer.unref?.();
+          }),
+        ]);
       }
     } catch (err) {
       clearCheckpointTimer();
@@ -3024,23 +3386,29 @@ export class CodeSessionOrchestrator {
         this.sessionPool.markIdle(activeTurn.sessionKey);
       }
       await this.options.storage.repos.codeSessions.releaseWriterLocks(codeSessionId);
-      this.activeTurns.delete(codeSessionId);
-      this.runtimeStates.set(codeSessionId, 'idle');
 
       const latest = await this.options.storage.repos.codeSessions.getById(codeSessionId);
-      if (latest) {
-        await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
-      }
       const outcome = activeTurn.cancelled ? 'interrupted' : settledOutcome;
       const summaryText =
         outcome === 'failed' && failureError
-          ? failureError.slice(0, 400)
-          : mutableMessage.contentMd.slice(0, 400) || outcome;
+          ? failureError.slice(0, 1200)
+          : extractFinalTurnSummary(mutableMessage, 1800) || outcome;
+
+      // Phase A: Persist wake records BEFORE marking this Agent idle so parallel
+      // sibling waves never race past an in-flight wake insertion.
+      let parentCodeSessionId: string | null = latest?.parentCodeSessionId ?? null;
       try {
-        await this.tree.onTurnSettled(workspaceId, codeSessionId, outcome, summaryText);
+        const recorded = await this.tree.recordTurnSettledWake(
+          workspaceId,
+          codeSessionId,
+          outcome,
+          summaryText,
+        );
+        parentCodeSessionId = recorded.parentCodeSessionId;
       } catch {
-        // Wake delivery must not block turn settlement.
+        // Wake recording must not block turn settlement.
       }
+      let botWakeTarget: { botId: string; conversationId: string } | null = null;
       if (
         latest &&
         !latest.parentCodeSessionId &&
@@ -3050,12 +3418,54 @@ export class CodeSessionOrchestrator {
         this.botSdlcOrchestrator
       ) {
         try {
-          await this.botSdlcOrchestrator.onRootTurnSettled(
+          botWakeTarget = await this.botSdlcOrchestrator.recordRootTurnSettledWake(
             workspaceId,
             latest,
             outcome,
             summaryText,
           );
+        } catch {
+          // Bot wake recording must not block turn settlement.
+        }
+      }
+
+      // Phase B: Mark Agent idle and broadcast updated state.
+      this.activeTurns.delete(codeSessionId);
+      this.runtimeStates.set(codeSessionId, 'idle');
+      if (latest) {
+        await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
+      }
+
+      // Phase C: Trigger wake delivery now that this Agent is idle and all its
+      // wakes are durably persisted.
+      try {
+        await this.tree.deliverQueuedWakes(workspaceId, codeSessionId);
+        if (parentCodeSessionId) {
+          await this.tree.deliverQueuedWakes(workspaceId, parentCodeSessionId);
+        }
+      } catch {
+        // Wake delivery must not block turn settlement.
+      }
+      if (botWakeTarget && this.botSdlcOrchestrator) {
+        try {
+          await this.botSdlcOrchestrator.deliverPendingWakes(
+            workspaceId,
+            botWakeTarget.botId,
+            botWakeTarget.conversationId,
+          );
+        } catch {
+          // Bot wake delivery must not block turn settlement.
+        }
+      } else if (
+        latest &&
+        !latest.parentCodeSessionId &&
+        latest.linkedBotId &&
+        latest.lastTurnInitiator === 'bot' &&
+        outcome === 'interrupted' &&
+        this.botSdlcOrchestrator
+      ) {
+        try {
+          await this.botSdlcOrchestrator.onRootTurnInterrupted(workspaceId, latest);
         } catch {
           // Bot wake delivery must not block turn settlement.
         }
@@ -4141,7 +4551,8 @@ export class CodeSessionOrchestrator {
 
   /**
    * Archives a finished, idle, clean direct child Agent on behalf of its parent Agent.
-   * Refuses if the target is not a direct child, is running/waiting approval, or has dirty managed Worktrees.
+   * Refuses if the target is not a direct child, is running/waiting approval, has dirty
+   * managed Worktrees, has an OPEN Pull Request, or has unpushed/unmerged local commits.
    */
   public async archiveChildCodeSession(
     workspaceId: string,
@@ -4166,8 +4577,100 @@ export class CodeSessionOrchestrator {
     if (target.status === 'archived') {
       return { codeSession: target, removedWorktreeIds: [], alreadyArchived: true };
     }
-    await this.assertSubtreeIdleForArchive(workspaceId, target.id);
+    await this.assertSubtreeSafeForAutonomousArchive(workspaceId, target.id);
     return this.tree.archiveSubtree(workspaceId, target.id, { forceDirty: false });
+  }
+
+  /**
+   * Enforces lifecycle safety guards for autonomous (Bot or parent Agent) archiving:
+   * subtree must be idle with no pending Approvals, have no OPEN Pull Requests,
+   * and have no unpushed/unmerged local commits on removable managed Worktrees.
+   */
+  public async assertSubtreeSafeForAutonomousArchive(
+    workspaceId: string,
+    codeSessionId: string,
+  ): Promise<void> {
+    await this.assertSubtreeIdleForArchive(workspaceId, codeSessionId);
+
+    const subtree = await this.options.storage.repos.codeSessions.listSubtree(codeSessionId, {
+      includeArchived: true,
+    });
+    const rootSession = subtree.find((s) => s.id === codeSessionId);
+    let parentBranchByProject: Map<string, string> | null = null;
+    if (rootSession?.parentCodeSessionId) {
+      const parentMounts = await this.hydrateMounts(rootSession.parentCodeSessionId);
+      parentBranchByProject = new Map();
+      for (const m of parentMounts) {
+        const live = await this.options.gitWorktree.getCurrentBranch(m.worktree.path);
+        const branch = live ?? m.worktree.branch;
+        if (branch) {
+          parentBranchByProject.set(m.worktree.projectId, branch);
+        }
+      }
+    }
+
+    for (const member of subtree) {
+      if (member.status !== 'active') continue;
+
+      // 1. Refuse archiving while any Pull Request on the subtree is still OPEN.
+      const bindings = await this.options.storage.repos.pullRequestBindings.listByCodeSession(
+        member.id,
+      );
+      const openPr = bindings.find((b) => b.state === 'OPEN');
+      if (openPr) {
+        throw new CodeSessionError(
+          409,
+          'OPEN_PULL_REQUEST',
+          `Cannot archive Agent "${member.title}" while Pull Request #${openPr.number} (${openPr.url}) is still OPEN. Singularity will automatically vacuum it once the Pull Request is merged or closed.`,
+          {
+            codeSessionId: member.id,
+            pullRequestNumber: openPr.number,
+            pullRequestUrl: openPr.url,
+          },
+        );
+      }
+
+      // 2. Refuse archiving if a removable managed Worktree has local commits not
+      // pushed to origin and not merged into the Project default branch (or parent branch).
+      const removable = await this.inspectRemovableManagedWorktrees(
+        workspaceId,
+        member.id,
+        true,
+      );
+      for (const entry of removable) {
+        const liveBranch =
+          (await this.options.gitWorktree.getCurrentBranch(entry.worktree.path)) ??
+          entry.worktree.branch;
+        const candidateRefs: string[] = [
+          entry.project.defaultBranch,
+          `refs/remotes/origin/${entry.project.defaultBranch}`,
+        ];
+        if (liveBranch) {
+          candidateRefs.push(`refs/remotes/origin/${liveBranch}`);
+        }
+        const parentBranch = parentBranchByProject?.get(entry.project.id);
+        if (parentBranch) {
+          candidateRefs.push(parentBranch);
+        }
+        const unintegrated = await this.options.gitWorktree.countUnintegratedCommits(
+          entry.worktree.path,
+          candidateRefs,
+        );
+        if (unintegrated > 0) {
+          throw new CodeSessionError(
+            409,
+            'UNINTEGRATED_COMMITS',
+            `Cannot archive Agent "${member.title}": branch "${liveBranch ?? 'HEAD'}" has ${unintegrated} local commit${unintegrated === 1 ? '' : 's'} not pushed to origin or merged into "${entry.project.defaultBranch}". Push/open a Pull Request or merge the branch first.`,
+            {
+              codeSessionId: member.id,
+              worktreeId: entry.worktree.id,
+              branch: liveBranch,
+              unintegratedCommits: unintegrated,
+            },
+          );
+        }
+      }
+    }
   }
 
   /**

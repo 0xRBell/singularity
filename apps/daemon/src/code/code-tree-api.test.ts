@@ -351,6 +351,9 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     const listed = await callMcp(`${daemon.url}/internal/mcp/code-session`, mcpToken, 'tools/list');
     const names = listed.result?.tools?.map((tool) => tool.name) ?? [];
     expect(names).toEqual([
+      'list_providers',
+      'list_children',
+      'read_child_session',
       'spawn_code_session',
       'message_code_session',
       'message_manager',
@@ -534,38 +537,6 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     expect(treeRes.status).toBe(200);
     const tree = (await treeRes.json()) as { root: { children: Array<{ id: string }> } };
     expect(tree.root.children.length).toBeGreaterThanOrEqual(2);
-
-    const combine = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${parent.codeSession.id}/combine-pr`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ childSessionIds: [manualBody.child.id] }),
-      },
-    );
-    expect(combine.status).toBe(202);
-    await waitIdle(daemon, parent.codeSession.id);
-
-    const { Hono } = await import('hono');
-    const { createCodeSessionRoutes } = await import('../routes/code-sessions.js');
-    const botApp = new Hono();
-    botApp.use('*', async (c, next) => {
-      (c as unknown as { set(k: string, v: unknown): void }).set('requestContext', {
-        workspaceId: 'ws_default',
-        actor: { kind: 'bot', id: 'bot_tree' },
-      });
-      await next();
-    });
-    botApp.route(
-      '/code-sessions',
-      createCodeSessionRoutes({ storage, orchestrator: daemon.codeSessionOrchestrator }),
-    );
-    const botCombine = await botApp.request(`/code-sessions/${parent.codeSession.id}/combine-pr`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ childSessionIds: [manualBody.child.id] }),
-    });
-    expect(botCombine.status).toBe(403);
 
     const childMounts = await daemon.codeSessionOrchestrator.getCodeSession(
       'ws_default',

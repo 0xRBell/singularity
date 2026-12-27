@@ -595,4 +595,261 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     expect(peerWrite.isError).toBe(true);
     expect(peerWrite.content[0]?.text).toMatch(/Write access denied/i);
   });
+
+  it('search_memory searches bot memory/ and shared/ with archive toggle, size/binary caps, and strict symlink/private isolation', async () => {
+    const botMemDir = path.join(workspaceRoot, 'bots', autoBot.slug, 'memory');
+    const botArchiveDir = path.join(botMemDir, 'archive');
+    const botPrivateDir = path.join(workspaceRoot, 'bots', autoBot.slug, 'private');
+    const peerMemDir = path.join(workspaceRoot, 'bots', peerBot.slug, 'memory');
+    const peerPrivateDir = path.join(workspaceRoot, 'bots', peerBot.slug, 'private');
+    const sharedDir = path.join(workspaceRoot, 'shared');
+
+    await Promise.all([
+      fs.mkdir(botArchiveDir, { recursive: true }),
+      fs.mkdir(botPrivateDir, { recursive: true }),
+      fs.mkdir(peerMemDir, { recursive: true }),
+      fs.mkdir(peerPrivateDir, { recursive: true }),
+      fs.mkdir(sharedDir, { recursive: true }),
+    ]);
+
+    const token = 'zephyrneedle';
+    await fs.writeFile(
+      path.join(botMemDir, 'decisions.md'),
+      `# Decisions\nWe chose ${token} for warm search.\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(botArchiveDir, 'old-plan.md'),
+      `Archived note mentioning ${token} from Q1.\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(sharedDir, 'playbook.md'),
+      `Team playbook references ${token} across bots.\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(botPrivateDir, 'diary.md'),
+      `Private diary with ${token} must never be returned.\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(peerMemDir, 'peer-notes.md'),
+      `Peer memory with ${token} must never be returned.\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(peerPrivateDir, 'peer-secret.md'),
+      `Peer private with ${token} must never be returned.\n`,
+      'utf8',
+    );
+    // Oversized file (> 512 KB) and binary file with NUL bytes
+    await fs.writeFile(
+      path.join(botMemDir, 'oversized.md'),
+      `${token}\n${'x'.repeat(520 * 1024)}`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(botMemDir, 'binary.dat'),
+      Buffer.from(`${token}\0binarydata`, 'utf8'),
+    );
+    // Symlink inside memory/ escaping to bot private/ and outside workspace
+    await fs.symlink(
+      path.join(botPrivateDir, 'diary.md'),
+      path.join(botMemDir, 'escape-private.md'),
+    );
+    const outsideFile = path.join(tmpDir, 'outside-secret.md');
+    await fs.writeFile(outsideFile, `Outside workspace ${token}\n`, 'utf8');
+    await fs.symlink(outsideFile, path.join(botMemDir, 'escape-outside.md'));
+
+    // Default scope ('all'), includeArchive: false
+    const defaultRes = await ctx.harnessMcp.callTool(autoToken, 'search_memory', {
+      query: 'ZEPHYRNEEDLE',
+    });
+    expect(defaultRes.isError).toBeUndefined();
+    const defaultHits = (
+      defaultRes.structured as {
+        hits: Array<{ path: string; scope: string; lineNumber: number; snippet: string }>;
+      }
+    ).hits;
+    expect(defaultHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
+      { path: 'bots/builder/memory/decisions.md', scope: 'bot' },
+      { path: 'shared/playbook.md', scope: 'shared' },
+    ]);
+    expect(defaultHits[0]?.lineNumber).toBe(2);
+
+    // includeArchive: true adds archive/ hit with scope: 'archive'
+    const archiveRes = await ctx.harnessMcp.callTool(autoToken, 'search_memory', {
+      query: token,
+      scope: 'bot',
+      includeArchive: true,
+    });
+    expect(archiveRes.isError).toBeUndefined();
+    const archiveHits = (
+      archiveRes.structured as {
+        hits: Array<{ path: string; scope: string; lineNumber: number; snippet: string }>;
+      }
+    ).hits;
+    expect(archiveHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
+      { path: 'bots/builder/memory/archive/old-plan.md', scope: 'archive' },
+      { path: 'bots/builder/memory/decisions.md', scope: 'bot' },
+    ]);
+
+    // scope: 'shared' searches only shared/
+    const sharedRes = await ctx.harnessMcp.callTool(autoToken, 'search_memory', {
+      query: token,
+      scope: 'shared',
+    });
+    expect(sharedRes.isError).toBeUndefined();
+    const sharedHits = (
+      sharedRes.structured as { hits: Array<{ path: string; scope: string }> }
+    ).hits;
+    expect(sharedHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
+      { path: 'shared/playbook.md', scope: 'shared' },
+    ]);
+
+    // Symlinked bots/<slug>/memory -> bots/<slug>/private must be rejected (zero hits from private/)
+    await fs.rm(botMemDir, { recursive: true, force: true });
+    await fs.symlink(botPrivateDir, botMemDir);
+    const symlinkRootRes = await ctx.harnessMcp.callTool(autoToken, 'search_memory', {
+      query: token,
+      scope: 'bot',
+      includeArchive: true,
+    });
+    expect(symlinkRootRes.isError).toBeUndefined();
+    const symlinkRootHits = (
+      symlinkRootRes.structured as { hits: Array<{ path: string; scope: string }> }
+    ).hits;
+    expect(symlinkRootHits).toEqual([]);
+  });
+
+  it('search_conversations enforces strict Bot membership ACLs across Direct Chats and Channels', async () => {
+    const now = new Date().toISOString();
+
+    // Joined channel (autoBot is a member)
+    const joinedChannel = await storage.repos.conversations.upsert({
+      id: 'conv_joined',
+      workspaceId,
+      kind: 'channel',
+      title: 'platform',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.addMember({
+      conversationId: joinedChannel.id,
+      actorKind: 'bot',
+      actorId: autoBot.id,
+      role: 'member',
+      joinedAt: now,
+    });
+
+    // Unjoined channel (only peerBot is a member)
+    const unjoinedChannel = await storage.repos.conversations.upsert({
+      id: 'conv_unjoined',
+      workspaceId,
+      kind: 'channel',
+      title: 'secret-ops',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.addMember({
+      conversationId: unjoinedChannel.id,
+      actorKind: 'bot',
+      actorId: peerBot.id,
+      role: 'member',
+      joinedAt: now,
+    });
+
+    const keyword = 'quartzbeacon';
+    const seedMsg = async (id: string, conversationId: string, contentMd: string) => {
+      await storage.repos.messages.upsert({
+        id,
+        workspaceId,
+        conversationId,
+        actor: { kind: 'human', id: 'human', displayName: 'Ryan' },
+        turnId: null,
+        providerProfileId: null,
+        status: 'completed',
+        contentMd,
+        blocks: [],
+        traceId: null,
+        hopCount: 0,
+        parentDelegationId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    };
+
+    await seedMsg('msg_own_dm', autoDirect.id, `Own direct chat ${keyword} note`);
+    await seedMsg('msg_joined_ch', joinedChannel.id, `Joined channel ${keyword} discussion`);
+    await seedMsg('msg_peer_dm', peerDirect.id, `Peer direct chat ${keyword} secret`);
+    await seedMsg('msg_unjoined_ch', unjoinedChannel.id, `Unjoined channel ${keyword} secret`);
+
+    // Broad search without conversationId returns only own Direct Chat + joined Channel
+    const broadRes = await ctx.harnessMcp.callTool(autoToken, 'search_conversations', {
+      query: keyword,
+    });
+    expect(broadRes.isError).toBeUndefined();
+    const broadHits = (
+      broadRes.structured as {
+        hits: Array<{
+          messageId: string;
+          conversationId: string;
+          conversationTitle: string;
+          conversationKind: string;
+          actorLabel: string;
+          createdAt: string;
+          snippet: string;
+        }>;
+      }
+    ).hits;
+    const hitConvIds = broadHits.map((h) => h.conversationId).sort();
+    expect(hitConvIds).toEqual([autoDirect.id, joinedChannel.id].sort());
+    expect(broadHits[0]?.actorLabel).toBe('Ryan');
+
+    // Explicit conversationId on peer Direct Chat -> empty hits (no leak)
+    const peerDmRes = await ctx.harnessMcp.callTool(autoToken, 'search_conversations', {
+      query: keyword,
+      conversationId: peerDirect.id,
+    });
+    expect(peerDmRes.isError).toBeUndefined();
+    expect((peerDmRes.structured as { hits: unknown[] }).hits).toEqual([]);
+
+    // Explicit conversationId on unjoined Channel -> empty hits (no leak)
+    const unjoinedRes = await ctx.harnessMcp.callTool(autoToken, 'search_conversations', {
+      query: keyword,
+      conversationId: unjoinedChannel.id,
+    });
+    expect(unjoinedRes.isError).toBeUndefined();
+    expect((unjoinedRes.structured as { hits: unknown[] }).hits).toEqual([]);
+
+    // Explicit conversationId on joined Channel -> returns only that channel's hit
+    const joinedOnlyRes = await ctx.harnessMcp.callTool(autoToken, 'search_conversations', {
+      query: keyword,
+      conversationId: joinedChannel.id,
+    });
+    expect(joinedOnlyRes.isError).toBeUndefined();
+    const joinedOnlyHits = (
+      joinedOnlyRes.structured as { hits: Array<{ messageId: string; conversationId: string }> }
+    ).hits;
+    expect(joinedOnlyHits).toHaveLength(1);
+    expect(joinedOnlyHits[0]?.messageId).toBe('msg_joined_ch');
+
+    // Bot belonging to zero conversations (askBot has no direct_chat or channel membership) -> empty hits
+    const zeroConvRes = await ctx.harnessMcp.callTool(askToken, 'search_conversations', {
+      query: keyword,
+    });
+    expect(zeroConvRes.isError).toBeUndefined();
+    expect((zeroConvRes.structured as { hits: unknown[] }).hits).toEqual([]);
+  });
 });

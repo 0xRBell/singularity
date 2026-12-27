@@ -103,6 +103,17 @@ export type RecreateManagedWorktreeResult =
   | { kind: 'mounted_existing'; path: string; branch: string }
   | { kind: 'missing_branch'; warning: string };
 
+export interface BranchCommitSummary {
+  branch: string | null;
+  baseRef: string;
+  commitsAhead: number;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  pushed: boolean;
+  unpushedCommits: number;
+}
+
 export interface WorktreeIncludeCopyResult {
   copied: string[];
   warnings: string[];
@@ -560,10 +571,9 @@ export class GitWorktreeService {
           explicitBranch,
         ]);
       } else {
-        const baseRef = await this.resolveBaseRef(
-          opts.project.rootPath,
-          opts.baseBranch ?? opts.project.defaultBranch,
-        );
+        const baseRef = opts.baseBranch
+          ? await this.requireExplicitBaseRef(opts.project.rootPath, opts.baseBranch)
+          : await this.resolveBaseRef(opts.project.rootPath, opts.project.defaultBranch);
         await this.runExec('git', [
           '-C',
           opts.project.rootPath,
@@ -601,10 +611,9 @@ export class GitWorktreeService {
       targetPath = path.join(managedParent, candidate);
     }
 
-    const baseRef = await this.resolveBaseRef(
-      opts.project.rootPath,
-      opts.baseBranch ?? opts.project.defaultBranch,
-    );
+    const baseRef = opts.baseBranch
+      ? await this.requireExplicitBaseRef(opts.project.rootPath, opts.baseBranch)
+      : await this.resolveBaseRef(opts.project.rootPath, opts.project.defaultBranch);
 
     try {
       await this.runExec('git', [
@@ -1533,6 +1542,147 @@ export class GitWorktreeService {
     } catch {
       return false;
     }
+  }
+
+  public async getBranchCommitSummary(
+    worktreePath: string,
+    baseRef: string,
+  ): Promise<BranchCommitSummary | null> {
+    if (!fs.existsSync(worktreePath)) return null;
+    const branch = await this.getCurrentBranch(worktreePath);
+    const trimmedBase = baseRef.trim();
+    if (!trimmedBase) return null;
+
+    let resolvedBase: string | null = null;
+    for (const candidate of [trimmedBase, `origin/${trimmedBase}`]) {
+      if (await this.refExists(worktreePath, candidate)) {
+        resolvedBase = candidate;
+        break;
+      }
+    }
+    if (!resolvedBase) return null;
+
+    let commitsAhead = 0;
+    try {
+      const countRes = await this.runExec('git', [
+        '-C',
+        worktreePath,
+        'rev-list',
+        '--count',
+        `${resolvedBase}..HEAD`,
+      ]);
+      const parsed = Number.parseInt(countRes.stdout.trim(), 10);
+      commitsAhead = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return null;
+    }
+
+    let filesChanged = 0;
+    let insertions = 0;
+    let deletions = 0;
+    if (commitsAhead > 0) {
+      try {
+        const numstatRes = await this.runExec('git', [
+          '-C',
+          worktreePath,
+          'diff',
+          '--numstat',
+          `${resolvedBase}...HEAD`,
+        ]);
+        const changedFiles = new Set<string>();
+        const totals = parseNumstat(numstatRes.stdout, changedFiles);
+        filesChanged = changedFiles.size;
+        insertions = totals.insertions;
+        deletions = totals.deletions;
+      } catch {
+        // Best-effort diffstat
+      }
+    }
+
+    let pushed = false;
+    let unpushedCommits = commitsAhead;
+    if (branch) {
+      const remoteRef = `refs/remotes/origin/${branch}`;
+      const hasRemoteBranch = await this.refExists(worktreePath, remoteRef);
+      if (hasRemoteBranch) {
+        try {
+          const unpushedRes = await this.runExec('git', [
+            '-C',
+            worktreePath,
+            'rev-list',
+            '--count',
+            `${remoteRef}..HEAD`,
+          ]);
+          const parsed = Number.parseInt(unpushedRes.stdout.trim(), 10);
+          unpushedCommits = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+          pushed = unpushedCommits === 0;
+        } catch {
+          pushed = false;
+        }
+      }
+    }
+
+    return {
+      branch,
+      baseRef: resolvedBase,
+      commitsAhead,
+      filesChanged,
+      insertions,
+      deletions,
+      pushed,
+      unpushedCommits,
+    };
+  }
+
+  /**
+   * Counts commits on HEAD that are not reachable from any existing ref in
+   * `candidateRefs` (e.g. origin/<branch>, <defaultBranch>, origin/<defaultBranch>,
+   * or a parent branch). Returns 0 when HEAD is already integrated/pushed or
+   * when none of the candidate refs exist.
+   */
+  public async countUnintegratedCommits(
+    worktreePath: string,
+    candidateRefs: readonly string[],
+  ): Promise<number> {
+    if (!fs.existsSync(worktreePath)) return 0;
+    const existingRefs: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of candidateRefs) {
+      const ref = raw.trim();
+      if (!ref || seen.has(ref)) continue;
+      seen.add(ref);
+      if (await this.refExists(worktreePath, ref)) {
+        existingRefs.push(ref);
+      }
+    }
+    if (existingRefs.length === 0) return 0;
+    try {
+      const res = await this.runExec('git', [
+        '-C',
+        worktreePath,
+        'rev-list',
+        '--count',
+        'HEAD',
+        '--not',
+        ...existingRefs,
+      ]);
+      const parsed = Number.parseInt(res.stdout.trim(), 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private async requireExplicitBaseRef(repoRoot: string, explicitRef: string): Promise<string> {
+    const trimmed = explicitRef.trim();
+    if (!(await this.refExists(repoRoot, trimmed))) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Base branch or ref not found: ${trimmed}`,
+        400,
+      );
+    }
+    return trimmed;
   }
 
   private async resolveBaseRef(repoRoot: string, preferredRef: string): Promise<string> {

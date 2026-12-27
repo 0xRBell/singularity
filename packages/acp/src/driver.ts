@@ -105,6 +105,7 @@ export interface AcpSessionHandle {
   readonly activeModel?: string | null;
   readonly activeReasoningLevel?: string | null;
   readonly activeModeId?: string | null;
+  readonly optionWarnings?: string[];
   readonly stderrLog?: string[];
   isAlive?(): boolean;
   onEvent?(listener: (event: AcpTurnEvent) => void): () => void;
@@ -230,12 +231,30 @@ async function applyInitialSessionOptions(params: {
   catalog: ProviderModelCatalog;
   activeModel: string | null;
   activeReasoningLevel: string | null;
+  warnings: string[];
 }> {
   let catalog = params.catalog;
   let activeModel = catalog.currentModelId ?? null;
   let activeReasoningLevel = catalog.currentReasoningLevel ?? null;
+  const warnings: string[] = [];
 
-  const requestedModel = params.requestedModel?.trim() || null;
+  let requestedModel = params.requestedModel?.trim() || null;
+  if (requestedModel && catalog.models.length > 0) {
+    const lower = requestedModel.toLowerCase();
+    const matched =
+      catalog.models.find((m) => m.id === requestedModel) ??
+      catalog.models.find((m) => m.id.toLowerCase() === lower) ??
+      catalog.models.find((m) => m.name.toLowerCase() === lower);
+    if (matched) {
+      requestedModel = matched.id;
+    } else {
+      warnings.push(
+        `Requested model "${requestedModel}" is not in driver model catalog (${catalog.models.map((m) => m.id).join(', ')}); keeping active model "${activeModel ?? 'default'}".`,
+      );
+      requestedModel = null;
+    }
+  }
+
   if (requestedModel && requestedModel !== activeModel) {
     let applied = false;
     if (catalog.modelConfigId) {
@@ -276,22 +295,44 @@ async function applyInitialSessionOptions(params: {
           },
           { timeoutMs: params.timeoutMs },
         );
+        applied = true;
         activeModel = requestedModel;
         catalog = { ...catalog, currentModelId: requestedModel };
       } catch {
         // Agent does not support live model switching; keep negotiated model
       }
     }
+
+    if (!applied || (activeModel && activeModel !== requestedModel)) {
+      warnings.push(
+        `Requested model "${requestedModel}" could not be applied; active model is "${activeModel ?? 'default'}".`,
+      );
+    }
   }
 
-  const requestedReasoning = params.requestedReasoningLevel?.trim() || null;
+  let requestedReasoning = params.requestedReasoningLevel?.trim() || null;
   if (
     requestedReasoning &&
     catalog.reasoningConfigId &&
     requestedReasoning !== activeReasoningLevel
   ) {
-    const validReasoningIds = new Set(catalog.reasoningLevels.map((r) => r.id));
-    if (validReasoningIds.size === 0 || validReasoningIds.has(requestedReasoning)) {
+    if (catalog.reasoningLevels.length > 0) {
+      const lower = requestedReasoning.toLowerCase();
+      const matchedLevel =
+        catalog.reasoningLevels.find((r) => r.id === requestedReasoning) ??
+        catalog.reasoningLevels.find((r) => r.id.toLowerCase() === lower) ??
+        catalog.reasoningLevels.find((r) => r.name.toLowerCase() === lower);
+      if (matchedLevel) {
+        requestedReasoning = matchedLevel.id;
+      } else {
+        warnings.push(
+          `Requested effort "${requestedReasoning}" is not in driver reasoning catalog (${catalog.reasoningLevels.map((r) => r.id).join(', ')}); keeping active effort "${activeReasoningLevel ?? 'default'}".`,
+        );
+        requestedReasoning = null;
+      }
+    }
+
+    if (requestedReasoning && requestedReasoning !== activeReasoningLevel) {
       try {
         const res = await params.transport.request<AcpSetConfigOptionResult>(
           'session/set_config_option',
@@ -312,8 +353,15 @@ async function applyInitialSessionOptions(params: {
           activeReasoningLevel = requestedReasoning;
           catalog = { ...catalog, currentReasoningLevel: requestedReasoning };
         }
+        if (activeReasoningLevel && activeReasoningLevel !== requestedReasoning) {
+          warnings.push(
+            `Requested effort "${requestedReasoning}" was overridden by driver to "${activeReasoningLevel}".`,
+          );
+        }
       } catch {
-        // Tolerate agents that reject a reasoning level
+        warnings.push(
+          `Requested effort "${requestedReasoning}" could not be applied; active effort is "${activeReasoningLevel ?? 'default'}".`,
+        );
       }
     }
   }
@@ -325,7 +373,7 @@ async function applyInitialSessionOptions(params: {
     params.capabilities.supportsReasoningSelection = true;
   }
 
-  return { catalog, activeModel, activeReasoningLevel };
+  return { catalog, activeModel, activeReasoningLevel, warnings };
 }
 
 function findCodeModeConfigOption(
@@ -854,6 +902,7 @@ export class BaseAcpDriver implements ProviderDriver {
         modelCatalog: appliedOptions.catalog,
         activeModel: appliedOptions.activeModel,
         activeReasoningLevel: appliedOptions.activeReasoningLevel,
+        optionWarnings: appliedOptions.warnings,
         modeCatalog: appliedMode.modeCatalog,
         activeModeId: appliedMode.activeModeId,
         transport: spawned.transport,
@@ -976,6 +1025,7 @@ export class BaseAcpDriver implements ProviderDriver {
         modelCatalog: appliedOptions.catalog,
         activeModel: appliedOptions.activeModel,
         activeReasoningLevel: appliedOptions.activeReasoningLevel,
+        optionWarnings: appliedOptions.warnings,
         modeCatalog: appliedMode.modeCatalog,
         activeModeId: appliedMode.activeModeId,
         transport: spawned.transport,
