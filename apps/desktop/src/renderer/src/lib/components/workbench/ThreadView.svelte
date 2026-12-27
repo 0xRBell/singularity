@@ -594,13 +594,15 @@
         {/if}
       {/snippet}
 
-      {#snippet toolbarLeft()}
+      {#snippet plusMenuItems(menu)}
         <CodeSessionRefPicker
+          {menu}
           selectedIds={referencedCodeSessionIds}
           onToggle={toggleCodeSessionRef}
-          compact={true}
-          align="left"
         />
+      {/snippet}
+
+      {#snippet toolbarLeft()}
         <ModelPicker
           {selectedProfileId}
           {selectedModelId}

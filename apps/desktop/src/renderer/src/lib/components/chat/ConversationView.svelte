@@ -701,12 +701,12 @@
         {/if}
       {/snippet}
 
-      {#snippet toolbarLeft()}
+      {#snippet plusMenuItems(menu)}
         <CodeSessionRefPicker
+          {menu}
           selectedIds={referencedCodeSessionIds}
           onToggle={toggleCodeSessionRef}
           disabled={!conversation}
-          align="left"
         />
       {/snippet}
 

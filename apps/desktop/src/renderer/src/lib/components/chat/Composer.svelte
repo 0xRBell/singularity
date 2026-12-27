@@ -27,6 +27,13 @@
   export type ComposerVariant = 'floating' | 'nested' | 'compact';
   export type ComposerPopupPlacement = 'above' | 'below-overlay';
 
+  export interface ComposerPlusMenuContext {
+    activeSubpicker: string | null;
+    openSubpicker: (id: string) => void;
+    close: (options?: { focusTrigger?: boolean }) => void;
+    popupPlacement: ComposerPopupPlacement;
+  }
+
   interface Props {
     value?: string;
     placeholder?: string;
@@ -47,12 +54,14 @@
     showSkillTrigger?: boolean;
     showMentionTrigger?: boolean;
     mentionTriggerTitle?: string;
+    plusMenuTitle?: string;
     autofocus?: boolean;
     onSend?: () => void;
     attachmentsEnabled?: boolean;
     attachmentStrip?: Snippet;
     onAttachFiles?: (files: File[]) => void;
     header?: Snippet;
+    plusMenuItems?: Snippet<[ComposerPlusMenuContext]>;
     toolbarLeft?: Snippet;
     toolbarRight?: Snippet;
   }
@@ -77,12 +86,14 @@
     showSkillTrigger = true,
     showMentionTrigger = false,
     mentionTriggerTitle = 'Mention a Bot (@)',
+    plusMenuTitle,
     autofocus = false,
     onSend,
     attachmentsEnabled = false,
     attachmentStrip,
     onAttachFiles,
     header,
+    plusMenuItems,
     toolbarLeft,
     toolbarRight,
   }: Props = $props();
@@ -94,9 +105,11 @@
   let mentionIndex = $state(0);
   let skillIndex = $state(0);
   let plusMenuOpen = $state(false);
+  let plusMenuSubpicker = $state<string | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let dragActive = $state(false);
   let plusMenuEl = $state<HTMLDivElement | null>(null);
+  let plusButtonEl = $state<HTMLButtonElement | null>(null);
   let promptHistoryState = $state(createPromptHistoryState());
   let lastResetKey = '';
   let suppressNextLineBreak = false;
@@ -158,8 +171,22 @@
 
   let hasAutocomplete = $derived(mentionCandidates.length > 0 || skillCandidates.length > 0);
   let activeListLine = $derived(detectListLine(value, cursorPos));
-  let hasPlusMenu = $derived(showSkillTrigger || showMentionTrigger);
+  let hasPlusMenu = $derived(showSkillTrigger || showMentionTrigger || Boolean(plusMenuItems));
   let mentionMenuLabel = $derived(mentionTriggerTitle.replace(/\s*\(@\)\s*$/, ''));
+  let plusButtonTitle = $derived.by(() => {
+    if (plusMenuTitle) return plusMenuTitle;
+    if (plusMenuItems) return 'Insert';
+    if (showSkillTrigger && showMentionTrigger) return 'Insert skill or mention';
+    if (showSkillTrigger) return 'Insert skill';
+    if (showMentionTrigger) return mentionMenuLabel;
+    return 'Insert';
+  });
+  let plusMenuContext = $derived<ComposerPlusMenuContext>({
+    activeSubpicker: plusMenuSubpicker,
+    openSubpicker: openPlusSubpicker,
+    close: closePlusMenu,
+    popupPlacement,
+  });
 
   function syncComposerSize(): void {
     if (!textareaEl) return;
@@ -228,6 +255,15 @@
     scrollTop = 0;
     mentionIndex = 0;
     skillIndex = 0;
+    plusMenuOpen = false;
+    plusMenuSubpicker = null;
+  });
+
+  $effect(() => {
+    if (disabled && plusMenuOpen) {
+      plusMenuOpen = false;
+      plusMenuSubpicker = null;
+    }
   });
 
   $effect(() => {
@@ -281,9 +317,63 @@
     restoreCaret(value.length);
   }
 
+  function openPlusSubpicker(id: string): void {
+    if (disabled) return;
+    plusMenuOpen = true;
+    plusMenuSubpicker = id;
+  }
+
+  function closePlusMenu(options?: { focusTrigger?: boolean }): void {
+    plusMenuOpen = false;
+    plusMenuSubpicker = null;
+    if (options?.focusTrigger) {
+      queueMicrotask(() => plusButtonEl?.focus());
+    }
+  }
+
+  function togglePlusMenu(): void {
+    if (disabled) return;
+    if (plusMenuOpen) {
+      closePlusMenu();
+    } else {
+      plusMenuOpen = true;
+      plusMenuSubpicker = null;
+    }
+  }
+
+  function handlePlusMenuKeydown(e: KeyboardEvent): void {
+    if (!plusMenuOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePlusMenu({ focusTrigger: true });
+      return;
+    }
+    if (plusMenuSubpicker !== null || !plusMenuEl) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      const items = Array.from(
+        plusMenuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+      );
+      if (items.length === 0) return;
+      e.preventDefault();
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+      let nextIndex = 0;
+      if (e.key === 'ArrowDown') {
+        nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+      } else if (e.key === 'ArrowUp') {
+        nextIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+      } else if (e.key === 'Home') {
+        nextIndex = 0;
+      } else if (e.key === 'End') {
+        nextIndex = items.length - 1;
+      }
+      items[nextIndex]?.focus();
+    }
+  }
+
   export function insertTrigger(token: '@' | '/'): void {
     if (disabled) return;
-    plusMenuOpen = false;
+    closePlusMenu();
     const next = appendComposerTrigger(value, token);
     value = next.text;
     promptHistoryState = createPromptHistoryState();
@@ -291,17 +381,19 @@
   }
 
   function handleWindowClick(e: MouseEvent): void {
-    if (!plusMenuOpen) return;
+    if (!plusMenuOpen || !plusMenuEl) return;
+    const path = e.composedPath?.() ?? [];
     const target = e.target as Node | null;
-    if (plusMenuEl && target && !plusMenuEl.contains(target)) {
-      plusMenuOpen = false;
+    if (!path.includes(plusMenuEl) && (!target || !plusMenuEl.contains(target))) {
+      closePlusMenu();
     }
   }
 
   function handleWindowKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape' && plusMenuOpen) {
       e.preventDefault();
-      plusMenuOpen = false;
+      e.stopPropagation();
+      closePlusMenu({ focusTrigger: true });
     }
   }
 
@@ -602,13 +694,15 @@
         {#if hasPlusMenu}
           <div bind:this={plusMenuEl} class="relative shrink-0">
             <button
+              bind:this={plusButtonEl}
               type="button"
               {disabled}
-              onclick={() => (plusMenuOpen = !plusMenuOpen)}
+              onclick={togglePlusMenu}
+              onkeydown={handlePlusMenuKeydown}
               aria-haspopup="menu"
               aria-expanded={plusMenuOpen}
               aria-label="Insert"
-              title="Insert skill or mention"
+              title={plusButtonTitle}
               class="{triggerButtonClass} {plusMenuOpen
                 ? 'bg-base-300/80 text-base-content'
                 : ''}"
@@ -621,43 +715,52 @@
             </button>
 
             {#if plusMenuOpen}
-              <div
-                role="menu"
-                aria-label="Insert into message"
-                class="floating-panel absolute left-0 z-40 w-48 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {popupPlacement ===
-                'below-overlay'
-                  ? 'top-full mt-2'
-                  : 'bottom-full mb-2'}"
-              >
-                {#if showSkillTrigger}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onclick={() => insertTrigger('/')}
-                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
-                  >
-                    <span class="flex items-center gap-2">
-                      <Slash class="h-3.5 w-3.5 text-base-content/60" />
-                      <span>Skill</span>
-                    </span>
-                    <kbd class="font-mono-tabular text-[10px] text-base-content/40">/</kbd>
-                  </button>
-                {/if}
-                {#if showMentionTrigger}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onclick={() => insertTrigger('@')}
-                    class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content"
-                  >
-                    <span class="flex items-center gap-2">
-                      <AtSign class="h-3.5 w-3.5 text-base-content/60" />
-                      <span>{mentionMenuLabel}</span>
-                    </span>
-                    <kbd class="font-mono-tabular text-[10px] text-base-content/40">@</kbd>
-                  </button>
-                {/if}
-              </div>
+              {#if plusMenuSubpicker === null}
+                <div
+                  role="menu"
+                  tabindex="-1"
+                  aria-label="Insert into message"
+                  onkeydown={handlePlusMenuKeydown}
+                  class="floating-panel absolute left-0 z-40 w-48 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5 {popupPlacement ===
+                  'below-overlay'
+                    ? 'top-full mt-2'
+                    : 'bottom-full mb-2'}"
+                >
+                  {#if showSkillTrigger}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => insertTrigger('/')}
+                      class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus-visible:bg-base-300/65 focus-visible:text-base-content focus-visible:outline-none"
+                    >
+                      <span class="flex items-center gap-2">
+                        <Slash class="h-3.5 w-3.5 text-base-content/60" />
+                        <span>Skill</span>
+                      </span>
+                      <kbd class="font-mono-tabular text-[10px] text-base-content/40">/</kbd>
+                    </button>
+                  {/if}
+                  {#if showMentionTrigger}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => insertTrigger('@')}
+                      class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] text-base-content/85 transition-colors hover:bg-base-300/65 hover:text-base-content focus-visible:bg-base-300/65 focus-visible:text-base-content focus-visible:outline-none"
+                    >
+                      <span class="flex items-center gap-2">
+                        <AtSign class="h-3.5 w-3.5 text-base-content/60" />
+                        <span>{mentionMenuLabel}</span>
+                      </span>
+                      <kbd class="font-mono-tabular text-[10px] text-base-content/40">@</kbd>
+                    </button>
+                  {/if}
+                  {#if plusMenuItems}
+                    {@render plusMenuItems(plusMenuContext)}
+                  {/if}
+                </div>
+              {:else if plusMenuItems}
+                {@render plusMenuItems(plusMenuContext)}
+              {/if}
             {/if}
           </div>
         {/if}
