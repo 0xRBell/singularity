@@ -1,0 +1,2504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Singularity — Orchestration Model</title>
+  <script>
+    (function () {
+      try {
+        var saved = window.localStorage.getItem('singularity-docs-theme');
+        if (saved === 'singularity-light' || saved === 'singularity-dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+          return;
+        }
+      } catch (_) {}
+      var prefersDark =
+        window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute(
+        'data-theme',
+        prefersDark ? 'singularity-dark' : 'singularity-light'
+      );
+    })();
+  </script>
+  <style>
+    /* ==========================================================================
+       Singularity Design Tokens (aligned with apps/desktop/src/renderer/src/app.css)
+       ========================================================================== */
+    :root,
+    [data-theme='singularity-light'] {
+      color-scheme: light;
+      --bg-canvas: #fafafa;
+      --bg-canvas: oklch(98.4% 0.003 260);
+      --bg-surface: #ffffff;
+      --bg-surface: oklch(100% 0 0);
+      --bg-subtle: #eceef2;
+      --bg-subtle: oklch(94.5% 0.006 260);
+      --bg-code: #f4f5f8;
+      --bg-code: oklch(96.4% 0.004 260);
+      --bg-hover: rgba(23, 24, 28, 0.045);
+
+      --ink-primary: #17181c;
+      --ink-primary: oklch(18.5% 0.008 260);
+      --ink-secondary: #4a4d57;
+      --ink-secondary: color-mix(in oklch, var(--ink-primary) 72%, transparent);
+      --ink-muted: #767a87;
+      --ink-muted: color-mix(in oklch, var(--ink-primary) 48%, transparent);
+
+      --border-hairline: rgba(23, 24, 28, 0.1);
+      --border-hairline: color-mix(in oklch, var(--ink-primary) 10%, transparent);
+      --border-strong: rgba(23, 24, 28, 0.17);
+      --border-strong: color-mix(in oklch, var(--ink-primary) 18%, transparent);
+
+      --accent-cobalt: #3258e8;
+      --accent-cobalt: oklch(53% 0.215 262);
+      --accent-cobalt-soft: rgba(50, 88, 232, 0.09);
+      --accent-cobalt-soft: color-mix(in oklch, var(--accent-cobalt) 10%, transparent);
+      --accent-cobalt-border: rgba(50, 88, 232, 0.28);
+      --accent-cobalt-border: color-mix(in oklch, var(--accent-cobalt) 28%, transparent);
+
+      --semantic-emerald: #198754;
+      --semantic-emerald: oklch(55% 0.15 155);
+      --semantic-emerald-soft: color-mix(in oklch, var(--semantic-emerald) 10%, transparent);
+      --semantic-amber: #b4690e;
+      --semantic-amber: oklch(60% 0.16 75);
+      --semantic-amber-soft: color-mix(in oklch, var(--semantic-amber) 11%, transparent);
+      --semantic-rose: #c93242;
+      --semantic-rose: oklch(57% 0.2 18);
+      --semantic-rose-soft: color-mix(in oklch, var(--semantic-rose) 10%, transparent);
+      --semantic-violet: #7c3aed;
+      --semantic-violet: oklch(52% 0.22 303);
+      --semantic-violet-soft: color-mix(in oklch, var(--semantic-violet) 10%, transparent);
+
+      --ambient-core: rgba(59, 108, 255, 0.09);
+      --ambient-mid: rgba(96, 140, 255, 0.035);
+      --panel-shadow: 0 10px 28px -16px rgba(15, 23, 42, 0.12), 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+
+      /* SVG diagram tokens */
+      --svg-bg: var(--bg-surface);
+      --svg-lane: #f6f7fa;
+      --svg-lane: oklch(97.2% 0.004 260);
+      --svg-node: #ffffff;
+      --svg-node-muted: #f2f4f8;
+      --svg-stroke: rgba(23, 24, 28, 0.18);
+      --svg-arrow: #5a6070;
+    }
+
+    [data-theme='singularity-dark'] {
+      color-scheme: dark;
+      --bg-canvas: #090a0e;
+      --bg-canvas: oklch(11.8% 0.005 260);
+      --bg-surface: #111319;
+      --bg-surface: oklch(15.8% 0.006 260);
+      --bg-subtle: #1c1f28;
+      --bg-subtle: oklch(21.5% 0.008 260);
+      --bg-code: #0e1016;
+      --bg-code: oklch(13.8% 0.005 260);
+      --bg-hover: rgba(236, 238, 243, 0.06);
+
+      --ink-primary: #eceef3;
+      --ink-primary: oklch(94.5% 0.005 260);
+      --ink-secondary: #adb2c0;
+      --ink-secondary: color-mix(in oklch, var(--ink-primary) 72%, transparent);
+      --ink-muted: #787e8e;
+      --ink-muted: color-mix(in oklch, var(--ink-primary) 48%, transparent);
+
+      --border-hairline: rgba(236, 238, 243, 0.1);
+      --border-hairline: color-mix(in oklch, var(--ink-primary) 10%, transparent);
+      --border-strong: rgba(236, 238, 243, 0.18);
+      --border-strong: color-mix(in oklch, var(--ink-primary) 18%, transparent);
+
+      --accent-cobalt: #567bff;
+      --accent-cobalt: oklch(64% 0.2 262);
+      --accent-cobalt-soft: rgba(86, 123, 255, 0.14);
+      --accent-cobalt-soft: color-mix(in oklch, var(--accent-cobalt) 15%, transparent);
+      --accent-cobalt-border: rgba(86, 123, 255, 0.36);
+      --accent-cobalt-border: color-mix(in oklch, var(--accent-cobalt) 35%, transparent);
+
+      --semantic-emerald: #3dd68c;
+      --semantic-emerald: oklch(72% 0.15 155);
+      --semantic-emerald-soft: color-mix(in oklch, var(--semantic-emerald) 14%, transparent);
+      --semantic-amber: #f0b44c;
+      --semantic-amber: oklch(80% 0.15 78);
+      --semantic-amber-soft: color-mix(in oklch, var(--semantic-amber) 14%, transparent);
+      --semantic-rose: #f26c78;
+      --semantic-rose: oklch(69% 0.18 18);
+      --semantic-rose-soft: color-mix(in oklch, var(--semantic-rose) 14%, transparent);
+      --semantic-violet: #b688ff;
+      --semantic-violet: oklch(70% 0.19 303);
+      --semantic-violet-soft: color-mix(in oklch, var(--semantic-violet) 14%, transparent);
+
+      --ambient-core: rgba(42, 82, 230, 0.2);
+      --ambient-mid: rgba(26, 50, 152, 0.07);
+      --panel-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.7), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
+
+      --svg-bg: var(--bg-surface);
+      --svg-lane: #141720;
+      --svg-lane: oklch(14% 0.006 260);
+      --svg-node: #181c26;
+      --svg-node-muted: #1f2431;
+      --svg-stroke: rgba(236, 238, 243, 0.18);
+      --svg-arrow: #969eb2;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto,
+        sans-serif;
+      font-size: 14px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--bg-canvas);
+      color: var(--ink-primary);
+    }
+
+    a {
+      color: var(--accent-cobalt);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    a:focus-visible,
+    button:focus-visible {
+      outline: 2px solid var(--accent-cobalt);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+
+    code,
+    pre,
+    .mono {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco,
+        Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    code {
+      font-size: 0.875em;
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      border-radius: 6px;
+      padding: 0.1em 0.38em;
+      color: var(--ink-primary);
+    }
+
+    pre {
+      margin: 1rem 0;
+      padding: 1rem 1.15rem;
+      background-color: var(--bg-code);
+      border: 1px solid var(--border-hairline);
+      border-radius: 12px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.58;
+      color: var(--ink-primary);
+    }
+    pre code {
+      background: transparent;
+      border: 0;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    /* Layout Shell: Floating Left Rail + Document Canvas */
+    .shell {
+      display: grid;
+      grid-template-columns: 272px minmax(0, 1fr);
+      gap: 28px;
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 28px 72px;
+      align-items: start;
+    }
+
+    .rail {
+      position: sticky;
+      top: 20px;
+      max-height: calc(100vh - 40px);
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: 16px;
+      box-shadow: var(--panel-shadow);
+      overflow: hidden;
+    }
+
+    .rail-header {
+      padding: 16px 16px 14px;
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background-color: var(--accent-cobalt-soft);
+      border: 1px solid var(--accent-cobalt-border);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: var(--accent-cobalt);
+    }
+
+    .brand-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+      line-height: 1.2;
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      line-height: 1.2;
+    }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-subtle);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out;
+      flex-shrink: 0;
+    }
+
+    .theme-btn:hover {
+      border-color: var(--border-strong);
+      background-color: var(--bg-hover);
+    }
+
+    .toc-scroll {
+      padding: 12px 10px 14px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .toc-group-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      padding: 10px 10px 4px;
+    }
+    .toc-group-label:first-child {
+      padding-top: 2px;
+    }
+
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .toc-link {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-size: 12.75px;
+      color: var(--ink-secondary);
+      text-decoration: none;
+      transition: background-color 130ms ease-out, color 130ms ease-out;
+    }
+
+    .toc-link:hover {
+      text-decoration: none;
+      background-color: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .toc-link.active {
+      background-color: var(--accent-cobalt-soft);
+      color: var(--accent-cobalt);
+      font-weight: 600;
+    }
+
+    .toc-num {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 18px;
+    }
+    .toc-link.active .toc-num {
+      color: var(--accent-cobalt);
+    }
+
+    .rail-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Mobile top control bar (hidden on desktop) */
+    .mobile-bar {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding: 10px 16px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-hairline);
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .mobile-nav-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-subtle);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    /* Main Content Column */
+    .main {
+      min-width: 0;
+      max-width: 960px;
+    }
+
+    /* Hero Banner with restrained cobalt wash */
+    .hero {
+      position: relative;
+      padding: 36px 36px 32px;
+      border-radius: 16px;
+      background-color: var(--bg-surface);
+      background-image: radial-gradient(
+        ellipse 62% 56% at 50% 0%,
+        var(--ambient-core) 0%,
+        var(--ambient-mid) 52%,
+        transparent 80%
+      );
+      border: 1px solid var(--border-hairline);
+      box-shadow: var(--panel-shadow);
+      margin-bottom: 28px;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent-cobalt);
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: 30px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      color: var(--ink-primary);
+    }
+
+    .hero-lead {
+      margin: 0 0 22px;
+      font-size: 15px;
+      line-height: 1.62;
+      color: var(--ink-secondary);
+      max-width: 74ch;
+    }
+
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-subtle);
+      color: var(--ink-secondary);
+    }
+
+    .pill-cobalt {
+      background-color: var(--accent-cobalt-soft);
+      border-color: var(--accent-cobalt-border);
+      color: var(--accent-cobalt);
+    }
+    .pill-emerald {
+      background-color: var(--semantic-emerald-soft);
+      border-color: color-mix(in oklch, var(--semantic-emerald) 30%, transparent);
+      color: var(--semantic-emerald);
+    }
+    .pill-amber {
+      background-color: var(--semantic-amber-soft);
+      border-color: color-mix(in oklch, var(--semantic-amber) 32%, transparent);
+      color: var(--semantic-amber);
+    }
+    .pill-rose {
+      background-color: var(--semantic-rose-soft);
+      border-color: color-mix(in oklch, var(--semantic-rose) 30%, transparent);
+      color: var(--semantic-rose);
+    }
+    .pill-violet {
+      background-color: var(--semantic-violet-soft);
+      border-color: color-mix(in oklch, var(--semantic-violet) 30%, transparent);
+      color: var(--semantic-violet);
+    }
+
+    /* Sections & Typography */
+    section.doc-section {
+      padding: 28px 32px;
+      margin-bottom: 22px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: 16px;
+      scroll-margin-top: 24px;
+    }
+
+    .section-kicker {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent-cobalt);
+      margin-bottom: 4px;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--ink-primary);
+    }
+
+    h3 {
+      margin: 24px 0 8px;
+      font-size: 15.5px;
+      font-weight: 600;
+      letter-spacing: -0.012em;
+      color: var(--ink-primary);
+    }
+
+    h4 {
+      margin: 16px 0 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    p {
+      margin: 0 0 12px;
+      color: var(--ink-secondary);
+    }
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    strong {
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    ul,
+    ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--ink-secondary);
+    }
+    li {
+      margin-bottom: 6px;
+    }
+    li:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Callouts */
+    .callout {
+      margin: 16px 0;
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-code);
+      border-left: 3px solid var(--accent-cobalt);
+    }
+    .callout.amber {
+      border-left-color: var(--semantic-amber);
+    }
+    .callout.rose {
+      border-left-color: var(--semantic-rose);
+    }
+    .callout.emerald {
+      border-left-color: var(--semantic-emerald);
+    }
+    .callout-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .callout p {
+      font-size: 13.25px;
+      margin: 0;
+    }
+
+    /* Cards & Grids */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin: 16px 0;
+    }
+    .card-grid.three {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .card {
+      padding: 16px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-canvas);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .card p,
+    .card li {
+      font-size: 13px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      margin: 14px 0 18px;
+      border: 1px solid var(--border-hairline);
+      border-radius: 12px;
+      overflow-x: auto;
+      background-color: var(--bg-canvas);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      text-align: left;
+    }
+
+    th {
+      padding: 10px 13px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-muted);
+      background-color: var(--bg-code);
+      border-bottom: 1px solid var(--border-hairline);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      vertical-align: top;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    td:first-child {
+      color: var(--ink-primary);
+    }
+
+    /* Diagram Figures */
+    .diagram-card {
+      margin: 18px 0 20px;
+      border: 1px solid var(--border-hairline);
+      border-radius: 14px;
+      background-color: var(--bg-canvas);
+      overflow: hidden;
+    }
+
+    .diagram-header {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-hairline);
+      background-color: var(--bg-code);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .diagram-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .diagram-tag {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .diagram-body {
+      padding: 16px;
+      overflow-x: auto;
+      background-color: var(--svg-bg);
+    }
+
+    .diagram-body svg {
+      display: block;
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+    }
+
+    .diagram-caption {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 12.25px;
+      color: var(--ink-muted);
+      background-color: var(--bg-code);
+    }
+
+    /* SVG typography helpers */
+    .svg-label {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+      fill: var(--ink-primary);
+    }
+    .svg-sub {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+      fill: var(--ink-secondary);
+    }
+    .svg-muted {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+      fill: var(--ink-muted);
+    }
+    .svg-mono {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+      fill: var(--ink-secondary);
+    }
+
+    /* Step timeline for wave walkthrough */
+    .timeline {
+      list-style: none;
+      padding: 0;
+      margin: 16px 0;
+      border-left: 1px solid var(--border-strong);
+      margin-left: 10px;
+    }
+    .timeline > li {
+      position: relative;
+      padding: 0 0 18px 22px;
+      margin: 0;
+    }
+    .timeline > li:last-child {
+      padding-bottom: 0;
+    }
+    .timeline > li::before {
+      content: '';
+      position: absolute;
+      left: -5.5px;
+      top: 5px;
+      width: 10px;
+      height: 10px;
+      border-radius: 9999px;
+      background-color: var(--accent-cobalt);
+      border: 2px solid var(--bg-surface);
+    }
+    .timeline-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .timeline-title {
+      font-size: 13.75px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    /* Source file references */
+    .src-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 10px 0 16px;
+    }
+    .src-chip {
+      font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background-color: var(--bg-code);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-muted);
+    }
+
+    /* Code block header with copy button */
+    .code-wrap {
+      position: relative;
+      margin: 14px 0;
+    }
+    .code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      border-bottom: 0;
+      border-radius: 12px 12px 0 0;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+    .code-wrap pre {
+      margin-top: 0;
+      border-radius: 0 0 12px 12px;
+    }
+    .copy-btn {
+      padding: 3px 9px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-surface);
+      color: var(--ink-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 130ms ease-out, color 130ms ease-out;
+    }
+    .copy-btn:hover {
+      color: var(--ink-primary);
+      border-color: var(--border-strong);
+    }
+
+    /* Footer */
+    footer.doc-footer {
+      padding: 18px 24px;
+      border-radius: 14px;
+      border: 1px solid var(--border-hairline);
+      background-color: var(--bg-surface);
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1060px) {
+      .mobile-bar {
+        display: flex;
+      }
+      .shell {
+        grid-template-columns: 1fr;
+        padding: 16px 16px 56px;
+      }
+      .rail {
+        display: none;
+        position: fixed;
+        top: 56px;
+        left: 16px;
+        right: 16px;
+        max-height: calc(100vh - 76px);
+        z-index: 40;
+      }
+      .rail.open {
+        display: flex;
+      }
+      .card-grid,
+      .card-grid.three {
+        grid-template-columns: 1fr;
+      }
+      section.doc-section,
+      .hero {
+        padding: 22px 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="mobile-bar">
+    <button type="button" class="mobile-nav-btn" id="mobile-toc-toggle" aria-expanded="false" aria-controls="toc-rail">
+      <span>Contents</span>
+    </button>
+    <span class="brand-title">Singularity Orchestration Model</span>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="Toggle Light and Dark theme">
+      <span data-theme-label>Theme</span>
+    </button>
+  </div>
+
+  <div class="shell">
+    <!-- Sticky Floating Left Rail -->
+    <aside class="rail" id="toc-rail" aria-label="Table of contents">
+      <div class="rail-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="8" cy="8" r="2" fill="currentColor" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">Singularity</div>
+            <div class="brand-sub">Orchestration Model</div>
+          </div>
+        </div>
+        <button type="button" class="theme-btn" data-theme-toggle aria-label="Toggle Light and Dark theme">
+          <span data-theme-icon aria-hidden="true"></span>
+          <span data-theme-label>Theme</span>
+        </button>
+      </div>
+
+      <nav class="toc-scroll">
+        <div class="toc-group-label">Foundations</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#mental-model"><span class="toc-num">01</span>Mental Model &amp; Vocabulary</a></li>
+          <li><a class="toc-link" href="#topology-diagram"><span class="toc-num">02</span>End-to-End Topology</a></li>
+        </ul>
+
+        <div class="toc-group-label">Orchestration Layers</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#layer-conversation"><span class="toc-num">03</span>Conversation &amp; Multi-Bot</a></li>
+          <li><a class="toc-link" href="#layer-bot-agents"><span class="toc-num">04</span>Bot-Managed Agents</a></li>
+          <li><a class="toc-link" href="#layer-agent-tree"><span class="toc-num">05</span>Agent Trees &amp; Waves</a></li>
+          <li><a class="toc-link" href="#layer-worktrees"><span class="toc-num">06</span>Worktrees, Git &amp; PRs</a></li>
+          <li><a class="toc-link" href="#layer-autonomy"><span class="toc-num">07</span>Autonomy &amp; Approval Gate</a></li>
+          <li><a class="toc-link" href="#layer-acp-recovery"><span class="toc-num">08</span>ACP Runtime &amp; Recovery</a></li>
+        </ul>
+
+        <div class="toc-group-label">Reference &amp; Examples</div>
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#reference-tools"><span class="toc-num">09</span>MCP Tool &amp; Limit Reference</a></li>
+          <li><a class="toc-link" href="#concrete-examples"><span class="toc-num">10</span>Brief &amp; Wave Walkthrough</a></li>
+        </ul>
+      </nav>
+
+      <div class="rail-footer">
+        <span class="mono">docs/orchestration-model.html</span>
+        <span>Offline-ready</span>
+      </div>
+    </aside>
+
+    <!-- Main Document -->
+    <main class="main">
+      <!-- Hero -->
+      <header class="hero">
+        <div class="hero-eyebrow">Architecture Reference &middot; Grounded in Live Code &amp; ADRs</div>
+        <h1>Singularity Orchestration Model</h1>
+        <p class="hero-lead">
+          How Singularity coordinates a human operator, persistent AI <strong>Bots</strong>, task-scoped
+          <strong>Agent</strong> trees, isolated git <strong>Worktrees</strong>, and bring-your-own-subscription
+          ACP <strong>Sessions</strong> inside a local-first daemon—without surrendering state ownership,
+          permission boundaries, or token budgets to any single provider.
+        </p>
+        <div class="hero-meta">
+          <span class="pill pill-cobalt">Singularity-Owned State &amp; Trees</span>
+          <span class="pill">ACP-First BYO-Sub</span>
+          <span class="pill">6 Orchestration Layers</span>
+          <span class="pill">ADR-0002 &ndash; ADR-0017</span>
+          <span class="pill">GLOSSARY.md Canonical</span>
+        </div>
+      </header>
+
+      <!-- 01. Mental Model & Vocabulary -->
+      <section class="doc-section" id="mental-model">
+        <div class="section-kicker">Section 01 &middot; Foundations</div>
+        <h2>Mental Model &amp; Canonical Vocabulary</h2>
+        <p>
+          Singularity separates <strong>who remembers and coordinates with the human</strong> from
+          <strong>who executes isolated, task-scoped work</strong>. All durable records—conversations,
+          <strong>Agent</strong> trees, <strong>Briefs</strong>, <strong>Pull Request Bindings</strong>,
+          <strong>Approvals</strong>, <strong>Checklists</strong>, and pending wakes—live in Singularity's
+          headless daemon (<code>apps/daemon</code>) behind typed Repository interfaces
+          (<code>packages/storage</code>), while underlying provider CLIs execute individual turns over
+          the Agent Client Protocol (<code>packages/acp</code>).
+        </p>
+
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Bots — Persistent Teammates</span>
+              <span class="pill pill-cobalt">Ongoing Context</span>
+            </div>
+            <p>
+              A <strong>Bot</strong> has a durable identity (<code>@slug</code>), home directory
+              (<code>bots/&lt;slug&gt;/</code>), memory, instructions, <strong>Autonomy Policy</strong>,
+              and default <strong>Provider Profile</strong>. Bots collaborate with the human and peer Bots
+              in <strong>Direct Chats</strong>, <strong>Channels</strong>, and <strong>Threads</strong>,
+              hold automatic <strong>read-only</strong> access to registered <strong>Projects</strong> and
+              managed <strong>Worktrees</strong> of trees they own, and dispatch/steer <strong>Agent</strong>
+              trees—never mutating repositories directly.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Agents — Fresh-Context Workers</span>
+              <span class="pill pill-emerald">Task-Scoped</span>
+            </div>
+            <p>
+              An <strong>Agent</strong> (stored internally as a <code>code_sessions</code> record) is a
+              single uniform worker type (<code>lifecycle: 'collaborative'</code>, ADR-0016). It executes
+              under any <strong>Provider Profile</strong>, optionally mounts isolated git
+              <strong>Worktrees</strong> under per-Worktree write locks (or runs repo-less for research,
+              analysis, writing, or MCP work), and may spawn 1&ndash;12 child <strong>Agents</strong> in
+              ordered waves.
+            </p>
+          </div>
+        </div>
+
+        <div class="callout">
+          <div class="callout-title">Canonical Terms vs. Internal Code Names</div>
+          <p>
+            This document uses the canonical product terms from <code>GLOSSARY.md</code> (bolded where
+            introduced) and notes internal identifiers in monospace. In particular, the user-facing
+            <strong>Agent</strong> concept maps to the internal <code>code_sessions</code> table,
+            <code>CodeSessionOrchestrator</code>, and MCP tools such as <code>launch_code_session</code>
+            and <code>spawn_code_session</code>. There is no <code>Consult</code> type and no
+            <code>Orchestrator</code> session mode.
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Glossary Term</th>
+                <th>Internal Code / Wire Identifier</th>
+                <th>Orchestration Role</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Workspace</strong></td>
+                <td><code>workspaces</code>, <code>workspaceId</code></td>
+                <td>Top-level tenant scope holding all Bots, Channels, Projects, Agents, Routines, Services, and limits.</td>
+              </tr>
+              <tr>
+                <td><strong>Actor</strong></td>
+                <td><code>ActorRef</code> (<code>human | bot | routine | service | connector</code>)</td>
+                <td>Typed identity attached to every message, Approval, Routine run, and audit event.</td>
+              </tr>
+              <tr>
+                <td><strong>Bot</strong></td>
+                <td><code>bots</code>, <code>@slug</code>, <code>singularity-harness</code></td>
+                <td>Persistent teammate in Direct Chats/Channels/Threads; manages Agent trees via harness MCP tools.</td>
+              </tr>
+              <tr>
+                <td><strong>Agent</strong></td>
+                <td><code>code_sessions</code> (<code>cs_*</code>), <code>singularity-code-session</code></td>
+                <td>Uniform task-scoped fresh-context worker (repo-backed with Worktrees or repo-less).</td>
+              </tr>
+              <tr>
+                <td><strong>Agent Reference</strong></td>
+                <td>Message attachment pointer</td>
+                <td>Read-only pointer to an Agent attached to a chat message so a Bot can inspect its context.</td>
+              </tr>
+              <tr>
+                <td><strong>Brief</strong></td>
+                <td><code>CodeBrief</code>, <code>briefJson</code></td>
+                <td>Immutable snapshot assignment written at dispatch or spawn (goal, owns, constraints, acceptance, decisions, skills).</td>
+              </tr>
+              <tr>
+                <td><strong>Project / Worktree</strong></td>
+                <td><code>projects</code>, <code>worktrees</code> (<code>mounted | managed</code>)</td>
+                <td>Registered local git repo and single-HEAD checkouts; managed Worktrees live in <code>~/.singularity/worktrees/</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Provider Profile / Driver</strong></td>
+                <td><code>provider_profiles</code>, <code>ProviderDriver</code></td>
+                <td>Configured BYO-subscription instance of an ACP runtime (<code>agy</code>, <code>claude-acp</code>, <code>codex-acp</code>, <code>opencode</code>, <code>grok</code>, <code>custom-acp</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>Session / Session Handoff</strong></td>
+                <td><code>SessionPool</code>, <code>&lt;session_handoff&gt;</code></td>
+                <td>Live ACP subprocess for one context; deterministic history rehydration when switching Provider Profiles or resuming.</td>
+              </tr>
+              <tr>
+                <td><strong>Autonomy Policy / Approval</strong></td>
+                <td><code>AutonomyPolicy</code>, <code>CodeAutonomyPolicy</code>, <code>approvals</code></td>
+                <td>Permission posture (Bot: <code>ask | workspace_auto | full_auto</code>; Agent: <code>code_default | code_loose</code>) and pending human decisions.</td>
+              </tr>
+              <tr>
+                <td><strong>Checklist</strong></td>
+                <td><code>ChecklistSchema</code>, ACP <code>plan</code></td>
+                <td>Agent-maintained, human-read-only progress list derived from native ACP <code>plan</code> or normalized tool calls.</td>
+              </tr>
+              <tr>
+                <td><strong>Pull Request Binding</strong></td>
+                <td><code>pull_request_bindings</code></td>
+                <td>Persisted <code>(host, owner, repo, number)</code> identity + status snapshot surviving archive and Worktree removal.</td>
+              </tr>
+              <tr>
+                <td><strong>Routine / Service</strong></td>
+                <td><code>routines</code>, <code>services</code></td>
+                <td>Scheduled/event-driven triggers (deterministic pre-check before Bot wake) and always-on supervised local processes.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 02. End-to-End Topology Diagram -->
+      <section class="doc-section" id="topology-diagram">
+        <div class="section-kicker">Section 02 &middot; System Map</div>
+        <h2>End-to-End Orchestration Topology</h2>
+        <p>
+          Every orchestration path runs through the local control plane (<code>apps/daemon</code> on
+          <code>127.0.0.1:43010</code>, with external webhooks isolated on port <code>43020</code>).
+          The Electron desktop client (<code>apps/desktop</code>) renders live turns, Approvals, and
+          Agent trees over HTTP/WebSocket without ever touching SQLite or ACP subprocesses directly.
+        </p>
+
+        <figure class="diagram-card">
+          <div class="diagram-header">
+            <span class="diagram-title">Diagram 1 &mdash; End-to-End Orchestration Topology</span>
+            <span class="diagram-tag">Human &harr; Bots &harr; Agent Trees &harr; Worktrees &amp; ACP</span>
+          </div>
+          <div class="diagram-body">
+            <svg viewBox="0 0 920 510" role="img" aria-labelledby="diag1-title diag1-desc">
+              <title id="diag1-title">Singularity End-to-End Orchestration Topology</title>
+              <desc id="diag1-desc">Shows how Human, Routines, and Connectors enter the Singularity daemon, communicate with persistent Bots in Conversations, dispatch and steer uniform Agent trees, and execute in isolated managed Worktrees via ACP Provider Profiles.</desc>
+              <defs>
+                <marker id="arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--svg-arrow)" />
+                </marker>
+                <marker id="arr-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent-cobalt)" />
+                </marker>
+                <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-emerald)" />
+                </marker>
+                <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-amber)" />
+                </marker>
+              </defs>
+
+              <!-- Lane 1: Human & External Triggers -->
+              <rect x="12" y="14" width="166" height="482" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="26" y="38" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">ACTORS &amp; TRIGGERS</text>
+
+              <rect x="24" y="54" width="142" height="86" rx="10" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" stroke-width="1.3" />
+              <text x="34" y="76" font-size="12.5" font-weight="600" class="svg-label">Human Operator</text>
+              <text x="34" y="93" font-size="10.5" class="svg-sub">apps/desktop (UI)</text>
+              <text x="34" y="109" font-size="10" class="svg-muted">Chats, Approvals,</text>
+              <text x="34" y="123" font-size="10" class="svg-muted">Agent canvas, Stop All</text>
+
+              <rect x="24" y="160" width="142" height="72" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="34" y="182" font-size="12.5" font-weight="600" class="svg-label">Routines</text>
+              <text x="34" y="199" font-size="10" class="svg-muted">Cron / Webhook :43020</text>
+              <text x="34" y="214" font-size="10" class="svg-muted">Deterministic check</text>
+
+              <rect x="24" y="250" width="142" height="68" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="34" y="272" font-size="12.5" font-weight="600" class="svg-label">Connectors</text>
+              <text x="34" y="289" font-size="10" class="svg-muted">External messaging</text>
+              <text x="34" y="304" font-size="10" class="svg-muted">into Channels/Routines</text>
+
+              <rect x="24" y="338" width="142" height="72" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="34" y="360" font-size="12.5" font-weight="600" class="svg-label">Services</text>
+              <text x="34" y="377" font-size="10" class="svg-muted">Supervised local procs</text>
+              <text x="34" y="392" font-size="9.5" class="svg-mono">call_service (0 LLM)</text>
+
+              <rect x="24" y="428" width="142" height="54" rx="10" fill="var(--accent-cobalt-soft)" stroke="var(--accent-cobalt-border)" />
+              <text x="34" y="449" font-size="11" font-weight="600" fill="var(--accent-cobalt)">SQLite + Workspace</text>
+              <text x="34" y="466" font-size="9" class="svg-mono">~/.singularity/ + FS</text>
+
+              <!-- Lane 2: Conversation & Multi-Bot Plane -->
+              <rect x="196" y="14" width="224" height="482" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="210" y="38" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">CONVERSATION &amp; BOT PLANE</text>
+
+              <rect x="210" y="54" width="196" height="122" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="220" y="75" font-size="10.2" font-weight="600" class="svg-label">Direct Chats &middot; Channels &middot; Threads</text>
+              <rect x="220" y="88" width="82" height="34" rx="8" fill="var(--accent-cobalt-soft)" stroke="var(--accent-cobalt-border)" />
+              <text x="234" y="109" font-size="11.5" font-weight="600" fill="var(--accent-cobalt)">@bot-a</text>
+              <rect x="312" y="88" width="82" height="34" rx="8" fill="var(--svg-node-muted)" stroke="var(--svg-stroke)" />
+              <text x="326" y="109" font-size="11.5" font-weight="600" class="svg-label">@bot-b</text>
+              <text x="220" y="141" font-size="9" class="svg-mono">@mentions &middot; ping_bot &middot; delegate</text>
+              <text x="220" y="158" font-size="10" class="svg-muted">maxAutonomousHops (default 6)</text>
+
+              <rect x="210" y="194" width="196" height="94" rx="10" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" stroke-width="1.2" />
+              <text x="220" y="214" font-size="11.5" font-weight="600" class="svg-label">singularity-harness MCP</text>
+              <text x="220" y="232" font-size="9.5" class="svg-mono">launch_code_session (1&ndash;12)</text>
+              <text x="220" y="247" font-size="9.2" class="svg-mono">steer / read / archive_code</text>
+              <text x="220" y="262" font-size="9.2" class="svg-mono">register_project &middot; read_text</text>
+              <text x="220" y="277" font-size="9.5" class="svg-muted">RO access to registered Projects</text>
+
+              <rect x="210" y="306" width="196" height="84" rx="10" fill="var(--svg-node)" stroke="var(--semantic-amber)" stroke-opacity="0.55" />
+              <text x="220" y="326" font-size="11.5" font-weight="600" class="svg-label">BotSdlcOrchestrator</text>
+              <text x="220" y="343" font-size="9.8" class="svg-muted">Persisted botPendingWakes</text>
+              <text x="220" y="358" font-size="9.8" class="svg-muted">botAutonomousCycleLimit (6)</text>
+              <text x="220" y="373" font-size="9.8" class="svg-muted">codeSpawnPause (default 8)</text>
+
+              <rect x="210" y="408" width="196" height="74" rx="10" fill="var(--svg-node)" stroke="var(--semantic-rose)" stroke-opacity="0.55" />
+              <text x="220" y="428" font-size="11.5" font-weight="600" class="svg-label">ApprovalGate</text>
+              <text x="220" y="444" font-size="9.5" class="svg-muted">Bot: ask / workspace_auto / full</text>
+              <text x="220" y="458" font-size="9.5" class="svg-muted">Agent: code_default / code_loose</text>
+              <text x="220" y="472" font-size="9" class="svg-mono">+ standing forceAsk guardrails</text>
+
+              <!-- Lane 3: Agent Tree Plane -->
+              <rect x="438" y="14" width="232" height="482" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="452" y="38" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">SINGULARITY-OWNED AGENT TREES</text>
+
+              <rect x="452" y="54" width="204" height="86" rx="10" fill="var(--svg-node)" stroke="var(--semantic-emerald)" stroke-width="1.3" />
+              <text x="462" y="75" font-size="12" font-weight="600" class="svg-label">Root Agent (cs_root)</text>
+              <text x="462" y="92" font-size="10" class="svg-muted">Snapshot Brief + optional Skills</text>
+              <text x="462" y="107" font-size="9.2" class="svg-mono">linkedBotId &middot; code_loose/def</text>
+              <text x="462" y="124" font-size="10" fill="var(--semantic-emerald)">message_manager &rarr; Bot</text>
+
+              <rect x="452" y="168" width="96" height="82" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="462" y="189" font-size="11.5" font-weight="600" class="svg-label">Child 1</text>
+              <text x="462" y="205" font-size="9.5" class="svg-muted">Brief + owns A</text>
+              <text x="462" y="219" font-size="9.5" class="svg-mono">code_loose</text>
+              <text x="462" y="234" font-size="9.5" class="svg-muted">Claude / Codex</text>
+
+              <rect x="560" y="168" width="96" height="82" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="570" y="189" font-size="11.5" font-weight="600" class="svg-label">Child 2</text>
+              <text x="570" y="205" font-size="9.5" class="svg-muted">Brief + owns B</text>
+              <text x="570" y="219" font-size="9.5" class="svg-mono">code_loose</text>
+              <text x="570" y="234" font-size="9.5" class="svg-muted">Any Driver</text>
+
+              <!-- Tree parent-child edges -->
+              <line x1="510" y1="140" x2="500" y2="165" stroke="var(--semantic-emerald)" stroke-width="1.4" marker-end="url(#arr-emerald)" marker-start="url(#arr-emerald)" />
+              <line x1="595" y1="140" x2="606" y2="165" stroke="var(--semantic-emerald)" stroke-width="1.4" marker-end="url(#arr-emerald)" marker-start="url(#arr-emerald)" />
+              <text x="519" y="158" font-size="9.5" class="svg-mono">parent &harr; child</text>
+
+              <rect x="452" y="270" width="204" height="92" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="462" y="290" font-size="11.5" font-weight="600" class="svg-label">Agent MCP Servers (Scoped)</text>
+              <text x="462" y="308" font-size="9.5" class="svg-mono">singularity-code-session:</text>
+              <text x="462" y="322" font-size="9.2" class="svg-muted">spawn, message, manager, archive</text>
+              <text x="462" y="339" font-size="9.5" class="svg-mono">singularity-code-git:</text>
+              <text x="462" y="353" font-size="9.2" class="svg-muted">push_worktree, open_pull_request</text>
+
+              <rect x="452" y="380" width="204" height="102" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="462" y="401" font-size="11.5" font-weight="600" class="svg-label">Lifecycle &amp; Bindings</text>
+              <text x="462" y="419" font-size="9.8" class="svg-muted">&bull; codeSessionPendingWakes</text>
+              <text x="462" y="434" font-size="9.8" class="svg-muted">&bull; Pull Request Bindings &amp; Rollup</text>
+              <text x="462" y="449" font-size="9.8" class="svg-muted">&bull; AgentVacuum (PR / 24h TTL)</text>
+              <text x="462" y="464" font-size="9.8" class="svg-muted">&bull; Native-ACP Checklists (RO)</text>
+
+              <!-- Lane 4: Isolation, Worktrees & ACP Execution -->
+              <rect x="688" y="14" width="220" height="482" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="702" y="38" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">ISOLATION &amp; ACP RUNTIME</text>
+
+              <rect x="702" y="54" width="192" height="104" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="712" y="75" font-size="11.5" font-weight="600" class="svg-label">Managed Worktrees</text>
+              <text x="712" y="92" font-size="9.5" class="svg-mono">~/.singularity/worktrees/</text>
+              <text x="712" y="108" font-size="9.8" class="svg-muted">&bull; 1 writer lock per Worktree</text>
+              <text x="712" y="123" font-size="9.8" class="svg-muted">&bull; Branch: singularity/&lt;slug&gt;</text>
+              <text x="712" y="138" font-size="9.8" class="svg-muted">&bull; Repo-less: scratch + shared/</text>
+
+              <rect x="702" y="176" width="192" height="94" rx="10" fill="var(--svg-node)" stroke="var(--semantic-rose)" stroke-opacity="0.45" />
+              <text x="712" y="196" font-size="11.5" font-weight="600" class="svg-label">ExecutionIsolator</text>
+              <text x="712" y="213" font-size="9.8" class="svg-muted">macOS Seatbelt (sandbox-exec)</text>
+              <text x="712" y="228" font-size="9.2" class="svg-muted">Denies ~/.ssh, ~/.config/gh, keys</text>
+              <text x="712" y="242" font-size="9.2" class="svg-muted">~/.singularity/, peer private/</text>
+              <text x="712" y="257" font-size="9.2" class="svg-mono">Host git/gh via code-git MCP</text>
+
+              <rect x="702" y="288" width="192" height="114" rx="10" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" />
+              <text x="712" y="309" font-size="11.5" font-weight="600" class="svg-label">SessionPool &amp; ACP Drivers</text>
+              <text x="712" y="326" font-size="9.8" class="svg-muted">JSON-RPC stdio &middot; 15m idle park</text>
+              <text x="712" y="342" font-size="9.5" class="svg-mono">agy &middot; claude-acp &middot; codex-acp</text>
+              <text x="712" y="357" font-size="9.5" class="svg-mono">opencode &middot; grok &middot; custom-acp</text>
+              <text x="712" y="374" font-size="9.8" class="svg-muted">session/load or Session Handoff</text>
+              <text x="712" y="389" font-size="9.8" class="svg-muted">12 msgs / 12k chars handoff</text>
+
+              <rect x="702" y="418" width="192" height="64" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="712" y="439" font-size="11.5" font-weight="600" class="svg-label">Boot Crash Recovery</text>
+              <text x="712" y="455" font-size="9.5" class="svg-muted">Interrupt turns, release locks,</text>
+              <text x="712" y="469" font-size="9.5" class="svg-muted">restore splits &amp; drain wakes</text>
+
+              <!-- Cross-lane Arrows -->
+              <!-- Human -> Conversations -->
+              <line x1="166" y1="88" x2="207" y2="88" stroke="var(--accent-cobalt)" stroke-width="1.6" marker-end="url(#arr-cobalt)" />
+              <!-- Routines -> Conversations -->
+              <path d="M 166 196 L 185 196 L 185 128 L 207 128" fill="none" stroke="var(--svg-arrow)" stroke-width="1.3" marker-end="url(#arr-muted)" />
+              <!-- Connectors -> Conversations -->
+              <path d="M 166 284 L 188 284 L 188 144 L 207 144" fill="none" stroke="var(--svg-arrow)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-muted)" />
+              <!-- Bot -> Root Agent (launch/steer) -->
+              <path d="M 406 226 L 428 226 L 428 96 L 449 96" fill="none" stroke="var(--accent-cobalt)" stroke-width="1.6" marker-end="url(#arr-cobalt)" />
+              <!-- Root Agent -> BotSdlcOrchestrator (wakes/escalations) -->
+              <path d="M 452 122 L 432 122 L 432 346 L 409 346" fill="none" stroke="var(--semantic-amber)" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-amber)" />
+              <!-- Agent Tree -> Worktrees -->
+              <line x1="656" y1="100" x2="699" y2="100" stroke="var(--svg-arrow)" stroke-width="1.4" marker-end="url(#arr-muted)" />
+              <!-- Child -> Seatbelt / ACP -->
+              <path d="M 656 212 L 699 212" fill="none" stroke="var(--svg-arrow)" stroke-width="1.4" marker-end="url(#arr-muted)" />
+              <!-- Agent MCP -> ACP -->
+              <path d="M 656 328 L 699 328" fill="none" stroke="var(--accent-cobalt)" stroke-width="1.4" marker-end="url(#arr-cobalt)" />
+            </svg>
+          </div>
+          <figcaption class="diagram-caption">
+            <strong>Dataflow invariants:</strong> Bots dispatch and steer Agent trees via <code>singularity-harness</code>
+            and receive summary-only batched wakes via <code>BotSdlcOrchestrator</code>; Agents write only inside
+            their own locked <strong>Worktrees</strong> (under Seatbelt isolation) and escalate upward without joining
+            <strong>Channels</strong>.
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- 03. Layer 1: Conversation & Multi-Bot Orchestration -->
+      <section class="doc-section" id="layer-conversation">
+        <div class="section-kicker">Section 03 &middot; Layer 1</div>
+        <h2>Conversation &amp; Multi-Bot Orchestration</h2>
+        <div class="src-row">
+          <span class="src-chip">apps/daemon/src/orchestrator.ts</span>
+          <span class="src-chip">apps/daemon/src/mentions.ts</span>
+          <span class="src-chip">apps/daemon/src/harness-mcp.ts</span>
+          <span class="src-chip">packages/acp/src/handoff.ts</span>
+        </div>
+        <p>
+          Conversations are owned by Singularity in three shapes: <strong>Direct Chats</strong> (1:1 human
+          and Bot), <strong>Channels</strong> (human and multiple Bots), and <strong>Threads</strong>
+          (focused sub-conversations branched off a message). Every human prompt mints a fresh
+          <code>traceId</code> with <code>hopCount = 0</code>.
+        </p>
+
+        <h3>@Mention Routing &amp; Safe Parsing</h3>
+        <p>
+          <code>parseBotMentions()</code> in <code>mentions.ts</code> extracts unique lowercase
+          <code>@slug</code> handles (and <code>@all</code>) in order of appearance while ignoring
+          fenced code blocks (<code>```</code> / <code>~~~</code>), inline code spans, markdown link
+          destinations, bare URLs, email prefixes (<code>alice@researcher</code>), scoped package paths
+          (<code>@types/node</code>), and domain suffixes (<code>@example.com</code>). When a Bot's
+          completed message in a <strong>Channel</strong> or <strong>Thread</strong> mentions eligible
+          peer member Bots, the orchestrator queues turns for each mentioned peer under the active
+          <code>traceId</code> budget.
+        </p>
+
+        <h3>Explicit Peer Tools: <code>ping_bot</code> vs. <code>delegate_to_bot</code></h3>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>ping_bot</code></span>
+              <span class="pill pill-cobalt">Visible Handoff</span>
+            </div>
+            <p>
+              Hands off a message visibly inside a <strong>Channel</strong> or <strong>Thread</strong>
+              (defaults to the current conversation; refuses <strong>Direct Chats</strong> and self-pings).
+              Verifies the caller is a member of the target Channel/Thread, automatically adds the target
+              Bot as a member if needed, increments the shared <code>traceId</code> hop count, and queues
+              the target Bot's turn.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>delegate_to_bot</code></span>
+              <span class="pill pill-violet">Subtask + Summary</span>
+            </div>
+            <p>
+              Delegates a focused subtask to a peer Bot inside that peer's <strong>Direct Chat</strong>
+              and awaits its structured summary response. Supports an optional
+              <code>providerProfileId</code> override for cross-provider delegation, includes an ancestor
+              deadlock check (<code>isSessionOccupiedByAncestorTurn</code>) to prevent circular blocking,
+              and charges the same <code>traceId</code> hop budget.
+            </p>
+          </div>
+        </div>
+
+        <h3>Autonomous Hop Guardrail (<code>maxAutonomousHops</code>)</h3>
+        <p>
+          Each <code>traceId</code> tracks <code>hopsUsed</code> against
+          <code>workspace.maxAutonomousHops</code> (default <code>6</code>, configurable
+          <code>1&ndash;50</code>). Before dispatching any Bot-to-Bot <code>@mention</code>,
+          <code>ping_bot</code>, or <code>delegate_to_bot</code> turn, the orchestrator checks
+          <code>nextHopCount &gt;= budget.maxHops</code>. When reached, the trigger is parked in
+          <code>budget.pausedTriggers</code>, the daemon broadcasts <code>trace.hop_limit_reached</code>
+          over WebSocket, and no further autonomous Bot turns fire until the human explicitly grants
+          additional hops (incrementing the budget by another <code>maxAutonomousHops</code>).
+        </p>
+
+        <h3>Cross-Provider Interleaving via Session Handoff</h3>
+        <p>
+          Because an ACP <strong>Session</strong> belongs to a single provider subprocess (ADR-0002),
+          switching a conversation's <strong>Provider Profile</strong>, rehydrating a parked session on
+          a <strong>Driver</strong> without <code>session/load</code>, or resuming an interrupted turn
+          uses <code>buildHandoffContextPack()</code> (<code>packages/acp/src/handoff.ts</code>). It
+          deterministically constructs a bounded <code>&lt;session_handoff&gt;</code> prefix containing:
+        </p>
+        <ul>
+          <li>Up to <strong>12 recent messages</strong> (<code>DEFAULT_HANDOFF_MAX_MESSAGES</code>) capped at <strong>12,000 characters</strong> (<code>DEFAULT_HANDOFF_MAX_CHARS</code>), walking backwards from newest turns so recent context is always preserved.</li>
+          <li>Compact summaries of action blocks (edited files, tool calls with status/output snippets, delegation summaries) and <strong>Attachment</strong> paths.</li>
+          <li>An open <strong>Checklist</strong> block if unresolved items exist (<code>formatChecklistForHandoff</code>).</li>
+          <li>An older-history digest (participants, touched files, tools invoked, first/last prompts, plus an optional Workspace archive markdown path) when history exceeds the window.</li>
+        </ul>
+
+        <h3>Deterministic Automation: Routines &amp; Services</h3>
+        <p>
+          <strong>Routines</strong> trigger on schedules, webhooks (isolated port <code>43020</code>), or
+          local events and can run cheap deterministic pre-check scripts before waking a <strong>Bot</strong>
+          (with unattended approval modes such as <code>deny_on_timeout</code> or
+          <code>scoped_allowlist</code>). Always-on local workloads run as supervised
+          <strong>Services</strong> under <code>services/&lt;slug&gt;/service.json</code>; Bots register
+          or start them via <code>propose_service</code> and invoke them over localhost HTTP via
+          <code>call_service</code> without burning LLM turns.
+        </p>
+      </section>
+
+      <!-- 04. Layer 2: Bot-Managed Agent Orchestration -->
+      <section class="doc-section" id="layer-bot-agents">
+        <div class="section-kicker">Section 04 &middot; Layer 2</div>
+        <h2>Bot-Managed Agent Orchestration</h2>
+        <div class="src-row">
+          <span class="src-chip">apps/daemon/src/bot-sdlc-orchestrator.ts</span>
+          <span class="src-chip">apps/daemon/src/harness-mcp.ts</span>
+          <span class="src-chip">docs/adr/0010</span>
+          <span class="src-chip">docs/adr/0016</span>
+          <span class="src-chip">docs/adr/0017</span>
+        </div>
+        <p>
+          Per <strong>ADR-0016</strong>, Singularity has one uniform <strong>Agent</strong> model and
+          makes <strong>Bots</strong> first-class managers over <strong>Agent</strong> trees. A Bot
+          retains the long-lived human relationship, Workspace memory, and high-level planning while
+          dispatching fresh-context <strong>Agents</strong> configured per <strong>Brief</strong>
+          (Provider Profile, model, effort, and <strong>Skills</strong>).
+        </p>
+
+        <h3>Read-Only Project &amp; Worktree Visibility for Bots</h3>
+        <p>
+          When a Bot's isolation policy is built (<code>HarnessMcpServer.isolationPolicyFor</code>), the
+          daemon dynamically grants the Bot <strong>read-only</strong> filesystem access to:
+        </p>
+        <ul>
+          <li>Every registered <strong>Project</strong> root path in the Workspace (so a Bot can inspect codebases and ground its <strong>Briefs</strong> before dispatching).</li>
+          <li>Every mounted <strong>Worktree</strong> belonging to an active <strong>Agent</strong> tree whose root has <code>linkedBotId === bot.id</code> (so a Bot can review diffs and landed commits).</li>
+        </ul>
+        <p>
+          Repository writes remain strictly forbidden for Bots—all code edits occur inside
+          <strong>Agents</strong> under per-Worktree write locks. Registering a new git repository via
+          <code>register_project</code> always creates a standalone <code>project_register</code>
+          <strong>Approval</strong>; the Project is never created until the human approves.
+        </p>
+
+        <h3>Dispatch, Steer, Read, Archive &amp; Unlink</h3>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>launch_code_session</code></span>
+              <span class="pill pill-cobalt">1&ndash;12 Roots</span>
+            </div>
+            <p>
+              Dispatches 1&ndash;12 root <strong>Agents</strong> with validated snapshot
+              <strong>Briefs</strong> and optional <strong>Skills</strong>. Passing <code>projectId</code>
+              creates a managed <strong>Worktree</strong> on an isolated branch (checking that
+              <code>baseBranch</code> exists and <code>branch</code> is not already checked out).
+              Omitting <code>projectId</code> launches a <strong>repo-less Agent</strong> for research,
+              analysis, writing, or MCP workflows. Dispatches serialize per
+              <code>botId:conversationId</code>.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>steer_code_session</code> &amp; <code>read_code_session</code></span>
+              <span class="pill">Tree-Scoped</span>
+            </div>
+            <p>
+              A Bot may steer or read <em>any</em> <strong>Agent</strong> (root or descendant) whose tree
+              root has <code>linkedBotId === bot.id</code>. Steering starts a turn with
+              <code>authorKind: 'bot'</code> (and cannot change provider, model, effort, or
+              <code>autonomyPolicy</code>; setting <code>code_loose</code> via PATCH returns
+              <code>403</code> for non-humans). Reading returns a compact summary—omitting raw tool-call
+              streams and blocks to keep Bot context lean.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>archive_code_session</code></span>
+              <span class="pill pill-emerald">Clean Cleanup</span>
+            </div>
+            <p>
+              Archives any finished Agent (and its subtree) in a tree the Bot manages, removing clean
+              managed <strong>Worktrees</strong> while preserving transcripts and
+              <strong>Pull Request Bindings</strong>. Refuses if any active member in the subtree is
+              <code>running</code>, <code>waiting_approval</code>, has pending Approvals, or has
+              uncommitted changes (<code>DIRTY_WORKTREES</code>).
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Unlinking from Chat (ADR-0010)</span>
+              <span class="pill">Non-Destructive</span>
+            </div>
+            <p>
+              Removing an Agent from a chat's session list persists <code>linkedConversationId = null</code>
+              while keeping <code>linkedBotId</code>, running execution, pending Approvals, and steering
+              authority intact. Later steering never silently re-links the conversation; if a wake fires
+              for an unlinked Agent, <code>resolveWakeDestination()</code> routes it to the Bot's
+              <strong>Direct Chat</strong>.
+            </p>
+          </div>
+        </div>
+
+        <h3>Persisted Batched Auto-Wakes &amp; Cycle Guardrails</h3>
+        <p>
+          <code>BotSdlcOrchestrator</code> records root outcomes in SQLite
+          (<code>botPendingWakes</code>) and batches them into a single compact update turn when the
+          managing Bot is idle:
+        </p>
+        <ul>
+          <li><strong>Wake triggers</strong>: Root <code>completed</code> or <code>failed</code> turns <em>only</em> when <code>lastTurnInitiator === 'bot'</code> (manual human turns on an Agent canvas never auto-wake the Bot), plus explicit root <code>message_manager</code> escalations/updates.</li>
+          <li><strong>Summary-only payload</strong>: Each wake item carries title, session ID, branch, git diff stat, Primary Pull Request glance/URL, Checklist progress, and a bounded summary/error/message snippet (600 chars for summaries/errors, 1,200 chars for messages), plus a list of still-running managed roots.</li>
+          <li><strong>Unattended cycle cap (<code>botAutonomousCycleLimit</code>)</strong>: Tracked per <code>(botId, conversationId)</code> in <code>botAutonomousState</code> (default <code>6</code>, range <code>1&ndash;50</code>). Reaching the cap marks <code>cyclePaused = true</code> and broadcasts <code>bot.cycle_limit_reached</code>; pending wakes wait safely in SQLite until the human clicks Continue, Dismiss, or sends any message in the conversation (<code>onHumanConversationActivity</code> resets counters and drains pending wakes).</li>
+          <li><strong>Unattended dispatch cap (<code>codeSpawnPause</code>)</strong>: For <code>full_auto</code> Bots, <code>unattendedDispatchCount + batch.length &gt; codeSpawnPause</code> (default <code>8</code>) pauses behind a <code>code_spawn_continue</code> Approval.</li>
+        </ul>
+      </section>
+
+      <!-- 05. Layer 3: Agent Tree & Wave Orchestration -->
+      <section class="doc-section" id="layer-agent-tree">
+        <div class="section-kicker">Section 05 &middot; Layer 3</div>
+        <h2>Agent Trees &amp; Wave Orchestration</h2>
+        <div class="src-row">
+          <span class="src-chip">apps/daemon/src/code/code-session-orchestrator.ts</span>
+          <span class="src-chip">apps/daemon/src/code/code-tree-orchestrator.ts</span>
+          <span class="src-chip">apps/daemon/src/code/orchestration-protocol.ts</span>
+          <span class="src-chip">apps/daemon/src/code/code-session-mcp.ts</span>
+          <span class="src-chip">apps/daemon/src/code/agent-vacuum.ts</span>
+        </div>
+        <p>
+          Per <strong>ADR-0004</strong>, Singularity owns the <strong>Agent</strong> tree
+          (<code>parentCodeSessionId</code>) rather than relying on provider-specific subagents. Every
+          Agent receives a session-scoped <code>singularity-code-session</code> MCP server (authenticated
+          by a <code>csm_*</code> bearer token) and never receives <code>singularity-harness</code>
+          Bot/Workspace control-plane tools.
+        </p>
+
+        <h3>Wave Spawning &amp; Snapshot Briefs</h3>
+        <p>
+          <code>ORCHESTRATION_PROTOCOL</code> is injected into Agent system prompts, guiding Agents to
+          work solo on small tasks or propose wave-by-wave splits of <strong>1&ndash;12 children</strong>
+          via <code>spawn_code_session</code>:
+        </p>
+        <ul>
+          <li><strong>Snapshot Briefs (ADR-0006)</strong>: Each child's opening turn receives its formatted <code>CodeBrief</code> (goal, owns, constraints, acceptance check, shared decisions, optional project/baseBranch, and resolved <strong>Skill</strong> <code>SKILL.md</code> paths). There is no shared mutable plan file; the parent transcript is the living plan, and later changes reach a child only via <code>message_code_session</code>.</li>
+          <li><strong>Non-blocking <code>owns</code> overlap detection</strong>: <code>detectOwnsOverlapWarnings()</code> normalizes path globs and detects exact or parent/child path overlaps across sibling specs. Overlaps are surfaced as warnings (both in tool output and inside editable Approval cards) without hard-blocking the spawn.</li>
+          <li><strong>Base branch &amp; profile inheritance</strong>: If <code>baseBranch</code> is omitted on a child targeting the parent's Project, Singularity branches from the parent's <strong>Default Worktree</strong> live HEAD (failing with <code>409 PARENT_HEAD_UNAVAILABLE</code> if detached); otherwise it uses the Project's <code>defaultBranch</code>. Provider defaults to the parent's profile, and model/effort fall back to <code>profile.childDefaultModel</code> / <code>profile.childDefaultReasoningLevel</code>.</li>
+          <li><strong>Authorization &amp; unattended spawn limit</strong>: A Supervised (<code>code_default</code>) parent calling <code>spawn_code_session</code> raises one editable <code>code_split</code> Approval and appends a <code>## Proposed split</code> note to the parent transcript. An Auto (<code>code_loose</code>) parent spawns immediately—every child starts in <code>code_loose</code> (ADR-0017)—until the root's <code>unattendedSpawnCount</code> would exceed <code>codeSpawnPause</code> (default <code>8</code>), which broadcasts <code>code_session.spawn_paused</code> and raises <code>code_spawn_continue</code>.</li>
+        </ul>
+
+        <!-- Diagram 2: Wave Dispatch / Split Approval & Batched Auto-Wake Lifecycle -->
+        <figure class="diagram-card">
+          <div class="diagram-header">
+            <span class="diagram-title">Diagram 2 &mdash; Wave Dispatch, Split Approval &amp; Batched Auto-Wake Lifecycle</span>
+            <span class="diagram-tag">Upfront Authorization &rarr; Parallel Execution &rarr; Persisted Wake Batching</span>
+          </div>
+          <div class="diagram-body">
+            <svg viewBox="0 0 920 490" role="img" aria-labelledby="diag2-title diag2-desc">
+              <title id="diag2-title">Wave Dispatch, Split Approval and Batched Auto-Wake Lifecycle</title>
+              <desc id="diag2-desc">Sequence diagram showing Human, Managing Bot, ApprovalGate, Root Agent, and parallel Child Agents across upfront approval, wave execution, queued wakes, cycle limit check, and clean archival.</desc>
+              <defs>
+                <marker id="d2-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent-cobalt)" />
+                </marker>
+                <marker id="d2-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-emerald)" />
+                </marker>
+                <marker id="d2-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-amber)" />
+                </marker>
+                <marker id="d2-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--svg-arrow)" />
+                </marker>
+              </defs>
+
+              <!-- Lifelines Header -->
+              <rect x="20" y="16" width="128" height="36" rx="9" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" />
+              <text x="84" y="38" text-anchor="middle" font-size="12" font-weight="600" class="svg-label">Human</text>
+
+              <rect x="192" y="16" width="144" height="36" rx="9" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" />
+              <text x="264" y="38" text-anchor="middle" font-size="12" font-weight="600" class="svg-label">Managing Bot</text>
+
+              <rect x="380" y="16" width="152" height="36" rx="9" fill="var(--svg-node)" stroke="var(--semantic-amber)" stroke-opacity="0.6" />
+              <text x="456" y="38" text-anchor="middle" font-size="12" font-weight="600" class="svg-label">ApprovalGate / Daemon</text>
+
+              <rect x="576" y="16" width="144" height="36" rx="9" fill="var(--svg-node)" stroke="var(--semantic-emerald)" stroke-opacity="0.7" />
+              <text x="648" y="38" text-anchor="middle" font-size="12" font-weight="600" class="svg-label">Root Agent</text>
+
+              <rect x="758" y="16" width="144" height="36" rx="9" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="830" y="38" text-anchor="middle" font-size="11.5" font-weight="600" class="svg-label">Wave Children (1..N)</text>
+
+              <!-- Vertical Lifelines -->
+              <line x1="84" y1="52" x2="84" y2="472" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+              <line x1="264" y1="52" x2="264" y2="472" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+              <line x1="456" y1="52" x2="456" y2="472" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+              <line x1="648" y1="52" x2="648" y2="472" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+              <line x1="832" y1="52" x2="832" y2="472" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+              <!-- Step 1: Human prompt -->
+              <line x1="84" y1="80" x2="258" y2="80" stroke="var(--accent-cobalt)" stroke-width="1.5" marker-end="url(#d2-cobalt)" />
+              <text x="170" y="73" text-anchor="middle" font-size="10.5" class="svg-label">1. Feature goal in Chat</text>
+
+              <!-- Step 2: Bot dispatches -->
+              <line x1="264" y1="108" x2="450" y2="108" stroke="var(--accent-cobalt)" stroke-width="1.5" marker-end="url(#d2-cobalt)" />
+              <text x="357" y="101" text-anchor="middle" font-size="10.5" class="svg-mono">2. launch_code_session(1..12)</text>
+
+              <!-- Step 3: Upfront Approval band -->
+              <rect x="64" y="122" width="430" height="48" rx="8" fill="var(--semantic-amber-soft)" stroke="var(--semantic-amber)" stroke-opacity="0.45" />
+              <text x="76" y="139" font-size="10.5" font-weight="600" fill="var(--semantic-amber)">Upfront Gate (ask / workspace_auto)</text>
+              <text x="76" y="153" font-size="9.5" class="svg-sub">1 editable code_dispatch Approval (with overlap warnings)</text>
+              <text x="76" y="165" font-size="9.5" class="svg-muted">full_auto skips gate until codeSpawnPause (8)</text>
+
+              <!-- Step 4: Launch root in code_loose -->
+              <line x1="456" y1="190" x2="642" y2="190" stroke="var(--semantic-emerald)" stroke-width="1.6" marker-end="url(#d2-emerald)" />
+              <text x="549" y="183" text-anchor="middle" font-size="10.5" class="svg-label">3. Launch Root (code_loose + Brief)</text>
+
+              <!-- Step 5: Root spawns Wave 1 children -->
+              <line x1="648" y1="220" x2="826" y2="220" stroke="var(--semantic-emerald)" stroke-width="1.6" marker-end="url(#d2-emerald)" />
+              <text x="738" y="213" text-anchor="middle" font-size="10.5" class="svg-mono">4. spawn_code_session(Wave 1)</text>
+              <text x="738" y="235" text-anchor="middle" font-size="9.5" class="svg-muted">Separate Worktrees + Snapshot Briefs (code_loose)</text>
+
+              <!-- Step 6: Parallel execution box -->
+              <rect x="740" y="248" width="170" height="36" rx="8" fill="var(--svg-node)" stroke="var(--semantic-emerald)" stroke-opacity="0.55" />
+              <text x="825" y="264" text-anchor="middle" font-size="10.5" font-weight="600" class="svg-label">Parallel Wave 1 Turns</text>
+              <text x="825" y="278" text-anchor="middle" font-size="9" class="svg-muted">Locks + Seatbelt + forceAsk</text>
+
+              <!-- Step 7: Child wakes batched to Root -->
+              <line x1="832" y1="306" x2="654" y2="306" stroke="var(--svg-arrow)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#d2-muted)" />
+              <text x="742" y="299" text-anchor="middle" font-size="10" class="svg-mono">5. codeSessionPendingWakes (batched)</text>
+              <text x="742" y="321" text-anchor="middle" font-size="9.5" class="svg-muted">child_completed / child_failed &rarr; Root inspects diffs</text>
+
+              <!-- Step 8: Root integrates & archives children -->
+              <rect x="562" y="334" width="172" height="34" rx="8" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="648" y="349" text-anchor="middle" font-size="10" font-weight="600" class="svg-label">Inspect / Wave N+1 / PR</text>
+              <text x="648" y="362" text-anchor="middle" font-size="9" class="svg-mono">archive_code_session(child)</text>
+
+              <!-- Step 9: Root settles -> botPendingWakes -->
+              <line x1="648" y1="392" x2="462" y2="392" stroke="var(--semantic-amber)" stroke-width="1.6" marker-end="url(#d2-amber)" />
+              <text x="554" y="385" text-anchor="middle" font-size="10" class="svg-label">6. Root settles / message_manager</text>
+
+              <!-- Step 10: Batched wake to Bot -->
+              <line x1="456" y1="422" x2="270" y2="422" stroke="var(--semantic-amber)" stroke-width="1.6" marker-end="url(#d2-amber)" />
+              <text x="362" y="415" text-anchor="middle" font-size="10" class="svg-mono">7. Batched botPendingWakes</text>
+              <text x="362" y="436" text-anchor="middle" font-size="9.5" class="svg-muted">Checked vs botAutonomousCycleLimit (6)</text>
+
+              <!-- Step 11: Bot reports to Human -->
+              <line x1="264" y1="456" x2="90" y2="456" stroke="var(--accent-cobalt)" stroke-width="1.6" marker-end="url(#d2-cobalt)" />
+              <text x="176" y="449" text-anchor="middle" font-size="10.5" class="svg-label">8. Concise update + PR glance</text>
+            </svg>
+          </div>
+          <figcaption class="diagram-caption">
+            <strong>Why wakes are persisted &amp; batched:</strong> Both <code>codeSessionPendingWakes</code>
+            (child &rarr; parent) and <code>botPendingWakes</code> (root &rarr; managing Bot) live in SQLite.
+            If a parent or Bot is busy when multiple workers finish, outcomes accumulate and deliver together
+            in one turn once idle—surviving daemon restarts cleanly.
+          </figcaption>
+        </figure>
+
+        <h3>Strict Messaging Topology &amp; Child Archival</h3>
+        <ul>
+          <li><strong>Direct parent &harr; direct child only</strong>: <code>message_code_session</code> validates <code>target.parentCodeSessionId === from.id || from.parentCodeSessionId === target.id</code>; sibling, grandparent, and cross-tree messages return <code>403 FORBIDDEN</code>. Messages are persisted with <code>counterpartCodeSessionId</code> and either immediately start a turn or queue into <code>codeSessionPendingWakes</code>.</li>
+          <li><strong>Root &rarr; Managing Bot escalation</strong>: <code>message_manager</code> (<code>kind: 'escalation' | 'update'</code>) is allowed only when <code>parentCodeSessionId === null &amp;&amp; linkedBotId != null</code>. Children must message their parent, never bypass upward to the Bot.</li>
+          <li><strong>Parent-driven &amp; automatic vacuuming</strong>: Parents archive finished, idle, clean direct children via <code>archive_code_session</code>. Additionally, <code>AgentVacuumService</code> runs every <strong>10 minutes</strong> (and immediately on PR binding refreshes) to archive idle, clean subtrees when all bound PRs are <code>MERGED</code> or <code>CLOSED</code> (<code>autoVacuumMergedPullRequests: true</code>) or when idle past <code>agentIdleVacuumHours</code> (default <code>24</code> hours) with zero <code>OPEN</code> Pull Requests.</li>
+          <li><strong>Combined Pull Requests</strong>: When the human explicitly requests combining child branches (<code>combinePullRequest</code>), the daemon queues a human-initiated turn on the parent with the named child branches to merge and open one combined PR while keeping child PRs open (ADR-0013).</li>
+        </ul>
+      </section>
+
+      <!-- 06. Layer 4: Worktree Isolation, Git & PR Bindings -->
+      <section class="doc-section" id="layer-worktrees">
+        <div class="section-kicker">Section 06 &middot; Layer 4</div>
+        <h2>Worktree Isolation, Git &amp; Pull Request Bindings</h2>
+        <div class="src-row">
+          <span class="src-chip">apps/daemon/src/code/git-worktree.ts</span>
+          <span class="src-chip">apps/daemon/src/code/code-git-mcp.ts</span>
+          <span class="src-chip">apps/daemon/src/code/pull-request-bindings.ts</span>
+          <span class="src-chip">packages/acp/src/isolator.ts</span>
+          <span class="src-chip">docs/adr/0005</span>
+          <span class="src-chip">docs/adr/0009</span>
+          <span class="src-chip">docs/adr/0013</span>
+        </div>
+
+        <h3>Managed Worktrees &amp; Single-Writer Locks</h3>
+        <p>
+          Each repo-backed <strong>Agent</strong> gets its own managed git <strong>Worktree</strong>
+          under <code>~/.singularity/worktrees/&lt;projectId&gt;/&lt;slug&gt;</code> on branch
+          <code>singularity/&lt;slug&gt;</code> (or an explicit branch name). Singularity refuses to check
+          out a branch already checked out in any other Worktree (<code>409 BRANCH_CHECKED_OUT</code>),
+          and enforces a <strong>one-writer-per-Worktree</strong> lock: mounts record
+          <code>role: 'writer' | 'reader'</code>, acquire the write lock for an active turn, and release
+          back to <code>reader</code> when the turn settles.
+        </p>
+        <p>
+          <strong>Repo-less Agents</strong> (launched without a <code>projectId</code>) receive an
+          isolated scratch directory plus Workspace <code>shared/</code> as writable paths, read-only
+          access to registered Projects, and no <code>singularity-code-git</code> MCP server.
+        </p>
+
+        <h3>Lifecycle on Archive, Delete &amp; Reopen (ADR-0005)</h3>
+        <ul>
+          <li><strong>Archive / Delete</strong> removes <em>only</em> managed Worktrees created by that Agent under <code>~/.singularity/worktrees/</code>—never a primary or user-mounted checkout, and never local branches, remote branches, or GitHub Pull Requests.</li>
+          <li><strong>Dirty Worktree safety</strong>: Before archiving or deleting a subtree, <code>assertSubtreeClean()</code> inspects every removable managed Worktree; uncommitted changes abort with <code>409 DIRTY_WORKTREES</code> (requiring explicit human confirmation via <code>forceDirty: true</code>; autonomous Bot/parent/vacuum archives always pass <code>forceDirty: false</code>).</li>
+          <li><strong>Reopen</strong> restores the persisted transcript, recreates managed Worktrees from surviving branches, and re-mounts user-mounted checkouts still on disk.</li>
+        </ul>
+
+        <h3>OS Sandbox (Seatbelt) &amp; Host Git Bridge</h3>
+        <div class="card-grid">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">macOS Seatbelt (<code>ExecutionIsolator</code>)</span>
+              <span class="pill pill-rose">Kernel-Enforced</span>
+            </div>
+            <p>
+              <code>buildCodeSessionSeatbeltProfile()</code> wraps ACP agent subprocesses in
+              <code>sandbox-exec</code> (with <code>NoopIsolator</code> toggleable in settings). It
+              denies writes everywhere except mounted writable Worktrees, their git metadata dirs,
+              temp paths, and driver runtime dirs; denies reading sensitive host trees
+              (<code>~/.ssh</code>, <code>~/.gnupg</code>, <code>~/.aws</code>, <code>~/.kube</code>,
+              <code>~/Library/Keychains</code>, <code>~/.netrc</code>, <code>~/.singularity/</code>) and
+              <code>~/Singularity/{bots,shared,services}</code> while re-allowing enabled Workspace
+              <strong>Skills</strong> and <strong>User Layer</strong> paths read-only.
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><code>singularity-code-git</code> MCP</span>
+              <span class="pill pill-cobalt">Host Credential Bridge</span>
+            </div>
+            <p>
+              Because <code>~/.ssh</code> and <code>~/.config/gh</code> stay denied inside Seatbelt,
+              repo-backed Agents receive a minimal session-scoped MCP server (<code>cgm_*</code> token)
+              exposing only <code>push_worktree_branch</code> and <code>open_pull_request</code>. Both
+              run in the host daemon, require a writable mount, always refuse pushing the Project's
+              <code>defaultBranch</code> or a detached HEAD, and force human Approval on
+              <code>code_default</code> or whenever <code>force: true</code> /
+              <code>forcePush: true</code> (<code>--force-with-lease</code>) is requested.
+            </p>
+          </div>
+        </div>
+
+        <h3>Persisted Pull Request Bindings &amp; Parent Rollup (ADR-0009, ADR-0013)</h3>
+        <p>
+          When an Agent opens/updates a PR (<code>origin: 'session_action'</code>), refreshes via
+          <code>gh</code> (<code>'lookup'</code>), or a human binds one (<code>'manual'</code>),
+          Singularity persists the canonical identity <code>(host, owner, repo, number)</code> and its
+          last display snapshot so bindings survive archive and Worktree removal while GitHub stays the
+          live source of truth.
+        </p>
+        <div class="callout emerald">
+          <div class="callout-title">Primary Pull Request &amp; Parent Rollup Precedence</div>
+          <p>
+            <strong>1. Single Agent (<code>selectPrimaryPullRequest</code>)</strong>: Human pin wins
+            &rarr; binding matching <strong>Default Worktree</strong> HEAD (first managed mount by
+            <code>mountedAt</code>, else earliest mount) &rarr; latest <code>OPEN</code> binding &rarr;
+            latest binding overall.<br />
+            <strong>2. Parent Rollup (<code>selectParentPrimaryPullRequest</code>)</strong>: Parent human
+            pin &rarr; parent's own Primary PR &rarr; most urgent descendant glance in strict priority:
+            <code>conflicts</code> &gt; <code>checks_failing</code> &gt; <code>changes_requested</code>
+            &gt; <code>checks_pending</code> &gt; <code>ready</code> &gt; <code>open</code> &gt;
+            <code>draft</code> &gt; <code>merged</code> &gt; <code>closed</code>.
+          </p>
+        </div>
+      </section>
+
+      <!-- 07. Layer 5: Autonomy Policy & Approval Gate -->
+      <section class="doc-section" id="layer-autonomy">
+        <div class="section-kicker">Section 07 &middot; Layer 5</div>
+        <h2>Autonomy Policy &amp; Approval Gate</h2>
+        <div class="src-row">
+          <span class="src-chip">apps/daemon/src/approval-gate.ts</span>
+          <span class="src-chip">packages/contracts/src/approvals.ts</span>
+          <span class="src-chip">packages/contracts/src/common.ts</span>
+          <span class="src-chip">docs/adr/0017</span>
+        </div>
+        <p>
+          Singularity uses two tailored <strong>Autonomy Policy</strong> namespaces—one for persistent
+          <strong>Bots</strong> and one for task-scoped <strong>Agents</strong>—evaluated centrally in
+          <code>ApprovalGate</code>. Per <strong>ADR-0017</strong>, authorization for dispatched and
+          spawned Agents happens <strong>upfront</strong> (one editable <code>code_dispatch</code> or
+          <code>code_split</code> card) so authorized Agents start in Auto (<code>code_loose</code>)
+          without halting on every routine build or test command, while standing <code>forceAsk</code>
+          guardrails still protect destructive or boundary-crossing actions.
+        </p>
+
+        <!-- Diagram 3: Communication & Permission Boundaries -->
+        <figure class="diagram-card">
+          <div class="diagram-header">
+            <span class="diagram-title">Diagram 3 &mdash; Communication &amp; Permission Boundaries</span>
+            <span class="diagram-tag">Allowed vs. Forbidden Edges &middot; Autonomy Policy Gates</span>
+          </div>
+          <div class="diagram-body">
+            <svg viewBox="0 0 920 460" role="img" aria-labelledby="diag3-title diag3-desc">
+              <title id="diag3-title">Communication and Permission Boundaries</title>
+              <desc id="diag3-desc">Left panel shows who can message whom across Bots, Channels, Root Agents, and Child Agents, highlighting forbidden sibling and Channel-to-Agent edges. Right panel maps Bot and Agent Autonomy Policies plus standing forceAsk guardrails.</desc>
+              <defs>
+                <marker id="d3-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-emerald)" />
+                </marker>
+                <marker id="d3-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent-cobalt)" />
+                </marker>
+                <marker id="d3-no" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--semantic-rose)" />
+                </marker>
+              </defs>
+
+              <!-- Left Panel: Communication Topology -->
+              <rect x="12" y="12" width="448" height="436" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="28" y="36" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">WHO CAN MESSAGE WHOM</text>
+
+              <!-- Bots in Channel -->
+              <rect x="28" y="54" width="150" height="62" rx="10" fill="var(--svg-node)" stroke="var(--accent-cobalt-border)" />
+              <text x="40" y="76" font-size="12" font-weight="600" class="svg-label">Bot A (Manager)</text>
+              <text x="40" y="93" font-size="10" class="svg-muted">Channel / Direct Chat</text>
+              <text x="40" y="106" font-size="9.5" class="svg-mono">linkedBotId owner</text>
+
+              <rect x="288" y="54" width="154" height="62" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="300" y="76" font-size="12" font-weight="600" class="svg-label">Bot B (Peer)</text>
+              <text x="300" y="93" font-size="10" class="svg-muted">Channel / Direct Chat</text>
+              <text x="300" y="106" font-size="9.5" class="svg-muted">Cannot steer A's tree</text>
+
+              <!-- Bot A <-> Bot B -->
+              <line x1="181" y1="84" x2="284" y2="84" stroke="var(--accent-cobalt)" stroke-width="1.5" marker-start="url(#d3-cobalt)" marker-end="url(#d3-cobalt)" />
+              <text x="232" y="73" text-anchor="middle" font-size="9.5" class="svg-mono">@mention / ping</text>
+              <text x="232" y="100" text-anchor="middle" font-size="9.5" class="svg-mono">delegate_to_bot</text>
+
+              <!-- Root Agent -->
+              <rect x="132" y="182" width="196" height="68" rx="10" fill="var(--svg-node)" stroke="var(--semantic-emerald)" stroke-width="1.3" />
+              <text x="144" y="203" font-size="12" font-weight="600" class="svg-label">Root Agent (parent = null)</text>
+              <text x="144" y="220" font-size="10" class="svg-mono">linkedBotId = Bot A</text>
+              <text x="144" y="235" font-size="9.5" class="svg-muted">Escalates via message_manager</text>
+
+              <!-- Bot A -> Root (steer/launch) & Root -> Bot A (message_manager/wake) -->
+              <path d="M 96 116 L 96 206 L 128 206" fill="none" stroke="var(--semantic-emerald)" stroke-width="1.5" marker-end="url(#d3-ok)" />
+              <text x="32" y="152" font-size="9.5" fill="var(--semantic-emerald)">launch / steer</text>
+              <text x="32" y="165" font-size="9.5" fill="var(--semantic-emerald)">read / archive</text>
+
+              <path d="M 164 182 L 164 120" fill="none" stroke="var(--accent-cobalt)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#d3-cobalt)" />
+              <text x="172" y="150" font-size="9.5" class="svg-mono">message_manager</text>
+              <text x="172" y="163" font-size="9.5" class="svg-muted">+ batched wakes</text>
+
+              <!-- Forbidden Bot B -> Root -->
+              <path d="M 366 116 L 366 206 L 332 206" fill="none" stroke="var(--semantic-rose)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#d3-no)" />
+              <text x="374" y="154" font-size="9.5" fill="var(--semantic-rose)">403 Denied</text>
+              <text x="374" y="167" font-size="9" class="svg-muted">(not owner)</text>
+
+              <!-- Children -->
+              <rect x="34" y="316" width="164" height="62" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="46" y="338" font-size="11.5" font-weight="600" class="svg-label">Child Agent 1</text>
+              <text x="46" y="354" font-size="9.5" class="svg-mono">parent = Root</text>
+              <text x="46" y="368" font-size="9.5" class="svg-muted">message_manager: 403</text>
+
+              <rect x="278" y="316" width="164" height="62" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="290" y="338" font-size="11.5" font-weight="600" class="svg-label">Child Agent 2</text>
+              <text x="290" y="354" font-size="9.5" class="svg-mono">parent = Root</text>
+              <text x="290" y="368" font-size="9.5" class="svg-muted">No Channel @mentions</text>
+
+              <!-- Root <-> Children -->
+              <line x1="186" y1="252" x2="124" y2="313" stroke="var(--semantic-emerald)" stroke-width="1.5" marker-start="url(#d3-ok)" marker-end="url(#d3-ok)" />
+              <line x1="274" y1="252" x2="344" y2="313" stroke="var(--semantic-emerald)" stroke-width="1.5" marker-start="url(#d3-ok)" marker-end="url(#d3-ok)" />
+              <text x="234" y="294" text-anchor="middle" font-size="9.5" class="svg-mono">message_code_session</text>
+
+              <!-- Bot A can steer any descendant -->
+              <path d="M 60 116 L 60 313" fill="none" stroke="var(--semantic-emerald)" stroke-width="1.2" stroke-dasharray="2 3" marker-end="url(#d3-ok)" />
+              <text x="66" y="274" font-size="9" fill="var(--semantic-emerald)">steer (tree owner)</text>
+
+              <!-- Forbidden Sibling <-> Sibling -->
+              <line x1="202" y1="348" x2="274" y2="348" stroke="var(--semantic-rose)" stroke-width="1.5" stroke-dasharray="3 3" marker-start="url(#d3-no)" marker-end="url(#d3-no)" />
+              <text x="238" y="339" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--semantic-rose)">403 Sibling</text>
+
+              <!-- Legend row left -->
+              <rect x="28" y="396" width="414" height="38" rx="8" fill="var(--svg-node)" stroke="var(--border-hairline)" />
+              <text x="38" y="412" font-size="9.2" class="svg-sub"><tspan fill="var(--semantic-emerald)" font-weight="600">Green</tspan>: tree/steer &middot; <tspan fill="var(--accent-cobalt)" font-weight="600">Cobalt</tspan>: Bot/wake &middot; <tspan fill="var(--semantic-rose)" font-weight="600">Rose</tspan>: 403 refused</text>
+              <text x="38" y="426" font-size="9.2" class="svg-muted">Agents never join Channels or receive singularity-harness.</text>
+
+              <!-- Right Panel: Autonomy Policies & Guardrails -->
+              <rect x="476" y="12" width="432" height="436" rx="14" fill="var(--svg-lane)" stroke="var(--border-hairline)" />
+              <text x="492" y="36" font-size="11" font-weight="600" letter-spacing="0.05em" class="svg-muted">AUTONOMY POLICY &amp; GUARDRAIL GATES</text>
+
+              <!-- Bot Autonomy -->
+              <rect x="492" y="52" width="400" height="122" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="506" y="73" font-size="11.5" font-weight="600" class="svg-label">Bot Autonomy Policies (Rules &rarr; Mode)</text>
+
+              <rect x="504" y="84" width="120" height="76" rx="8" fill="var(--svg-node-muted)" stroke="var(--border-hairline)" />
+              <text x="513" y="102" font-size="10.5" font-weight="600" class="svg-mono">ask</text>
+              <text x="513" y="118" font-size="9" class="svg-muted">Auto: RO + shared/</text>
+              <text x="513" y="131" font-size="9" class="svg-muted">Ask: writes, shell,</text>
+              <text x="513" y="144" font-size="9" class="svg-muted">code_dispatch</text>
+
+              <rect x="632" y="84" width="126" height="76" rx="8" fill="var(--accent-cobalt-soft)" stroke="var(--accent-cobalt-border)" />
+              <text x="641" y="102" font-size="10.5" font-weight="600" fill="var(--accent-cobalt)">workspace_auto</text>
+              <text x="641" y="118" font-size="9" class="svg-sub">Default for Bots.</text>
+              <text x="641" y="131" font-size="9" class="svg-sub">Auto: WS write, RO sh</text>
+              <text x="641" y="144" font-size="9" class="svg-sub">Ask: code_dispatch</text>
+
+              <rect x="766" y="84" width="114" height="76" rx="8" fill="var(--semantic-emerald-soft)" stroke="var(--semantic-emerald)" stroke-opacity="0.4" />
+              <text x="775" y="102" font-size="10.5" font-weight="600" fill="var(--semantic-emerald)">full_auto</text>
+              <text x="775" y="118" font-size="9" class="svg-sub">Skips dispatch gate</text>
+              <text x="775" y="131" font-size="9" class="svg-sub">up to spawn cap (8)</text>
+              <text x="775" y="144" font-size="9" class="svg-sub">&amp; cycle limit (6)</text>
+
+              <!-- Agent Autonomy -->
+              <rect x="492" y="190" width="400" height="110" rx="10" fill="var(--svg-node)" stroke="var(--svg-stroke)" />
+              <text x="506" y="211" font-size="11.5" font-weight="600" class="svg-label">Agent Autonomy Policies (Per-Agent, Non-Propagating)</text>
+
+              <rect x="504" y="222" width="184" height="66" rx="8" fill="var(--svg-node-muted)" stroke="var(--border-hairline)" />
+              <text x="513" y="240" font-size="10" font-weight="600" class="svg-mono">code_default (Supervised)</text>
+              <text x="513" y="255" font-size="9" class="svg-muted">Human default. Auto: WT read/write.</text>
+              <text x="513" y="268" font-size="9" class="svg-muted">Ask: shell, push/PR, code_split.</text>
+
+              <rect x="696" y="222" width="184" height="66" rx="8" fill="var(--semantic-emerald-soft)" stroke="var(--semantic-emerald)" stroke-opacity="0.4" />
+              <text x="705" y="240" font-size="10" font-weight="600" fill="var(--semantic-emerald)">code_loose (Auto)</text>
+              <text x="705" y="255" font-size="9" class="svg-sub">Dispatched &amp; spawned default.</text>
+              <text x="705" y="268" font-size="9" class="svg-sub">Auto: WT shell, PR, child splits.</text>
+
+              <!-- Standing forceAsk Guardrails -->
+              <rect x="492" y="316" width="400" height="118" rx="10" fill="var(--semantic-rose-soft)" stroke="var(--semantic-rose)" stroke-opacity="0.5" />
+              <text x="504" y="337" font-size="11.5" font-weight="600" fill="var(--semantic-rose)">Standing forceAsk Guardrails (Apply Even in code_loose)</text>
+              <text x="504" y="356" font-size="10" class="svg-label">&bull; Force-push (-f, --force, --force-with-lease, +ref, --all)</text>
+              <text x="504" y="372" font-size="10" class="svg-label">&bull; Pushing Project defaultBranch or detached HEAD</text>
+              <text x="504" y="388" font-size="10" class="svg-label">&bull; Paths outside mounted Worktrees or writing reader mounts</text>
+              <text x="504" y="404" font-size="10" class="svg-label">&bull; Outbound network CLIs (non-loopback curl/wget, ssh, nc)</text>
+              <text x="504" y="420" font-size="10" class="svg-label">&bull; Piping stdin into sh/bash/zsh or dynamic command/cd</text>
+            </svg>
+          </div>
+          <figcaption class="diagram-caption">
+            <strong>Defense in depth:</strong> Seatbelt enforces filesystem boundaries at the macOS kernel
+            layer, while <code>ApprovalGate</code> inspects shell chains, heredocs, command substitutions,
+            redirections, and git push refspecs before any command runs.
+          </figcaption>
+        </figure>
+
+        <h3>Autonomy Policy Matrix</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Scope &amp; Policy</th>
+                <th>Auto-Allowed Actions</th>
+                <th>Requires Human Approval</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Bot: <code>ask</code></strong></td>
+                <td>Verified in-Workspace read-only operations, safe read-only harness MCP tools, <code>shared/</code> &amp; <code>services/</code> writes, <code>manage_routine</code>, <code>propose_service</code>.</td>
+                <td>Bot-home file writes, shell commands, mutating MCP tools, <code>launch_code_session</code> (<code>code_dispatch</code>), <code>register_project</code>.</td>
+                <td>Explicit <code>PolicyRule</code> entries (<code>allow | deny | ask</code>) are evaluated first; <code>approve_always</code> persists rules.</td>
+              </tr>
+              <tr>
+                <td><strong>Bot: <code>workspace_auto</code></strong> <span class="pill pill-cobalt">Default</span></td>
+                <td>Everything in <code>ask</code> + verified in-Workspace file writes, safe read-only shell commands (<code>ls</code>, <code>cat</code>, <code>rg</code>, <code>git status/diff/log</code>, etc.), <code>create_bot</code>.</td>
+                <td>Mutating/external shell commands, high-risk control-plane tools (<code>delete_bot</code>, <code>manage_service</code>, <code>manage_plugin</code>, etc.), <code>code_dispatch</code>, <code>register_project</code>.</td>
+                <td>Fails closed on any path with <code>outsideWorkspace !== false</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Bot: <code>full_auto</code></strong></td>
+                <td>All mode-evaluated Bot actions plus immediate <code>launch_code_session</code> dispatch.</td>
+                <td><code>register_project</code>, <code>forceAsk</code> security-boundary escalations, and <code>code_spawn_continue</code> once <code>codeSpawnPause</code> (8) is exceeded.</td>
+                <td>Also bounded by <code>botAutonomousCycleLimit</code> (6) and <code>maxAutonomousHops</code> (6).</td>
+              </tr>
+              <tr>
+                <td><strong>Agent: <code>code_default</code></strong> (Supervised)</td>
+                <td>File writes strictly inside writable mounted Worktrees; verified reads inside mounted Worktrees (writer or reader).</td>
+                <td>All shell commands, <code>push_worktree_branch</code>, <code>open_pull_request</code>, <code>spawn_code_session</code> (<code>code_split</code>).</td>
+                <td>Default for human-launched Agents from the desktop UI.</td>
+              </tr>
+              <tr>
+                <td><strong>Agent: <code>code_loose</code></strong> (Auto)</td>
+                <td>In-Worktree file writes/reads, safe in-Worktree shell commands (including loopback HTTP testing), feature-branch push &amp; PR creation, immediate <code>spawn_code_session</code> up to <code>codeSpawnPause</code>.</td>
+                <td>All standing <code>forceAsk</code> guardrails (force-push, default-branch push, out-of-Worktree paths, read-only Worktree mutations, non-loopback network CLIs, piped shells) and <code>code_spawn_continue</code>.</td>
+                <td>Starting policy for authorized Bot dispatches and parent child spawns (ADR-0017). Switching back to Supervised never propagates to siblings/parents.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Approval Categories &amp; Decisions</h3>
+        <p>
+          Every pending human decision is persisted in <code>approvals</code> with one of 10 categories:
+          <code>shell</code>, <code>file_write</code>, <code>mcp_tool</code>, <code>service_lifecycle</code>,
+          <code>connector_outbound</code>, <code>plugin_install</code>, <code>project_register</code>,
+          <code>code_split</code>, <code>code_dispatch</code>, and <code>code_spawn_continue</code>.
+          Resolutions accept <code>approve_once</code>, <code>approve_always</code> (persists a Bot
+          <code>PolicyRule</code>), or <code>deny</code>. For <code>code_dispatch</code> and
+          <code>code_split</code>, the human may supply an <code>editedSplit</code> payload modifying
+          titles, branches, models, or Briefs before launch (which records a transparent system/parent
+          note when changed).
+        </p>
+      </section>
+
+      <!-- 08. Layer 6: ACP Runtime & Crash Recovery -->
+      <section class="doc-section" id="layer-acp-recovery">
+        <div class="section-kicker">Section 08 &middot; Layer 6</div>
+        <h2>ACP Runtime, Session Pool &amp; Crash Recovery</h2>
+        <div class="src-row">
+          <span class="src-chip">packages/acp/src/driver.ts</span>
+          <span class="src-chip">packages/acp/src/session-pool.ts</span>
+          <span class="src-chip">packages/acp/src/handoff.ts</span>
+          <span class="src-chip">apps/daemon/src/recovery.ts</span>
+          <span class="src-chip">docs/adr/0014</span>
+          <span class="src-chip">docs/adr/0015</span>
+        </div>
+
+        <h3>Built-In ACP Drivers &amp; Session Pool</h3>
+        <p>
+          Singularity communicates with coding-agent CLIs over JSON-RPC stdio via thin
+          <strong>Driver</strong> implementations: <code>agy</code>, <code>claude-acp</code>,
+          <code>codex-acp</code>, <code>opencode</code>, <code>grok</code>, and <code>custom-acp</code>.
+          <code>SessionPool</code> caches warm subprocess handles keyed by
+          <code>workspaceId:botId:contextType:contextId</code>:
+        </p>
+        <ul>
+          <li><strong>Idle reaping</strong>: A 60-second reaper (<code>DEFAULT_REAP_INTERVAL_MS</code>) parks idle subprocesses after <strong>15 minutes</strong> (<code>DEFAULT_SESSION_IDLE_TTL_MS</code>), closing the OS process while keeping <code>acpSessionId</code> in storage.</li>
+          <li><strong>Lazy rehydration</strong>: When the next turn arrives on the same <strong>Provider Profile</strong>, Singularity invokes ACP <code>session/load</code> if the Driver advertises <code>supportsLoadSession</code>; if unsupported or load fails, it spawns a fresh subprocess and prepends a deterministic <strong>Session Handoff</strong> context pack.</li>
+          <li><strong>Interleaved blocks &amp; Checklists</strong>: Turns stream chronological <code>MessageBlock</code> entries (text, thoughts, tool calls, diffs, delegations — ADR-0014). Native ACP <code>plan</code> updates and Driver-normalized checklist calls (<code>TodoWrite</code>, <code>update_plan</code>, <code>update_steps</code>, <code>todowrite</code>) drive read-only <strong>Checklists</strong> without adding competing MCP checklist tools (ADR-0015).</li>
+          <li><strong>System prompt delivery</strong>: Uses native ACP <code>systemPrompt</code> where supported; falls back to instruction-file or initial-turn injection (skipping file writes inside git Worktrees via <code>skipFallbackFile</code> so repos are never dirtied).</li>
+        </ul>
+
+        <h3>Daemon Boot Crash Recovery (<code>runBootCrashRecovery</code>)</h3>
+        <p>
+          On every daemon startup, <code>apps/daemon/src/recovery.ts</code> reconciles durable state
+          before accepting normal traffic and writes a <code>daemon.boot_recovery</code> audit entry when
+          any item is recovered:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>In-Flight Durable State</th>
+                <th>Boot Recovery Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Streaming Bot &amp; Agent messages</td>
+                <td>Marked <code>interrupted</code> (preserving partial prose and blocks for one-click Resume/Retry).</td>
+              </tr>
+              <tr>
+                <td>Held Worktree <code>writer</code> locks</td>
+                <td>Released back to <code>reader</code> so no Worktree remains deadlocked after a crash.</td>
+              </tr>
+              <tr>
+                <td>Warm ACP Session records</td>
+                <td>Marked <code>parked</code> (preserving <code>acpSessionId</code> for lazy <code>session/load</code>).</td>
+              </tr>
+              <tr>
+                <td>Running / waiting Routine runs &amp; Services</td>
+                <td>Routine runs marked <code>interrupted</code>; Services reset to <code>stopped</code> before <code>autostart</code> boots them.</td>
+              </tr>
+              <tr>
+                <td>In-flight Checklist items</td>
+                <td><code>in_progress</code> steps finalized back to <code>pending</code> on Conversations and Agents.</td>
+              </tr>
+              <tr>
+                <td>Orphaned pending Approvals</td>
+                <td>Expired with note <code>"Expired on daemon restart"</code>&mdash;<strong>except</strong> pending <code>code_split</code> and <code>code_dispatch</code> Approvals, which are re-created as live standalone Approvals so human decisions are never lost.</td>
+              </tr>
+              <tr>
+                <td>Persisted pending wakes</td>
+                <td>Drains queued <code>codeSessionPendingWakes</code> (Agent trees) and <code>botPendingWakes</code> (Bot SDLC managers) once subsystems are live.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 09. MCP Tool & Limit Reference -->
+      <section class="doc-section" id="reference-tools">
+        <div class="section-kicker">Section 09 &middot; Concise Reference</div>
+        <h2>MCP Tool &amp; Guardrail Reference</h2>
+        <p>
+          Singularity exposes three distinct, session-scoped local MCP servers depending on actor kind.
+          Bots never receive <code>singularity-code-session</code> or <code>singularity-code-git</code>;
+          Agents never receive <code>singularity-harness</code>.
+        </p>
+
+        <h3>Orchestration MCP Tools by Server</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>MCP Server &amp; Audience</th>
+                <th>Tool Name</th>
+                <th>Purpose &amp; Key Constraint</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td rowspan="10"><strong><code>singularity-harness</code></strong><br /><span class="pill pill-cobalt">Bots only</span><br /><span class="mono" style="font-size:11px;color:var(--ink-muted)">hmcp_* token</span></td>
+                <td><code>list_bots</code></td>
+                <td>Discover peer Bots, <code>@slug</code> handles, descriptions, and default Provider Profiles.</td>
+              </tr>
+              <tr>
+                <td><code>ping_bot</code></td>
+                <td>Visible handoff to a peer Bot in a Channel/Thread (refused in Direct Chat; consumes hop budget).</td>
+              </tr>
+              <tr>
+                <td><code>delegate_to_bot</code></td>
+                <td>Synchronous subtask in peer Bot's Direct Chat returning summary; optional <code>providerProfileId</code> override.</td>
+              </tr>
+              <tr>
+                <td><code>list_projects</code> / <code>register_project</code></td>
+                <td>List registered git Projects or propose registering a local repo (always raises <code>project_register</code> Approval).</td>
+              </tr>
+              <tr>
+                <td><code>launch_code_session</code></td>
+                <td>Dispatch 1&ndash;12 root Agents (repo-backed with <code>projectId</code> or repo-less) with snapshot Briefs &amp; optional Skills.</td>
+              </tr>
+              <tr>
+                <td><code>list_code_sessions</code> / <code>read_code_session</code></td>
+                <td>List Agents (filterable by <code>projectId</code>, <code>status</code>, <code>mineOnly</code>) or inspect summary-only status/diffs/PRs of an owned tree.</td>
+              </tr>
+              <tr>
+                <td><code>steer_code_session</code></td>
+                <td>Send follow-up instructions to any Agent (root or child) in a tree owned by this Bot.</td>
+              </tr>
+              <tr>
+                <td><code>archive_code_session</code></td>
+                <td>Archive an idle, clean Agent (and subtree) in an owned tree, removing managed Worktrees.</td>
+              </tr>
+              <tr>
+                <td><code>workspace_browse</code> / <code>read_text_file</code> / <code>write_text_file</code></td>
+                <td>Guarded Workspace &amp; read-only Project/Worktree file access honoring peer <code>private/</code> exclusions.</td>
+              </tr>
+              <tr>
+                <td><code>list_services</code> / <code>call_service</code> / <code>propose_service</code> + control plane</td>
+                <td>Invoke/register supervised Services plus control-plane tools (<code>manage_routine</code>, <code>create_bot</code>, <code>search_workspace</code>, etc.).</td>
+              </tr>
+              <tr>
+                <td rowspan="4"><strong><code>singularity-code-session</code></strong><br /><span class="pill pill-emerald">All Agents</span><br /><span class="mono" style="font-size:11px;color:var(--ink-muted)">csm_* token</span></td>
+                <td><code>spawn_code_session</code></td>
+                <td>Spawn 1&ndash;12 child Agents with snapshot Briefs. Supervised parent &rarr; <code>code_split</code> Approval; Auto &rarr; immediate up to <code>codeSpawnPause</code>.</td>
+              </tr>
+              <tr>
+                <td><code>message_code_session</code></td>
+                <td>Direct parent &harr; direct child counterpart messaging only (403 on siblings, ancestors, cross-tree).</td>
+              </tr>
+              <tr>
+                <td><code>message_manager</code></td>
+                <td>Escalate blocker (<code>escalation</code>) or send concise progress (<code>update</code>) from a Bot-managed root Agent to its managing Bot.</td>
+              </tr>
+              <tr>
+                <td><code>archive_code_session</code></td>
+                <td>Archive a finished, idle, clean direct child Agent and vacuum its managed Worktrees.</td>
+              </tr>
+              <tr>
+                <td rowspan="2"><strong><code>singularity-code-git</code></strong><br /><span class="pill pill-violet">Repo-backed Agents</span><br /><span class="mono" style="font-size:11px;color:var(--ink-muted)">cgm_* token</span></td>
+                <td><code>push_worktree_branch</code></td>
+                <td>Host-side git push for writable mounted Worktree; refuses default branch/detached HEAD; <code>force: true</code> runs <code>--force-with-lease</code> behind Approval.</td>
+              </tr>
+              <tr>
+                <td><code>open_pull_request</code></td>
+                <td>Host-side <code>gh</code> PR create/update + persists Pull Request Binding; supports <code>pushFirst</code> and approval-gated <code>forcePush</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Workspace Limits &amp; Runtime Defaults</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Setting / Constant</th>
+                <th>Default</th>
+                <th>Range / Scope</th>
+                <th>Enforcement Point</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>maxAutonomousHops</code></td>
+                <td class="mono">6</td>
+                <td class="mono">1&ndash;50 / traceId</td>
+                <td><code>orchestrator.ts</code> &mdash; pauses Bot <code>@mentions</code>, <code>ping_bot</code>, <code>delegate_to_bot</code>.</td>
+              </tr>
+              <tr>
+                <td><code>botAutonomousCycleLimit</code></td>
+                <td class="mono">6</td>
+                <td class="mono">1&ndash;50 / (bot, conv)</td>
+                <td><code>bot-sdlc-orchestrator.ts</code> &mdash; pauses auto-wake delivery; resets on human chat activity.</td>
+              </tr>
+              <tr>
+                <td><code>codeSpawnPause</code></td>
+                <td class="mono">8</td>
+                <td class="mono">1&ndash;100 / root or bot</td>
+                <td><code>bot-sdlc-orchestrator.ts</code> &amp; <code>code-tree-orchestrator.ts</code> &mdash; raises <code>code_spawn_continue</code>.</td>
+              </tr>
+              <tr>
+                <td>Batch size (<code>sessions</code> / <code>children</code>)</td>
+                <td class="mono">1&ndash;12</td>
+                <td>Per call</td>
+                <td><code>BotDispatchInputSchema</code> &amp; <code>SpawnCodeSessionInputSchema</code>.</td>
+              </tr>
+              <tr>
+                <td><code>autoVacuumMergedPullRequests</code></td>
+                <td class="mono">true</td>
+                <td>Boolean / Workspace</td>
+                <td><code>agent-vacuum.ts</code> &mdash; archives clean idle subtrees once all bound PRs are <code>MERGED</code>/<code>CLOSED</code>.</td>
+              </tr>
+              <tr>
+                <td><code>agentIdleVacuumHours</code></td>
+                <td class="mono">24</td>
+                <td class="mono">0&ndash;720 h (0 = off)</td>
+                <td><code>agent-vacuum.ts</code> &mdash; 10-minute sweep archives clean idle subtrees with zero <code>OPEN</code> PRs.</td>
+              </tr>
+              <tr>
+                <td>Session Pool Idle TTL</td>
+                <td class="mono">15 min</td>
+                <td>60s reaper interval</td>
+                <td><code>packages/acp/src/session-pool.ts</code> &mdash; parks idle subprocesses, keeps <code>acpSessionId</code>.</td>
+              </tr>
+              <tr>
+                <td>Session Handoff Window</td>
+                <td class="mono">12 msgs / 12k chars</td>
+                <td>Per handoff pack</td>
+                <td><code>packages/acp/src/handoff.ts</code> &mdash; deterministic prefix + older digest + open Checklist.</td>
+              </tr>
+              <tr>
+                <td>Daemon Control / Webhook Ports</td>
+                <td class="mono">43010 / 43020</td>
+                <td>127.0.0.1 / isolated</td>
+                <td><code>DaemonConfigSchema</code> &amp; <code>WorkspaceSettingsSchema</code> (tunnels target <code>43020</code> only).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 10. Concrete Examples -->
+      <section class="doc-section" id="concrete-examples">
+        <div class="section-kicker">Section 10 &middot; Concrete Examples</div>
+        <h2>Brief Schema &amp; Two-Wave SDLC Walkthrough</h2>
+        <p>
+          Below is a real-world payload matching <code>BotDispatchInputSchema</code> /
+          <code>SpawnCodeSessionInputSchema</code> followed by an end-to-end two-wave workflow showing
+          how every layer interlocks.
+        </p>
+
+        <h3>Example 1: Snapshot Brief Payload (<code>launch_code_session</code>)</h3>
+        <div class="code-wrap">
+          <div class="code-bar">
+            <span class="mono">singularity-harness &rarr; launch_code_session</span>
+            <button type="button" class="copy-btn" data-copy-target="brief-json">Copy JSON</button>
+          </div>
+          <pre id="brief-json"><code>{
+  "sessions": [
+    {
+      "title": "Add CSV export endpoint",
+      "projectId": "proj_analytics_api",
+      "baseBranch": "main",
+      "branch": "singularity/csv-export-endpoint",
+      "providerProfileId": "prof_claude_max",
+      "model": "claude-sonnet-4-5",
+      "effort": "high",
+      "brief": {
+        "goal": "Implement streaming GET /api/reports/:id/export.csv with unit tests.",
+        "owns": [
+          "src/routes/reports-export.ts",
+          "src/routes/reports-export.test.ts"
+        ],
+        "constraints": [
+          "Stream rows without loading the full table into memory.",
+          "Do not modify src/db/schema.ts; read existing report queries only.",
+          "Commit cleanly on your branch before finishing."
+        ],
+        "acceptanceCheck": "mise exec -- pnpm typecheck && mise exec -- pnpm test -- reports-export",
+        "sharedDecisions": [
+          "CSV header columns: id,created_at,actor_kind,status (RFC 4180 escaping).",
+          "Return 404 JSON error when report ID is outside workspaceId."
+        ],
+        "skills": ["api-route-conventions"]
+      }
+    },
+    {
+      "title": "Research RFC 4180 edge cases",
+      "brief": {
+        "goal": "Audit Excel/Sheets CSV formula-injection mitigations and write a short memo in shared/csv-security.md.",
+        "owns": ["shared/csv-security.md"],
+        "constraints": [
+          "Repo-less Agent: omit projectId and write only to shared/csv-security.md."
+        ],
+        "acceptanceCheck": "shared/csv-security.md lists concrete escaping rules and 5 test vectors.",
+        "sharedDecisions": [
+          "Target audience is the backend implementation team."
+        ]
+      }
+    }
+  ]
+}</code></pre>
+        </div>
+
+        <h3>Example 2: Two-Wave Orchestration Walkthrough</h3>
+        <ol class="timeline">
+          <li>
+            <div class="timeline-head">
+              <span class="timeline-title">1. Discovery in Chat (Read-Only Bot Access)</span>
+              <span class="pill pill-cobalt">Layer 1 &amp; 2</span>
+            </div>
+            <p>
+              The human asks <code>@architect</code> in a <strong>Direct Chat</strong> to ship a
+              multi-package feature. Because <code>@architect</code> automatically holds read-only
+              access to registered <strong>Projects</strong>, it calls <code>list_projects</code> and
+              <code>read_text_file</code> to inspect live contracts and existing patterns—zero
+              <strong>Approvals</strong> required.
+            </p>
+          </li>
+          <li>
+            <div class="timeline-head">
+              <span class="timeline-title">2. Upfront Dispatch &amp; Wave 1 Split</span>
+              <span class="pill pill-amber">Layer 5 &middot; ADR-0017</span>
+            </div>
+            <p>
+              <code>@architect</code> calls <code>launch_code_session</code> with 1 root
+              <strong>Agent</strong> (or 2 parallel root Agents with disjoint <code>owns</code>).
+              Under <code>workspace_auto</code>, Singularity raises a single editable
+              <code>code_dispatch</code> Approval card showing the Briefs, models, and any
+              <code>detectOwnsOverlapWarnings</code> findings. The human approves (optionally tweaking a
+              model or constraint); the root starts in <code>code_loose</code> inside its own managed
+              <strong>Worktree</strong> under Seatbelt.
+            </p>
+          </li>
+          <li>
+            <div class="timeline-head">
+              <span class="timeline-title">3. Parallel Child Execution (Wave 1)</span>
+              <span class="pill pill-emerald">Layer 3 &amp; 4</span>
+            </div>
+            <p>
+              The root <strong>Agent</strong> splits the contract + backend work into 2 children via
+              <code>spawn_code_session</code>. Because the root is in <code>code_loose</code>, both
+              children spawn immediately in <code>code_loose</code> on separate
+              <code>singularity/&lt;slug&gt;</code> branches—zero file contention under the
+              one-writer-per-Worktree lock. If either child attempts a force-push or reads outside its
+              mounted Worktree, <code>ApprovalGate</code> still halts on <code>forceAsk</code>.
+            </p>
+          </li>
+          <li>
+            <div class="timeline-head">
+              <span class="timeline-title">4. Wave 2 Grounded in Live Code</span>
+              <span class="pill">Layer 3</span>
+            </div>
+            <p>
+              As Wave 1 children complete, <code>codeSessionPendingWakes</code> batches their summaries
+              back to the root. The root inspects child branches read-only via <code>git diff</code> /
+              <code>git show</code> from its own Worktree, archives the finished Wave 1 children with
+              <code>archive_code_session</code>, and spawns a Wave 2 integration child whose
+              <strong>Brief</strong> is grounded in the actual merged types and exports.
+            </p>
+          </li>
+          <li>
+            <div class="timeline-head">
+              <span class="timeline-title">5. Pull Request Binding, Batched Bot Wake &amp; Vacuum</span>
+              <span class="pill pill-violet">Layer 2, 4 &amp; 6</span>
+            </div>
+            <p>
+              The root calls <code>open_pull_request</code> (with <code>pushFirst: true</code>) via
+              <code>singularity-code-git</code>; Singularity records the
+              <strong>Pull Request Binding</strong> and rolls its glance status onto the parent row.
+              When the root settles, <code>BotSdlcOrchestrator</code> persists a wake in
+              <code>botPendingWakes</code> and triggers a single review turn on <code>@architect</code>,
+              which reports the PR link and diff summary to the human. Once the PR is merged on GitHub,
+              <code>AgentVacuumService</code> automatically archives the idle, clean tree and removes
+              its managed Worktrees while preserving transcripts and PR history.
+            </p>
+          </li>
+        </ol>
+      </section>
+
+      <footer class="doc-footer">
+        <span>Singularity Orchestration Model &middot; Self-contained offline documentation</span>
+        <span>Grounded in <code>GLOSSARY.md</code>, <code>docs/adr/0002&ndash;0017</code>, <code>apps/daemon</code>, and <code>packages/acp</code></span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var toggles = document.querySelectorAll('[data-theme-toggle]');
+      var rail = document.getElementById('toc-rail');
+      var mobileBtn = document.getElementById('mobile-toc-toggle');
+
+      function currentTheme() {
+        return root.getAttribute('data-theme') === 'singularity-dark'
+          ? 'singularity-dark'
+          : 'singularity-light';
+      }
+
+      function syncThemeControls() {
+        var isDark = currentTheme() === 'singularity-dark';
+        toggles.forEach(function (btn) {
+          var label = btn.querySelector('[data-theme-label]');
+          var icon = btn.querySelector('[data-theme-icon]');
+          if (label) label.textContent = isDark ? 'Dark' : 'Light';
+          if (icon) {
+            icon.innerHTML = isDark
+              ? '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M13.5 9.8A5.5 5.5 0 0 1 6.2 2.5a5.5 5.5 0 1 0 7.3 7.3Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+              : '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+          }
+          btn.setAttribute('aria-pressed', String(isDark));
+        });
+      }
+
+      toggles.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var next =
+            currentTheme() === 'singularity-dark' ? 'singularity-light' : 'singularity-dark';
+          root.setAttribute('data-theme', next);
+          try {
+            window.localStorage.setItem('singularity-docs-theme', next);
+          } catch (_) {}
+          syncThemeControls();
+        });
+      });
+      syncThemeControls();
+
+      if (mobileBtn && rail) {
+        mobileBtn.addEventListener('click', function () {
+          var open = rail.classList.toggle('open');
+          mobileBtn.setAttribute('aria-expanded', String(open));
+        });
+      }
+
+      // Close mobile drawer when a TOC link is tapped
+      var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc-link'));
+      tocLinks.forEach(function (link) {
+        link.addEventListener('click', function () {
+          if (rail && rail.classList.contains('open')) {
+            rail.classList.remove('open');
+            if (mobileBtn) mobileBtn.setAttribute('aria-expanded', 'false');
+          }
+        });
+      });
+
+      // Scrollspy for sticky TOC
+      var sections = tocLinks
+        .map(function (link) {
+          var id = link.getAttribute('href').slice(1);
+          return { link: link, el: document.getElementById(id) };
+        })
+        .filter(function (item) {
+          return Boolean(item.el);
+        });
+
+      function setActive(id) {
+        sections.forEach(function (item) {
+          item.link.classList.toggle('active', item.el.id === id);
+        });
+      }
+
+      if ('IntersectionObserver' in window && sections.length > 0) {
+        var visible = new Set();
+        var observer = new IntersectionObserver(
+          function (entries) {
+            entries.forEach(function (entry) {
+              if (entry.isIntersecting) visible.add(entry.target.id);
+              else visible.delete(entry.target.id);
+            });
+            for (var i = 0; i < sections.length; i += 1) {
+              if (visible.has(sections[i].el.id)) {
+                setActive(sections[i].el.id);
+                return;
+              }
+            }
+          },
+          { rootMargin: '-12% 0px -68% 0px', threshold: 0 }
+        );
+        sections.forEach(function (item) {
+          observer.observe(item.el);
+        });
+        setActive(sections[0].el.id);
+      }
+
+      // Copy button for code blocks
+      var copyButtons = document.querySelectorAll('[data-copy-target]');
+      copyButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var targetId = btn.getAttribute('data-copy-target');
+          var el = targetId ? document.getElementById(targetId) : null;
+          if (!el) return;
+          var text = el.textContent || '';
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () {
+              var orig = btn.textContent;
+              btn.textContent = 'Copied';
+              setTimeout(function () {
+                btn.textContent = orig;
+              }, 1400);
+            });
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
