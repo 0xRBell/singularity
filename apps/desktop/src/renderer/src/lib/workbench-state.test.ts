@@ -5,6 +5,7 @@ import {
   closeTabInList,
   computeCollapsedTeamIndicator,
   ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
+  findRootCodeSessionId,
   isStandaloneTreeContextKey,
   loadTeamCollapsed,
   openTabInList,
@@ -361,5 +362,84 @@ describe('workspace Code Session tab strip state helpers', () => {
     expect(resolveStandaloneTreeRootId('cs_root', sessions)).toBe('cs_root');
     expect(resolveStandaloneTreeRootId('cs_child', sessions)).toBe('cs_root');
     expect(resolveStandaloneTreeRootId('cs_grandchild', sessions)).toBe('cs_root');
+
+    expect(findRootCodeSessionId('cs_solo', sessions)).toBe('cs_solo');
+    expect(findRootCodeSessionId('cs_root_arch_child', sessions)).toBe('cs_root_arch_child');
+    expect(findRootCodeSessionId('cs_grandchild', sessions)).toBe('cs_root');
+    expect(findRootCodeSessionId('missing', sessions)).toBeNull();
+  });
+
+  it('auto-opens Agents inspector when a child Agent spawns in the currently viewed standalone tree', () => {
+    const sessions = [
+      { id: 'cs_root', parentCodeSessionId: null },
+      { id: 'cs_child_1', parentCodeSessionId: 'cs_root' },
+      { id: 'cs_other_root', parentCodeSessionId: null },
+    ];
+    const spawnedChild = {
+      parentCodeSessionId: 'cs_root',
+      status: 'active' as const,
+      linkedBotId: null,
+      linkedConversationId: null,
+    };
+
+    // Viewing the root Agent directly
+    expect(
+      shouldAutoOpenSessionsInspector({
+        session: spawnedChild,
+        activeView: 'code_session',
+        selectedConversationId: null,
+        selectedBotId: null,
+        selectedCodeSessionId: 'cs_root',
+        sessions,
+        inspectorOpen: false,
+        inspectorTab: 'details',
+        dismissedForVisit: false,
+      }),
+    ).toBe(true);
+
+    // Viewing a sibling in the same tree
+    expect(
+      shouldAutoOpenSessionsInspector({
+        session: spawnedChild,
+        activeView: 'code_session',
+        selectedConversationId: null,
+        selectedBotId: null,
+        selectedCodeSessionId: 'cs_child_1',
+        sessions,
+        inspectorOpen: false,
+        inspectorTab: 'details',
+        dismissedForVisit: false,
+      }),
+    ).toBe(true);
+
+    // Viewing an unrelated tree does not auto-open
+    expect(
+      shouldAutoOpenSessionsInspector({
+        session: spawnedChild,
+        activeView: 'code_session',
+        selectedConversationId: null,
+        selectedBotId: null,
+        selectedCodeSessionId: 'cs_other_root',
+        sessions,
+        inspectorOpen: false,
+        inspectorTab: 'details',
+        dismissedForVisit: false,
+      }),
+    ).toBe(false);
+
+    // Respects explicit dismissal
+    expect(
+      shouldAutoOpenSessionsInspector({
+        session: spawnedChild,
+        activeView: 'code_session',
+        selectedConversationId: null,
+        selectedBotId: null,
+        selectedCodeSessionId: 'cs_root',
+        sessions,
+        inspectorOpen: false,
+        inspectorTab: 'details',
+        dismissedForVisit: true,
+      }),
+    ).toBe(false);
   });
 });

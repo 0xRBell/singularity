@@ -357,6 +357,7 @@ class UiStore {
     rootCodeSessionId: string,
     targetCodeSessionId: string,
     projectId?: string | null,
+    opts?: { keepInspectorOnSessions?: boolean },
   ): void {
     const key = standaloneTreeContextKey(rootCodeSessionId);
     if (targetCodeSessionId !== rootCodeSessionId) {
@@ -378,7 +379,15 @@ class UiStore {
       }
     }
     this.activeView = 'code_session';
-    this.codeInspectorTab = 'worktree';
+    if (
+      opts?.keepInspectorOnSessions &&
+      this.inspectorOpen &&
+      (this.inspectorTab === 'sessions' || this.codeInspectorTab === 'sessions')
+    ) {
+      this.codeInspectorTab = 'sessions';
+    } else {
+      this.codeInspectorTab = 'worktree';
+    }
     this.returnContext = null;
     this.returnInspectorState = null;
   }
@@ -600,11 +609,7 @@ class UiStore {
     this.sessionsScopeConversationId = scopeConversationId;
     this.inspectorOpen = true;
     this.inspectorTab = 'sessions';
-    if (
-      this.activeView === 'code_session' &&
-      this.activeTabContextKey &&
-      !isStandaloneTreeContextKey(this.activeTabContextKey)
-    ) {
+    if (this.activeView === 'code_session') {
       this.codeInspectorTab = 'sessions';
     }
     this.inspectorDismissedForVisit = false;

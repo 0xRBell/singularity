@@ -20,6 +20,7 @@
     POPOVER_CLOSE_DELAY_MS,
     POPOVER_OPEN_DELAY_MS,
   } from '$lib/code-rail-state';
+  import { resolveStandaloneTreeRootId } from '$lib/workbench-state';
   import {
     flattenCodeSessionRail,
     isConversationManagedSession,
@@ -384,7 +385,12 @@
 
   async function handleSelectSession(sessionId: string, projectId: string): Promise<void> {
     closePopover(false);
-    uiStore.selectCodeSession(sessionId, projectId);
+    const treeRootId = resolveStandaloneTreeRootId(sessionId, codeSessionsStore.sessions);
+    if (treeRootId) {
+      uiStore.openStandaloneTreeTab(treeRootId, sessionId, projectId);
+    } else {
+      uiStore.selectCodeSession(sessionId, projectId);
+    }
     await codeSessionsStore.openSession(sessionId).catch(() => {});
   }
 

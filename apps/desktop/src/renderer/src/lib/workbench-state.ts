@@ -76,9 +76,9 @@ export function pruneCodeSessionTabsMap(
   return next;
 }
 
-export function resolveStandaloneTreeRootId(
+export function findRootCodeSessionId(
   sessionId: string | null | undefined,
-  sessions: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId' | 'status'>[],
+  sessions: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId'>[],
 ): string | null {
   if (!sessionId) return null;
   const byId = new Map(sessions.map((s) => [s.id, s]));
@@ -94,7 +94,15 @@ export function resolveStandaloneTreeRootId(
     current = parent;
   }
 
-  const rootId = current.id;
+  return current.id;
+}
+
+export function resolveStandaloneTreeRootId(
+  sessionId: string | null | undefined,
+  sessions: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId' | 'status'>[],
+): string | null {
+  const rootId = findRootCodeSessionId(sessionId, sessions);
+  if (!rootId) return null;
   if (rootId !== sessionId) return rootId;
   const hasActiveChild = sessions.some(
     (s) => s.parentCodeSessionId === rootId && s.status === 'active',
@@ -259,6 +267,8 @@ export function shouldAutoOpenSessionsInspector(params: {
   activeView: MainView;
   selectedConversationId: string | null;
   selectedBotId: string | null;
+  selectedCodeSessionId?: string | null;
+  sessions?: readonly Pick<CodeSession, 'id' | 'parentCodeSessionId'>[];
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
   dismissedForVisit: boolean;
@@ -269,17 +279,29 @@ export function shouldAutoOpenSessionsInspector(params: {
     activeView,
     selectedConversationId,
     selectedBotId,
+    selectedCodeSessionId = null,
+    sessions = [],
     inspectorOpen,
     inspectorTab,
     dismissedForVisit,
     isNarrowViewport = false,
   } = params;
 
-  if (activeView !== 'chat') return false;
   if (dismissedForVisit) return false;
   if (isNarrowViewport) return false;
-  if (session.parentCodeSessionId !== null) return false;
   if (session.status !== 'active') return false;
+
+  if (activeView === 'code_session') {
+    if (session.parentCodeSessionId === null) return false;
+    if (!selectedCodeSessionId) return false;
+    if (session.parentCodeSessionId === selectedCodeSessionId) return true;
+    const viewedRoot = findRootCodeSessionId(selectedCodeSessionId, sessions);
+    const createdRoot = findRootCodeSessionId(session.parentCodeSessionId, sessions);
+    return Boolean(viewedRoot && createdRoot && viewedRoot === createdRoot);
+  }
+
+  if (activeView !== 'chat') return false;
+  if (session.parentCodeSessionId !== null) return false;
   if (!session.linkedBotId && !session.linkedConversationId) return false;
 
   // Never interrupt an active Thread or File viewer in the Right Inspector.

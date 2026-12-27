@@ -16,7 +16,6 @@
     GitBranch,
     MoreHorizontal,
     Pencil,
-    Plus,
     RotateCcw,
     Shield,
     Square,
@@ -24,16 +23,9 @@
     X,
   } from '@lucide/svelte';
   import {
-    childrenOf,
     counterpartJumpTarget,
     counterpartRowLabel,
-    hasLiveDescendantTurn,
-    parentGlancePullRequest,
   } from '$lib/code-session-tree';
-  import {
-    getPullRequestGlanceColorClass,
-    getPullRequestGlanceLabel,
-  } from '$lib/pull-request-glance';
   import {
     isStandaloneTreeContextKey,
     resolveStandaloneTreeRootId,
@@ -62,7 +54,6 @@
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import { deriveCodeSessionWorkingStatus, deriveTurnWorkingStatus } from '$lib/working-status';
-  import ManualChildModal from './ManualChildModal.svelte';
 
   interface Props {
     session: CodeSessionSummary;
@@ -82,10 +73,6 @@
   let actionError = $state<string | null>(null);
   let editingTitle = $state(false);
   let titleDraft = $state('');
-  let stoppingChildren = $state(false);
-  let combiningPr = $state(false);
-  let manualChildOpen = $state(false);
-  let childrenStripOpen = $state(false);
   let sessionMenuOpen = $state(false);
   let sessionMenuTriggerEl = $state<HTMLButtonElement | null>(null);
   let sessionMenuPanelEl = $state<HTMLDivElement | null>(null);
@@ -123,9 +110,6 @@
   let parentSession = $derived(
     session.parentCodeSessionId ? codeSessionsStore.getSession(session.parentCodeSessionId) : null,
   );
-  let childSessions = $derived(childrenOf(codeSessionsStore.sessions, session.id, 'active'));
-  let showStopChildren = $derived(hasLiveDescendantTurn(codeSessionsStore.sessions, session.id));
-  let parentGlance = $derived(parentGlancePullRequest(session, codeSessionsStore.sessions));
 
   let primaryMount = $derived(session.mounts[0] ?? null);
   let projectName = $derived.by(() => {
@@ -288,34 +272,6 @@
     }
   }
 
-  async function handleStopChildren(): Promise<void> {
-    if (stoppingChildren) return;
-    stoppingChildren = true;
-    actionError = null;
-    try {
-      await codeSessionsStore.stopChildren(session.id);
-    } catch (err) {
-      actionError = formatError(err, 'Failed to stop child turns');
-    } finally {
-      stoppingChildren = false;
-    }
-  }
-
-  async function handleCombinePr(): Promise<void> {
-    if (combiningPr || childSessions.length === 0) return;
-    combiningPr = true;
-    actionError = null;
-    try {
-      await codeSessionsStore.combinePullRequest(session.id, {
-        childSessionIds: childSessions.map((child) => child.id),
-      });
-    } catch (err) {
-      actionError = formatError(err, 'Failed to combine Pull Requests');
-    } finally {
-      combiningPr = false;
-    }
-  }
-
   async function openCounterpart(targetId: string): Promise<void> {
     const target = codeSessionsStore.getSession(targetId);
     const projectId = target?.mounts[0]?.worktree.projectId ?? null;
@@ -333,7 +289,9 @@
     } else {
       const rootId = resolveStandaloneTreeRootId(session.id, codeSessionsStore.sessions);
       if (rootId) {
-        uiStore.openStandaloneTreeTab(rootId, targetId, projectId);
+        uiStore.openStandaloneTreeTab(rootId, targetId, projectId, {
+          keepInspectorOnSessions: uiStore.codeInspectorTab === 'sessions',
+        });
       } else {
         uiStore.selectCodeSession(targetId, projectId, { preserveReturnContext: true });
       }
@@ -862,79 +820,6 @@
     </div>
   </div>
 
-  <div class="shrink-0 px-4 pt-1 sm:px-6">
-    <div class="mx-auto w-full max-w-[760px]">
-      <div class="rounded-2xl border border-base-content/8 bg-base-200/50 px-3 py-2">
-        <div class="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            class="text-[11px] font-medium tracking-wide text-base-content/45 uppercase"
-            onclick={() => (childrenStripOpen = !childrenStripOpen)}
-          >
-            Children {childSessions.length > 0 ? `(${childSessions.length})` : ''}
-          </button>
-          <div class="flex items-center gap-1">
-            {#if childSessions.length > 0}
-              <button
-                type="button"
-                class="rounded-lg px-2 py-0.5 text-[11px] text-base-content/55 hover:bg-base-300/60 hover:text-base-content"
-                disabled={combiningPr}
-                onclick={() => void handleCombinePr()}
-              >
-                {combiningPr ? 'Combining...' : 'Combine PRs'}
-              </button>
-            {/if}
-            {#if !isArchived}
-              <button
-                type="button"
-                class="flex h-6 w-6 items-center justify-center rounded-md text-base-content/50 hover:bg-base-300/70 hover:text-base-content"
-                aria-label="Spawn child Agent"
-                onclick={() => (manualChildOpen = true)}
-              >
-                <Plus class="h-3.5 w-3.5" />
-              </button>
-            {/if}
-          </div>
-        </div>
-        {#if childrenStripOpen && childSessions.length > 0}
-          <div class="mt-2 max-h-40 space-y-1 overflow-y-auto">
-            {#each childSessions as child (child.id)}
-              {@const childPr = child.primaryPullRequest}
-              <button
-                type="button"
-                class="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] text-base-content/75 hover:bg-base-300/50"
-                onclick={() => void openCounterpart(child.id)}
-              >
-                <span class="flex min-w-0 items-center gap-2">
-                  <WorkingIndicator
-                    status={deriveCodeSessionWorkingStatus({
-                      session: child,
-                      streaming: codeSessionsStore.streamingBySession[child.id] ?? null,
-                      messages: codeSessionsStore.messagesBySession[child.id],
-                    })}
-                    variant="dot"
-                    size="xs"
-                  />
-                  <span class="truncate">{child.title}</span>
-                </span>
-                {#if childPr}
-                  <span class="shrink-0 text-[10.5px] {getPullRequestGlanceColorClass(childPr.glance)}">
-                    #{childPr.number} {getPullRequestGlanceLabel(childPr.glance)}
-                  </span>
-                {/if}
-              </button>
-            {/each}
-          </div>
-        {/if}
-        {#if parentGlance && childSessions.length > 0}
-          <p class="mt-1 text-[10.5px] text-base-content/40">
-            Tree glance · PR #{parentGlance.number}
-          </p>
-        {/if}
-      </div>
-    </div>
-  </div>
-
   <!-- Bottom-anchored Composer or Archived Reopen Bar -->
   <div class="shrink-0 px-4 pt-1 pb-5 sm:px-6">
     <div class="mx-auto w-full max-w-[760px]">
@@ -1072,16 +957,6 @@
               />
             </div>
 
-            {#if showStopChildren}
-              <button
-                type="button"
-                disabled={stoppingChildren}
-                onclick={() => void handleStopChildren()}
-                class="rounded-full border border-base-content/10 px-2 py-0.5 text-[11px] text-base-content/70 hover:bg-base-200"
-              >
-                Stop children
-              </button>
-            {/if}
             {#if isRunning}
               <button
                 type="button"
@@ -1192,9 +1067,3 @@
     </div>
   </div>
 {/if}
-
-<ManualChildModal
-  parentId={session.id}
-  open={manualChildOpen}
-  onclose={() => (manualChildOpen = false)}
-/>

@@ -9,6 +9,7 @@ import {
   formatChatCodeSessionsChipLabel,
   formatChecklistProgressLine,
   projectChatCodeSessions,
+  projectTreeChildCodeSessions,
   resolveBotAttributionMode,
   shouldShowBotAttribution,
 } from './chat-code-sessions';
@@ -636,5 +637,114 @@ describe('Direct Chat vs. Channel scoping, Checklist progress & child expansion 
       }),
     ).toBe('3/3 · Complete');
     expect(formatChecklistProgressLine(null)).toBeNull();
+  });
+});
+
+describe('projectTreeChildCodeSessions', () => {
+  it('projects direct children of a standalone root sorted by urgency with nested grandchildren and chip counts', () => {
+    const root = makeSummary({
+      id: 'cs_root',
+      parentCodeSessionId: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Root Agent',
+    });
+    const idleChild = makeSummary({
+      id: 'cs_child_idle',
+      parentCodeSessionId: 'cs_root',
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Idle child',
+      runtimeState: 'idle',
+      updatedAt: T3,
+    });
+    const runningChild = makeSummary({
+      id: 'cs_child_running',
+      parentCodeSessionId: 'cs_root',
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Running child',
+      runtimeState: 'running',
+      updatedAt: T1,
+    });
+    const waitingChild = makeSummary({
+      id: 'cs_child_waiting',
+      parentCodeSessionId: 'cs_root',
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Waiting child',
+      runtimeState: 'waiting_approval',
+      pendingApprovalCount: 1,
+      updatedAt: T2,
+    });
+    const grandchild = makeSummary({
+      id: 'cs_grandchild',
+      parentCodeSessionId: 'cs_child_running',
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Grandchild worker',
+      runtimeState: 'running',
+      updatedAt: T4,
+    });
+    const archivedChild = makeSummary({
+      id: 'cs_child_archived',
+      parentCodeSessionId: 'cs_root',
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Archived child',
+      status: 'archived',
+      updatedAt: T1,
+    });
+    const unrelated = makeSummary({
+      id: 'cs_other',
+      parentCodeSessionId: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      title: 'Unrelated root',
+    });
+
+    const result = projectTreeChildCodeSessions({
+      rootCodeSessionId: 'cs_root',
+      sessions: [root, idleChild, runningChild, waitingChild, grandchild, archivedChild, unrelated],
+      approvals: [makeApproval({ codeSessionId: 'cs_child_waiting' })],
+      approvalsHydrated: true,
+    });
+
+    expect(result.activeRows.map((r) => r.session.id)).toEqual([
+      'cs_child_waiting',
+      'cs_child_running',
+      'cs_child_idle',
+    ]);
+    expect(result.archivedRows.map((r) => r.session.id)).toEqual(['cs_child_archived']);
+    expect(result.hasOriginGroups).toBe(false);
+    expect(result.activeRows.every((r) => !r.showBotAttribution)).toBe(true);
+
+    const runningRow = result.activeRows.find((r) => r.session.id === 'cs_child_running');
+    expect(runningRow?.childRows.map((c) => c.session.id)).toEqual(['cs_grandchild']);
+    expect(runningRow?.descendantCount).toBe(1);
+    expect(runningRow?.descendantRunningCount).toBe(1);
+    expect(runningRow?.childrenExpandedByDefault).toBe(true);
+
+    expect(result.chip.visible).toBe(true);
+    expect(result.chip.tone).toBe('warn');
+    expect(result.chip.activeCount).toBe(3);
+    expect(result.chip.archivedCount).toBe(1);
+    expect(result.chip.waitingApprovalsTotal).toBe(1);
+    expect(result.chip.runningCount).toBe(1);
+  });
+
+  it('hides the chip when a standalone root has no active children', () => {
+    const root = makeSummary({
+      id: 'cs_solo',
+      parentCodeSessionId: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+    });
+    const result = projectTreeChildCodeSessions({
+      rootCodeSessionId: 'cs_solo',
+      sessions: [root],
+    });
+    expect(result.chip.visible).toBe(false);
+    expect(result.activeRows).toHaveLength(0);
   });
 });

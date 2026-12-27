@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Bot, Conversation, DirtyWorktreeInfo } from '@singularity/contracts';
+  import type { Bot, CodeSessionSummary, Conversation, DirtyWorktreeInfo } from '@singularity/contracts';
   import {
     AlertTriangle,
     Archive,
@@ -21,17 +21,22 @@
   import {
     formatChecklistProgressLine,
     projectChatCodeSessions,
+    projectTreeChildCodeSessions,
     type ChatCodeSessionAttentionState,
     type ChatCodeSessionChildViewModel,
     type ChatCodeSessionRowViewModel,
   } from '$lib/chat-code-sessions';
+  import { hasLiveDescendantTurn } from '$lib/code-session-tree';
   import {
     formatPrExtraCount,
     getPullRequestGlanceColorClass,
     getPullRequestGlanceIconKey,
     getPullRequestGlanceLabel,
   } from '$lib/pull-request-glance';
-  import { buildReturnContextForConversation } from '$lib/workbench-state';
+  import {
+    buildReturnContextForConversation,
+    standaloneTreeContextKey,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { extractDirtyWorktrees } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -45,6 +50,7 @@
 
   interface Props {
     conversation: Conversation | null;
+    standaloneRoot?: CodeSessionSummary | null;
     bot?: Bot | null;
     parentConversationKind?: Conversation['kind'] | null;
     compactSheet?: boolean;
@@ -54,6 +60,7 @@
 
   let {
     conversation,
+    standaloneRoot = null,
     bot = null,
     parentConversationKind = null,
     compactSheet = false,
@@ -64,6 +71,8 @@
   let showArchived = $state(false);
   let expandedChildrenBySession = $state<Record<string, boolean>>({});
   let busyActionBySession = $state<Record<string, 'stop' | 'unlink' | 'archive'>>({});
+  let stoppingChildren = $state(false);
+  let combiningPr = $state(false);
   let actionError = $state<string | null>(null);
   let dirtyArchiveConfirm = $state<{
     sessionId: string;
@@ -72,21 +81,26 @@
   } | null>(null);
   let lastScopeKey = '';
 
+  let isStandaloneTreeMode = $derived(Boolean(standaloneRoot));
   let conversationKind = $derived<Conversation['kind']>(
     conversation?.kind ?? (bot ? 'direct_chat' : 'channel'),
   );
   let effectiveDirectBotId = $derived(
-    conversationKind === 'direct_chat'
-      ? (bot?.id ?? conversation?.defaultResponderBotId ?? null)
-      : conversationKind === 'thread' && parentConversationKind === 'direct_chat'
-        ? (bot?.id ?? null)
-        : null,
+    isStandaloneTreeMode
+      ? null
+      : conversationKind === 'direct_chat'
+        ? (bot?.id ?? conversation?.defaultResponderBotId ?? null)
+        : conversationKind === 'thread' && parentConversationKind === 'direct_chat'
+          ? (bot?.id ?? null)
+          : null,
   );
   let effectiveBot = $derived(
-    bot ??
-      (effectiveDirectBotId
-        ? (workspaceStore.bots.find((b) => b.id === effectiveDirectBotId) ?? null)
-        : null),
+    isStandaloneTreeMode
+      ? null
+      : (bot ??
+          (effectiveDirectBotId
+            ? (workspaceStore.bots.find((b) => b.id === effectiveDirectBotId) ?? null)
+            : null)),
   );
   let parentConversation = $derived(
     conversation?.parentConversationId
@@ -95,27 +109,48 @@
   );
 
   let projection = $derived(
-    projectChatCodeSessions({
-      conversationId: conversation?.id ?? '',
-      conversationKind,
-      parentConversationKind: parentConversationKind ?? parentConversation?.kind ?? null,
-      directChatBotId: effectiveDirectBotId,
-      sessions: codeSessionsStore.sessions,
-      approvals: approvalsStore.approvals,
-      approvalsHydrated: approvalsStore.hydrated,
-    }),
+    standaloneRoot
+      ? projectTreeChildCodeSessions({
+          rootCodeSessionId: standaloneRoot.id,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        })
+      : projectChatCodeSessions({
+          conversationId: conversation?.id ?? '',
+          conversationKind,
+          parentConversationKind: parentConversationKind ?? parentConversation?.kind ?? null,
+          directChatBotId: effectiveDirectBotId,
+          sessions: codeSessionsStore.sessions,
+          approvals: approvalsStore.approvals,
+          approvalsHydrated: approvalsStore.hydrated,
+        }),
   );
 
-  let referencedSessionIds = $derived(uiStore.getReferencedCodeSessionIds(conversation?.id));
+  let showStopChildren = $derived(
+    standaloneRoot ? hasLiveDescendantTurn(codeSessionsStore.sessions, standaloneRoot.id) : false,
+  );
+  let referencedSessionIds = $derived(
+    isStandaloneTreeMode ? [] : uiStore.getReferencedCodeSessionIds(conversation?.id),
+  );
   let referencedSet = $derived(new Set(referencedSessionIds));
   let openTabSet = $derived(
-    new Set(conversation?.id ? uiStore.getOpenCodeSessionTabs(conversation.id) : []),
+    new Set(
+      standaloneRoot
+        ? uiStore.getOpenCodeSessionTabs(standaloneTreeContextKey(standaloneRoot.id))
+        : conversation?.id
+          ? uiStore.getOpenCodeSessionTabs(conversation.id)
+          : [],
+    ),
   );
   let atReferenceLimit = $derived(referencedSessionIds.length >= 10);
   let botsById = $derived(new Map(workspaceStore.bots.map((b) => [b.id, b])));
   let projectsById = $derived(new Map(codeSessionsStore.projects.map((p) => [p.id, p])));
 
   let scopeHeading = $derived.by(() => {
+    if (standaloneRoot) {
+      return standaloneRoot.title;
+    }
     if (conversationKind === 'direct_chat' && effectiveBot) {
       return `@${effectiveBot.slug}`;
     }
@@ -129,15 +164,19 @@
   });
 
   let returnContext = $derived(
-    buildReturnContextForConversation({
-      conversation,
-      bot: effectiveBot,
-      parentConversation,
-    }),
+    isStandaloneTreeMode
+      ? null
+      : buildReturnContextForConversation({
+          conversation,
+          bot: effectiveBot,
+          parentConversation,
+        }),
   );
 
   $effect(() => {
-    const key = `${conversation?.id ?? ''}:${effectiveDirectBotId ?? ''}`;
+    const key = standaloneRoot
+      ? `tree:${standaloneRoot.id}`
+      : `${conversation?.id ?? ''}:${effectiveDirectBotId ?? ''}`;
     if (key !== lastScopeKey) {
       lastScopeKey = key;
       showArchived = false;
@@ -180,7 +219,11 @@
   }
 
   function openSessionCanvas(sessionId: string, projectId: string | null): void {
-    if (conversation && conversation.kind !== 'thread') {
+    if (standaloneRoot) {
+      uiStore.openStandaloneTreeTab(standaloneRoot.id, sessionId, projectId, {
+        keepInspectorOnSessions: !compactSheet,
+      });
+    } else if (conversation && conversation.kind !== 'thread') {
       uiStore.openCodeSessionTab(sessionId, {
         conversationId: conversation.id,
         botId: effectiveDirectBotId,
@@ -192,6 +235,34 @@
     }
     void codeSessionsStore.openSession(sessionId).catch(() => {});
     onNavigate?.();
+  }
+
+  async function handleStopChildren(): Promise<void> {
+    if (!standaloneRoot || stoppingChildren) return;
+    stoppingChildren = true;
+    actionError = null;
+    try {
+      await codeSessionsStore.stopChildren(standaloneRoot.id);
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Failed to stop child Agents';
+    } finally {
+      stoppingChildren = false;
+    }
+  }
+
+  async function handleCombinePr(): Promise<void> {
+    if (!standaloneRoot || combiningPr || projection.activeRows.length === 0) return;
+    combiningPr = true;
+    actionError = null;
+    try {
+      await codeSessionsStore.combinePullRequest(standaloneRoot.id, {
+        childSessionIds: projection.activeRows.map((row) => row.session.id),
+      });
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Failed to combine Pull Requests';
+    } finally {
+      combiningPr = false;
+    }
   }
 
   function handleReference(sessionId: string): void {
@@ -350,8 +421,11 @@
       ? (row.primaryBranch ?? row.primaryProjectName ?? fallbackProjectName ?? 'HEAD')
       : 'Fresh context'}
   {@const canUnlink =
-    conversationKind !== 'direct_chat' && session.linkedConversationId !== null}
-  {@const canArchive = !isArchived && !row.canStop && conversationKind === 'direct_chat'}
+    !isStandaloneTreeMode &&
+    conversationKind !== 'direct_chat' &&
+    session.linkedConversationId !== null}
+  {@const canArchive =
+    !isArchived && !row.canStop && (isStandaloneTreeMode || conversationKind === 'direct_chat')}
   {@const childrenOpen = row.childRows.length > 0 && isChildrenExpanded(row)}
   {@const isActiveTab =
     uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === session.id}
@@ -494,13 +568,13 @@
     </button>
 
     <!-- Hover / touch triage actions -->
-    {#if (!isArchived && Boolean(conversation?.id)) || row.canStop || canUnlink || canArchive}
+    {#if (!isArchived && !isStandaloneTreeMode && Boolean(conversation?.id)) || row.canStop || canUnlink || canArchive}
       <div
         class="panel-session-actions pointer-events-none absolute top-2 right-2 flex items-center gap-0.5 rounded-lg border border-base-content/8 bg-base-200/95 p-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 {compactSheet
           ? 'is-compact-sheet'
           : ''}"
       >
-        {#if !isArchived && conversation?.id}
+        {#if !isArchived && !isStandaloneTreeMode && conversation?.id}
           <button
             type="button"
             disabled={refDisabled}
@@ -637,6 +711,33 @@
     </div>
   {/if}
 
+  {#if standaloneRoot && (projection.activeRows.length > 0 || showStopChildren)}
+    <div class="mb-2 flex shrink-0 flex-wrap items-center gap-1.5 {compactSheet ? 'px-3 pt-2' : ''}">
+      {#if projection.activeRows.length > 0}
+        <button
+          type="button"
+          disabled={combiningPr}
+          onclick={() => void handleCombinePr()}
+          class="inline-flex items-center gap-1 rounded-lg border border-base-content/8 bg-base-100/75 px-2 py-1 text-[11px] font-medium text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-45"
+        >
+          <GitPullRequest class="h-3 w-3 shrink-0 opacity-75" />
+          <span>{combiningPr ? 'Combining...' : 'Combine PRs'}</span>
+        </button>
+      {/if}
+      {#if showStopChildren}
+        <button
+          type="button"
+          disabled={stoppingChildren}
+          onclick={() => void handleStopChildren()}
+          class="inline-flex items-center gap-1 rounded-lg border border-error/25 bg-error/10 px-2 py-1 text-[11px] font-medium text-error transition-colors hover:bg-error/15 disabled:opacity-45"
+        >
+          <Square class="h-2.5 w-2.5 shrink-0 fill-current" />
+          <span>{stoppingChildren ? 'Stopping...' : 'Stop children'}</span>
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   {#if actionError}
     <div
       role="alert"
@@ -692,7 +793,9 @@
   <div class="min-h-0 flex-1 space-y-2 overflow-y-auto {compactSheet ? 'p-3' : 'pr-0.5'}">
     {#if projection.activeRows.length === 0}
       <div class="rounded-xl border border-base-content/7 bg-base-100/60 p-4 text-[12px] leading-relaxed text-base-content/50">
-        {#if conversationKind === 'direct_chat' && effectiveBot}
+        {#if standaloneRoot}
+          No active child Agents spawned yet.
+        {:else if conversationKind === 'direct_chat' && effectiveBot}
           No active Agents for <span class="font-mono-tabular text-base-content/75">@{effectiveBot.slug}</span> yet.
         {:else}
           No active Agents linked to this conversation yet.
