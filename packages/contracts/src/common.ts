@@ -50,6 +50,8 @@ export const WorkspaceSettingsSchema = z.object({
   userAgentsEnabled: z.boolean().default(true),
   codeSpawnPause: z.number().int().min(1).max(100).default(8),
   botAutonomousCycleLimit: z.number().int().min(1).max(50).default(6),
+  autoVacuumMergedPullRequests: z.boolean().default(true),
+  agentIdleVacuumHours: z.number().int().min(0).max(720).default(24),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

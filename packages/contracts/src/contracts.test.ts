@@ -1562,6 +1562,11 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(WorkspaceSettingsSchema.parse({ botAutonomousCycleLimit: 12 }).botAutonomousCycleLimit).toBe(
       12,
     );
+    expect(WorkspaceSettingsSchema.parse({}).autoVacuumMergedPullRequests).toBe(true);
+    expect(WorkspaceSettingsSchema.parse({}).agentIdleVacuumHours).toBe(24);
+    expect(WorkspaceSettingsSchema.safeParse({ agentIdleVacuumHours: -1 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ agentIdleVacuumHours: 721 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.parse({ agentIdleVacuumHours: 0 }).agentIdleVacuumHours).toBe(0);
 
     const parsedBot = BotSchema.parse({
       id: 'bot_em',

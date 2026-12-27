@@ -104,6 +104,7 @@ async function main(): Promise<void> {
 
     await daemon.serviceManager.initialize(workspace.id);
     await daemon.routineScheduler.initialize(workspace.id);
+    daemon.agentVacuum.start(workspace.id);
   }
 
   console.log(`[daemon] Singularity control plane listening at ${daemon.url}`);

@@ -426,6 +426,22 @@ const HARNESS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'archive_code_session',
+    description:
+      'Archive a finished, idle Code Session (Agent) in a tree you manage, removing its clean managed Worktrees and clearing it from the active Agents list while preserving its transcript and Pull Request bindings. Refuses if the Agent (or any descendant) is running/waiting approval or has uncommitted changes in a managed Worktree.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        codeSessionId: {
+          type: 'string',
+          description: 'ID of a finished Code Session in a tree you manage.',
+        },
+      },
+      required: ['codeSessionId'],
+      additionalProperties: false,
+    },
+  },
   ...CONTROL_PLANE_TOOL_DEFINITIONS,
 ] as const;
 
@@ -458,6 +474,7 @@ const LAUNCH_SESSION_ENTRY_KEYS = new Set([
 ]);
 const STEER_CODE_SESSION_KEYS = new Set(['codeSessionId', 'message']);
 const READ_CODE_SESSION_KEYS = new Set(['codeSessionId']);
+const ARCHIVE_CODE_SESSION_KEYS = new Set(['codeSessionId']);
 
 export class HarnessMcpServer {
   private readonly sessions = new Map<string, HarnessSessionContext>();
@@ -604,6 +621,9 @@ export class HarnessMcpServer {
           break;
         case 'read_code_session':
           data = await this.execReadCodeSession(session, args);
+          break;
+        case 'archive_code_session':
+          data = await this.execArchiveCodeSession(session, args);
           break;
         default:
           if (isControlPlaneTool(toolName)) {
@@ -1562,6 +1582,58 @@ export class HarnessMcpServer {
       pendingApprovalCount: snapshot.pendingApprovalCount,
       lastMessageSummary: snapshot.lastMessageSummary,
       recentMessages: snapshot.recentMessages,
+    };
+  }
+
+  private async execArchiveCodeSession(
+    session: HarnessSessionContext,
+    args: Record<string, unknown>,
+  ) {
+    assertAllowedKeys(args, ARCHIVE_CODE_SESSION_KEYS, 'archive_code_session');
+    if (!this.codeSessionOrchestrator) {
+      throw new Error('CodeSessionOrchestrator is not attached to harness MCP server');
+    }
+
+    const codeSessionId = typeof args.codeSessionId === 'string' ? args.codeSessionId.trim() : '';
+    if (!codeSessionId) {
+      throw new Error('archive_code_session requires a non-empty codeSessionId');
+    }
+
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== session.workspaceId) {
+      throw new Error(`Code Session not found: ${codeSessionId}`);
+    }
+    const root =
+      (await this.options.storage.repos.codeSessions.getRoot(codeSessionId)) ?? codeSession;
+    if (root.linkedBotId !== session.botId) {
+      throw new Error(
+        `Not authorized to archive Code Session "${codeSessionId}": Bots may only archive Code Sessions in trees they manage.`,
+      );
+    }
+
+    if (codeSession.status === 'archived') {
+      return {
+        codeSessionId,
+        status: 'archived' as const,
+        removedWorktreeIds: [] as string[],
+        alreadyArchived: true,
+      };
+    }
+
+    await this.codeSessionOrchestrator.assertSubtreeIdleForArchive(
+      session.workspaceId,
+      codeSessionId,
+    );
+    const archived = await this.codeSessionOrchestrator.archiveCodeSession(
+      session.workspaceId,
+      codeSessionId,
+      { forceDirty: false },
+    );
+
+    return {
+      codeSessionId: archived.codeSession.id,
+      status: archived.codeSession.status,
+      removedWorktreeIds: archived.removedWorktreeIds,
     };
   }
 }

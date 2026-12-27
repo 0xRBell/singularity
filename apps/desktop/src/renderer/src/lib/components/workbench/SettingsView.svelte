@@ -1,6 +1,10 @@
 <script lang="ts">
   import { Check, Power, RotateCw } from '@lucide/svelte';
-  import { clampBotAutonomousCycleLimit, clampCodeSpawnPause } from '$lib/code-session-tree';
+  import {
+    clampAgentIdleVacuumHours,
+    clampBotAutonomousCycleLimit,
+    clampCodeSpawnPause,
+  } from '$lib/code-session-tree';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -19,6 +23,8 @@
   let maxAutonomousHops = $state(6);
   let codeSpawnPause = $state(8);
   let botAutonomousCycleLimit = $state(6);
+  let autoVacuumMergedPullRequests = $state(true);
+  let agentIdleVacuumHours = $state(24);
   let isolationGlobalEnabled = $state(true);
   let keepDaemonOnQuit = $state(true);
   let launchAtLogin = $state(false);
@@ -38,6 +44,8 @@
       maxAutonomousHops = ws.maxAutonomousHops;
       codeSpawnPause = ws.settings.codeSpawnPause ?? 8;
       botAutonomousCycleLimit = ws.settings.botAutonomousCycleLimit ?? 6;
+      autoVacuumMergedPullRequests = ws.settings.autoVacuumMergedPullRequests ?? true;
+      agentIdleVacuumHours = ws.settings.agentIdleVacuumHours ?? 24;
       isolationGlobalEnabled = ws.isolationGlobalEnabled;
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
@@ -77,6 +85,8 @@
           launchAtLogin,
           codeSpawnPause: clampCodeSpawnPause(codeSpawnPause),
           botAutonomousCycleLimit: clampBotAutonomousCycleLimit(botAutonomousCycleLimit),
+          autoVacuumMergedPullRequests,
+          agentIdleVacuumHours: clampAgentIdleVacuumHours(agentIdleVacuumHours),
         },
       });
       if (window.singularity?.setLaunchAtLogin) {
@@ -236,6 +246,42 @@
             class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
           />
         </div>
+
+        <div>
+          <label
+            class="block text-[12px] font-medium text-base-content/80"
+            for="settings-agent-idle-vacuum-hours"
+          >
+            Agent idle vacuum (hours)
+          </label>
+          <p class="mt-0.5 text-[11px] text-base-content/50">
+            Automatically archive idle, clean Agents and reclaim managed Worktrees after this many hours of inactivity (0 disables).
+          </p>
+          <input
+            id="settings-agent-idle-vacuum-hours"
+            type="number"
+            min="0"
+            max="720"
+            bind:value={agentIdleVacuumHours}
+            class="input input-sm font-mono-tabular mt-1.5 h-9 w-28 rounded-xl bg-base-100 text-[13px]"
+          />
+        </div>
+
+        <label class="flex cursor-pointer items-center justify-between gap-4 pt-1 text-[13px]">
+          <span>
+            <span class="block text-[12px] font-medium text-base-content/80">
+              Auto-vacuum merged &amp; closed Pull Requests
+            </span>
+            <span class="block text-[11px] text-base-content/50">
+              Automatically archive idle, clean Agents once all of their bound Pull Requests are merged or closed.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            class="toggle toggle-primary toggle-sm"
+            bind:checked={autoVacuumMergedPullRequests}
+          />
+        </label>
       </div>
 
       <div class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">

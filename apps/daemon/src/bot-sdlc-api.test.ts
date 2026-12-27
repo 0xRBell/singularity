@@ -119,6 +119,8 @@ describe('Bot-managed SDLC MCP, REST routes & Boot Recovery (Milestone 3)', () =
       settings: WorkspaceSettingsSchema.parse({
         codeSpawnPause: 8,
         botAutonomousCycleLimit: 2,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
       }),
       initialized: true,
       createdAt: now,

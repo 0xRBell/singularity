@@ -393,6 +393,8 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
         userAgentsEnabled: true,
         codeSpawnPause: 8,
         botAutonomousCycleLimit: 6,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
       },
       initialized: true,
       createdAt: now,

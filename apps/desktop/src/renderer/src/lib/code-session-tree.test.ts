@@ -8,6 +8,7 @@ import type {
 } from '@singularity/contracts';
 import {
   buildManualChildSpec,
+  clampAgentIdleVacuumHours,
   clampBotAutonomousCycleLimit,
   clampCodeSpawnPause,
   counterpartJumpTarget,
@@ -275,6 +276,11 @@ describe('code session tree helpers', () => {
     expect(clampBotAutonomousCycleLimit(6.4)).toBe(6);
     expect(clampBotAutonomousCycleLimit(99)).toBe(50);
     expect(clampBotAutonomousCycleLimit(Number.NaN)).toBe(6);
+    expect(clampAgentIdleVacuumHours(-5)).toBe(0);
+    expect(clampAgentIdleVacuumHours(0)).toBe(0);
+    expect(clampAgentIdleVacuumHours(24.6)).toBe(25);
+    expect(clampAgentIdleVacuumHours(999)).toBe(720);
+    expect(clampAgentIdleVacuumHours(Number.NaN)).toBe(24);
 
     const parsedFromSessions = parseSplitChildren({
       sessions: [

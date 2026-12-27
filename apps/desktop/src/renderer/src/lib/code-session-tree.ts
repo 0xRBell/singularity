@@ -258,6 +258,11 @@ export function clampBotAutonomousCycleLimit(value: number): number {
   return Math.min(50, Math.max(1, Math.round(value)));
 }
 
+export function clampAgentIdleVacuumHours(value: number): number {
+  if (!Number.isFinite(value)) return 24;
+  return Math.min(720, Math.max(0, Math.round(value)));
+}
+
 export function splitBriefLines(value: string): string[] {
   return value
     .split('\n')
