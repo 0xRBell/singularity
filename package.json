@@ -15,6 +15,8 @@
     "build": "pnpm -r --workspace-concurrency=1 build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "scorecard": "pnpm --filter @singularity/daemon... build && pnpm --filter @singularity/daemon exec tsx ../../evals/run.ts",
+    "scorecard:test": "pnpm --filter @singularity/daemon... build && vitest run --config evals/vitest.config.ts",
     "clean": "pnpm -r clean"
   },
   "devDependencies": {
