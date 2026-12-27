@@ -98,6 +98,7 @@ All JS/TS commands use the toolchain pinned in [`mise.toml`](./mise.toml). `pnpm
 | `pnpm build` | Build all packages and apps |
 | `pnpm typecheck` | Type-check the whole workspace |
 | `pnpm test` | Run all Vitest suites |
+| `pnpm scorecard` | Opt-in live scorecard against one installed Driver; skipped if the Driver is missing. Not part of CI. |
 | `pnpm clean` | Remove build output |
 
 ### Ground rules

@@ -20,6 +20,10 @@ apps/desktop/build/*
 .env
 .env.*
 
+# Opt-in live scorecard output
+evals/.last-run.json
+evals/.last-run.md
+
 # OS & editor files
 .DS_Store
 Thumbs.db
