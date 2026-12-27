@@ -105,9 +105,14 @@ interface WakePayload {
   commitSummary?: string | null;
   diffStat?: string | null;
   pullRequestUrl: string | null;
+  pullRequestNumber?: number | null;
   pullRequests?: WakePullRequestSummary[];
   checklistProgress?: ChecklistProgressSummary | null;
   remainingWork: string;
+}
+
+function sanitizeWakeTitle(value: string | null | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim();
 }
 
 export class CodeTreeOrchestrator {
@@ -416,6 +421,7 @@ export class CodeTreeOrchestrator {
         commitSummary,
         diffStat,
         pullRequestUrl: primaryPr?.url ?? null,
+        pullRequestNumber: primaryPr?.number ?? null,
         pullRequests,
         checklistProgress: summarizeChecklistProgress(session.checklist),
         remainingWork: outcome === 'failed' ? summary : '',
@@ -494,7 +500,7 @@ export class CodeTreeOrchestrator {
         workspaceId,
         codeSessionId: target.id,
         counterpartCodeSessionId: null,
-        authorKind: 'provider',
+        authorKind: 'system',
         authorId: null,
         turnId: null,
         status: 'completed',
@@ -1036,19 +1042,43 @@ export class CodeTreeOrchestrator {
     target: CodeSession,
     wakes: CodeSessionPendingWake[],
   ): Promise<string> {
-    const lines = ['## Queued Agent Wakes'];
+    const sections: string[] = ['## Queued Agent Wakes'];
+    const sessionCache = new Map<string, CodeSession | null>();
+
+    const resolveSourceTitle = async (
+      sourceCodeSessionId: string,
+      payloadTitle?: string,
+    ): Promise<string> => {
+      const fromPayload = sanitizeWakeTitle(payloadTitle);
+      if (fromPayload) return fromPayload;
+      if (!sessionCache.has(sourceCodeSessionId)) {
+        const session = await this.host.storage.repos.codeSessions.getById(sourceCodeSessionId);
+        sessionCache.set(sourceCodeSessionId, session ?? null);
+      }
+      const fromRepo = sanitizeWakeTitle(sessionCache.get(sourceCodeSessionId)?.title);
+      return fromRepo || sourceCodeSessionId;
+    };
+
     for (const wake of wakes) {
-      if (wake.kind === 'message' && wake.codeMessageId) {
-        const message = await this.host.storage.repos.codeMessages.getById(wake.codeMessageId);
-        lines.push(
-          `- Message from ${wake.sourceCodeSessionId}: ${message?.contentMd ?? '(missing message)'}`,
+      if (wake.kind === 'message') {
+        const title = await resolveSourceTitle(wake.sourceCodeSessionId);
+        const message = wake.codeMessageId
+          ? await this.host.storage.repos.codeMessages.getById(wake.codeMessageId)
+          : null;
+        const body = message?.contentMd?.trim() || '(missing message)';
+        sections.push(
+          [`### ${title} — Message (Agent ID: \`${wake.sourceCodeSessionId}\`)`, '', body].join(
+            '\n',
+          ),
         );
         continue;
       }
+
       let payload: WakePayload = {
         summary: '',
         branch: null,
         pullRequestUrl: null,
+        pullRequestNumber: null,
         remainingWork: '',
       };
       try {
@@ -1056,33 +1086,49 @@ export class CodeTreeOrchestrator {
       } catch {
         // keep defaults
       }
-      const headerTitle = payload.title
-        ? `${payload.title} (${wake.sourceCodeSessionId})`
-        : wake.sourceCodeSessionId;
-      const metaParts: string[] = [];
-      if (payload.branch) metaParts.push(`branch: ${payload.branch}`);
-      if (payload.commitSummary) metaParts.push(payload.commitSummary);
-      if (payload.diffStat) metaParts.push(payload.diffStat);
+
+      const title = await resolveSourceTitle(wake.sourceCodeSessionId, payload.title);
+      const kindLabel = wake.kind === 'child_failed' ? 'Failed' : 'Completed';
+      const entryLines: string[] = [
+        `### ${title} — ${kindLabel} (Agent ID: \`${wake.sourceCodeSessionId}\`)`,
+      ];
+      if (payload.branch) {
+        entryLines.push(`- Branch: \`${payload.branch}\``);
+      }
+      if (payload.commitSummary) {
+        entryLines.push(`- Commits: ${payload.commitSummary}`);
+      }
+      if (payload.diffStat) {
+        entryLines.push(`- Working tree: ${payload.diffStat}`);
+      }
       if (payload.checklistProgress) {
         const cp = payload.checklistProgress;
-        metaParts.push(
-          `checklist: ${cp.completed}/${cp.total}${cp.currentStepTitle ? ` (${cp.currentStepTitle})` : ''}`,
+        entryLines.push(
+          `- Checklist: ${cp.completed}/${cp.total}${cp.currentStepTitle ? ` (${cp.currentStepTitle})` : ''}`,
         );
       }
-      const metaSuffix = metaParts.length > 0 ? ` [${metaParts.join(' · ')}]` : '';
-      lines.push(`- [${wake.kind}] ${headerTitle}${metaSuffix}`);
       if (payload.pullRequests && payload.pullRequests.length > 0) {
         for (const pr of payload.pullRequests) {
           const basePart = pr.baseRefName ? ` -> ${pr.baseRefName}` : '';
-          lines.push(`  Pull Request #${pr.number} (${pr.glance}${basePart}): ${pr.url}`);
+          entryLines.push(`- Pull Request: #${pr.number} (${pr.glance}${basePart}) — ${pr.url}`);
         }
       } else if (payload.pullRequestUrl) {
-        lines.push(`  Pull Request: ${payload.pullRequestUrl}`);
+        const prLabel =
+          typeof payload.pullRequestNumber === 'number' && payload.pullRequestNumber > 0
+            ? `#${payload.pullRequestNumber} (${payload.pullRequestUrl})`
+            : payload.pullRequestUrl;
+        entryLines.push(`- Pull Request: ${prLabel}`);
       }
-      lines.push(`  Summary: ${payload.summary || '(no summary)'}`);
-      if (wake.kind === 'child_failed' && payload.remainingWork && payload.remainingWork !== payload.summary) {
-        lines.push(`  Remaining/Error: ${payload.remainingWork}`);
+      const summaryText = payload.summary.trim() || '(no summary)';
+      entryLines.push('', summaryText);
+      if (
+        wake.kind === 'child_failed' &&
+        payload.remainingWork &&
+        payload.remainingWork.trim() !== summaryText
+      ) {
+        entryLines.push('', `Remaining/Error: ${payload.remainingWork.trim()}`);
       }
+      sections.push(entryLines.join('\n'));
     }
 
     const children = await this.host.storage.repos.codeSessions.listChildren(target.id);
@@ -1091,13 +1137,19 @@ export class CodeTreeOrchestrator {
         this.host.isTurnActive(child.id) || this.host.getRuntimeState(child.id) !== 'idle',
     );
     if (stillRunning.length > 0) {
-      lines.push(
-        `Still running: ${stillRunning.map((child) => `${child.title} (${child.id})`).join(', ')}`,
+      sections.push(
+        [
+          'Still running:',
+          ...stillRunning.map((child) => {
+            const childTitle = sanitizeWakeTitle(child.title) || child.id;
+            return `- ${childTitle} (Agent ID: \`${child.id}\`)`;
+          }),
+        ].join('\n'),
       );
     } else {
-      lines.push('Still running: none');
+      sections.push('Still running: none');
     }
-    return lines.join('\n');
+    return sections.join('\n\n');
   }
 
   private async appendParentNote(

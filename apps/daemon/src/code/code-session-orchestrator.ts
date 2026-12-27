@@ -343,7 +343,9 @@ function formatCodeMessageEntry(msg: CodeMessage): string | null {
         ? `[Bot:${msg.authorId ?? 'bot'}]`
         : msg.authorKind === 'bot_reply'
           ? `[BotReply:${msg.authorId ?? 'bot'}]`
-          : '[Provider]';
+          : msg.authorKind === 'system'
+            ? '[System]'
+            : '[Provider]';
   const content = msg.contentMd.trim();
   const blockNotes: string[] = [];
   const editedFiles = new Set<string>();
@@ -1129,7 +1131,9 @@ export class CodeSessionOrchestrator {
               ? 'Coding Provider'
               : msg.authorKind === 'bot_reply'
                 ? `Bot(${msg.authorId ?? 'bot'})`
-                : `BotPrompt(${msg.authorId ?? 'bot'})`;
+                : msg.authorKind === 'system'
+                  ? 'System'
+                  : `BotPrompt(${msg.authorId ?? 'bot'})`;
         lines.push(`  [${who}]: ${msg.contentMd}`);
       }
     }

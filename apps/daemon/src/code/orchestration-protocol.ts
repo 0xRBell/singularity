@@ -11,6 +11,7 @@ export const ORCHESTRATION_PROTOCOL = [
   '- Inspect children with `list_children` and `read_child_session`, and inspect sibling or child branches with `git diff`, `git log`, and `git show` from your own Worktree. Do not check out a branch another Worktree holds.',
   '- Never silently guess unresolved product decisions. Ask the human or record the open question in the parent transcript.',
   '- Messaging is parent to direct child only. Later Brief edits reach a child only as messages.',
+  '- Refer to child Agents by their human-readable title in prose to the human; reserve raw `cs_...` IDs strictly for MCP tool calls.',
   '- Archiving: Singularity automatically vacuums Agents once their Pull Requests are merged or closed. Do NOT call `archive_code_session` while a child has an open Pull Request or unpushed/unmerged commits; reserve it for abandoned/superseded children, repo-less tasks whose output is captured, or branches already merged.',
 ].join('\n');
 

@@ -34,6 +34,7 @@
     counterpartJumpTarget,
     counterpartRowLabel,
   } from '$lib/code-session-tree';
+  import { parseAgentWakeMessage } from '$lib/code-session-wakes';
   import {
     isStandaloneTreeContextKey,
     resolveStandaloneTreeRootId,
@@ -51,6 +52,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
+  import AgentWakeCard from '$lib/components/code/AgentWakeCard.svelte';
   import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
   import ComposerAttachmentStrip from '$lib/components/chat/ComposerAttachmentStrip.svelte';
@@ -747,6 +749,10 @@
         {#each messages as msg (msg.id)}
           {@const handoffs = handoffBlocksFor(msg)}
           {@const drawerBlocks = drawerBlocksFor(msg)}
+          {@const parsedWake = parseAgentWakeMessage(
+            msg,
+            (id) => codeSessionsStore.getSession(id)?.title,
+          )}
           <article class="space-y-2">
             {#each handoffs as handoff (`${handoff.fromProviderProfileId ?? 'none'}:${handoff.toProviderProfileId}:${handoff.toProviderProfileName}`)}
               <div class="my-4 flex items-center gap-3">
@@ -843,6 +849,28 @@
                   />
                 </div>
               </div>
+            {:else if parsedWake}
+              <AgentWakeCard
+                wake={parsedWake}
+                createdAt={msg.createdAt}
+                onOpenAgent={(id) => void openCounterpart(id)}
+              />
+            {:else if msg.authorKind === 'system'}
+              {#if msg.contentMd.trim().length > 0}
+                <div
+                  class="rounded-2xl border border-base-content/8 bg-base-200/50 px-3.5 py-2.5 text-[12.5px] text-base-content/72 select-text"
+                >
+                  <div class="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-base-content/50 select-none">
+                    <span>System notice</span>
+                    <span class="font-mono-tabular text-[10.5px] text-base-content/38">
+                      {formatTime(msg.createdAt)}
+                    </span>
+                  </div>
+                  <div class="[&>div]:space-y-1.5 [&>div]:text-[12.5px] [&>div]:leading-[1.52] [&>div]:text-base-content/72">
+                    <MarkdownContent content={msg.contentMd} />
+                  </div>
+                </div>
+              {/if}
             {:else if msg.contentMd || drawerBlocks.length > 0 || msg.status === 'streaming' || msg.status === 'failed' || msg.status === 'interrupted'}
               <div class="min-w-0 select-text">
                 <div class="flex flex-wrap items-center gap-2 select-none">
