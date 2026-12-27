@@ -1773,7 +1773,21 @@ export class TurnOrchestrator {
       this.explicitIsolator ??
       createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
     const promptCtx = await this.buildPromptContext(ws, workspaceId, bot);
-    const registeredProjects = await this.options.storage.repos.projects.list(workspaceId);
+    const [registeredProjects, allProviderProfiles] = await Promise.all([
+      this.options.storage.repos.projects.list(workspaceId),
+      this.options.storage.repos.providerProfiles.list(workspaceId),
+    ]);
+    const providerProfiles = allProviderProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      driverId: p.driverId,
+      defaultModel: p.defaultModel,
+      childDefaultModel: p.childDefaultModel,
+      defaultReasoningLevel: p.defaultReasoningLevel ?? null,
+      childDefaultReasoningLevel: p.childDefaultReasoningLevel ?? null,
+      models: (p.modelCatalog?.models ?? []).map((m) => m.id),
+      reasoningLevels: (p.modelCatalog?.reasoningLevels ?? []).map((r) => r.id),
+    }));
     const systemPromptParts = composeSystemPromptParts({
       workspace: ws,
       bot,
@@ -1781,6 +1795,7 @@ export class TurnOrchestrator {
       peerBots: allBots,
       enabledSkills: promptCtx.enabledSkills,
       registeredProjects,
+      providerProfiles,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
       userRules: promptCtx.userRules,
@@ -3107,13 +3122,30 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(ws?.isolationGlobalEnabled && targetBot.isolationEnabled),
       );
-    const promptCtx = await this.buildPromptContext(ws, session.workspaceId, targetBot);
+    const [promptCtx, registeredProjects, allProviderProfiles] = await Promise.all([
+      this.buildPromptContext(ws, session.workspaceId, targetBot),
+      this.options.storage.repos.projects.list(session.workspaceId),
+      this.options.storage.repos.providerProfiles.list(session.workspaceId),
+    ]);
+    const providerProfiles = allProviderProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      driverId: p.driverId,
+      defaultModel: p.defaultModel,
+      childDefaultModel: p.childDefaultModel,
+      defaultReasoningLevel: p.defaultReasoningLevel ?? null,
+      childDefaultReasoningLevel: p.childDefaultReasoningLevel ?? null,
+      models: (p.modelCatalog?.models ?? []).map((m) => m.id),
+      reasoningLevels: (p.modelCatalog?.reasoningLevels ?? []).map((r) => r.id),
+    }));
     const systemPromptParts = composeSystemPromptParts({
       workspace: ws,
       bot: targetBot,
       conversation: targetDirectChat,
       peerBots: allBots,
       enabledSkills: promptCtx.enabledSkills,
+      registeredProjects,
+      providerProfiles,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
       userRules: promptCtx.userRules,
@@ -4311,18 +4343,36 @@ export class TurnOrchestrator {
       createExecutionIsolator(
         Boolean(params.workspace?.isolationGlobalEnabled && params.bot.isolationEnabled),
       );
-    const [promptCtx, effectiveMcpServers, providerEnv, channelMemberBots, registeredProjects] =
-      await Promise.all([
-        this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
-        this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
-        this.resolveProviderEnv(params.workspaceId, params.profile),
-        params.conversation.kind === 'channel'
-          ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
-          : params.conversation.kind === 'thread'
-            ? this.resolveThreadMemberBots(params.workspaceId, params.conversation)
-            : Promise.resolve(undefined),
-        this.options.storage.repos.projects.list(params.workspaceId),
-      ]);
+    const [
+      promptCtx,
+      effectiveMcpServers,
+      providerEnv,
+      channelMemberBots,
+      registeredProjects,
+      allProviderProfiles,
+    ] = await Promise.all([
+      this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
+      this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
+      this.resolveProviderEnv(params.workspaceId, params.profile),
+      params.conversation.kind === 'channel'
+        ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
+        : params.conversation.kind === 'thread'
+          ? this.resolveThreadMemberBots(params.workspaceId, params.conversation)
+          : Promise.resolve(undefined),
+      this.options.storage.repos.projects.list(params.workspaceId),
+      this.options.storage.repos.providerProfiles.list(params.workspaceId),
+    ]);
+    const providerProfiles = allProviderProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      driverId: p.driverId,
+      defaultModel: p.defaultModel,
+      childDefaultModel: p.childDefaultModel,
+      defaultReasoningLevel: p.defaultReasoningLevel ?? null,
+      childDefaultReasoningLevel: p.childDefaultReasoningLevel ?? null,
+      models: (p.modelCatalog?.models ?? []).map((m) => m.id),
+      reasoningLevels: (p.modelCatalog?.reasoningLevels ?? []).map((r) => r.id),
+    }));
     const systemPromptParts = composeSystemPromptParts({
       workspace: params.workspace,
       bot: params.bot,
@@ -4331,6 +4381,7 @@ export class TurnOrchestrator {
       channelMemberBots,
       enabledSkills: promptCtx.enabledSkills,
       registeredProjects,
+      providerProfiles,
       memoryFiles: promptCtx.memoryFiles,
       memoryIndexContent: promptCtx.memoryIndexContent,
       userRules: promptCtx.userRules,

@@ -34,8 +34,6 @@ import type {
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
   CodeSessionSummary,
-  CombinePullRequestInput,
-  CombinePullRequestResponse,
   ContinueTraceInput,
   ContinueTraceResponse,
   ConversationKind,
@@ -1277,19 +1275,6 @@ export class DaemonClient {
     return this.request<{ stoppedSessionIds: string[] }>(
       `/code-sessions/${encodeURIComponent(id)}/stop-children`,
       { method: 'POST' },
-    );
-  }
-
-  combineCodeSessionPullRequest(
-    id: string,
-    input: CombinePullRequestInput,
-  ): Promise<CombinePullRequestResponse> {
-    return this.request<CombinePullRequestResponse>(
-      `/code-sessions/${encodeURIComponent(id)}/combine-pr`,
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
     );
   }
 

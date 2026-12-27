@@ -672,15 +672,14 @@ describe('DaemonClient Projects & Code Sessions', () => {
     expect(pr.ghAvailable).toBe(false);
   });
 
-  it('calls Code Session tree, manual child, stop-children, and combine-pr endpoints', async () => {
+  it('calls Code Session tree, manual child, and stop-children endpoints', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ root: { id: 'cs_1', children: [] } }))
       .mockResolvedValueOnce(
         jsonResponse({ child: { id: 'cs_child' }, mounts: [], turnId: 'turn_1' }),
       )
-      .mockResolvedValueOnce(jsonResponse({ stoppedSessionIds: ['cs_child'] }))
-      .mockResolvedValueOnce(jsonResponse({ turnId: 'turn_2', worktreeId: 'wt_1' }));
+      .mockResolvedValueOnce(jsonResponse({ stoppedSessionIds: ['cs_child'] }));
     const client = new DaemonClient({ fetchImpl: fetchMock, configProvider });
     await client.getCodeSessionTree('cs_1');
     await client.spawnManualChild('cs_1', {
@@ -694,7 +693,6 @@ describe('DaemonClient Projects & Code Sessions', () => {
       },
     });
     await client.stopCodeSessionChildren('cs_1');
-    await client.combineCodeSessionPullRequest('cs_1', { childSessionIds: ['cs_child'] });
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/tree',
     );
@@ -703,9 +701,6 @@ describe('DaemonClient Projects & Code Sessions', () => {
     );
     expect(fetchMock.mock.calls[2]?.[0]).toBe(
       'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/stop-children',
-    );
-    expect(fetchMock.mock.calls[3]?.[0]).toBe(
-      'http://127.0.0.1:43010/api/v1/code-sessions/cs_1/combine-pr',
     );
   });
 

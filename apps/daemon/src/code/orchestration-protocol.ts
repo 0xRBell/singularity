@@ -2,14 +2,16 @@ import type { CodeBrief, SpawnChildSpec } from '@singularity/contracts';
 
 export const ORCHESTRATION_PROTOCOL = [
   '## Orchestration Protocol',
-  'You can work solo or spawn child Code Sessions. Use this protocol whenever `spawn_code_session` is available.',
+  'You can work solo or spawn child Agents. Use this protocol whenever `spawn_code_session` is available.',
   '- Work solo on small or single-concern tasks.',
-  '- For larger work, propose wave-by-wave splits of 1–12 children with disjoint `owns` write-scopes and concrete acceptance checks.',
+  '- For larger work, propose splits of 1–12 children with disjoint `owns` write-scopes, concrete acceptance checks, and an explicit `delivery` mode (`open_pr`, `draft_pr`, `branch_only`, or `none`).',
+  '- Branch topology: Each spawned child gets its own fresh branch and managed Worktree branched from the Project default branch unless you explicitly pass `baseBranch`. Keep independent tasks on their own branches and Pull Requests — do NOT merge unrelated child branches into your own branch. Only pass your own branch as `baseBranch` (or integrate child branches) when children are sequential waves of one cohesive feature.',
   '- Ground Wave N+1 Briefs in live code produced by Wave N. Inspect what landed before proposing the next wave.',
-  '- Inspect a sibling or child branch with `git diff`, `git log`, and `git show` from your own Worktree. Do not check out a branch another Worktree holds.',
+  '- Provider & model selection: Omit `providerProfileId`, `model`, and `effort` to use configured defaults, or call `list_providers` first and pass exact catalog IDs. Never guess model strings.',
+  '- Inspect children with `list_children` and `read_child_session`, and inspect sibling or child branches with `git diff`, `git log`, and `git show` from your own Worktree. Do not check out a branch another Worktree holds.',
   '- Never silently guess unresolved product decisions. Ask the human or record the open question in the parent transcript.',
   '- Messaging is parent to direct child only. Later Brief edits reach a child only as messages.',
-  '- Once a child Agent\'s work is complete and integrated, call `archive_code_session` to vacuum its clean managed Worktrees.',
+  '- Archiving: Singularity automatically vacuums Agents once their Pull Requests are merged or closed. Do NOT call `archive_code_session` while a child has an open Pull Request or unpushed/unmerged commits; reserve it for abandoned/superseded children, repo-less tasks whose output is captured, or branches already merged.',
 ].join('\n');
 
 export function formatProposedSplitNote(children: readonly SpawnChildSpec[]): string {
@@ -24,6 +26,21 @@ export function formatProposedSplitNote(children: readonly SpawnChildSpec[]): st
   return lines.join('\n');
 }
 
+function describeBriefDelivery(delivery: CodeBrief['delivery']): string | null {
+  switch (delivery) {
+    case 'open_pr':
+      return 'open_pr (commit, push, and call `open_pull_request` for your branch)';
+    case 'draft_pr':
+      return 'draft_pr (commit, push, and call `open_pull_request` with `draft: true`)';
+    case 'branch_only':
+      return 'branch_only (commit to your branch only; do not open a Pull Request)';
+    case 'none':
+      return 'none (read-only / non-code deliverable; do not edit repository files or open a Pull Request)';
+    default:
+      return null;
+  }
+}
+
 export function formatBriefOpeningContext(
   brief: CodeBrief,
   resolvedSkills?: ReadonlyArray<{ name: string; path: string }>,
@@ -36,6 +53,8 @@ export function formatBriefOpeningContext(
     `Acceptance check: ${brief.acceptanceCheck}`,
     `Shared decisions: ${brief.sharedDecisions.length > 0 ? brief.sharedDecisions.join('; ') : '(none)'}`,
   ];
+  const deliveryLine = describeBriefDelivery(brief.delivery);
+  if (deliveryLine) lines.push(`Delivery: ${deliveryLine}`);
   if (brief.projectId) lines.push(`Project: ${brief.projectId}`);
   if (brief.baseBranch) lines.push(`Base branch: ${brief.baseBranch}`);
   if (resolvedSkills && resolvedSkills.length > 0) {

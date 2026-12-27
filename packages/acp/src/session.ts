@@ -89,6 +89,7 @@ export interface AcpSessionRuntimeOptions {
   modelCatalog?: ProviderModelCatalog;
   activeModel?: string | null;
   activeReasoningLevel?: string | null;
+  optionWarnings?: string[];
   modeCatalog?: AcpSessionModeCatalog;
   activeModeId?: string | null;
   transport: JsonRpcStdioTransport;
@@ -137,6 +138,8 @@ const READ_ONLY_HARNESS_TOOL_NAMES = new Set([
   'list_projects',
   'list_code_sessions',
   'read_code_session',
+  'list_children',
+  'read_child_session',
   'get_bot',
   'list_conversations',
   'get_messages',
@@ -570,6 +573,7 @@ export class AcpSessionRuntime {
   public modelCatalog?: ProviderModelCatalog;
   public activeModel: string | null = null;
   public activeReasoningLevel: string | null = null;
+  public readonly optionWarnings: string[];
   public modeCatalog?: AcpSessionModeCatalog;
   public activeModeId: string | null = null;
 
@@ -609,6 +613,7 @@ export class AcpSessionRuntime {
       options.activeModel ?? options.modelCatalog?.currentModelId ?? null;
     this.activeReasoningLevel =
       options.activeReasoningLevel ?? options.modelCatalog?.currentReasoningLevel ?? null;
+    this.optionWarnings = options.optionWarnings ? [...options.optionWarnings] : [];
     this.modeCatalog = options.modeCatalog;
     this.activeModeId = options.activeModeId ?? options.modeCatalog?.currentModeId ?? null;
     this.transport = options.transport;

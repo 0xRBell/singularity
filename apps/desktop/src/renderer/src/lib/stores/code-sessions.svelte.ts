@@ -4,7 +4,6 @@ import type {
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
   CodeSessionSummary,
-  CombinePullRequestInput,
   CreateCodeSessionInput,
   CreateCodeSessionResponse,
   ListProjectBranchesResponse,
@@ -402,10 +401,6 @@ class CodeSessionsStore {
       };
     }
     return res.stoppedSessionIds;
-  }
-
-  async combinePullRequest(id: string, input: CombinePullRequestInput): Promise<void> {
-    await daemonClient.combineCodeSessionPullRequest(id, input);
   }
 
   async updateSession(

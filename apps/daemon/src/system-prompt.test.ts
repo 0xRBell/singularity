@@ -324,4 +324,29 @@ describe('4-layer System Prompt Composition', () => {
     );
     expect(prompt).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
   });
+
+  it('includes compact Provider Profiles in Dynamic Context without leaking them into stableText', () => {
+    const parts = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      providerProfiles: [
+        {
+          id: 'prof_claude',
+          name: 'Claude Code',
+          driverId: 'claude-acp',
+          defaultModel: 'claude-sonnet-4-6',
+          childDefaultModel: 'claude-haiku-4-5',
+          models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
+          reasoningLevels: ['low', 'medium', 'high'],
+        },
+      ],
+    });
+
+    expect(parts.stableText).toContain('## Agent Management');
+    expect(parts.stableText).toContain('Do NOT call `archive_code_session` while an Agent has an open Pull Request');
+    expect(parts.stableText).not.toContain('prof_claude');
+    expect(parts.fullText).toContain('Available Provider Profiles');
+    expect(parts.fullText).toContain('Claude Code (id: prof_claude; driver: claude-acp; defaultModel: claude-sonnet-4-6; childDefaultModel: claude-haiku-4-5; models: [claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5]; efforts: [low, medium, high])');
+  });
 });
