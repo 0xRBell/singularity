@@ -44,6 +44,7 @@ export interface CodeSessionStreamingState {
   turnId: string;
   contentMd: string;
   blocks: MessageBlock[];
+  startedAt?: string;
 }
 
 export interface CodeSessionEventState {
@@ -564,6 +565,7 @@ export function applyCodeSessionWsEvent(
             turnId: p.turnId,
             contentMd: '',
             blocks: [],
+            startedAt: event.ts,
           },
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
@@ -607,6 +609,7 @@ export function applyCodeSessionWsEvent(
             p.channel === 'thought'
               ? [{ kind: 'thought', text: p.delta }]
               : appendTextBlock([], p.delta),
+          startedAt: event.ts,
         };
       }
 
@@ -661,6 +664,7 @@ export function applyCodeSessionWsEvent(
               turnId: p.turnId,
               contentMd: '',
               blocks: [p.block],
+              startedAt: event.ts,
             };
 
       const messagesBySession = updateCodeMessageInMap(

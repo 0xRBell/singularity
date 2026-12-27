@@ -2,6 +2,8 @@
   import type { CodeSessionSummary } from '@singularity/contracts';
   import { Check, Code2, FolderGit2, GitBranch, Search } from '@lucide/svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
+  import { deriveCodeSessionWorkingStatus } from '$lib/working-status';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
 
   interface Props {
     selectedIds: string[];
@@ -172,16 +174,15 @@
                 >
                   <span class="min-w-0 flex-1">
                     <span class="flex items-center gap-1.5">
-                      <span
-                        class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {session.runtimeState ===
-                        'running'
-                          ? 'bg-primary animate-pulse'
-                          : session.runtimeState === 'waiting_approval'
-                            ? 'bg-warning'
-                            : session.status === 'archived'
-                              ? 'bg-base-content/25'
-                              : 'border border-base-content/35 bg-transparent'}"
-                      ></span>
+                      <WorkingIndicator
+                        status={deriveCodeSessionWorkingStatus({
+                          session,
+                          streaming: codeSessionsStore.streamingBySession[session.id] ?? null,
+                          messages: codeSessionsStore.messagesBySession[session.id],
+                        })}
+                        variant="dot"
+                        size="xs"
+                      />
                       <span class="truncate">{session.title}</span>
                       {#if session.status === 'archived'}
                         <span

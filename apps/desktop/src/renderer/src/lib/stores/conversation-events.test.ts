@@ -98,6 +98,7 @@ describe('applyConversationWsEvent', () => {
     };
     state = applyConversationWsEvent(state, started);
     expect(state.activeTurnByConversation.conv_1?.turnId).toBe('turn_1');
+    expect(state.activeTurnByConversation.conv_1?.startedAt).toBe('2026-01-01T00:00:00.000Z');
     expect(state.messagesByConversation.conv_1).toHaveLength(1);
 
     state = applyConversationWsEvent(state, {

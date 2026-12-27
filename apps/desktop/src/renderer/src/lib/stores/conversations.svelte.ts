@@ -354,6 +354,7 @@ class ConversationsStore {
         turnId: m.turnId!,
         messageId: m.id,
         botId: m.actor.id,
+        startedAt: m.createdAt,
       }));
       this.activeTurnsByConversation = {
         ...this.activeTurnsByConversation,
@@ -451,6 +452,7 @@ class ConversationsStore {
           turnId: turn.turnId,
           messageId: turn.messageId,
           botId: turn.botId,
+          startedAt: result.userMessage?.createdAt ?? new Date().toISOString(),
         });
       }
     }
@@ -523,6 +525,7 @@ class ConversationsStore {
           turnId: result.turnId,
           messageId: result.assistantMessage.id,
           botId: result.assistantMessage.actor.id,
+          startedAt: result.assistantMessage.updatedAt,
         };
         const current = this.activeTurnsByConversation[conversationId] ?? [];
         const next = [...current.filter((t) => t.turnId !== info.turnId), info];

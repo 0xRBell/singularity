@@ -24,6 +24,8 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveSessionsChipWorkingStatus } from '$lib/working-status';
   import ConversationCodeSessionsPanel from './ConversationCodeSessionsPanel.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import ThreadView from './ThreadView.svelte';
@@ -94,6 +96,13 @@
       sessions: codeSessionsStore.sessions,
       approvals: approvalsStore.approvals,
       approvalsHydrated: approvalsStore.hydrated,
+    }),
+  );
+  let sessionsChipStatus = $derived(
+    deriveSessionsChipWorkingStatus({
+      projection: sessionsProjection,
+      streamingBySession: codeSessionsStore.streamingBySession,
+      messagesBySession: codeSessionsStore.messagesBySession,
     }),
   );
   let selectedBotProfile = $derived(
@@ -260,16 +269,7 @@
           >
             <span>Agents</span>
             {#if sessionsProjection.chip.visible}
-              <span
-                class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===
-                'warn'
-                  ? 'bg-warning'
-                  : sessionsProjection.chip.tone === 'accent'
-                    ? 'bg-primary animate-pulse'
-                    : sessionsProjection.chip.tone === 'err'
-                      ? 'bg-error'
-                      : 'bg-base-content/40'}"
-              ></span>
+              <WorkingIndicator status={sessionsChipStatus} variant="dot" size="xs" />
             {/if}
           </button>
         </div>
@@ -356,16 +356,7 @@
       >
         <span>Agents</span>
         {#if sessionsProjection.chip.visible}
-          <span
-            class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionsProjection.chip.tone ===
-            'warn'
-              ? 'bg-warning'
-              : sessionsProjection.chip.tone === 'accent'
-                ? 'bg-primary animate-pulse'
-                : sessionsProjection.chip.tone === 'err'
-                  ? 'bg-error'
-                  : 'bg-base-content/40'}"
-          ></span>
+          <WorkingIndicator status={sessionsChipStatus} variant="dot" size="xs" />
         {/if}
       </button>
       <button

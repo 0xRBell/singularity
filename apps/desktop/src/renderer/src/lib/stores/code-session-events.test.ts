@@ -368,6 +368,7 @@ describe('applyCodeSessionWsEvent', () => {
     expect(state.sessions[0]?.runtimeState).toBe('running');
     expect(countActiveCodeSessionTurns(state.sessions)).toBe(1);
     expect(state.streamingBySession['cs_1']?.messageId).toBe('msg_p1');
+    expect(state.streamingBySession['cs_1']?.startedAt).toBe(LATER);
 
     state = applyCodeSessionWsEvent(
       state,
@@ -415,6 +416,7 @@ describe('applyCodeSessionWsEvent', () => {
 
     const streamingMsg = state.messagesBySession['cs_1']?.find((m) => m.id === 'msg_p1');
     expect(streamingMsg?.contentMd).toBe('Patching auth.ts');
+    expect(state.streamingBySession['cs_1']?.startedAt).toBe(LATER);
     expect(streamingMsg?.blocks.some((b) => b.kind === 'thought' && b.text === 'Thinking...')).toBe(
       true,
     );

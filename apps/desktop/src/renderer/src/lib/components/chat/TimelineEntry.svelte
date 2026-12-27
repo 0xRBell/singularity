@@ -25,6 +25,8 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import { deriveTurnWorkingStatus } from '$lib/working-status';
   import DelegationCard from './DelegationCard.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import TurnTimeline from './TurnTimeline.svelte';
@@ -348,10 +350,17 @@
           {/if}
 
           {#if message.status === 'streaming'}
-            <span class="inline-flex items-center gap-1.5 text-[11px] text-primary">
-              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-              streaming
-            </span>
+            <WorkingIndicator
+              status={deriveTurnWorkingStatus({
+                blocks: timelineBlocks,
+                contentMd: message.contentMd,
+                status: message.status,
+                pendingApprovalCount: pendingApprovals.length,
+                startedAt: message.createdAt,
+              })}
+              variant="dot"
+              size="xs"
+            />
           {/if}
 
           {#if onOpenThread}
@@ -407,6 +416,9 @@
           status={message.status}
           {compact}
           {interruptionReason}
+          pendingApprovalCount={message.status === 'streaming' ? pendingApprovals.length : 0}
+          startedAt={message.status === 'streaming' ? message.createdAt : null}
+          announce={isLast && message.status === 'streaming'}
           resetKey={`${message.id}:${message.turnId ?? ''}`}
           interruptedActions={canResume ? recoveryButtons : undefined}
           errorActions={canResume ? recoveryButtons : undefined}

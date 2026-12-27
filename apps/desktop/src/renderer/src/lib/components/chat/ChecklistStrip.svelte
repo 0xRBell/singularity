@@ -15,6 +15,7 @@
     resolveChecklistExpanded,
     shouldResetChecklistManualExpanded,
   } from '$lib/checklist-strip';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
 
   let {
     checklist,
@@ -195,11 +196,11 @@
               {:else if item.status === 'skipped'}
                 <Minus class="h-3.5 w-3.5 text-base-content/40" strokeWidth={1.5} />
               {:else if item.status === 'in_progress'}
-                <span
-                  class="inline-block h-1.5 w-1.5 rounded-full bg-primary {isRunning
-                    ? 'animate-pulse'
-                    : ''}"
-                ></span>
+                {#if isRunning}
+                  <WorkingIndicator phase="working" variant="dot" size="xs" />
+                {:else}
+                  <span class="inline-block h-1.5 w-1.5 rounded-full bg-primary"></span>
+                {/if}
               {:else if item.status === 'failed'}
                 <AlertCircle class="h-3.5 w-3.5 text-error" strokeWidth={1.5} />
               {:else}

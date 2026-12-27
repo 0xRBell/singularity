@@ -8,6 +8,7 @@
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
 
   type DelegationBlock = Extract<MessageBlock, { kind: 'delegation' }>;
@@ -147,7 +148,7 @@
 
       <Badge tone={statusTone}>
         {#if delegation.status === 'running' && pendingApprovals.length === 0}
-          <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
+          <WorkingIndicator phase="working" variant="dot" size="xs" />
         {/if}
         {statusLabel}
       </Badge>
@@ -210,9 +211,13 @@
           </div>
         </div>
       {:else if delegation.status === 'running'}
-        <div class="mt-3 flex items-center gap-2 text-[12px] text-base-content/50">
-          <span class="loading loading-dots loading-xs text-primary"></span>
-          <span>Waiting for @{delegation.targetBotSlug}...</span>
+        <div class="mt-3">
+          <WorkingIndicator
+            phase="working"
+            label={`Waiting for @${delegation.targetBotSlug}…`}
+            variant="inline"
+            size="sm"
+          />
         </div>
       {/if}
     </div>

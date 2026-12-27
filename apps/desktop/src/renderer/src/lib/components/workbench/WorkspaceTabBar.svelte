@@ -7,9 +7,13 @@
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import {
+    deriveCodeSessionWorkingStatus,
+    deriveConversationWorkingStatus,
+  } from '$lib/working-status';
   import ConversationSessionsChip from '$lib/components/chat/ConversationSessionsChip.svelte';
-  import Badge from '$lib/components/ui/Badge.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
 
   interface Props {
     conversation?: Conversation | null;
@@ -77,7 +81,23 @@
   let activeTurns = $derived(
     conversation ? conversationsStore.getActiveTurns(conversation.id) : [],
   );
+  let conversationMessages = $derived(
+    conversation ? (conversationsStore.messagesByConversation[conversation.id] ?? []) : [],
+  );
+  let conversationApprovals = $derived(
+    conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
+  );
   let botStatus = $derived(bot ? (conversationsStore.botStatuses[bot.id] ?? 'idle') : 'idle');
+  let anchorWorkingStatus = $derived(
+    deriveConversationWorkingStatus({
+      botStatus,
+      activeTurns,
+      messages: conversationMessages,
+      checklist: conversation?.checklist,
+      pendingApprovalCount: conversationApprovals.length,
+      isChannel,
+    }),
+  );
   let memberCount = $derived.by(() => {
     if (!conversation || !isChannel) return 0;
     return (conversationsStore.membersByConversation[conversation.id] ?? []).filter(
@@ -100,21 +120,16 @@
       uiStore.activeTabContextKey === contextKey,
   );
 
-  function sessionDotClass(session: CodeSessionSummary): string {
-    if (session.status === 'archived') return 'bg-base-content/25';
+  function sessionWorkingStatus(session: CodeSessionSummary) {
     const pendingApprovals = approvalsStore.hydrated
       ? approvalsStore.pendingForCodeSession(session.id).length
       : session.pendingApprovalCount;
-    if (session.runtimeState === 'waiting_approval' || pendingApprovals > 0) {
-      return 'bg-warning';
-    }
-    if (session.runtimeState === 'running') {
-      return 'bg-primary animate-pulse';
-    }
-    if (session.lastTurnStatus === 'failed' || session.lastTurnStatus === 'interrupted') {
-      return 'bg-error';
-    }
-    return 'border border-base-content/35 bg-transparent';
+    return deriveCodeSessionWorkingStatus({
+      session,
+      streaming: codeSessionsStore.streamingBySession[session.id] ?? null,
+      messages: codeSessionsStore.messagesBySession[session.id],
+      pendingApprovalCount: pendingApprovals,
+    });
   }
 
   function formatRelativeAge(iso: string): string {
@@ -311,22 +326,17 @@
             {/if}
           </div>
 
-          {#if isAnchorActive && isChannel && activeTurns.length > 0}
-            <Badge tone="accent">
-              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-              {activeTurns.length}
-            </Badge>
-          {:else if isAnchorActive && bot && botStatus === 'thinking'}
-            <span class="hidden shrink-0 items-center gap-1 px-1 text-[11px] text-primary md:inline-flex">
-              <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary"></span>
-              Thinking
-            </span>
-          {:else if isAnchorActive && bot && botStatus === 'waiting_approval'}
-            <Badge tone="warn">Waiting Approval</Badge>
-          {:else if isAnchorActive && bot && botStatus === 'error'}
-            <Badge tone="err">Error</Badge>
+          {#if isAnchorActive && anchorWorkingStatus.phase !== 'idle'}
+            <WorkingIndicator
+              status={anchorWorkingStatus}
+              variant="inline"
+              size="xs"
+              showElapsed={true}
+              class="hidden max-w-[210px] shrink px-1 md:inline-flex"
+            />
           {/if}
         {:else if standaloneRoot}
+          {@const rootStatus = sessionWorkingStatus(standaloneRoot)}
           <button
             type="button"
             role="tab"
@@ -336,9 +346,9 @@
             class="inline-flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors {isAnchorActive
               ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
               : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
-            title={standaloneRoot.title}
+            title={rootStatus.isActive ? `${standaloneRoot.title} — ${rootStatus.label}` : standaloneRoot.title}
           >
-            <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionDotClass(standaloneRoot)}"></span>
+            <WorkingIndicator status={rootStatus} variant="dot" size="xs" />
             <span class="truncate">{standaloneRoot.title}</span>
           </button>
         {/if}
@@ -347,6 +357,7 @@
         {#each openSessions as tabSession (tabSession.id)}
           {@const tabActive =
             uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === tabSession.id}
+          {@const tabStatus = sessionWorkingStatus(tabSession)}
           <div
             class="group inline-flex max-w-[210px] shrink-0 items-center rounded-xl transition-colors {tabActive
               ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
@@ -361,11 +372,9 @@
               onclick={() => activateSessionTab(tabSession)}
               onauxclick={(e) => handleTabAuxClick(e, tabSession.id)}
               class="flex min-w-0 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left text-[12.5px] font-medium whitespace-nowrap"
-              title={tabSession.title}
+              title={tabStatus.isActive ? `${tabSession.title} — ${tabStatus.label}` : tabSession.title}
             >
-              <span
-                class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionDotClass(tabSession)}"
-              ></span>
+              <WorkingIndicator status={tabStatus} variant="dot" size="xs" />
               <span class="truncate">{tabSession.title}</span>
             </button>
             <button
@@ -434,6 +443,7 @@
                   </div>
                   {#each pickerRows as row (row.session.id)}
                     {@const tabOpen = openTabSet.has(row.session.id)}
+                    {@const pickerStatus = sessionWorkingStatus(row.session)}
                     <button
                       type="button"
                       onclick={() => activateSessionTab(row.session)}
@@ -441,9 +451,7 @@
                       data-session-id={row.session.id}
                       class="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12.5px] text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
                     >
-                      <span
-                        class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {sessionDotClass(row.session)}"
-                      ></span>
+                      <WorkingIndicator status={pickerStatus} variant="dot" size="xs" />
                       <span class="min-w-0 flex-1 truncate">{row.session.title}</span>
                       {#if tabOpen}
                         <span class="rounded bg-base-300/90 px-1 py-0.5 text-[9.5px] text-base-content/55">

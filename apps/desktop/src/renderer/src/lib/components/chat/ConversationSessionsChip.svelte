@@ -9,6 +9,8 @@
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import { deriveSessionsChipWorkingStatus } from '$lib/working-status';
+  import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import ConversationCodeSessionsPanel from '$lib/components/workbench/ConversationCodeSessionsPanel.svelte';
 
   interface Props {
@@ -54,6 +56,14 @@
       sessions: codeSessionsStore.sessions,
       approvals: approvalsStore.approvals,
       approvalsHydrated: approvalsStore.hydrated,
+    }),
+  );
+
+  let chipWorkingStatus = $derived(
+    deriveSessionsChipWorkingStatus({
+      projection,
+      streamingBySession: codeSessionsStore.streamingBySession,
+      messagesBySession: codeSessionsStore.messagesBySession,
     }),
   );
 
@@ -118,13 +128,6 @@
       'border-base-content/10 bg-base-200/80 text-base-content/70 hover:bg-base-300/75 hover:text-base-content',
   };
 
-  function chipDotClass(tone: ChatCodeSessionsChipTone): string {
-    if (tone === 'warn') return 'bg-warning';
-    if (tone === 'accent') return 'bg-primary animate-pulse';
-    if (tone === 'err') return 'bg-error';
-    return 'border border-base-content/35 bg-transparent';
-  }
-
   function handleToggle(): void {
     if (isNarrowViewport) {
       sheetOpen = !sheetOpen;
@@ -172,9 +175,7 @@
         projection.chip.tone
       ]}"
     >
-      <span
-        class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {chipDotClass(projection.chip.tone)}"
-      ></span>
+      <WorkingIndicator status={chipWorkingStatus} variant="dot" size="xs" />
       {#if variant === 'thread' || isNarrowViewport}
         <span class="font-mono-tabular">{projection.chip.threadCountLabel}</span>
       {:else}

@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @plugin "daisyui";
+@import './styles/working-indicators.css';
 
 @plugin "daisyui/theme" {
   name: "singularity-dark";
