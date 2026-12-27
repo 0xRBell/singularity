@@ -116,6 +116,12 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(profileText).toContain(
       `(deny file-read* (subpath "${path.resolve(os.homedir(), '.ssh')}"))`,
     );
+    expect(profileText).not.toContain(
+      `(deny file-read* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
+    );
+    expect(profileText).toContain(
+      `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
+    );
     expect(profileText).toContain(
       `(allow file-read* (subpath "${fs.realpathSync(policy.workspaceRoot)}"))`,
     );
@@ -382,6 +388,12 @@ describe('ExecutionIsolator & Path ACL', () => {
     );
     expect(profileText).toContain(
       `(deny file-read* (subpath "${path.resolve(os.homedir(), '.aws')}"))`,
+    );
+    expect(profileText).not.toContain(
+      `(deny file-read* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
+    );
+    expect(profileText).toContain(
+      `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
     );
     expect(profileText).toContain('(deny file-read* (literal "/etc/passwd"))');
 
@@ -803,6 +815,7 @@ describe('ExecutionIsolator & Path ACL', () => {
     // Bot mode: hard-denied entries remain denied even inside readOnlyExtraPaths
     expect(checkPathAccess(path.join(sshDir, 'id_rsa'), 'read', botPolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', botPolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', botPolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', botPolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', botPolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'), 'read', botPolicy).allowed).toBe(false);
@@ -819,7 +832,9 @@ describe('ExecutionIsolator & Path ACL', () => {
     const botInternalDeny = botProfile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
     const botPeerPrivDeny = botProfile.indexOf(`(deny file-read* file-write* (subpath "${realBetaPrivate}"))`);
     const botSshDeny = botProfile.indexOf(`(deny file-read* (subpath "${path.resolve(sshDir)}"))`);
-    const botKeychainsDeny = botProfile.indexOf(`(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`);
+    const botKeychainsAllow = botProfile.indexOf(
+      `(allow file-read* file-write* (subpath "${path.resolve(keychainsDir)}"))`,
+    );
     const botDocsDeny = botProfile.indexOf(`(deny file-read* (subpath "${path.resolve(documentsDir)}"))`);
     const botPasswdDeny = botProfile.indexOf('(deny file-read* (literal "/etc/passwd"))');
 
@@ -828,7 +843,8 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(botSkillsReadAllow).toBeLessThan(botInternalDeny);
     expect(botSkillsReadAllow).toBeLessThan(botPeerPrivDeny);
     expect(botSkillsReadAllow).toBeLessThan(botSshDeny);
-    expect(botSkillsReadAllow).toBeLessThan(botKeychainsDeny);
+    expect(botKeychainsAllow).toBeGreaterThan(-1);
+    expect(botProfile).not.toContain(`(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`);
     expect(botSkillsReadAllow).toBeLessThan(botDocsDeny);
     expect(botSkillsReadAllow).toBeLessThan(botPasswdDeny);
     // Ensure userSkillsDir was NOT added to reallowReadSubpaths after sensitiveHostReadDenyPaths
@@ -869,6 +885,8 @@ describe('ExecutionIsolator & Path ACL', () => {
 
     // Code Session mode: hard denies (including workspace bots/) win over readOnlyExtraPaths
     expect(checkPathAccess(path.join(sshDir, 'id_rsa'), 'read', codePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', codePolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', codePolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', codePolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', codePolicy).allowed).toBe(false);
     expect(checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', codePolicy).allowed).toBe(false);
@@ -891,6 +909,10 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(codeSkillsReadAllow).toBeLessThan(codeInternalDeny);
     expect(codeSkillsReadAllow).toBeLessThan(codeSshDeny);
     expect(codeSkillsReadAllow).toBeLessThan(codePasswdDeny);
+    expect(codeProfile).not.toContain(`(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`);
+    expect(codeProfile).toContain(
+      `(allow file-read* file-write* (subpath "${path.resolve(keychainsDir)}"))`,
+    );
     expect(codeProfile.lastIndexOf(`(allow file-read* (subpath "${path.resolve(sshDir)}"))`)).toBeLessThan(
       codeSshDeny,
     );
@@ -920,6 +942,87 @@ describe('ExecutionIsolator & Path ACL', () => {
         expect(() => execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' })).toThrow();
       } finally {
         writeProbe.cleanup?.();
+      }
+    }
+  });
+
+  it('lets sandboxed processes use the login Keychain while ACP path checks still deny keychain files', () => {
+    const { policy: botPolicy } = makeTempWorkspace();
+    const home = os.homedir();
+    const keychainsDir = path.join(home, 'Library', 'Keychains');
+    const loginDb = path.join(keychainsDir, 'login.keychain-db');
+    const sshDir = path.join(home, '.ssh');
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [botPolicy.extraReadWritePaths[0]!],
+      readOnlyWorktreePaths: [],
+    });
+
+    expect(checkPathAccess(loginDb, 'read', botPolicy).allowed).toBe(false);
+    expect(checkPathAccess(loginDb, 'write', botPolicy).allowed).toBe(false);
+    expect(checkPathAccess(loginDb, 'read', codePolicy).allowed).toBe(false);
+    expect(checkPathAccess(loginDb, 'write', codePolicy).allowed).toBe(false);
+
+    for (const policy of [botPolicy, codePolicy]) {
+      const profile = buildSeatbeltProfile(policy);
+      expect(profile).not.toContain(`(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`);
+      expect(profile).toContain(
+        `(allow file-read* file-write* (subpath "${path.resolve(keychainsDir)}"))`,
+      );
+      expect(profile).toContain(`(deny file-read* (subpath "${path.resolve(sshDir)}"))`);
+    }
+
+    if (process.platform !== 'darwin') return;
+
+    const isolator = new MacOsSeatbeltIsolator();
+    const service = `singularity-kc-test-${process.pid}-${Date.now()}`;
+    const account = 'probe';
+
+    const runSecurity = (policy: IsolationPolicy, args: string[]) => {
+      const wrapped = isolator.wrapSpawn('/usr/bin/security', args, policy);
+      try {
+        return execFileSync(wrapped.command, wrapped.args, {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } finally {
+        wrapped.cleanup?.();
+      }
+    };
+
+    try {
+      for (const policy of [botPolicy, codePolicy]) {
+        const defaultKeychain = runSecurity(policy, ['default-keychain']);
+        expect(defaultKeychain).toContain('login.keychain-db');
+
+        runSecurity(policy, [
+          'add-generic-password',
+          '-a',
+          account,
+          '-s',
+          service,
+          '-w',
+          'probe-secret-not-real',
+        ]);
+        const found = runSecurity(policy, ['find-generic-password', '-a', account, '-s', service]);
+        expect(found).toContain(service);
+        runSecurity(policy, ['delete-generic-password', '-a', account, '-s', service]);
+      }
+
+      const sshProbe = isolator.wrapSpawn('/bin/ls', [sshDir], botPolicy);
+      try {
+        expect(() => execFileSync(sshProbe.command, sshProbe.args, { stdio: 'pipe' })).toThrow();
+      } finally {
+        sshProbe.cleanup?.();
+      }
+    } finally {
+      try {
+        execFileSync('/usr/bin/security', ['delete-generic-password', '-a', account, '-s', service], {
+          stdio: 'pipe',
+        });
+      } catch {
+        // The sandboxed delete should already have removed the throwaway item.
       }
     }
   });
