@@ -16,7 +16,7 @@ const brief = {
 };
 
 describe('orchestration protocol', () => {
-  it('includes solo work, branch topology, provider discovery, inspection, and safe archiving', () => {
+  it('includes solo work, branch topology, provider discovery, inspection, human-readable Agent titles, and safe archiving', () => {
     expect(ORCHESTRATION_PROTOCOL).toContain('Work solo');
     expect(ORCHESTRATION_PROTOCOL).toContain('1–12 children');
     expect(ORCHESTRATION_PROTOCOL).toContain('do NOT merge unrelated child branches');
@@ -26,6 +26,8 @@ describe('orchestration protocol', () => {
     expect(ORCHESTRATION_PROTOCOL).toContain('git diff');
     expect(ORCHESTRATION_PROTOCOL).toContain('Never silently guess');
     expect(ORCHESTRATION_PROTOCOL).toContain('Do NOT call `archive_code_session` while a child has an open Pull Request');
+    expect(ORCHESTRATION_PROTOCOL).toContain('human-readable title');
+    expect(ORCHESTRATION_PROTOCOL).toContain('reserve raw `cs_...` IDs strictly for MCP tool calls');
   });
 
   it('records a proposed split so a denial can leave it in the parent transcript', () => {

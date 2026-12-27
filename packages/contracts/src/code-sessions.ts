@@ -190,7 +190,13 @@ export const CodeSessionMountDetailSchema = CodeSessionMountSchema.extend({
 });
 export type CodeSessionMountDetail = z.infer<typeof CodeSessionMountDetailSchema>;
 
-export const CodeMessageAuthorKindSchema = z.enum(['human', 'bot', 'provider', 'bot_reply']);
+export const CodeMessageAuthorKindSchema = z.enum([
+  'human',
+  'bot',
+  'provider',
+  'bot_reply',
+  'system',
+]);
 export type CodeMessageAuthorKind = z.infer<typeof CodeMessageAuthorKindSchema>;
 
 export const CodeMessageSchema = z.object({

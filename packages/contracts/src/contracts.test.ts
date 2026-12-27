@@ -844,6 +844,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       ListCodeMessagesResponseSchema.parse({ messages: [codeMsg], hasMore: true }).hasMore,
     ).toBe(true);
     expect(CodeMessageAuthorKindSchema.parse('bot_reply')).toBe('bot_reply');
+    expect(CodeMessageAuthorKindSchema.parse('system')).toBe('system');
     const botReplyMsg = CodeMessageSchema.parse({
       id: 'cmsg_bot_1',
       workspaceId: 'ws_1',
