@@ -21,6 +21,7 @@ import type {
   BotStatusChangedPayload,
   MessageCreatedPayload,
   SessionHandoffPayload,
+  SessionRotatedPayload,
   TraceContinuedPayload,
   TraceHopLimitReachedPayload,
   TurnBlockPayload,
@@ -123,6 +124,17 @@ export function mergeMessageBlock(
         b.kind === 'handoff' &&
         b.fromProviderProfileId === incoming.fromProviderProfileId &&
         b.toProviderProfileId === incoming.toProviderProfileId,
+    );
+    return exists ? blocks : [...blocks, incoming];
+  }
+
+  if (incoming.kind === 'session_rotation') {
+    const exists = blocks.some(
+      (b) =>
+        b.kind === 'session_rotation' &&
+        b.botId === incoming.botId &&
+        b.reason === incoming.reason &&
+        b.archivePath === incoming.archivePath,
     );
     return exists ? blocks : [...blocks, incoming];
   }
@@ -605,6 +617,42 @@ export function applyConversationWsEvent(
             toProviderProfileId: p.toProviderProfileId,
             toProviderProfileName: p.toProviderProfileName,
           }),
+        }),
+      );
+      return {
+        ...state,
+        messagesByConversation,
+      };
+    }
+
+    case 'session.rotated': {
+      const p = event.payload as SessionRotatedPayload;
+      if (!p?.conversationId || !p?.botId) return state;
+      const activeList = state.activeTurnsByConversation?.[p.conversationId] ?? [];
+      const active =
+        activeList.find((t) => t.botId === p.botId) ??
+        (state.activeTurnByConversation[p.conversationId]?.botId === p.botId
+          ? state.activeTurnByConversation[p.conversationId]
+          : undefined);
+      if (!active) return state;
+      const rotationBlock: MessageBlock = {
+        kind: 'session_rotation',
+        botId: p.botId,
+        botSlug: p.botSlug,
+        reason: p.reason,
+        distilled: p.distilled,
+        ...(p.distillationSkippedReason
+          ? { distillationSkippedReason: p.distillationSkippedReason }
+          : {}),
+        ...(p.archivePath ? { archivePath: p.archivePath } : {}),
+      };
+      const messagesByConversation = updateMessageInMap(
+        state.messagesByConversation,
+        p.conversationId,
+        active.messageId,
+        (m) => ({
+          ...m,
+          blocks: mergeMessageBlock(m.blocks, rotationBlock),
         }),
       );
       return {

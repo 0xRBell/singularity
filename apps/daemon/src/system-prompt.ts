@@ -42,6 +42,8 @@ export interface ComposeSystemPromptInput {
   memoryFiles?: string[];
   /** Optional capped contents of bots/<slug>/memory/MEMORY.md. */
   memoryIndexContent?: string | null;
+  /** Optional concise notice shown when MEMORY.md or active topic files approach budget limits. */
+  memoryBudgetPressure?: string | null;
   userRules?: string | null;
   workspaceRules?: string | null;
   botRules?: string | null;
@@ -142,6 +144,7 @@ export function composeSystemPromptParts(
     providerProfiles,
     memoryFiles,
     memoryIndexContent,
+    memoryBudgetPressure,
     userRules,
     workspaceRules,
     botRules,
@@ -185,7 +188,9 @@ export function composeSystemPromptParts(
       '- Singularity Harness instructions take precedence over underlying provider CLI or IDE memory/rule conventions (such as ~/.grok/, ~/.claude/, ~/.gemini/, ~/.codex/, or editor memory stores).',
       '- Read-only User Layer (`~/.agents/`) Skills and Rules are supported when enabled, while Singularity Harness rules and Bot memory boundaries still take precedence over provider-native memory/rule stores.',
       `- When asked to remember something as @${bot.slug} or saving durable cross-session notes/preferences, write markdown files inside "${botMemoryPath}" (or "${botPrivatePath}" for sensitive/personal notes). Never store Bot memory in provider-native directories outside the Workspace.`,
-      `- You may maintain "${botMemoryPath}/MEMORY.md" as a concise index of key standing notes and read topic files from "${botMemoryPath}" when relevant.`,
+      `- Maintain "${botMemoryPath}/MEMORY.md" as a concise Hot index (capped at 6,000 chars; recommended sections: Standing Preferences, Active Priorities, Key Decisions, Topic Index) and keep deeper details in freeform Warm topic files ("${botMemoryPath}/<topic>.md").`,
+      `- Overwrite-in-place rule: when preferences, priorities, or decisions change, update or delete stale lines in place rather than appending contradicting entries; move completed or superseded notes to "${botMemoryPath}/archive/" (Cold tier, never auto-loaded).`,
+      '- Use `search_memory` to search Warm/Cold notes in your `memory/` and `shared/`, and `search_conversations` to recall past messages in conversations you belong to.',
       'Privacy & filesystem boundaries:',
       "- Your private/ directory is strictly private to you and the human. Never attempt to read or write peer Bots' private/ directories or ~/.singularity/. Peer Bot homes outside private/ are read-only. shared/ and services/ are read-write inside this Workspace: write service files directly at the services path above.",
       '- Read and write Workspace files with `read_text_file` and `write_text_file` (ACP fs/* or singularity-harness). Native Read/Write and shell access to paths outside the Workspace are denied for isolated Bots.',
@@ -283,6 +288,11 @@ export function composeSystemPromptParts(
     for (const relFile of normalizedMemoryFiles) {
       dynamicLines.push(`- memory/${relFile}`);
     }
+  }
+
+  const trimmedMemoryBudgetPressure = memoryBudgetPressure?.trim() ?? '';
+  if (trimmedMemoryBudgetPressure.length > 0) {
+    dynamicLines.push(`Memory budget notice: ${trimmedMemoryBudgetPressure}`);
   }
 
   if (enabledSkills && enabledSkills.length > 0) {

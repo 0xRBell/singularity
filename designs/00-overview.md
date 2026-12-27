@@ -154,6 +154,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | --- | --- |
 | [`00-overview.md`](./00-overview.md) | System architecture, monorepo layout, cross-cutting seams |
 | [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, interaction, **Bot** work, and UI anti-patterns |
+| [`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md) | **Implemented.** **Bot** memory lifecycle, **Session Rotation**, ephemeral **Routine** runs, **Memory Gardening**, and Warm search MCP tools |
 
 ### Archive
 
@@ -163,4 +164,4 @@ Completed implementation specs live in [`archive/`](./archive/). Do not read tha
 
 ## 6. Implementation Status
 
-Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, and chat **Attachments** are implemented. Their specs are in [`archive/`](./archive/).
+Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, chat **Attachments**, and **Bot** memory lifecycle / **Session Rotation** ([`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md)) are implemented. Completed historical specs live in [`archive/`](./archive/).

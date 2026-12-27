@@ -3,7 +3,56 @@ import type { MessageBlock, MessageStatus } from '@singularity/contracts';
 export type ToolCallBlock = Extract<MessageBlock, { kind: 'tool_call' }>;
 export type ThoughtBlock = Extract<MessageBlock, { kind: 'thought' }>;
 export type DiffBlock = Extract<MessageBlock, { kind: 'diff' }>;
+export type SessionRotationBlock = Extract<MessageBlock, { kind: 'session_rotation' }>;
 export type WorkStepStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface SessionRotationDividerInfo {
+  label: string;
+  caption: string | null;
+  title: string;
+}
+
+export function formatSessionRotationDivider(
+  block: SessionRotationBlock,
+): SessionRotationDividerInfo {
+  const label = block.distilled
+    ? 'Session rotated · distilled into memory'
+    : 'Session rotated · fresh context';
+
+  const reasonLabel =
+    block.reason === 'manual'
+      ? 'Manual reset'
+      : block.reason === 'idle_age'
+        ? 'Idle timeout'
+        : 'Turn limit';
+
+  const skipLabel = !block.distilled
+    ? block.distillationSkippedReason === 'below_min_turns'
+      ? 'Distillation skipped (few turns)'
+      : block.distillationSkippedReason === 'timeout'
+        ? 'Distillation timed out (fail-open)'
+        : block.distillationSkippedReason === 'failed'
+          ? 'Distillation failed (fail-open)'
+          : null
+    : null;
+
+  const titleParts = [`@${block.botSlug}`, reasonLabel];
+  if (skipLabel) titleParts.push(skipLabel);
+  if (block.archivePath) titleParts.push(`Archive: ${block.archivePath}`);
+
+  const caption =
+    block.reason === 'manual'
+      ? null
+      : block.reason === 'idle_age'
+        ? 'idle'
+        : 'turn limit';
+
+  return {
+    label,
+    caption,
+    title: titleParts.join(' · '),
+  };
+}
 
 export interface TurnWorkStep {
   id: string;

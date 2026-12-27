@@ -664,6 +664,11 @@ export class RoutineEngine {
 
       const effectivePayload =
         preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
+      const sessionMode = routine.target.sessionMode ?? 'fresh';
+      const defaultRecentContext =
+        routine.target.destination.kind === 'run_log' ? 0 : 3;
+      const recentContextMessages =
+        routine.target.recentContextMessages ?? defaultRecentContext;
 
       const handle = await this.options.orchestrator.triggerRoutineBotTurn({
         workspaceId: routine.workspaceId,
@@ -675,6 +680,8 @@ export class RoutineEngine {
         providerProfileId: routine.target.providerProfileId,
         promptText: renderedPrompt,
         routineTriggerPayload: effectivePayload,
+        sessionMode,
+        recentContextMessages,
         unattendedApprovalMode: routine.unattendedApprovalMode,
         approvalTimeoutMs: routine.approvalTimeoutMs,
         scopedAllowlist: routine.scopedAllowlist,

@@ -5,10 +5,12 @@ import Database from 'better-sqlite3';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
+  BotMemorySettingsSchema,
   ChecklistSchema,
   finalizeChecklistInFlight,
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
+  RoutineTargetSchema,
   WorkspaceSettingsSchema,
   ATTACHMENT_MAX_MESSAGE_BYTES,
   ATTACHMENT_MAX_PER_MESSAGE,
@@ -23,6 +25,7 @@ import {
   type AutonomyPolicy,
   type Bot,
   type BotAvatar,
+  type BotMemorySettings,
   type Checklist,
   type CodeAutonomyPolicy,
   type CodeMessage,
@@ -41,6 +44,9 @@ import {
   type DriverCapabilities,
   type McpServerConfig,
   type McpServerRecord,
+  type MemoryGardenRun,
+  type MemoryGardenRunStatus,
+  type MemoryGardenRunTrigger,
   type Message,
   type MessageBlock,
   type MessageStatus,
@@ -203,6 +209,18 @@ function toProviderProfile(
   };
 }
 
+function parseBotMemorySettings(raw: string | null | undefined): BotMemorySettings {
+  if (!raw) {
+    return BotMemorySettingsSchema.parse({});
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return BotMemorySettingsSchema.parse(parsed ?? {});
+  } catch {
+    return BotMemorySettingsSchema.parse({});
+  }
+}
+
 function toBot(row: typeof schema.botsTable.$inferSelect): Bot {
   return {
     id: row.id,
@@ -223,6 +241,9 @@ function toBot(row: typeof schema.botsTable.$inferSelect): Bot {
     isolationEnabled: row.isolationEnabled,
     mcpOverrides: parseJson<Record<string, boolean>>(row.mcpOverridesJson),
     skillOverrides: parseJson<Record<string, boolean>>(row.skillOverridesJson),
+    memorySettings: parseBotMemorySettings(row.memorySettingsJson),
+    lastGardenedAt: row.lastGardenedAt ?? null,
+    lastGardenSummary: row.lastGardenSummary ?? null,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -370,8 +391,30 @@ function toSession(row: typeof schema.sessionsTable.$inferSelect): SessionPointe
     providerProfileId: row.providerProfileId,
     acpSessionId: row.acpSessionId,
     state: row.state as SessionState,
+    turnCount: row.turnCount ?? 0,
+    rotatedAt: row.rotatedAt ?? null,
+    lastRotatedMessageId: row.lastRotatedMessageId ?? null,
     lastActiveAt: row.lastActiveAt,
     createdAt: row.createdAt,
+  };
+}
+
+function toMemoryGardenRun(
+  row: typeof schema.memoryGardenRunsTable.$inferSelect,
+): MemoryGardenRun {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    botId: row.botId,
+    trigger: row.trigger as MemoryGardenRunTrigger,
+    status: row.status as MemoryGardenRunStatus,
+    summary: row.summary,
+    filesUpdated: row.filesUpdated,
+    filesArchived: row.filesArchived,
+    contradictionsFlagged: row.contradictionsFlagged,
+    error: row.error ?? null,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt ?? null,
   };
 }
 
@@ -412,7 +455,7 @@ function toRoutine(row: typeof schema.routinesTable.$inferSelect): Routine {
     enabled: row.enabled,
     trigger: parseJson<RoutineTrigger>(row.triggerJson),
     preCheck: parseNullableJson<RoutinePreCheck>(row.precheckJson),
-    target: parseJson<RoutineTarget>(row.targetJson),
+    target: RoutineTargetSchema.parse(parseJson<unknown>(row.targetJson)),
     overlapPolicy: (row.overlapPolicy as RoutineOverlapPolicy) ?? 'skip',
     retryPolicy: parseJson<RoutineRetryPolicy>(row.retryPolicyJson),
     unattendedApprovalMode:
@@ -879,6 +922,36 @@ function buildRepositories(
         return row ? toBot(row) : null;
       },
       async upsert(bot) {
+        const needsExisting =
+          bot.memorySettings === undefined ||
+          bot.lastGardenedAt === undefined ||
+          bot.lastGardenSummary === undefined;
+        const existing = needsExisting
+          ? db
+              .select({
+                memorySettingsJson: schema.botsTable.memorySettingsJson,
+                lastGardenedAt: schema.botsTable.lastGardenedAt,
+                lastGardenSummary: schema.botsTable.lastGardenSummary,
+              })
+              .from(schema.botsTable)
+              .where(eq(schema.botsTable.id, bot.id))
+              .get()
+          : undefined;
+        const normalizedMemorySettings =
+          bot.memorySettings !== undefined
+            ? BotMemorySettingsSchema.parse(bot.memorySettings)
+            : existing
+              ? parseBotMemorySettings(existing.memorySettingsJson)
+              : BotMemorySettingsSchema.parse({});
+        const lastGardenedAt =
+          bot.lastGardenedAt !== undefined
+            ? bot.lastGardenedAt
+            : (existing?.lastGardenedAt ?? null);
+        const lastGardenSummary =
+          bot.lastGardenSummary !== undefined
+            ? bot.lastGardenSummary
+            : (existing?.lastGardenSummary ?? null);
+
         const values = {
           id: bot.id,
           workspaceId: bot.workspaceId,
@@ -898,6 +971,9 @@ function buildRepositories(
           isolationEnabled: bot.isolationEnabled,
           mcpOverridesJson: JSON.stringify(bot.mcpOverrides),
           skillOverridesJson: JSON.stringify(bot.skillOverrides),
+          memorySettingsJson: JSON.stringify(normalizedMemorySettings),
+          lastGardenedAt,
+          lastGardenSummary,
           archivedAt: bot.archivedAt,
           createdAt: bot.createdAt,
           updatedAt: bot.updatedAt,
@@ -923,12 +999,20 @@ function buildRepositories(
               isolationEnabled: values.isolationEnabled,
               mcpOverridesJson: values.mcpOverridesJson,
               skillOverridesJson: values.skillOverridesJson,
+              memorySettingsJson: values.memorySettingsJson,
+              lastGardenedAt: values.lastGardenedAt,
+              lastGardenSummary: values.lastGardenSummary,
               archivedAt: values.archivedAt,
               updatedAt: values.updatedAt,
             },
           })
           .run();
-        return bot;
+        return {
+          ...bot,
+          memorySettings: normalizedMemorySettings,
+          lastGardenedAt,
+          lastGardenSummary,
+        };
       },
       async delete(id) {
         db.delete(schema.botsTable).where(eq(schema.botsTable.id, id)).run();
@@ -1341,11 +1425,24 @@ function buildRepositories(
           .where(eq(schema.messagesTable.id, id))
           .run();
       },
-      async search(workspaceId, query, limit = 25) {
+      async search(workspaceId, query, limit = 25, opts) {
         const ftsQuery = sanitizeFts5Query(query);
         if (!ftsQuery || limit <= 0) {
           return [];
         }
+        if (opts?.conversationIds !== undefined && opts.conversationIds.length === 0) {
+          return [];
+        }
+        const conversationFilterSql =
+          opts?.conversationIds !== undefined
+            ? 'AND f.conversation_id IN (SELECT value FROM json_each(?))'
+            : '';
+        const params: unknown[] = [workspaceId, ftsQuery];
+        if (opts?.conversationIds !== undefined) {
+          params.push(JSON.stringify(opts.conversationIds));
+        }
+        params.push(limit);
+
         const rows = sqlite
           .prepare(
             `
@@ -1365,11 +1462,12 @@ function buildRepositories(
             WHERE f.workspace_id = ?
               AND c.archived_at IS NULL
               AND messages_fts MATCH ?
+              ${conversationFilterSql}
             ORDER BY rank, m.created_at DESC
             LIMIT ?
           `,
           )
-          .all(workspaceId, ftsQuery, limit) as Array<{
+          .all(...params) as Array<{
           messageId: string;
           conversationId: string;
           conversationTitle: string;
@@ -1888,6 +1986,21 @@ function buildRepositories(
           .all()
           .map(toSession);
       },
+      async listByConversation(workspaceId, contextId) {
+        return db
+          .select()
+          .from(schema.sessionsTable)
+          .where(
+            and(
+              eq(schema.sessionsTable.workspaceId, workspaceId),
+              eq(schema.sessionsTable.contextId, contextId),
+              inArray(schema.sessionsTable.contextType, ['direct_chat', 'channel', 'thread']),
+            ),
+          )
+          .orderBy(desc(schema.sessionsTable.lastActiveAt))
+          .all()
+          .map(toSession);
+      },
       async upsert(session) {
         const botCond =
           session.botId === null
@@ -1906,12 +2019,37 @@ function buildRepositories(
           )
           .get();
 
+        const existingById =
+          existingByContext ??
+          (session.turnCount === undefined ||
+          session.rotatedAt === undefined ||
+          session.lastRotatedMessageId === undefined
+            ? db
+                .select()
+                .from(schema.sessionsTable)
+                .where(eq(schema.sessionsTable.id, session.id))
+                .get()
+            : undefined);
+
+        const turnCount = session.turnCount ?? existingById?.turnCount ?? 0;
+        const rotatedAt =
+          session.rotatedAt !== undefined
+            ? session.rotatedAt
+            : (existingById?.rotatedAt ?? null);
+        const lastRotatedMessageId =
+          session.lastRotatedMessageId !== undefined
+            ? session.lastRotatedMessageId
+            : (existingById?.lastRotatedMessageId ?? null);
+
         if (existingByContext && existingByContext.id !== session.id) {
           db.update(schema.sessionsTable)
             .set({
               providerProfileId: session.providerProfileId,
               acpSessionId: session.acpSessionId,
               state: session.state,
+              turnCount,
+              rotatedAt,
+              lastRotatedMessageId,
               lastActiveAt: session.lastActiveAt,
             })
             .where(eq(schema.sessionsTable.id, existingByContext.id))
@@ -1920,22 +2058,34 @@ function buildRepositories(
             ...session,
             id: existingByContext.id,
             createdAt: existingByContext.createdAt,
+            turnCount,
+            rotatedAt,
+            lastRotatedMessageId,
           };
         }
 
+        const values = {
+          ...session,
+          turnCount,
+          rotatedAt,
+          lastRotatedMessageId,
+        };
         db.insert(schema.sessionsTable)
-          .values(session)
+          .values(values)
           .onConflictDoUpdate({
             target: schema.sessionsTable.id,
             set: {
-              providerProfileId: session.providerProfileId,
-              acpSessionId: session.acpSessionId,
-              state: session.state,
-              lastActiveAt: session.lastActiveAt,
+              providerProfileId: values.providerProfileId,
+              acpSessionId: values.acpSessionId,
+              state: values.state,
+              turnCount: values.turnCount,
+              rotatedAt: values.rotatedAt,
+              lastRotatedMessageId: values.lastRotatedMessageId,
+              lastActiveAt: values.lastActiveAt,
             },
           })
           .run();
-        return session;
+        return values;
       },
       async markAllParked(workspaceId) {
         const res = db
@@ -1978,6 +2128,107 @@ function buildRepositories(
       },
       async delete(id) {
         db.delete(schema.sessionsTable).where(eq(schema.sessionsTable.id, id)).run();
+      },
+    },
+
+    memoryGardenRuns: {
+      async listByBot(workspaceId, botId, limit = 20) {
+        if (limit <= 0) {
+          return [];
+        }
+        return db
+          .select()
+          .from(schema.memoryGardenRunsTable)
+          .where(
+            and(
+              eq(schema.memoryGardenRunsTable.workspaceId, workspaceId),
+              eq(schema.memoryGardenRunsTable.botId, botId),
+            ),
+          )
+          .orderBy(
+            desc(schema.memoryGardenRunsTable.startedAt),
+            desc(schema.memoryGardenRunsTable.id),
+          )
+          .limit(limit)
+          .all()
+          .map(toMemoryGardenRun);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.memoryGardenRunsTable)
+          .where(eq(schema.memoryGardenRunsTable.id, id))
+          .get();
+        return row ? toMemoryGardenRun(row) : null;
+      },
+      async getRunningByBot(workspaceId, botId) {
+        const row = db
+          .select()
+          .from(schema.memoryGardenRunsTable)
+          .where(
+            and(
+              eq(schema.memoryGardenRunsTable.workspaceId, workspaceId),
+              eq(schema.memoryGardenRunsTable.botId, botId),
+              eq(schema.memoryGardenRunsTable.status, 'running'),
+            ),
+          )
+          .orderBy(
+            desc(schema.memoryGardenRunsTable.startedAt),
+            desc(schema.memoryGardenRunsTable.id),
+          )
+          .limit(1)
+          .get();
+        return row ? toMemoryGardenRun(row) : null;
+      },
+      async upsert(run) {
+        const values = {
+          id: run.id,
+          workspaceId: run.workspaceId,
+          botId: run.botId,
+          trigger: run.trigger,
+          status: run.status,
+          summary: run.summary,
+          filesUpdated: run.filesUpdated,
+          filesArchived: run.filesArchived,
+          contradictionsFlagged: run.contradictionsFlagged,
+          error: run.error,
+          startedAt: run.startedAt,
+          finishedAt: run.finishedAt,
+        };
+        db.insert(schema.memoryGardenRunsTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.memoryGardenRunsTable.id,
+            set: {
+              status: values.status,
+              summary: values.summary,
+              filesUpdated: values.filesUpdated,
+              filesArchived: values.filesArchived,
+              contradictionsFlagged: values.contradictionsFlagged,
+              error: values.error,
+              finishedAt: values.finishedAt,
+            },
+          })
+          .run();
+        return run;
+      },
+      async markRunningFailedOnBoot(workspaceId) {
+        const now = new Date().toISOString();
+        const res = db
+          .update(schema.memoryGardenRunsTable)
+          .set({
+            status: 'failed',
+            error: 'Interrupted by daemon restart',
+            finishedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.memoryGardenRunsTable.workspaceId, workspaceId),
+              eq(schema.memoryGardenRunsTable.status, 'running'),
+            ),
+          )
+          .run();
+        return res.changes;
       },
     },
 

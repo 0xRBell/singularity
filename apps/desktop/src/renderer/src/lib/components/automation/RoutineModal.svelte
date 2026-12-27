@@ -75,6 +75,9 @@
   let targetDestChannelId = $state('');
   let targetPromptTemplate = $state('');
   let targetProviderProfileId = $state('');
+  let targetSessionMode = $state<'fresh' | 'reuse'>('fresh');
+  let targetRecentContextMessages = $state(0);
+  let recentContextTouched = $state(false);
 
   let targetServiceId = $state('');
   let targetServiceEndpoint = $state('/run');
@@ -147,6 +150,11 @@
         targetDestChannelId = routine.target.destination.id ?? '';
         targetPromptTemplate = routine.target.promptTemplate;
         targetProviderProfileId = routine.target.providerProfileId ?? '';
+        targetSessionMode = routine.target.sessionMode ?? 'fresh';
+        targetRecentContextMessages =
+          routine.target.recentContextMessages ??
+          (routine.target.destination.kind === 'run_log' ? 0 : 3);
+        recentContextTouched = routine.target.recentContextMessages !== undefined;
       } else {
         targetServiceId = routine.target.serviceId;
         targetServiceEndpoint = routine.target.endpoint;
@@ -157,6 +165,9 @@
       targetDestChannelId = conversationsStore.channels[0]?.id ?? '';
       targetServiceId = servicesStore.services[0]?.id ?? '';
       eventServiceId = servicesStore.services[0]?.id ?? '';
+      targetSessionMode = 'fresh';
+      targetRecentContextMessages = targetDestKind === 'run_log' ? 0 : 3;
+      recentContextTouched = false;
     }
   });
 
@@ -263,6 +274,10 @@
         errorMsg = 'Select a target Channel or switch destination to Run Log / Direct Chat.';
         return null;
       }
+      const clampedRecentContext = Math.min(
+        12,
+        Math.max(0, Math.round(Number(targetRecentContextMessages) || 0)),
+      );
       return {
         kind: 'bot',
         botId: targetBotId,
@@ -272,6 +287,10 @@
         },
         promptTemplate: prompt,
         providerProfileId: targetProviderProfileId || undefined,
+        sessionMode: targetSessionMode,
+        ...(targetSessionMode === 'fresh'
+          ? { recentContextMessages: clampedRecentContext }
+          : {}),
       };
     }
 
@@ -813,6 +832,11 @@
                 <select
                   id="rtn-dest"
                   bind:value={targetDestKind}
+                  onchange={() => {
+                    if (!recentContextTouched) {
+                      targetRecentContextMessages = targetDestKind === 'run_log' ? 0 : 3;
+                    }
+                  }}
                   class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[12px]"
                 >
                   <option value="run_log">Dedicated Run Log</option>
@@ -853,6 +877,59 @@
                   {/each}
                 </select>
               </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 border-t border-base-content/6 pt-3 sm:grid-cols-2">
+              <div>
+                <label
+                  class="block text-[12px] font-medium text-base-content/80"
+                  for="rtn-session-mode"
+                >
+                  Session Mode
+                </label>
+                <select
+                  id="rtn-session-mode"
+                  bind:value={targetSessionMode}
+                  data-testid="routine-session-mode"
+                  class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[12px]"
+                >
+                  <option value="fresh">Fresh per run (Recommended)</option>
+                  <option value="reuse">Reuse conversation session</option>
+                </select>
+                <p class="mt-1 text-[11px] leading-snug text-base-content/50">
+                  {#if targetSessionMode === 'fresh'}
+                    Runs in a clean ephemeral Session so recurring jobs don’t bloat chat context.
+                  {:else}
+                    Continues the destination conversation’s persistent Session across runs.
+                  {/if}
+                </p>
+              </div>
+
+              {#if targetSessionMode === 'fresh'}
+                <div>
+                  <label
+                    class="block text-[12px] font-medium text-base-content/80"
+                    for="rtn-recent-context"
+                  >
+                    Recent Context Messages
+                  </label>
+                  <input
+                    id="rtn-recent-context"
+                    type="number"
+                    min="0"
+                    max="12"
+                    bind:value={targetRecentContextMessages}
+                    oninput={() => {
+                      recentContextTouched = true;
+                    }}
+                    data-testid="routine-recent-context"
+                    class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[12px]"
+                  />
+                  <p class="mt-1 text-[11px] leading-snug text-base-content/50">
+                    Optional recent messages (0–12) included for continuity. Defaults to 3 for chats, 0 for Run Log.
+                  </p>
+                </div>
+              {/if}
             </div>
 
             <div>

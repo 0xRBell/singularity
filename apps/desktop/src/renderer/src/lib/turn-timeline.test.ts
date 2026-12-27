@@ -4,6 +4,7 @@ import {
   buildTurnTimeline,
   computeVisibleWorkSteps,
   formatDurationMs,
+  formatSessionRotationDivider,
 } from './turn-timeline';
 
 describe('buildTurnTimeline', () => {
@@ -415,5 +416,72 @@ describe('formatDurationMs', () => {
   it('formats sub-second and multi-second durations cleanly', () => {
     expect(formatDurationMs(420)).toBe('420ms');
     expect(formatDurationMs(1840)).toBe('1.8s');
+  });
+});
+
+describe('formatSessionRotationDivider & session_rotation timeline handling', () => {
+  it('formats distilled manual rotation with archive tooltip', () => {
+    const info = formatSessionRotationDivider({
+      kind: 'session_rotation',
+      botId: 'bot_1',
+      botSlug: 'atlas',
+      reason: 'manual',
+      distilled: true,
+      archivePath: 'bots/atlas/memory/archive/handoff-conv_1.md',
+    });
+
+    expect(info.label).toBe('Session rotated · distilled into memory');
+    expect(info.caption).toBeNull();
+    expect(info.title).toContain('@atlas');
+    expect(info.title).toContain('Manual reset');
+    expect(info.title).toContain('bots/atlas/memory/archive/handoff-conv_1.md');
+  });
+
+  it('formats fresh context rotation with reason caption and skip details', () => {
+    const idleInfo = formatSessionRotationDivider({
+      kind: 'session_rotation',
+      botId: 'bot_1',
+      botSlug: 'atlas',
+      reason: 'idle_age',
+      distilled: false,
+      distillationSkippedReason: 'below_min_turns',
+    });
+    expect(idleInfo.label).toBe('Session rotated · fresh context');
+    expect(idleInfo.caption).toBe('idle');
+    expect(idleInfo.title).toContain('Idle timeout');
+    expect(idleInfo.title).toContain('Distillation skipped (few turns)');
+
+    const limitInfo = formatSessionRotationDivider({
+      kind: 'session_rotation',
+      botId: 'bot_1',
+      botSlug: 'atlas',
+      reason: 'turn_limit',
+      distilled: false,
+      distillationSkippedReason: 'timeout',
+    });
+    expect(limitInfo.label).toBe('Session rotated · fresh context');
+    expect(limitInfo.caption).toBe('turn limit');
+    expect(limitInfo.title).toContain('Turn limit');
+    expect(limitInfo.title).toContain('Distillation timed out (fail-open)');
+  });
+
+  it('does not turn session_rotation blocks into work steps in buildTurnTimeline', () => {
+    const model = buildTurnTimeline({
+      blocks: [
+        {
+          kind: 'session_rotation',
+          botId: 'bot_1',
+          botSlug: 'atlas',
+          reason: 'manual',
+          distilled: true,
+        },
+        { kind: 'text', text: 'Continuing with a fresh context.' },
+      ],
+      contentMd: 'Continuing with a fresh context.',
+      status: 'completed',
+    });
+
+    expect(model.workSteps).toEqual([]);
+    expect(model.finalResponseMd).toBe('Continuing with a fresh context.');
   });
 });

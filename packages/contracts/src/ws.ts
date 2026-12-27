@@ -6,7 +6,7 @@ import {
   ServiceLogEntrySchema,
   ServiceRecordSchema,
 } from './automation.js';
-import { BotRuntimeStatusSchema, BotSchema } from './bots.js';
+import { BotRuntimeStatusSchema, BotSchema, MemoryGardenRunSchema } from './bots.js';
 import { ChecklistSchema } from './checklists.js';
 import {
   BotCyclePausedStateSchema,
@@ -36,6 +36,7 @@ export const WsEventTypeSchema = z.enum([
   'turn.failed',
   'conversation.checklist_updated',
   'session.handoff',
+  'session.rotated',
   'provider.updated',
   'bot.upserted',
   'bot.deleted',
@@ -43,6 +44,7 @@ export const WsEventTypeSchema = z.enum([
   'bot.cycle_limit_reached',
   'bot.cycle_resumed',
   'bot.cycle_dismissed',
+  'bot.memory_gardened',
   'approval.created',
   'approval.resolved',
   'trace.hop_limit_reached',
@@ -237,6 +239,19 @@ export const SessionHandoffPayloadSchema = z.object({
   toProviderProfileName: z.string().min(1),
 });
 export type SessionHandoffPayload = z.infer<typeof SessionHandoffPayloadSchema>;
+
+export const SessionRotatedPayloadSchema = z.object({
+  conversationId: z.string().min(1),
+  botId: z.string().min(1),
+  botSlug: z.string().min(1),
+  reason: z.enum(['manual', 'idle_age', 'turn_limit']),
+  distilled: z.boolean(),
+  distillationSkippedReason: z
+    .enum(['below_min_turns', 'failed', 'timeout'])
+    .optional(),
+  archivePath: z.string().optional(),
+});
+export type SessionRotatedPayload = z.infer<typeof SessionRotatedPayloadSchema>;
 
 export const ProviderUpdatedPayloadSchema = z.object({
   profile: ProviderProfileSchema,
@@ -513,6 +528,14 @@ export const BotCycleDismissedPayloadSchema = z.object({
 });
 export type BotCycleDismissedPayload = z.infer<typeof BotCycleDismissedPayloadSchema>;
 
+export const BotMemoryGardenedPayloadSchema = z.object({
+  botId: z.string().min(1),
+  run: MemoryGardenRunSchema,
+  lastGardenedAt: z.string().datetime().nullable().optional(),
+  summary: z.string().optional(),
+});
+export type BotMemoryGardenedPayload = z.infer<typeof BotMemoryGardenedPayloadSchema>;
+
 export const WsPongFrameSchema = z.object({
   type: z.literal('pong'),
   ts: z.string().datetime(),
@@ -543,6 +566,7 @@ export interface WsEventPayloadMap {
   'turn.failed': TurnFailedPayload;
   'conversation.checklist_updated': ConversationChecklistUpdatedPayload;
   'session.handoff': SessionHandoffPayload;
+  'session.rotated': SessionRotatedPayload;
   'provider.updated': ProviderUpdatedPayload;
   'bot.upserted': BotUpsertedPayload;
   'bot.deleted': BotDeletedPayload;
@@ -550,6 +574,7 @@ export interface WsEventPayloadMap {
   'bot.cycle_limit_reached': BotCycleLimitReachedPayload;
   'bot.cycle_resumed': BotCycleResumedPayload;
   'bot.cycle_dismissed': BotCycleDismissedPayload;
+  'bot.memory_gardened': BotMemoryGardenedPayload;
   'approval.created': ApprovalCreatedPayload;
   'approval.resolved': ApprovalResolvedPayload;
   'trace.hop_limit_reached': TraceHopLimitReachedPayload;

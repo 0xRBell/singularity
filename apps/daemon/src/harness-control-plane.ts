@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   AutonomyPolicySchema,
   CreateBotInputSchema,
@@ -66,6 +68,8 @@ export const CONTROL_PLANE_READ_ONLY_TOOL_NAMES = [
   'list_conversations',
   'get_messages',
   'search_workspace',
+  'search_memory',
+  'search_conversations',
   'list_routines',
   'get_service_logs',
   'list_plugins_and_mcp',
@@ -333,6 +337,65 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
       properties: {
         query: { type: 'string', description: 'Search query string.' },
         limit: { type: 'number', description: 'Max results per category (1-50, default 12).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_memory',
+    description:
+      'Search Warm/Cold markdown notes inside your Bot memory/ directory (excluding memory/archive/ unless includeArchive is true) and/or shared/. Never searches private/, ~/.singularity/, peer Bot homes, or binary/oversized files.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Non-empty search query string.',
+        },
+        scope: {
+          type: 'string',
+          enum: ['bot', 'shared', 'all'],
+          description:
+            'Which root(s) to search: "bot" (your memory/), "shared" (shared/), or "all" (both, default).',
+        },
+        includeArchive: {
+          type: 'boolean',
+          description: 'When true, also search bots/<slug>/memory/archive/ (default false).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum number of matching hits to return (1-20, default 8).',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_conversations',
+    description:
+      'Full-text search across past messages in conversations you belong to (your Direct Chat, joined Channels/Threads, and your own Routine run logs). Never returns messages from other Bots\' Direct Chats or unjoined Channels.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Non-empty search query string.',
+        },
+        conversationId: {
+          type: 'string',
+          description:
+            'Optional conversation ID to restrict search to (must be a conversation you belong to).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum number of matching message hits to return (1-20, default 8).',
+        },
       },
       required: ['query'],
       additionalProperties: false,
@@ -761,6 +824,303 @@ function assertConversationAccessible(conv: Conversation, session: HarnessSessio
   if (conv.kind === 'direct_chat' && conv.defaultResponderBotId !== session.botId) {
     throw new Error('Access denied: cannot access another Bot\'s Direct Chat');
   }
+}
+
+const MAX_MEMORY_SEARCH_FILE_BYTES = 512 * 1024;
+const MAX_MEMORY_SEARCH_SNIPPET_CHARS = 240;
+const MAX_MEMORY_SEARCH_DEPTH = 12;
+
+function isPathWithinRealRoot(realRoot: string, realCandidate: string): boolean {
+  const rel = path.relative(realRoot, realCandidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function formatSearchSnippet(line: string, matchIndex: number): string {
+  const trimmed = line.trim();
+  if (trimmed.length <= MAX_MEMORY_SEARCH_SNIPPET_CHARS) {
+    return trimmed;
+  }
+  const leadingWhitespace = line.length - line.trimStart().length;
+  const adjustedIdx = Math.max(0, matchIndex - leadingWhitespace);
+  const halfWindow = Math.floor((MAX_MEMORY_SEARCH_SNIPPET_CHARS - 2) / 2);
+  let start = Math.max(0, adjustedIdx - halfWindow);
+  let end = start + (MAX_MEMORY_SEARCH_SNIPPET_CHARS - 2);
+  if (end > trimmed.length) {
+    end = trimmed.length;
+    start = Math.max(0, end - (MAX_MEMORY_SEARCH_SNIPPET_CHARS - 2));
+  }
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < trimmed.length ? '…' : '';
+  return `${prefix}${trimmed.slice(start, end)}${suffix}`;
+}
+
+interface MemorySearchHit {
+  path: string;
+  scope: 'bot' | 'archive' | 'shared';
+  lineNumber: number;
+  snippet: string;
+  exactMatch: boolean;
+}
+
+async function execSearchMemory(
+  deps: HarnessControlPlaneDependencies,
+  session: HarnessSessionContext,
+  args: Record<string, unknown>,
+): Promise<{
+  hits: Array<{
+    path: string;
+    scope: 'bot' | 'archive' | 'shared';
+    lineNumber: number;
+    snippet: string;
+  }>;
+}> {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  if (!query) {
+    throw new Error('search_memory requires a non-empty query');
+  }
+  const rawScope = args.scope;
+  if (
+    rawScope !== undefined &&
+    rawScope !== 'bot' &&
+    rawScope !== 'shared' &&
+    rawScope !== 'all'
+  ) {
+    throw new Error('search_memory scope must be "bot", "shared", or "all"');
+  }
+  const scope: 'bot' | 'shared' | 'all' = rawScope ?? 'all';
+  const includeArchive = args.includeArchive === true;
+  const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 8;
+  const limit = Math.min(Math.max(Math.floor(rawLimit), 1), 20);
+
+  const ws = await deps.storage.repos.workspaces.getById(session.workspaceId);
+  if (!ws?.rootPath) {
+    return { hits: [] };
+  }
+  const realWsRoot = await fs.realpath(ws.rootPath).catch(() => null);
+  if (!realWsRoot) {
+    return { hits: [] };
+  }
+
+  const roots: Array<{ kind: 'bot' | 'shared'; realRoot: string }> = [];
+  if (scope === 'bot' || scope === 'all') {
+    const rawBotHome = path.join(realWsRoot, 'bots', session.botSlug);
+    const rawBotMemoryDir = path.join(rawBotHome, 'memory');
+    const [realBotHome, realBotMemoryDir] = await Promise.all([
+      fs.realpath(rawBotHome).catch(() => null),
+      fs.realpath(rawBotMemoryDir).catch(() => null),
+    ]);
+    if (
+      realBotHome &&
+      realBotMemoryDir &&
+      isPathWithinRealRoot(realWsRoot, realBotHome) &&
+      realBotHome !== realWsRoot &&
+      realBotMemoryDir === path.join(realBotHome, 'memory')
+    ) {
+      roots.push({ kind: 'bot', realRoot: realBotMemoryDir });
+    }
+  }
+  if (scope === 'shared' || scope === 'all') {
+    const sharedDir = path.join(realWsRoot, 'shared');
+    const realSharedDir = await fs.realpath(sharedDir).catch(() => null);
+    if (realSharedDir && isPathWithinRealRoot(realWsRoot, realSharedDir)) {
+      roots.push({ kind: 'shared', realRoot: realSharedDir });
+    }
+  }
+
+  const qLower = query.toLowerCase();
+  const terms = qLower.split(/\s+/).filter(Boolean);
+  const hits: MemorySearchHit[] = [];
+
+  for (const root of roots) {
+    const visitedDirs = new Set<string>([root.realRoot]);
+    const visitedFiles = new Set<string>();
+
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > MAX_MEMORY_SEARCH_DEPTH) return;
+      let dirents;
+      try {
+        dirents = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      dirents.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const dirent of dirents) {
+        if (dirent.name === '.DS_Store') continue;
+        const candidatePath = path.join(dir, dirent.name);
+        if (root.kind === 'bot' && !includeArchive) {
+          const rawRel = path.relative(root.realRoot, candidatePath).split(path.sep).join('/');
+          if (rawRel === 'archive' || rawRel.startsWith('archive/')) {
+            continue;
+          }
+        }
+
+        const realCandidate = await fs.realpath(candidatePath).catch(() => null);
+        if (!realCandidate || !isPathWithinRealRoot(root.realRoot, realCandidate)) {
+          continue;
+        }
+
+        const relFromRoot = path.relative(root.realRoot, realCandidate).split(path.sep).join('/');
+        const isArchive =
+          root.kind === 'bot' &&
+          (relFromRoot === 'archive' || relFromRoot.startsWith('archive/'));
+        if (isArchive && !includeArchive) {
+          continue;
+        }
+
+        const stat = await fs.stat(realCandidate).catch(() => null);
+        if (!stat) continue;
+
+        if (stat.isDirectory()) {
+          if (!visitedDirs.has(realCandidate)) {
+            visitedDirs.add(realCandidate);
+            await walk(realCandidate, depth + 1);
+          }
+          continue;
+        }
+
+        if (!stat.isFile()) continue;
+        if (stat.size > MAX_MEMORY_SEARCH_FILE_BYTES) continue;
+        if (visitedFiles.has(realCandidate)) continue;
+        visitedFiles.add(realCandidate);
+
+        let buf: Buffer;
+        try {
+          buf = await fs.readFile(realCandidate);
+        } catch {
+          continue;
+        }
+        if (buf.length > MAX_MEMORY_SEARCH_FILE_BYTES || buf.includes(0)) {
+          continue;
+        }
+
+        const workspaceRelPath = path
+          .relative(realWsRoot, realCandidate)
+          .split(path.sep)
+          .join('/');
+        const hitScope: 'bot' | 'archive' | 'shared' =
+          root.kind === 'shared' ? 'shared' : isArchive ? 'archive' : 'bot';
+
+        const lines = buf.toString('utf8').split(/\r?\n/);
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i] ?? '';
+          const lineLower = line.toLowerCase();
+          const exactIdx = lineLower.indexOf(qLower);
+          const isExact = exactIdx >= 0;
+          const isTermMatch =
+            !isExact && terms.length > 1 && terms.every((t) => lineLower.includes(t));
+          if (!isExact && !isTermMatch) continue;
+
+          const matchIdx = isExact ? exactIdx : lineLower.indexOf(terms[0] ?? '');
+          hits.push({
+            path: workspaceRelPath,
+            scope: hitScope,
+            lineNumber: i + 1,
+            snippet: formatSearchSnippet(line, Math.max(0, matchIdx)),
+            exactMatch: isExact,
+          });
+        }
+      }
+    };
+
+    await walk(root.realRoot, 0);
+  }
+
+  hits.sort((a, b) => {
+    if (a.exactMatch !== b.exactMatch) return a.exactMatch ? -1 : 1;
+    const pathCmp = a.path.localeCompare(b.path);
+    if (pathCmp !== 0) return pathCmp;
+    return a.lineNumber - b.lineNumber;
+  });
+
+  return {
+    hits: hits.slice(0, limit).map(({ path: hitPath, scope: hitScope, lineNumber, snippet }) => ({
+      path: hitPath,
+      scope: hitScope,
+      lineNumber,
+      snippet,
+    })),
+  };
+}
+
+async function execSearchConversations(
+  deps: HarnessControlPlaneDependencies,
+  session: HarnessSessionContext,
+  args: Record<string, unknown>,
+): Promise<{
+  hits: Array<{
+    messageId: string;
+    conversationId: string;
+    conversationTitle: string;
+    conversationKind: string;
+    actorLabel: string;
+    createdAt: string;
+    snippet: string;
+  }>;
+}> {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  if (!query) {
+    throw new Error('search_conversations requires a non-empty query');
+  }
+  const requestedConversationId =
+    typeof args.conversationId === 'string' && args.conversationId.trim().length > 0
+      ? args.conversationId.trim()
+      : undefined;
+  const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 8;
+  const limit = Math.min(Math.max(Math.floor(rawLimit), 1), 20);
+
+  const allConversations = await deps.storage.repos.conversations.list(session.workspaceId, {
+    includeArchived: true,
+  });
+
+  const allowedConvIds: string[] = [];
+  for (const conv of allConversations) {
+    if (conv.kind === 'direct_chat') {
+      if (conv.defaultResponderBotId === session.botId) {
+        allowedConvIds.push(conv.id);
+      }
+      continue;
+    }
+    if (conv.defaultResponderBotId === session.botId) {
+      allowedConvIds.push(conv.id);
+      continue;
+    }
+    const members = await deps.storage.repos.conversations.listMembers(conv.id);
+    if (members.some((m) => m.actorKind === 'bot' && m.actorId === session.botId)) {
+      allowedConvIds.push(conv.id);
+    }
+  }
+
+  if (allowedConvIds.length === 0) {
+    return { hits: [] };
+  }
+
+  let targetConversationIds = allowedConvIds;
+  if (requestedConversationId) {
+    if (!allowedConvIds.includes(requestedConversationId)) {
+      return { hits: [] };
+    }
+    targetConversationIds = [requestedConversationId];
+  }
+
+  const rawHits = await deps.storage.repos.messages.search(
+    session.workspaceId,
+    query,
+    limit,
+    { conversationIds: targetConversationIds },
+  );
+
+  return {
+    hits: rawHits.map((hit) => ({
+      messageId: hit.messageId,
+      conversationId: hit.conversationId,
+      conversationTitle: hit.conversationTitle,
+      conversationKind: hit.conversationKind,
+      actorLabel: hit.actor.displayName?.trim() || `${hit.actor.kind}:${hit.actor.id}`,
+      createdAt: hit.createdAt,
+      snippet: hit.snippet,
+    })),
+  };
 }
 
 export async function executeControlPlaneTool(
@@ -1578,6 +1938,12 @@ export async function executeControlPlaneTool(
         files,
       };
     }
+
+    case 'search_memory':
+      return execSearchMemory(deps, session, args);
+
+    case 'search_conversations':
+      return execSearchConversations(deps, session, args);
 
     // -------------------------------------------------------------------------
     // Routines

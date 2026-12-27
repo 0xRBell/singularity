@@ -6,6 +6,7 @@ import {
   ConversationKindSchema,
   CreateConversationInputSchema,
   ResumeTurnInputSchema,
+  RotateConversationSessionInputSchema,
   SendMessageInputSchema,
   UpdateConversationInputSchema,
   type Conversation,
@@ -488,6 +489,57 @@ export function createConversationRoutes(
     });
 
     return c.json(result, 201);
+  });
+
+  router.post('/:id/rotate-session', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const conv = await options.storage.repos.conversations.getById(c.req.param('id'));
+    if (!conv || conv.workspaceId !== workspaceId) {
+      return c.json({ error: 'Conversation not found' }, 404);
+    }
+
+    let botId: string | undefined;
+    let skipDistillation: boolean | undefined;
+    const rawText = await c.req.text();
+    if (rawText.trim().length > 0) {
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: 'Invalid JSON request body' }, 400);
+      }
+      const parsed = RotateConversationSessionInputSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        return c.json({ error: 'Validation failed', details: parsed.error.issues }, 400);
+      }
+      botId = parsed.data.botId;
+      skipDistillation = parsed.data.skipDistillation;
+    }
+
+    try {
+      const result = await options.orchestrator.rotateConversationSession({
+        workspaceId,
+        conversation: conv,
+        botId,
+        skipDistillation,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      const statusCode =
+        (err as { statusCode?: number; status?: number }).statusCode ??
+        (err as { statusCode?: number; status?: number }).status;
+      const message = err instanceof Error ? err.message : String(err);
+      if (statusCode === 409) {
+        return c.json({ error: message }, 409);
+      }
+      if (statusCode === 404) {
+        return c.json({ error: message }, 404);
+      }
+      if (statusCode === 400) {
+        return c.json({ error: message }, 400);
+      }
+      throw err;
+    }
   });
 
   router.post('/:id/turns/:turnId/cancel', async (c) => {

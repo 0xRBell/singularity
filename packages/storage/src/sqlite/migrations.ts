@@ -686,6 +686,37 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON code_session_attachments(expires_at) WHERE code_message_id IS NULL;
     `,
   },
+  {
+    version: 14,
+    name: '0014_bot_memory_and_session_rotation',
+    sql: `
+      ALTER TABLE sessions ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sessions ADD COLUMN rotated_at TEXT;
+      ALTER TABLE sessions ADD COLUMN last_rotated_message_id TEXT;
+
+      ALTER TABLE bots ADD COLUMN memory_settings_json TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE bots ADD COLUMN last_gardened_at TEXT;
+      ALTER TABLE bots ADD COLUMN last_garden_summary TEXT;
+
+      CREATE TABLE IF NOT EXISTS memory_garden_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'manual')),
+        status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'skipped')),
+        summary TEXT NOT NULL DEFAULT '',
+        files_updated INTEGER NOT NULL DEFAULT 0,
+        files_archived INTEGER NOT NULL DEFAULT 0,
+        contradictions_flagged INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_garden_runs_bot_started
+        ON memory_garden_runs(workspace_id, bot_id, started_at DESC);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

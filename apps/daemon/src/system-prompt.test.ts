@@ -349,4 +349,43 @@ describe('4-layer System Prompt Composition', () => {
     expect(parts.fullText).toContain('Available Provider Profiles');
     expect(parts.fullText).toContain('Claude Code (id: prof_claude; driver: claude-acp; defaultModel: claude-sonnet-4-6; childDefaultModel: claude-haiku-4-5; models: [claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5]; efforts: [low, medium, high])');
   });
+
+  it('includes overwrite-in-place memory hygiene guidance, Warm search tools, and renders memoryBudgetPressure only in Dynamic Context', () => {
+    const withPressure = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      memoryIndexContent: '- Prefer concise TypeScript examples.',
+      memoryFiles: ['MEMORY.md', 'topics/architecture.md'],
+      memoryBudgetPressure:
+        'MEMORY.md is at 5,100 / 6,000 chars (85%). Consolidate or archive stale entries.',
+    });
+
+    // Layer 1 memory hygiene & Warm retrieval tools
+    expect(withPressure.stableText).toContain('Overwrite-in-place rule');
+    expect(withPressure.stableText).toContain('update or delete stale lines in place');
+    expect(withPressure.stableText).toContain('/tmp/Singularity/bots/architect/memory/archive/');
+    expect(withPressure.stableText).toContain('capped at 6,000 chars');
+    expect(withPressure.stableText).toContain('Standing Preferences, Active Priorities, Key Decisions, Topic Index');
+    expect(withPressure.stableText).toContain('`search_memory`');
+    expect(withPressure.stableText).toContain('`search_conversations`');
+
+    // Budget pressure notice appears in Layer 4 right after memory files, not in stableText
+    expect(withPressure.stableText).not.toContain('Memory budget notice:');
+    expect(withPressure.fullText).toContain(
+      'Memory budget notice: MEMORY.md is at 5,100 / 6,000 chars (85%). Consolidate or archive stale entries.',
+    );
+    expect(withPressure.fullText.indexOf('Memory budget notice:')).toBeGreaterThan(
+      withPressure.fullText.indexOf('- memory/topics/architecture.md'),
+    );
+
+    // Omitted when memoryBudgetPressure is null/undefined/whitespace
+    const withoutPressure = composeSystemPromptParts({
+      workspace,
+      bot,
+      conversation: channel,
+      memoryBudgetPressure: '   ',
+    });
+    expect(withoutPressure.fullText).not.toContain('Memory budget notice:');
+  });
 });

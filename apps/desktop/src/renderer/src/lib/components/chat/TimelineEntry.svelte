@@ -14,7 +14,9 @@
     MessageSquare,
     Play,
     RotateCcw,
+    RotateCw,
   } from '@lucide/svelte';
+  import { formatSessionRotationDivider } from '$lib/turn-timeline';
   import { buildReturnContextForConversation } from '$lib/workbench-state';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -96,14 +98,30 @@
     return match?.name ?? message.reasoningLevel;
   });
   let handoffBlocks = $derived(message.blocks.filter((b) => b.kind === 'handoff'));
+  let sessionRotationBlocks = $derived(
+    message.blocks.filter((b) => b.kind === 'session_rotation'),
+  );
   let delegationBlocks = $derived(message.blocks.filter((b) => b.kind === 'delegation'));
   let codeSessionRefBlocks = $derived(
     message.blocks.filter((b) => b.kind === 'code_session_ref'),
   );
   let timelineBlocks = $derived(
     message.blocks.filter(
-      (b) => b.kind !== 'handoff' && b.kind !== 'delegation' && b.kind !== 'code_session_ref',
+      (b) =>
+        b.kind !== 'handoff' &&
+        b.kind !== 'session_rotation' &&
+        b.kind !== 'delegation' &&
+        b.kind !== 'code_session_ref',
     ),
+  );
+  let isRotationNoticeOnly = $derived(
+    !isHuman &&
+      sessionRotationBlocks.length > 0 &&
+      message.contentMd.trim().length === 0 &&
+      timelineBlocks.length === 0 &&
+      delegationBlocks.length === 0 &&
+      handoffBlocks.length === 0 &&
+      pendingApprovals.length === 0,
   );
 
   async function openReferencedCodeSession(codeSessionId: string): Promise<void> {
@@ -240,7 +258,27 @@
     </div>
   {/each}
 
-  {#if isHuman}
+  {#each sessionRotationBlocks as rotation, idx (`${rotation.botId}:${rotation.reason}:${rotation.archivePath ?? idx}`)}
+    {@const info = formatSessionRotationDivider(rotation)}
+    <div class="my-4 flex items-center gap-3" data-testid="session-rotation-divider">
+      <div class="h-px flex-1 bg-base-content/8"></div>
+      <span
+        class="inline-flex max-w-full items-center gap-1.5 rounded-full bg-base-200/80 px-3 py-0.5 text-[11px] text-base-content/55 ring-1 ring-base-content/6"
+        title={info.title}
+      >
+        <RotateCw class="h-3 w-3 shrink-0 text-base-content/45" />
+        <span class="truncate">{info.label}</span>
+        {#if info.caption}
+          <span class="font-mono-tabular shrink-0 text-base-content/40">· {info.caption}</span>
+        {/if}
+      </span>
+      <div class="h-px flex-1 bg-base-content/8"></div>
+    </div>
+  {/each}
+
+  {#if isRotationNoticeOnly}
+    <!-- Pure session rotation divider message; no Bot avatar/body needed -->
+  {:else if isHuman}
     <div class="flex flex-col items-end">
       {#if codeSessionRefBlocks.length > 0}
         <div class="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5">
