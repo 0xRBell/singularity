@@ -154,6 +154,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | --- | --- |
 | [`00-overview.md`](./00-overview.md) | System architecture, monorepo layout, cross-cutting seams |
 | [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, interaction, **Bot** work, and UI anti-patterns |
+| [`browser-inspection.md`](./browser-inspection.md) | Built-in automated browser inspection (`singularity-browser`, `packages/browser`, daemon-owned headless Chromium via CDP pipe) — *Ready* |
 
 ### Archive
 
