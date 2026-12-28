@@ -717,6 +717,26 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON memory_garden_runs(workspace_id, bot_id, started_at DESC);
     `,
   },
+  {
+    version: 15,
+    name: '0015_provider_usage',
+    sql: `
+      ALTER TABLE messages ADD COLUMN usage_json TEXT;
+      ALTER TABLE code_messages ADD COLUMN usage_json TEXT;
+
+      CREATE TABLE IF NOT EXISTS provider_context_usage (
+        provider_profile_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        used INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        cost_amount TEXT,
+        cost_currency TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_provider_context_usage_workspace
+        ON provider_context_usage(workspace_id);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

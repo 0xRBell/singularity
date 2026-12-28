@@ -311,6 +311,63 @@ rl.on('line', async (line) => {
       return;
     }
 
+    if (text.includes('echo-usage')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 1500,
+            size: 8000,
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'usage-ok' },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 80,
+            outputTokens: 20,
+            totalTokens: 100,
+          },
+        },
+      });
+      return;
+    }
+
+    if (text.includes('echo-grok-usage')) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          stopReason: 'end_turn',
+          _meta: {
+            usage: {
+              inputTokens: 12,
+              outputTokens: 3,
+              totalTokens: 15,
+            },
+          },
+        },
+      });
+      return;
+    }
+
     if (text.includes('echo-prompt')) {
       send({
         jsonrpc: '2.0',

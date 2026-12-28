@@ -5,8 +5,10 @@ import {
   type ApprovalCategory,
   type ApprovalDecision,
   type ChecklistItem,
+  type ContextUsage,
   type DriverCapabilities,
   type ProviderModelCatalog,
+  type TurnUsage,
 } from '@singularity/contracts';
 import {
   extractChecklistStepsFromToolInput,
@@ -62,6 +64,7 @@ import {
   type AcpSessionUpdateParams,
   type AcpSetConfigOptionResult,
 } from './protocol.js';
+import { parseContextUsage, parseTurnUsage } from './usage.js';
 
 export type PromptContentBlock =
   | { type: 'text'; text: string }
@@ -576,6 +579,8 @@ export class AcpSessionRuntime {
   public readonly optionWarnings: string[];
   public modeCatalog?: AcpSessionModeCatalog;
   public activeModeId: string | null = null;
+  public lastContextUsage: ContextUsage | null = null;
+  private lastTurnUsage: TurnUsage | null = null;
 
   private readonly transport: JsonRpcStdioTransport;
   private readonly child: ChildProcess;
@@ -675,6 +680,7 @@ export class AcpSessionRuntime {
     const id = turnId ?? crypto.randomUUID();
     this.activeTurnId = id;
     this.cancelledTurnId = null;
+    this.lastTurnUsage = null;
     this.resetCompactionState();
     this.emit({ type: 'turn.started', turnId: id, acpSessionId: this.acpSessionId });
 
@@ -697,13 +703,21 @@ export class AcpSessionRuntime {
         sessionId: this.acpSessionId,
         prompt: promptBlocks,
       });
+      this.lastTurnUsage = parseTurnUsage(result);
       result = await this.continueAfterCompactionIfNeeded(id, text, result);
+      this.lastTurnUsage = parseTurnUsage(result) ?? this.lastTurnUsage;
 
       const stopReason = result?.stopReason;
+      const usage = this.lastTurnUsage ?? undefined;
       if (stopReason === 'cancelled' || this.cancelledTurnId === id) {
         this.emit({ type: 'turn.interrupted', turnId: id, reason: 'cancelled' });
       } else {
-        this.emit({ type: 'turn.completed', turnId: id, stopReason });
+        this.emit({
+          type: 'turn.completed',
+          turnId: id,
+          stopReason,
+          ...(usage ? { usage } : {}),
+        });
       }
     } catch (err) {
       if (this.cancelledTurnId === id || this.closed) {
@@ -1163,6 +1177,7 @@ export class AcpSessionRuntime {
         sessionId: this.acpSessionId,
         prompt: [{ type: 'text', text: COMPACTION_CONTINUE_PROMPT }],
       });
+      this.lastTurnUsage = parseTurnUsage(next) ?? this.lastTurnUsage;
       if (next?.stopReason === 'cancelled' || this.cancelledTurnId === turnId) {
         return next;
       }
@@ -1340,6 +1355,14 @@ export class AcpSessionRuntime {
           : null;
         if (options) {
           this.applyUpdatedConfigOptions(options);
+        }
+        break;
+      }
+      case 'usage_update': {
+        const context = parseContextUsage(update);
+        if (context) {
+          this.lastContextUsage = context;
+          this.emit({ type: 'context.updated', turnId, context });
         }
         break;
       }

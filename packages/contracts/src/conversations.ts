@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ChecklistItemStatusSchema, ChecklistSchema } from './checklists.js';
 import { ActorKindSchema, ActorRefSchema } from './common.js';
+import { TurnUsageSchema } from './usage.js';
 
 export const ConversationKindSchema = z.enum(['direct_chat', 'channel', 'thread']);
 export type ConversationKind = z.infer<typeof ConversationKindSchema>;
@@ -176,6 +177,7 @@ export const MessageSchema = z.object({
   traceId: z.string().nullable().default(null),
   hopCount: z.number().int().min(0).default(0),
   parentDelegationId: z.string().nullable().default(null),
+  usage: TurnUsageSchema.nullable().optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });

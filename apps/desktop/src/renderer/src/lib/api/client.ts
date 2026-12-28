@@ -15,6 +15,7 @@ import type {
   GenerateBotAvatarResponse,
   Message,
   ProviderProfile,
+  ProviderUsageDashboard,
   PutBotMemoryFileInput,
   PutBotMemoryFileResponse,
   ResolveApprovalInput,
@@ -428,6 +429,10 @@ export class DaemonClient {
   async listProviderProfiles(): Promise<ProviderProfile[]> {
     const raw = await this.request<unknown>('/providers/profiles');
     return normalizeList<ProviderProfile>(raw, 'profiles');
+  }
+
+  getProviderUsage(): Promise<ProviderUsageDashboard> {
+    return this.request<ProviderUsageDashboard>('/providers/usage');
   }
 
   createProviderProfile(input: CreateProviderProfileInput): Promise<ProviderProfile> {

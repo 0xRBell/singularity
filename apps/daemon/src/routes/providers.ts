@@ -4,11 +4,14 @@ import {
   CreateProviderProfileInputSchema,
   DriverCapabilitiesSchema,
   ProviderModelCatalogSchema,
+  ProviderUsageDashboardSchema,
+  UNAVAILABLE_PROVIDER_QUOTA,
   UpdateProviderProfileInputSchema,
   type AuthStatus,
   type DriverCapabilities,
   type ProviderModelCatalog,
   type ProviderProfile,
+  type ProviderUsageDashboard,
 } from '@singularity/contracts';
 import type { DetectionResult, ProviderDriver } from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
@@ -74,6 +77,28 @@ export function createProviderRoutes(
     );
 
     return c.json({ drivers: results });
+  });
+
+  router.get('/usage', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const profiles = await options.storage.repos.providerProfiles.list(workspaceId);
+    const [series, contexts] = await Promise.all([
+      options.storage.repos.providerUsage.listTurnUsage(workspaceId),
+      options.storage.repos.providerUsage.listContext(workspaceId),
+    ]);
+    const contextByProfile = new Map(contexts.map((snapshot) => [snapshot.providerProfileId, snapshot]));
+    const dashboard: ProviderUsageDashboard = {
+      workspaceId,
+      profiles: profiles.map((profile) => ({
+        providerProfileId: profile.id,
+        name: profile.name,
+        driverId: profile.driverId,
+        series: series.filter((point) => point.providerProfileId === profile.id),
+        latestContext: contextByProfile.get(profile.id) ?? null,
+        quota: UNAVAILABLE_PROVIDER_QUOTA,
+      })),
+    };
+    return c.json(ProviderUsageDashboardSchema.parse(dashboard));
   });
 
   router.get('/profiles', async (c) => {

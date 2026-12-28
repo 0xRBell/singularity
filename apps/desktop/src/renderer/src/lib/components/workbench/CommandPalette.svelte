@@ -320,6 +320,14 @@
         run: () => uiStore.setView('providers'),
       },
       {
+        id: 'action:view-usage',
+        section: 'actions',
+        label: 'Open Usage',
+        subtitle: 'Reported Provider Profile tokens, session context, and quota',
+        iconKind: 'provider',
+        run: () => uiStore.setView('usage'),
+      },
+      {
         id: 'action:view-settings',
         section: 'actions',
         label: 'Open Settings',

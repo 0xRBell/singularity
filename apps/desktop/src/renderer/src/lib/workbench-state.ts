@@ -21,6 +21,7 @@ export type MainView =
   | 'services'
   | 'plugins'
   | 'providers'
+  | 'usage'
   | 'settings';
 
 export type InspectorTab = 'sessions' | 'details' | 'thread' | 'files';

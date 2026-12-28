@@ -149,6 +149,7 @@ export const messagesTable = sqliteTable(
     traceId: text('trace_id'),
     hopCount: integer('hop_count').notNull().default(0),
     parentDelegationId: text('parent_delegation_id'),
+    usageJson: text('usage_json'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -504,6 +505,7 @@ export const codeMessagesTable = sqliteTable(
     status: text('status').notNull().default('completed'),
     contentMd: text('content_md').notNull(),
     blocksJson: text('blocks_json').notNull().default('[]'),
+    usageJson: text('usage_json'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
@@ -747,3 +749,15 @@ export const memoryGardenRunsTable = sqliteTable(
     ),
   ],
 );
+
+export const providerContextUsageTable = sqliteTable('provider_context_usage', {
+  providerProfileId: text('provider_profile_id').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+  used: integer('used').notNull(),
+  size: integer('size').notNull(),
+  costAmount: text('cost_amount'),
+  costCurrency: text('cost_currency'),
+  updatedAt: text('updated_at').notNull(),
+});

@@ -220,6 +220,8 @@ export interface AcpPromptParams {
 
 export interface AcpPromptResult {
   stopReason?: 'end_turn' | 'max_tokens' | 'cancelled' | 'refusal' | string;
+  usage?: unknown;
+  _meta?: Record<string, unknown>;
 }
 
 export interface AcpPermissionOption {
