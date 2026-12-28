@@ -2,7 +2,9 @@ import type {
   ApprovalCategory,
   ApprovalDecision,
   ChecklistItem,
+  ContextUsage,
   ProviderModelCatalog,
+  TurnUsage,
 } from '@singularity/contracts';
 import type { AcpAuthMethod, AcpPermissionOption } from './protocol.js';
 
@@ -77,7 +79,8 @@ export type AcpTurnEvent =
       requestId: string;
       decision: ApprovalDecision;
     }
-  | { type: 'turn.completed'; turnId: string; stopReason?: string }
+  | { type: 'turn.completed'; turnId: string; stopReason?: string; usage?: TurnUsage }
+  | { type: 'context.updated'; turnId: string; context: ContextUsage }
   | { type: 'turn.interrupted'; turnId: string; reason?: string }
   | { type: 'turn.failed'; turnId: string; error: string }
   | {

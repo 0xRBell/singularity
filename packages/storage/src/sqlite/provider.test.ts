@@ -1102,7 +1102,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1630,7 +1630,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2355,7 +2355,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2575,7 +2575,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2760,7 +2760,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3148,7 +3148,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3462,5 +3462,132 @@ describe('SqliteStorageProvider', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('persists reported turn usage and latest session context without inventing quota', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_usage',
+      name: 'Usage Workspace',
+      rootPath: '/tmp/singularity-usage',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+        codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_usage',
+      workspaceId: 'ws_usage',
+      driverId: 'agy',
+      name: 'Antigravity Personal',
+      commandOverride: null,
+      args: ['acp', '--stdio'],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: true,
+        supportsModelSelection: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_usage',
+      workspaceId: 'ws_usage',
+      kind: 'direct_chat',
+      title: 'Usage chat',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.messages.upsert({
+      id: 'msg_usage',
+      workspaceId: 'ws_usage',
+      conversationId: 'conv_usage',
+      actor: { kind: 'bot', id: 'bot_usage', displayName: 'Usage Bot' },
+      turnId: 'turn_usage',
+      providerProfileId: 'prof_usage',
+      status: 'completed',
+      contentMd: 'Done',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      usage: { inputTokens: 11, outputTokens: 4, totalTokens: 15 },
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.messages.upsert({
+      id: 'msg_usage',
+      workspaceId: 'ws_usage',
+      conversationId: 'conv_usage',
+      actor: { kind: 'bot', id: 'bot_usage', displayName: 'Usage Bot' },
+      turnId: 'turn_usage',
+      providerProfileId: 'prof_usage',
+      status: 'completed',
+      contentMd: 'Done again',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const saved = await storage.repos.messages.getById('msg_usage');
+    expect(saved?.usage).toEqual({ inputTokens: 11, outputTokens: 4, totalTokens: 15 });
+
+    await storage.repos.providerUsage.upsertContext({
+      providerProfileId: 'prof_usage',
+      workspaceId: 'ws_usage',
+      used: 1500,
+      size: 8000,
+      cost: null,
+      updatedAt: now,
+    });
+
+    const series = await storage.repos.providerUsage.listTurnUsage('ws_usage');
+    expect(series).toEqual([
+      {
+        messageId: 'msg_usage',
+        providerProfileId: 'prof_usage',
+        source: 'conversation',
+        recordedAt: now,
+        usage: { inputTokens: 11, outputTokens: 4, totalTokens: 15 },
+      },
+    ]);
+    expect(await storage.repos.providerUsage.listContext('ws_usage')).toEqual([
+      {
+        providerProfileId: 'prof_usage',
+        workspaceId: 'ws_usage',
+        used: 1500,
+        size: 8000,
+        cost: null,
+        updatedAt: now,
+      },
+    ]);
   });
 });

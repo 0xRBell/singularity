@@ -11,6 +11,7 @@ import {
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
   RoutineTargetSchema,
+  TurnUsageSchema,
   WorkspaceSettingsSchema,
   ATTACHMENT_MAX_MESSAGE_BYTES,
   ATTACHMENT_MAX_PER_MESSAGE,
@@ -56,8 +57,11 @@ import {
   type UserLayerItemRecord,
   type PolicyRule,
   type Project,
+  type ProviderContextSnapshot,
   type ProviderModelCatalog,
   type ProviderProfile,
+  type ProviderUsagePoint,
+  type TurnUsage,
   type PullRequestBindingOrigin,
   type PullRequestIdentity,
   type Routine,
@@ -109,6 +113,25 @@ function parseJson<T>(raw: string): T {
 
 function parseNullableJson<T>(raw: string | null): T | null {
   return raw === null ? null : (JSON.parse(raw) as T);
+}
+
+function parseTurnUsageJson(raw: string | null | undefined): TurnUsage | null {
+  if (!raw) return null;
+  try {
+    const parsed = TurnUsageSchema.safeParse(JSON.parse(raw) as unknown);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveUsageJson(
+  incoming: TurnUsage | null | undefined,
+  existing: string | null | undefined,
+): string | null {
+  if (incoming === undefined) return existing ?? null;
+  if (incoming === null) return null;
+  return JSON.stringify(incoming);
 }
 
 function parseChecklistJson(raw: string | null | undefined): Checklist | null {
@@ -348,6 +371,7 @@ function toMessage(
     traceId: row.traceId,
     hopCount: row.hopCount,
     parentDelegationId: row.parentDelegationId,
+    usage: parseTurnUsageJson(row.usageJson),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -654,6 +678,7 @@ function toCodeMessage(
     contentMd: row.contentMd,
     blocks: parseJson<MessageBlock[]>(row.blocksJson),
     attachments,
+    usage: parseTurnUsageJson(row.usageJson),
     createdAt: row.createdAt,
   };
 }
@@ -1338,6 +1363,11 @@ function buildRepositories(
         return message ?? null;
       },
       async upsert(message) {
+        const existing = db
+          .select({ usageJson: schema.messagesTable.usageJson })
+          .from(schema.messagesTable)
+          .where(eq(schema.messagesTable.id, message.id))
+          .get();
         const values = {
           id: message.id,
           workspaceId: message.workspaceId,
@@ -1356,6 +1386,7 @@ function buildRepositories(
           traceId: message.traceId,
           hopCount: message.hopCount,
           parentDelegationId: message.parentDelegationId,
+          usageJson: resolveUsageJson(message.usage, existing?.usageJson),
           createdAt: message.createdAt,
           updatedAt: message.updatedAt,
         };
@@ -1372,6 +1403,7 @@ function buildRepositories(
               providerProfileId: values.providerProfileId,
               model: values.model,
               reasoningLevel: values.reasoningLevel,
+              usageJson: values.usageJson,
               updatedAt: values.updatedAt,
             },
           })
@@ -3714,6 +3746,11 @@ function buildRepositories(
         return row ? (hydrateCodeMessages(db, [row])[0] ?? null) : null;
       },
       async upsert(message) {
+        const existing = db
+          .select({ usageJson: schema.codeMessagesTable.usageJson })
+          .from(schema.codeMessagesTable)
+          .where(eq(schema.codeMessagesTable.id, message.id))
+          .get();
         const values = {
           id: message.id,
           workspaceId: message.workspaceId,
@@ -3725,6 +3762,7 @@ function buildRepositories(
           status: message.status,
           contentMd: message.contentMd,
           blocksJson: JSON.stringify(message.blocks),
+          usageJson: resolveUsageJson(message.usage, existing?.usageJson),
           createdAt: message.createdAt,
         };
         db.insert(schema.codeMessagesTable)
@@ -3737,6 +3775,7 @@ function buildRepositories(
               status: values.status,
               contentMd: values.contentMd,
               blocksJson: values.blocksJson,
+              usageJson: values.usageJson,
             },
           })
           .run();
@@ -4140,6 +4179,132 @@ function buildRepositories(
           )
           .run();
         return res.changes;
+      },
+    },
+
+    providerUsage: {
+      async listTurnUsage(workspaceId, opts) {
+        const limit = opts?.limit ?? 500;
+        if (limit <= 0) return [];
+
+        const conversationFilters = [
+          eq(schema.messagesTable.workspaceId, workspaceId),
+          isNotNull(schema.messagesTable.usageJson),
+          isNotNull(schema.messagesTable.providerProfileId),
+        ];
+        if (opts?.providerProfileId) {
+          conversationFilters.push(eq(schema.messagesTable.providerProfileId, opts.providerProfileId));
+        }
+
+        const conversationRows = db
+          .select({
+            messageId: schema.messagesTable.id,
+            providerProfileId: schema.messagesTable.providerProfileId,
+            recordedAt: schema.messagesTable.createdAt,
+            usageJson: schema.messagesTable.usageJson,
+          })
+          .from(schema.messagesTable)
+          .where(and(...conversationFilters))
+          .all();
+
+        const codeFilters = [
+          eq(schema.codeMessagesTable.workspaceId, workspaceId),
+          isNotNull(schema.codeMessagesTable.usageJson),
+        ];
+        if (opts?.providerProfileId) {
+          codeFilters.push(eq(schema.codeSessionsTable.providerProfileId, opts.providerProfileId));
+        }
+
+        const codeRows = db
+          .select({
+            messageId: schema.codeMessagesTable.id,
+            providerProfileId: schema.codeSessionsTable.providerProfileId,
+            recordedAt: schema.codeMessagesTable.createdAt,
+            usageJson: schema.codeMessagesTable.usageJson,
+          })
+          .from(schema.codeMessagesTable)
+          .innerJoin(
+            schema.codeSessionsTable,
+            eq(schema.codeMessagesTable.codeSessionId, schema.codeSessionsTable.id),
+          )
+          .where(and(...codeFilters))
+          .all();
+
+        const points: ProviderUsagePoint[] = [];
+        for (const row of conversationRows) {
+          const usage = parseTurnUsageJson(row.usageJson);
+          if (!usage || !row.providerProfileId) continue;
+          points.push({
+            messageId: row.messageId,
+            providerProfileId: row.providerProfileId,
+            source: 'conversation',
+            recordedAt: row.recordedAt,
+            usage,
+          });
+        }
+        for (const row of codeRows) {
+          const usage = parseTurnUsageJson(row.usageJson);
+          if (!usage) continue;
+          points.push({
+            messageId: row.messageId,
+            providerProfileId: row.providerProfileId,
+            source: 'code_session',
+            recordedAt: row.recordedAt,
+            usage,
+          });
+        }
+        points.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.messageId.localeCompare(b.messageId));
+        return points.slice(-limit);
+      },
+
+      async upsertContext(snapshot) {
+        const values = {
+          providerProfileId: snapshot.providerProfileId,
+          workspaceId: snapshot.workspaceId,
+          used: snapshot.used,
+          size: snapshot.size,
+          costAmount: snapshot.cost ? String(snapshot.cost.amount) : null,
+          costCurrency: snapshot.cost?.currency ?? null,
+          updatedAt: snapshot.updatedAt,
+        };
+        db.insert(schema.providerContextUsageTable)
+          .values(values)
+          .onConflictDoUpdate({
+            target: schema.providerContextUsageTable.providerProfileId,
+            set: {
+              workspaceId: values.workspaceId,
+              used: values.used,
+              size: values.size,
+              costAmount: values.costAmount,
+              costCurrency: values.costCurrency,
+              updatedAt: values.updatedAt,
+            },
+          })
+          .run();
+        return snapshot;
+      },
+
+      async listContext(workspaceId) {
+        const rows = db
+          .select()
+          .from(schema.providerContextUsageTable)
+          .where(eq(schema.providerContextUsageTable.workspaceId, workspaceId))
+          .all();
+        return rows.map((row): ProviderContextSnapshot => {
+          const amount = row.costAmount !== null ? Number(row.costAmount) : NaN;
+          const cost =
+            Number.isFinite(amount) && row.costCurrency
+              ? { amount, currency: row.costCurrency }
+              : null;
+          return {
+            providerProfileId: row.providerProfileId,
+            workspaceId: row.workspaceId,
+            used: row.used,
+            size: row.size,
+            cost,
+            updatedAt: row.updatedAt,
+          };
+        });
       },
     },
   };

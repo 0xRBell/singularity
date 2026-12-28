@@ -107,6 +107,7 @@ export interface AcpSessionHandle {
   readonly activeModeId?: string | null;
   readonly optionWarnings?: string[];
   readonly stderrLog?: string[];
+  readonly lastContextUsage?: import('@singularity/contracts').ContextUsage | null;
   isAlive?(): boolean;
   onEvent?(listener: (event: AcpTurnEvent) => void): () => void;
   setModel?(modelId: string): Promise<boolean>;

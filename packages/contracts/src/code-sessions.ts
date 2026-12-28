@@ -7,6 +7,7 @@ import {
   MessageBlockSchema,
   MessageStatusSchema,
 } from './conversations.js';
+import { TurnUsageSchema } from './usage.js';
 
 export {
   BotDispatchInputSchema,
@@ -211,6 +212,7 @@ export const CodeMessageSchema = z.object({
   contentMd: z.string().default(''),
   blocks: z.array(MessageBlockSchema).default([]),
   attachments: z.array(AttachmentSchema).default([]),
+  usage: TurnUsageSchema.nullable().optional(),
   createdAt: z.string().datetime(),
 });
 export type CodeMessage = Omit<z.infer<typeof CodeMessageSchema>, 'attachments'> & {

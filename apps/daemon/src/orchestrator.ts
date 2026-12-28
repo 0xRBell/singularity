@@ -30,6 +30,7 @@ import {
   type UnattendedApprovalMode,
   type Workspace,
 } from '@singularity/contracts';
+import { applyTurnUsage, persistContextFromEvent } from './provider-usage.js';
 import {
   buildHandoffContextPack,
   checkPathAccess,
@@ -1703,6 +1704,13 @@ export class TurnOrchestrator {
             env: providerEnv,
             onEvent: (event) => {
               if (cancelled) return;
+              persistContextFromEvent({
+                storage: this.options.storage,
+                workspaceId,
+                providerProfileId: profile.id,
+                event,
+              });
+              mutableMessage = applyTurnUsage(mutableMessage, event);
               if (event.type === 'message.delta' && event.delta) {
                 const safeDelta = this.redactText(event.delta);
                 const nextContentMd = appendDeltaToContentMd(
@@ -3034,6 +3042,7 @@ export class TurnOrchestrator {
     let driverTerminal: DriverTerminalState = null;
     let contentMd = '';
     let blocks: MessageBlock[] = [];
+    let consultUsage: import('@singularity/contracts').TurnUsage | undefined;
 
     params.onCancelHandle(async () => {
       cancelled = true;
@@ -3074,6 +3083,15 @@ export class TurnOrchestrator {
         env: providerEnv,
         onEvent: (event) => {
           if (cancelled) return;
+          persistContextFromEvent({
+            storage: this.options.storage,
+            workspaceId,
+            providerProfileId: profile.id,
+            event,
+          });
+          if (event.type === 'turn.completed' && event.usage) {
+            consultUsage = event.usage;
+          }
           if (event.type === 'message.delta' && event.delta) {
             const safeDelta = this.redactText(event.delta);
             contentMd = appendDeltaToContentMd(contentMd, blocks, safeDelta);
@@ -3202,6 +3220,7 @@ export class TurnOrchestrator {
           status: 'interrupted',
           contentMd,
           blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+          ...(consultUsage ? { usage: consultUsage } : {}),
         };
       }
       if (terminal?.kind === 'failed') {
@@ -3210,12 +3229,14 @@ export class TurnOrchestrator {
           contentMd,
           blocks: finalizeInFlightBlocks(blocks, 'failed'),
           error: terminal.error,
+          ...(consultUsage ? { usage: consultUsage } : {}),
         };
       }
       return {
         status: 'completed',
         contentMd,
         blocks: finalizeInFlightBlocks(blocks, 'cancelled'),
+        ...(consultUsage ? { usage: consultUsage } : {}),
       };
     } catch (err) {
       if (cancelled) {
@@ -4445,6 +4466,13 @@ export class TurnOrchestrator {
         env: providerEnv,
         onEvent: (event) => {
           if (activeDelegation.cancelled) return;
+          persistContextFromEvent({
+            storage: this.options.storage,
+            workspaceId: session.workspaceId,
+            providerProfileId: profile.id,
+            event,
+          });
+          mutableMessage = applyTurnUsage(mutableMessage, event);
           if (event.type === 'message.delta' && event.delta) {
             const safeDelta = this.redactText(event.delta);
             const nextContentMd = appendDeltaToContentMd(
@@ -4893,6 +4921,13 @@ export class TurnOrchestrator {
     const handleEvent = (event: AcpTurnEvent): void => {
       if (activeTurn.cancelled) return;
       job.onTurnEvent?.(event);
+      persistContextFromEvent({
+        storage: this.options.storage,
+        workspaceId,
+        providerProfileId: profile.id,
+        event,
+      });
+      mutableMessage = applyTurnUsage(mutableMessage, event);
 
       if (event.type === 'message.delta' && event.delta) {
         const safeDelta = this.redactText(event.delta);

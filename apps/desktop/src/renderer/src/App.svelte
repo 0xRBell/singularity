@@ -36,6 +36,7 @@
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
   import NewChannelModal from '$lib/components/workbench/NewChannelModal.svelte';
   import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
+  import UsageView from '$lib/components/workbench/UsageView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import SettingsView from '$lib/components/workbench/SettingsView.svelte';
   import WorkspaceTabBar from '$lib/components/workbench/WorkspaceTabBar.svelte';
@@ -609,6 +610,8 @@
         <PluginsView />
       {:else if uiStore.activeView === 'providers'}
         <ProvidersView />
+      {:else if uiStore.activeView === 'usage'}
+        <UsageView />
       {:else if uiStore.activeView === 'settings'}
         <SettingsView />
       {:else if uiStore.activeView === 'code_session'}

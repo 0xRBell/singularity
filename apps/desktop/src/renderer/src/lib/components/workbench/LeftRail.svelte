@@ -10,6 +10,7 @@
     FolderOpen,
     Hash,
     Moon,
+    ChartColumn,
     MoreHorizontal,
     PanelLeft,
     Pencil,
@@ -51,6 +52,7 @@
   let moreActive = $derived(
     uiStore.activeView === 'plugins' ||
       uiStore.activeView === 'providers' ||
+      uiStore.activeView === 'usage' ||
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
 
@@ -461,6 +463,21 @@
             >
               <Cpu class="h-3.5 w-3.5 shrink-0 opacity-75" />
               <span>Providers</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreToolsOpen = false;
+                uiStore.setView('usage');
+              }}
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              'usage'
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
+            >
+              <ChartColumn class="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>Usage</span>
             </button>
             <button
               type="button"

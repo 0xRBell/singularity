@@ -60,6 +60,7 @@ import {
   WorktreeDiffResponse,
   WorktreeFileEntry,
 } from '@singularity/contracts';
+import { applyTurnUsage, persistContextFromEvent } from '../provider-usage.js';
 import {
   buildCodeSessionIsolationPolicy,
   createExecutionIsolator,
@@ -246,6 +247,7 @@ export interface BotConsultRunResult {
   contentMd: string;
   blocks: MessageBlock[];
   error?: string;
+  usage?: import('@singularity/contracts').TurnUsage;
 }
 
 export type BotConsultRunner = (params: BotConsultRunParams) => Promise<BotConsultRunResult>;
@@ -2999,6 +3001,13 @@ export class CodeSessionOrchestrator {
         if (activeTurn.cancelled && event.type !== 'turn.interrupted') {
           return;
         }
+        persistContextFromEvent({
+          storage: this.options.storage,
+          workspaceId,
+          providerProfileId: profile.id,
+          event,
+        });
+        mutableMessage = applyTurnUsage(mutableMessage, event);
         if (event.type === 'message.delta' && event.delta) {
           const safeDelta = this.redactText(event.delta);
           const nextContentMd = appendDeltaToContentMd(
@@ -4168,6 +4177,7 @@ export class CodeSessionOrchestrator {
                   contentMd: result.contentMd || mutableMessage.contentMd,
                   blocks: finalizeInFlightBlocks(baseBlocks, 'cancelled'),
                   status: 'completed',
+                  ...(result.usage ? { usage: result.usage } : {}),
                 };
                 await this.options.storage.repos.codeMessages.upsert(completed);
                 this.options.wsHub.broadcast(workspaceId, 'code_session.turn_completed', {

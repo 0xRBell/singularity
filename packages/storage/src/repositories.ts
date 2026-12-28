@@ -1,4 +1,6 @@
 import type {
+  ProviderContextSnapshot,
+  ProviderUsagePoint,
   ActorRef,
   Approval,
   ApprovalStatus,
@@ -489,6 +491,15 @@ export interface CodeMessageRepository {
   ): Promise<Record<string, CodeSessionLastTurnStatus>>;
 }
 
+export interface ProviderUsageRepository {
+  listTurnUsage(
+    workspaceId: string,
+    opts?: { providerProfileId?: string; limit?: number },
+  ): Promise<ProviderUsagePoint[]>;
+  upsertContext(snapshot: ProviderContextSnapshot): Promise<ProviderContextSnapshot>;
+  listContext(workspaceId: string): Promise<ProviderContextSnapshot[]>;
+}
+
 export interface AuditLogRepository {
   append(entry: AuditLog): Promise<void>;
   listRecent(workspaceId: string, limit?: number): Promise<AuditLog[]>;
@@ -521,6 +532,7 @@ export interface StorageRepositories {
   codeSessions: CodeSessionRepository;
   pullRequestBindings: PullRequestBindingRepository;
   codeMessages: CodeMessageRepository;
+  providerUsage: ProviderUsageRepository;
   codeSessionPendingWakes: CodeSessionPendingWakeRepository;
   botPendingWakes: BotPendingWakeRepository;
   botAutonomousState: BotAutonomousStateRepository;

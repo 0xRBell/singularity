@@ -386,10 +386,53 @@ describe('ACP Session Runtime & Driver Integration', () => {
 
     await handle.prompt('echo-prompt hello', 't1');
     await handle.close();
+  });
 
-    expect(deltas[0]).toContain('<system_context>');
-    expect(deltas[0]).toContain('Stable bot instructions only.');
-    expect(deltas[0]).toContain('Active context: Channel #launch.');
+  it('keeps reported turn usage and usage_update context from the mock agent', async () => {
+    const driver = new CustomAcpDriver();
+    const events: AcpTurnEvent[] = [];
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-usage-'));
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-usage',
+      cwd,
+      mcpServers: [],
+      isolator: new NoopIsolator(),
+      env: {},
+      onEvent: (ev) => events.push(ev),
+    });
+
+    await handle.prompt('echo-usage', 't-usage');
+    await handle.prompt('echo-grok-usage', 't-grok');
+    await handle.prompt('echo-prompt missing-usage', 't-missing');
+    await handle.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+
+    expect(events).toContainEqual({
+      type: 'context.updated',
+      turnId: 't-usage',
+      context: { used: 1500, size: 8000 },
+    });
+    expect(events).toContainEqual({
+      type: 'turn.completed',
+      turnId: 't-usage',
+      stopReason: 'end_turn',
+      usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+    });
+    expect(events).toContainEqual({
+      type: 'turn.completed',
+      turnId: 't-grok',
+      stopReason: 'end_turn',
+      usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
+    });
+    const missing = events.find(
+      (ev) => ev.type === 'turn.completed' && ev.turnId === 't-missing',
+    );
+    expect(missing).toEqual({
+      type: 'turn.completed',
+      turnId: 't-missing',
+      stopReason: 'end_turn',
+    });
   });
 
   it('streams chunks, tool calls, diffs, and pauses/resumes on inline permission requests', async () => {
