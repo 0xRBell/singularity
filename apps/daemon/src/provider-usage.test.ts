@@ -118,4 +118,83 @@ describe('provider usage API', () => {
     expect(body.profiles[0]?.quota.creditUsagePercent).toBeUndefined();
     expect(body.profiles[0]?.quota.buckets).toBeUndefined();
   });
+
+  it('omits messages with missing usage and leaves missing quota blank', async () => {
+    const app = createDaemonApp({
+      port: 0,
+      storage,
+      auth: new LocalTokenAuthStrategy(token),
+    });
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const init = await app.request('/api/v1/system/initialize', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Usage', rootPath: path.join(tempDir, 'workspace') }),
+    });
+    expect(init.status).toBe(200);
+    const workspace = (await init.json()) as { id: string };
+
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_blank',
+      workspaceId: workspace.id,
+      driverId: 'agy',
+      name: 'Antigravity Personal',
+      commandOverride: null,
+      args: ['acp', '--stdio'],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: true,
+        supportsModelSelection: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_blank',
+      workspaceId: workspace.id,
+      kind: 'direct_chat',
+      title: 'Usage',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.messages.upsert({
+      id: 'msg_blank',
+      workspaceId: workspace.id,
+      conversationId: 'conv_blank',
+      actor: { kind: 'bot', id: 'bot_usage' },
+      turnId: 'turn_blank',
+      providerProfileId: 'prof_blank',
+      status: 'completed',
+      contentMd: 'no usage reported',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const res = await app.request('/api/v1/providers/usage', { headers });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ProviderUsageDashboard;
+    expect(body.profiles).toHaveLength(1);
+    expect(body.profiles[0]?.series).toEqual([]);
+    expect(body.profiles[0]?.latestContext).toBeNull();
+    expect(body.profiles[0]?.quota).toEqual({ status: 'unavailable' });
+    expect(body.profiles[0]?.quota.creditUsagePercent).toBeUndefined();
+    expect(body.profiles[0]?.quota.prepaidBalance).toBeUndefined();
+    expect(body.profiles[0]?.quota.buckets).toBeUndefined();
+  });
 });

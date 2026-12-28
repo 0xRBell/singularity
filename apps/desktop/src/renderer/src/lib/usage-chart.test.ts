@@ -42,4 +42,19 @@ describe('buildUsageChartBars', () => {
       },
     ]);
   });
+
+  it('returns no bars when the series is empty or usage has no token counts', () => {
+    expect(buildUsageChartBars([])).toEqual([]);
+    expect(
+      buildUsageChartBars([
+        {
+          messageId: 'm-cost-only',
+          providerProfileId: 'p1',
+          source: 'conversation',
+          recordedAt: '2026-12-28T12:03:00.000Z',
+          usage: { costUsd: 0.4 },
+        },
+      ]),
+    ).toEqual([]);
+  });
 });

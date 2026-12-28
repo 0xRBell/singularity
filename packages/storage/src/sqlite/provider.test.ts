@@ -3589,5 +3589,35 @@ describe('SqliteStorageProvider', () => {
         updatedAt: now,
       },
     ]);
+
+    await storage.repos.messages.upsert({
+      id: 'msg_no_usage',
+      workspaceId: 'ws_usage',
+      conversationId: 'conv_usage',
+      actor: { kind: 'bot', id: 'bot_usage', displayName: 'Usage Bot' },
+      turnId: 'turn_no_usage',
+      providerProfileId: 'prof_usage',
+      status: 'completed',
+      contentMd: 'No usage reported',
+      blocks: [],
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(await storage.repos.messages.getById('msg_no_usage')).toMatchObject({
+      id: 'msg_no_usage',
+    });
+    expect((await storage.repos.messages.getById('msg_no_usage'))?.usage ?? null).toBeNull();
+    expect(await storage.repos.providerUsage.listTurnUsage('ws_usage')).toEqual([
+      {
+        messageId: 'msg_usage',
+        providerProfileId: 'prof_usage',
+        source: 'conversation',
+        recordedAt: now,
+        usage: { inputTokens: 11, outputTokens: 4, totalTokens: 15 },
+      },
+    ]);
   });
 });

@@ -90,6 +90,8 @@ describe('parseTurnUsage', () => {
   it('returns null when usage is missing', () => {
     expect(parseTurnUsage({ stopReason: 'end_turn' })).toBeNull();
     expect(parseTurnUsage(null)).toBeNull();
+    expect(parseTurnUsage({ stopReason: 'end_turn', usage: {} })).toBeNull();
+    expect(parseTurnUsage({ stopReason: 'end_turn', _meta: { usage: {} } })).toBeNull();
   });
 });
 
@@ -164,5 +166,7 @@ describe('quota parsers', () => {
     });
     expect(parseAgyStructuredQuota('5-hour remaining: 40%')).toBeNull();
     expect(parseAgyStructuredQuota({ text: 'weekly quota remaining' })).toBeNull();
+    expect(parseAgyStructuredQuota(null)).toBeNull();
+    expect(parseAgyStructuredQuota({ buckets: [] })).toBeNull();
   });
 });
