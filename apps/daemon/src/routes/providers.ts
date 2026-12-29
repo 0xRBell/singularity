@@ -83,8 +83,10 @@ function providerDirsEqual(
   const normB = b ?? null;
   if (normA === null && normB === null) return true;
   if (normA === null || normB === null) return false;
-  if (normA.length !== normB.length) return false;
-  return normA.every((entry, idx) => entry === normB[idx]);
+  const setA = Array.from(new Set(normA)).sort();
+  const setB = Array.from(new Set(normB)).sort();
+  if (setA.length !== setB.length) return false;
+  return setA.every((entry, idx) => entry === setB[idx]);
 }
 
 export function createProviderRoutes(

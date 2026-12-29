@@ -150,7 +150,7 @@ describe('ApprovalGate', () => {
     ).toBe('allow');
   });
 
-  it('auto-allows reads, writes, and shell access inside configured providerReadWritePaths for Bots and Code Sessions', () => {
+  it('auto-allows reads, writes, and shell access inside configured providerReadWritePaths for Bots and Code Sessions', async () => {
     const geminiDir = path.join(os.homedir(), '.gemini');
     const grokDir = path.join(os.homedir(), '.grok');
     const brainNote = path.join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'notes.md');
@@ -296,6 +296,31 @@ describe('ApprovalGate', () => {
         payload: { path: path.join(os.homedir(), '.claude', 'settings.json') },
       }).outcome,
     ).toBe('ask');
+
+    // End-to-end requestCodeSessionPermission must forward providerReadWritePaths and auto-approve without queueing
+    const pendingBefore = gate.pendingCount;
+    const writeDecision = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_prov_1',
+      title: 'Write Gemini brain note',
+      ...baseCodeInput,
+      autonomyPolicy: 'code_default',
+      category: 'file_write',
+      payload: { path: brainNote },
+    });
+    expect(writeDecision).toBe('approve_once');
+
+    const shellDecision = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_prov_1',
+      title: 'Inspect Grok plan',
+      ...baseCodeInput,
+      autonomyPolicy: 'code_loose',
+      category: 'shell',
+      payload: { command: 'cat ~/.grok/plans/plan.md' },
+    });
+    expect(shellDecision).toBe('approve_once');
+    expect(gate.pendingCount).toBe(pendingBefore);
   });
 
   it('handles concurrent resolveApproval calls without double-resolution races', async () => {

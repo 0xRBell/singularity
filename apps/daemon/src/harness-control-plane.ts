@@ -55,6 +55,7 @@ export interface HarnessControlPlaneDependencies {
   routineEngine?: RoutineEngine;
   routineScheduler?: RoutineScheduler;
   runtime?: ProviderRuntimeAdapter;
+  appInternalRoot?: string;
   onInvalidateSessions?: (botId?: string) => Promise<void>;
   onCloseBotSessions?: (botId: string) => Promise<void>;
 }
@@ -2754,7 +2755,10 @@ export async function executeControlPlaneTool(
           const deduped: string[] = [];
           const seen = new Set<string>();
           for (const rawDir of parsed.data.providerDirs) {
-            const check = validateProviderDirPath(rawDir, { workspaceRoot: ws?.rootPath });
+            const check = validateProviderDirPath(rawDir, {
+              appInternalRoot: deps.appInternalRoot,
+              workspaceRoot: ws?.rootPath,
+            });
             if (!check.valid) {
               throw new Error(check.reason);
             }
@@ -2835,7 +2839,10 @@ export async function executeControlPlaneTool(
             const deduped: string[] = [];
             const seen = new Set<string>();
             for (const rawDir of parsed.data.providerDirs) {
-              const check = validateProviderDirPath(rawDir, { workspaceRoot: ws?.rootPath });
+              const check = validateProviderDirPath(rawDir, {
+              appInternalRoot: deps.appInternalRoot,
+              workspaceRoot: ws?.rootPath,
+            });
               if (!check.valid) {
                 throw new Error(check.reason);
               }

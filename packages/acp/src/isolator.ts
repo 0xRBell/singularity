@@ -309,12 +309,15 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   const sensitive = sensitiveHostReadDenyPaths();
   for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
     lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
 
   // Deny read+write on appInternalRoot (SQLite DB, secrets, daemon token, etc.)
@@ -711,6 +714,31 @@ export function expandLeadingTilde(targetPath: string): string {
   return targetPath;
 }
 
+function broadProviderContainerRoots(): string[] {
+  const home = os.homedir();
+  return [
+    '/tmp',
+    '/private/tmp',
+    '/var',
+    '/private/var',
+    '/var/folders',
+    '/private/var/folders',
+    os.tmpdir(),
+    '/opt',
+    '/Applications',
+    '/Volumes',
+    path.join(home, 'Library', 'Application Support'),
+    path.join(home, 'Library', 'Caches'),
+    path.join(home, 'Library', 'Preferences'),
+    path.join(home, '.config'),
+    path.join(home, '.local'),
+    path.join(home, '.local', 'share'),
+    path.join(home, '.cache'),
+  ];
+}
+
+const SYSTEM_OS_SUBTREE_DENIES = ['/System', '/usr', '/bin', '/sbin'] as const;
+
 export type ProviderDirValidationResult =
   | { valid: true; normalized: string; resolved: string }
   | { valid: false; reason: string };
@@ -718,13 +746,23 @@ export type ProviderDirValidationResult =
 /**
  * Validates a user-configured or driver-supplied provider directory path.
  * Accepts absolute paths and `~/...` subpaths while rejecting relative paths,
- * filesystem root, `$HOME` (or its ancestors), hard-denied credential/internal
- * trees, and ancestors that would expose protected trees (e.g. `~/Library` or `/etc`).
+ * filesystem root, `$HOME` (or its ancestors), broad shared container roots
+ * (`/tmp`, `/var`, `~/.config`, `~/Library/Application Support`, etc.),
+ * read-only User Layer (`~/.agents`) or read-only mounts, hard-denied
+ * credential/internal trees, and ancestors that would expose protected trees.
  */
 export function validateProviderDirPath(
   rawPath: string,
   policy?: Partial<
-    Pick<IsolationPolicy, 'mode' | 'workspaceRoot' | 'appInternalRoot' | 'otherBotPrivateDirs'>
+    Pick<
+      IsolationPolicy,
+      | 'mode'
+      | 'workspaceRoot'
+      | 'appInternalRoot'
+      | 'otherBotPrivateDirs'
+      | 'readOnlyExtraPaths'
+      | 'readOnlyWorktreePaths'
+    >
   >,
 ): ProviderDirValidationResult {
   const trimmed = rawPath.trim();
@@ -742,6 +780,12 @@ export function validateProviderDirPath(
       valid: false,
       reason:
         'Home directory (~) cannot be used as a provider directory; specify a subdirectory such as ~/.gemini.',
+    };
+  }
+  if (trimmed.startsWith('~//')) {
+    return {
+      valid: false,
+      reason: `Provider directory "${trimmed}" has an invalid tilde prefix; use ~/ followed by a relative subpath.`,
     };
   }
   if (trimmed.startsWith('~/')) {
@@ -792,6 +836,28 @@ export function validateProviderDirPath(
     };
   }
 
+  // Reject broad OS/shared container roots themselves (subdirectories like ~/.config/opencode remain valid)
+  for (const broadRoot of broadProviderContainerRoots()) {
+    if (!broadRoot) continue;
+    if (matchesLiteralPath(resolved, broadRoot)) {
+      return {
+        valid: false,
+        reason: `Provider directory "${trimmed}" is too broad; specify a provider-specific subdirectory.`,
+      };
+    }
+  }
+
+  // Reject OS system subtrees and the read-only User Layer (~/.agents)
+  const userAgentsRoot = path.join(os.homedir(), '.agents');
+  for (const deniedSubtree of [...SYSTEM_OS_SUBTREE_DENIES, userAgentsRoot]) {
+    if (isSubpath(resolved, deniedSubtree) || isSubpath(resolveRealPathSafe(deniedSubtree), resolved)) {
+      return {
+        valid: false,
+        reason: `Provider directory "${trimmed}" overlaps a protected or read-only directory and cannot be allowed.`,
+      };
+    }
+  }
+
   const defaultSingularityRoot = path.join(os.homedir(), '.singularity');
   const appInternalRoots = Array.from(
     new Set([policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v))),
@@ -816,6 +882,25 @@ export function validateProviderDirPath(
       valid: false,
       reason: `Provider directory "${trimmed}" cannot be inside the Singularity Workspace.`,
     };
+  }
+
+  // Reject overlap with read-only grants (User Layer extra paths or read-only Worktrees)
+  const readOnlyRoots = [
+    ...(policy?.readOnlyExtraPaths ?? []),
+    ...(policy?.readOnlyWorktreePaths ?? []),
+  ].filter(Boolean);
+  for (const roRoot of readOnlyRoots) {
+    try {
+      const resolvedRo = resolveRealPathSafe(roRoot);
+      if (isSubpath(resolved, resolvedRo) || isSubpath(resolvedRo, resolved)) {
+        return {
+          valid: false,
+          reason: `Provider directory "${trimmed}" cannot overlap read-only path "${roRoot}".`,
+        };
+      }
+    } catch {
+      // Ignore unresolvable optional root
+    }
   }
 
   // Reject ancestors of protected roots (e.g. ~/Library, /etc, or the Workspace root)
@@ -884,6 +969,16 @@ export function isProviderReadWritePath(
 
   if (isHardDeniedPath(resolved, policy)) {
     return false;
+  }
+
+  // Never let providerReadWritePaths upgrade a read-only grant (User Layer or read-only Worktree) to RW
+  for (const roRoot of [
+    ...(policy.readOnlyExtraPaths ?? []),
+    ...(policy.readOnlyWorktreePaths ?? []),
+  ]) {
+    if (roRoot && isSubpath(resolved, roRoot)) {
+      return false;
+    }
   }
 
   if (policy.workspaceRoot) {

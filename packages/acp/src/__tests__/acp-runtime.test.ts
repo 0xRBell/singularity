@@ -310,6 +310,17 @@ describe('ACP Session Runtime & Driver Integration', () => {
       '~/.config/opencode',
       '~/.cache/opencode',
     ]);
+    expect(
+      new OpencodeDriver().getDefaultProviderDirs({
+        XDG_DATA_HOME: '/opt/xdg/data',
+        XDG_CONFIG_HOME: '/opt/xdg/config',
+        XDG_CACHE_HOME: '/opt/xdg/cache',
+      }),
+    ).toEqual([
+      '/opt/xdg/data/opencode',
+      '/opt/xdg/config/opencode',
+      '/opt/xdg/cache/opencode',
+    ]);
     expect(new CustomAcpDriver().getDefaultProviderDirs()).toEqual([]);
 
     expect(
@@ -1072,10 +1083,12 @@ describe('ACP Session Runtime & Driver Integration', () => {
     };
 
     let seenProviderPaths: string[] | undefined;
+    let seenRuntimePaths: string[] | undefined;
     const recordingIsolator = {
       kind: 'macos-seatbelt' as const,
       wrapSpawn(command: string, args: string[], effectivePolicy: IsolationPolicy) {
         seenProviderPaths = effectivePolicy.providerReadWritePaths;
+        seenRuntimePaths = effectivePolicy.sandboxRuntimeWritePaths;
         return { command, args };
       },
     };
@@ -1099,10 +1112,31 @@ describe('ACP Session Runtime & Driver Integration', () => {
 
     try {
       expect(seenProviderPaths).toContain(customGrokHome);
+      expect(seenRuntimePaths).toContain(customGrokHome);
       // Original caller policy must not be mutated
       expect(policy.providerReadWritePaths).toBeUndefined();
+      expect(policy.sandboxRuntimeWritePaths).toBeUndefined();
     } finally {
       await handle.close();
+    }
+
+    // Opting out of Agent provider dir access (providerDirs: []) still keeps Seatbelt runtime write access so the CLI can boot
+    seenProviderPaths = undefined;
+    seenRuntimePaths = undefined;
+    const optOutHandle = await driver.spawnSession({
+      profile: { ...profile, providerDirs: [] },
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: recordingIsolator,
+      isolationPolicy: policy,
+      env: { GROK_HOME: customGrokHome },
+    });
+    try {
+      expect(seenProviderPaths).toBeUndefined();
+      expect(seenRuntimePaths).toContain(customGrokHome);
+    } finally {
+      await optOutHandle.close();
     }
   });
 

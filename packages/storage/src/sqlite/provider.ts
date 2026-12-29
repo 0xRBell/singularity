@@ -214,8 +214,10 @@ function parseProviderDirs(raw: string | null | undefined): string[] | null {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return null;
+    if (!parsed.every((entry): entry is string => typeof entry === 'string')) {
+      return null;
+    }
     return parsed
-      .filter((entry): entry is string => typeof entry === 'string')
       .map((entry) => entry.trim())
       .filter((entry) => entry.length > 0);
   } catch {

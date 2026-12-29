@@ -3072,6 +3072,7 @@ export class ApprovalGate {
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      providerReadWritePaths: input.providerReadWritePaths,
       conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,

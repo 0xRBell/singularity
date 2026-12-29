@@ -1361,6 +1361,10 @@ export class AgyDriver extends BaseAcpDriver {
     return [geminiHome || '~/.gemini'];
   }
 
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    return this.getDefaultProviderDirs(env).map(expandLeadingTilde);
+  }
+
   override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
     const resolved = findBinary(this.resolveCommand(profile).command);
     if (!resolved) return 'error';
@@ -1400,8 +1404,11 @@ export class ClaudeAcpDriver extends BaseAcpDriver {
     return [claudeDir || '~/.claude'];
   }
 
-  protected override getSandboxRuntimeWritePaths(): string[] {
-    return [path.join(os.homedir(), '.npm')];
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    return [
+      ...this.getDefaultProviderDirs(env).map(expandLeadingTilde),
+      path.join(os.homedir(), '.npm'),
+    ];
   }
 
   override async detectInstallation(): Promise<DetectionResult> {
@@ -1488,8 +1495,11 @@ export class CodexAcpDriver extends BaseAcpDriver {
     return [codexHome || '~/.codex'];
   }
 
-  protected override getSandboxRuntimeWritePaths(): string[] {
-    return [path.join(os.homedir(), '.npm')];
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    return [
+      ...this.getDefaultProviderDirs(env).map(expandLeadingTilde),
+      path.join(os.homedir(), '.npm'),
+    ];
   }
 
   override async detectInstallation(): Promise<DetectionResult> {
@@ -1571,12 +1581,19 @@ export class OpencodeDriver extends BaseAcpDriver {
     });
   }
 
-  override getDefaultProviderDirs(): string[] {
+  override getDefaultProviderDirs(env?: Record<string, string>): string[] {
+    const dataHome = env?.XDG_DATA_HOME?.trim() || process.env.XDG_DATA_HOME?.trim();
+    const configHome = env?.XDG_CONFIG_HOME?.trim() || process.env.XDG_CONFIG_HOME?.trim();
+    const cacheHome = env?.XDG_CACHE_HOME?.trim() || process.env.XDG_CACHE_HOME?.trim();
     return [
-      '~/.local/share/opencode',
-      '~/.config/opencode',
-      '~/.cache/opencode',
+      dataHome ? path.join(dataHome, 'opencode') : '~/.local/share/opencode',
+      configHome ? path.join(configHome, 'opencode') : '~/.config/opencode',
+      cacheHome ? path.join(cacheHome, 'opencode') : '~/.cache/opencode',
     ];
+  }
+
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    return this.getDefaultProviderDirs(env).map(expandLeadingTilde);
   }
 }
 
@@ -1599,6 +1616,10 @@ export class GrokDriver extends BaseAcpDriver {
   override getDefaultProviderDirs(env?: Record<string, string>): string[] {
     const grokHome = env?.GROK_HOME?.trim() || process.env.GROK_HOME?.trim();
     return [grokHome || '~/.grok'];
+  }
+
+  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
+    return this.getDefaultProviderDirs(env).map(expandLeadingTilde);
   }
 
   override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {

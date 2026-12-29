@@ -368,7 +368,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     routineEngine,
     routineScheduler,
     runtime,
-    onInvalidateSessions: (botId) => orchestrator.invalidateWarmSessions(botId),
+    appInternalRoot,
+    onInvalidateSessions: async (botId) => {
+      await orchestrator.invalidateWarmSessions(botId);
+      if (!botId) {
+        await codeSessionOrchestrator.invalidateWarmSessions();
+      }
+    },
     onCloseBotSessions: (botId) => orchestrator.closeSessionsForBot(botId),
   });
 

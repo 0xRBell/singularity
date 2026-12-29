@@ -1448,9 +1448,24 @@ describe('ExecutionIsolator & Path ACL', () => {
       '.gemini',
       '~',
       '~/',
+      '~//etc/passwd',
       '/',
+      '/tmp',
+      '/var',
+      '/var/folders',
+      os.tmpdir(),
+      '/opt',
+      '/usr',
+      '/System',
       os.homedir(),
       path.dirname(os.homedir()),
+      '~/.config',
+      '~/.local',
+      '~/.local/share',
+      '~/.cache',
+      '~/.agents',
+      '~/.agents/skills',
+      '~/Library/Application Support',
       '~/.ssh',
       '~/.ssh/subdir',
       '~/.aws',
@@ -1500,22 +1515,33 @@ describe('ExecutionIsolator & Path ACL', () => {
     const poisonedProviderDirs = [
       providerDir,
       path.join(os.homedir(), '.ssh'),
+      path.join(os.homedir(), '.agents'),
       baseBotPolicy.appInternalRoot,
       baseBotPolicy.otherBotPrivateDirs[0]!,
       '/',
+      '/tmp',
       os.homedir(),
     ];
 
+    const readOnlyRepo = path.join(root, 'readonly-mount');
+    fs.mkdirSync(readOnlyRepo, { recursive: true });
+    const readOnlyFile = path.join(readOnlyRepo, 'README.md');
+    fs.writeFileSync(readOnlyFile, 'readonly\n', 'utf8');
+    const userAgentsSkill = path.join(os.homedir(), '.agents', 'skills', 'demo', 'SKILL.md');
+
     const botPolicy: IsolationPolicy = {
       ...baseBotPolicy,
-      providerReadWritePaths: poisonedProviderDirs,
+      readOnlyExtraPaths: [path.join(os.homedir(), '.agents')],
+      readOnlyWorktreePaths: [readOnlyRepo],
+      providerReadWritePaths: [...poisonedProviderDirs, readOnlyRepo],
     };
     const codePolicy = buildCodeSessionIsolationPolicy({
       workspaceRoot: baseBotPolicy.workspaceRoot,
       appInternalRoot: baseBotPolicy.appInternalRoot,
       writableWorktreePaths: [managedWritable],
-      readOnlyWorktreePaths: [],
-      providerReadWritePaths: poisonedProviderDirs,
+      readOnlyWorktreePaths: [readOnlyRepo],
+      readOnlyExtraPaths: [path.join(os.homedir(), '.agents')],
+      providerReadWritePaths: [...poisonedProviderDirs, readOnlyRepo],
     });
 
     for (const policy of [botPolicy, codePolicy]) {
@@ -1528,14 +1554,17 @@ describe('ExecutionIsolator & Path ACL', () => {
       expect(checkPathAccess(otherFile, 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(otherFile, 'write', policy).allowed).toBe(false);
 
-      // Poisoned hard-denied entries & symlink escapes remain strictly denied
+      // Poisoned hard-denied entries, read-only grants & symlink escapes remain strictly denied
+      expect(checkPathAccess(readOnlyFile, 'write', policy).allowed).toBe(false);
+      expect(checkPathAccess(readOnlyFile, 'read', policy).allowed).toBe(true);
+      expect(checkPathAccess(userAgentsSkill, 'write', policy).allowed).toBe(false);
       expect(checkPathAccess(path.join(os.homedir(), '.ssh', 'id_rsa'), 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'), 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(sshEscape, 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(dbEscape, 'read', policy).allowed).toBe(false);
 
-      // Seatbelt profile emits allow for providerDir BEFORE hard denies and never emits allow for poisoned ~/.ssh
+      // Seatbelt profile emits allow for providerDir BEFORE hard denies, denies both read & write on ~/.ssh, and never emits allow for poisoned ~/.ssh
       const profile = buildSeatbeltProfile(policy);
       const realProvider = fs.realpathSync(providerDir);
       const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
@@ -1546,6 +1575,7 @@ describe('ExecutionIsolator & Path ACL', () => {
       expect(allowProviderIdx).toBeGreaterThan(-1);
       expect(allowProviderIdx).toBeLessThan(denyInternalIdx);
       expect(allowProviderIdx).toBeLessThan(denySshIdx);
+      expect(profile).toContain(`(deny file-write* (subpath "${realSsh}"))`);
       expect(profile).not.toContain(`(allow file-read* file-write* (subpath "${realSsh}"))`);
     }
 
