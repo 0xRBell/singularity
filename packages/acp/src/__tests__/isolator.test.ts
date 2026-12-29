@@ -12,6 +12,7 @@ import {
   HARD_DENIED_SYSTEM_LITERALS,
   isGrokCompactionPath,
   isHardDeniedPath,
+  isProviderReadWritePath,
   MacOsSeatbeltIsolator,
   NoopIsolator,
   PathAccessDeniedError,
@@ -19,6 +20,7 @@ import {
   resolveRealPathSafe,
   sliceTextFileLines,
   SymlinkLoopError,
+  validateProviderDirPath,
   writeGuardedTextFile,
   type IsolationPolicy,
 } from '../isolator.js';
@@ -1424,6 +1426,179 @@ describe('ExecutionIsolator & Path ACL', () => {
         } finally {
           denyProbe.cleanup?.();
         }
+      }
+    }
+  });
+
+  it('validateProviderDirPath accepts valid provider dirs and rejects dangerous or protected paths', () => {
+    const { root, policy } = makeTempWorkspace();
+    const customDir = path.join(root, 'custom-provider');
+    fs.mkdirSync(customDir, { recursive: true });
+
+    expect(validateProviderDirPath('~/.gemini', policy).valid).toBe(true);
+    expect(validateProviderDirPath('~/.grok', policy).valid).toBe(true);
+    expect(validateProviderDirPath('~/.local/share/opencode', policy).valid).toBe(true);
+    expect(validateProviderDirPath(customDir, policy).valid).toBe(true);
+
+    // Reject empty, relative, root, home, ancestors of home/protected paths, and hard-denied paths
+    const invalidCases = [
+      '',
+      '   ',
+      'relative/path',
+      '.gemini',
+      '~',
+      '~/',
+      '/',
+      os.homedir(),
+      path.dirname(os.homedir()),
+      '~/.ssh',
+      '~/.ssh/subdir',
+      '~/.aws',
+      '~/.gnupg',
+      '~/.kube',
+      '~/Library',
+      '~/Library/Keychains',
+      '~/Documents',
+      '~/.singularity',
+      policy.appInternalRoot,
+      policy.workspaceRoot,
+      policy.botHomeDir,
+      policy.otherBotPrivateDirs[0]!,
+      '/etc',
+      '/etc/passwd',
+      '/tmp/bad\nline',
+    ];
+    for (const candidate of invalidCases) {
+      expect(validateProviderDirPath(candidate, policy).valid, candidate).toBe(false);
+    }
+  });
+
+  it('providerReadWritePaths allows read/write in Bot and Code Session isolation while preserving hard denies and symlink protection', async () => {
+    const { root, policy: baseBotPolicy } = makeTempWorkspace();
+    const providerDir = path.join(root, '.gemini-custom');
+    const otherProviderDir = path.join(root, '.other-provider');
+    const managedWritable = path.join(
+      baseBotPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-provider-dirs',
+    );
+    fs.mkdirSync(providerDir, { recursive: true });
+    fs.mkdirSync(otherProviderDir, { recursive: true });
+    fs.mkdirSync(managedWritable, { recursive: true });
+
+    const brainFile = path.join(providerDir, 'brain', 'notes.md');
+    const otherFile = path.join(otherProviderDir, 'secret.json');
+    fs.writeFileSync(otherFile, 'other-provider\n', 'utf8');
+
+    // Symlink inside providerDir attempting to escape to ~/.ssh and appInternalRoot
+    const sshEscape = path.join(providerDir, 'ssh-link');
+    fs.symlinkSync(path.join(os.homedir(), '.ssh', 'id_rsa'), sshEscape);
+    const dbEscape = path.join(providerDir, 'db-link');
+    fs.symlinkSync(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), dbEscape);
+
+    const poisonedProviderDirs = [
+      providerDir,
+      path.join(os.homedir(), '.ssh'),
+      baseBotPolicy.appInternalRoot,
+      baseBotPolicy.otherBotPrivateDirs[0]!,
+      '/',
+      os.homedir(),
+    ];
+
+    const botPolicy: IsolationPolicy = {
+      ...baseBotPolicy,
+      providerReadWritePaths: poisonedProviderDirs,
+    };
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWritable],
+      readOnlyWorktreePaths: [],
+      providerReadWritePaths: poisonedProviderDirs,
+    });
+
+    for (const policy of [botPolicy, codePolicy]) {
+      expect(isProviderReadWritePath(brainFile, policy)).toBe(true);
+      expect(checkPathAccess(brainFile, 'read', policy).allowed).toBe(true);
+      expect(checkPathAccess(brainFile, 'write', policy).allowed).toBe(true);
+
+      // Unconfigured provider dir remains denied
+      expect(isProviderReadWritePath(otherFile, policy)).toBe(false);
+      expect(checkPathAccess(otherFile, 'read', policy).allowed).toBe(false);
+      expect(checkPathAccess(otherFile, 'write', policy).allowed).toBe(false);
+
+      // Poisoned hard-denied entries & symlink escapes remain strictly denied
+      expect(checkPathAccess(path.join(os.homedir(), '.ssh', 'id_rsa'), 'read', policy).allowed).toBe(false);
+      expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', policy).allowed).toBe(false);
+      expect(checkPathAccess(path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'), 'read', policy).allowed).toBe(false);
+      expect(checkPathAccess(sshEscape, 'read', policy).allowed).toBe(false);
+      expect(checkPathAccess(dbEscape, 'read', policy).allowed).toBe(false);
+
+      // Seatbelt profile emits allow for providerDir BEFORE hard denies and never emits allow for poisoned ~/.ssh
+      const profile = buildSeatbeltProfile(policy);
+      const realProvider = fs.realpathSync(providerDir);
+      const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
+      const realSsh = path.resolve(os.homedir(), '.ssh');
+      const allowProviderIdx = profile.indexOf(`(allow file-read* file-write* (subpath "${realProvider}"))`);
+      const denyInternalIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
+      const denySshIdx = profile.indexOf(`(deny file-read* (subpath "${realSsh}"))`);
+      expect(allowProviderIdx).toBeGreaterThan(-1);
+      expect(allowProviderIdx).toBeLessThan(denyInternalIdx);
+      expect(allowProviderIdx).toBeLessThan(denySshIdx);
+      expect(profile).not.toContain(`(allow file-read* file-write* (subpath "${realSsh}"))`);
+    }
+
+    // Tilde path resolution works for ~/.gemini when configured
+    const tildePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWritable],
+      readOnlyWorktreePaths: [],
+      providerReadWritePaths: ['~/.gemini'],
+    });
+    expect(checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'write', tildePolicy).allowed).toBe(true);
+    expect(checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'read', tildePolicy).allowed).toBe(true);
+    expect(checkPathAccess('~/.ssh/id_rsa', 'read', tildePolicy).allowed).toBe(false);
+
+    // Guarded write + read works inside providerDir
+    await writeGuardedTextFile({
+      targetPath: brainFile,
+      baseDir: managedWritable,
+      content: 'provider-state-ok\n',
+      policy: codePolicy,
+    });
+    const readBack = await readGuardedTextFile({
+      targetPath: brainFile,
+      baseDir: managedWritable,
+      policy: codePolicy,
+    });
+    expect(readBack.content).toBe('provider-state-ok\n');
+
+    // Live macOS Seatbelt enforcement for provider dir writes + hard denies
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      const realProviderFile = path.join(fs.realpathSync(providerDir), 'seatbelt-rw.txt');
+      const okProbe = isolator.wrapSpawn(
+        '/bin/sh',
+        ['-c', `printf 'seatbelt-ok' > "${realProviderFile}" && cat "${realProviderFile}"`],
+        codePolicy,
+      );
+      try {
+        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe('seatbelt-ok');
+      } finally {
+        okProbe.cleanup?.();
+      }
+
+      const denySshProbe = isolator.wrapSpawn(
+        '/bin/ls',
+        [path.join(os.homedir(), '.ssh')],
+        codePolicy,
+      );
+      try {
+        expect(() => execFileSync(denySshProbe.command, denySshProbe.args, { stdio: 'pipe' })).toThrow();
+      } finally {
+        denySshProbe.cleanup?.();
       }
     }
   });

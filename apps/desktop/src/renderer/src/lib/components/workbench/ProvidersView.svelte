@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Brain, Check, Copy, Plus, RefreshCw, Trash2 } from '@lucide/svelte';
+  import { Brain, Check, Copy, FolderOpen, Plus, RefreshCw, RotateCcw, Trash2, X } from '@lucide/svelte';
   import type { ProviderProfile, UpdateProviderProfileInput } from '@singularity/contracts';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import {
@@ -12,6 +12,12 @@
     resolveDefaultReasoningState,
     type CatalogComboboxOption,
   } from '$lib/provider-catalog-options';
+  import {
+    addProviderDir,
+    getEffectiveProviderDirs,
+    parseProviderDirsInput,
+    removeProviderDir,
+  } from '$lib/provider-dirs';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -39,7 +45,13 @@
   let customName = $state('Custom ACP');
   let customCommand = $state('');
   let customArgs = $state('');
+  let customProviderDirs = $state('');
   let addingCustom = $state(false);
+  let dirDrafts = $state<Record<string, string>>({});
+  let dirErrors = $state<Record<string, string>>({});
+  let savingDirIds = $state<Record<string, boolean>>({});
+
+  let driversById = $derived(new Map(workspaceStore.drivers.map((d) => [d.id, d])));
 
   $effect(() => {
     if (workspaceStore.profiles.length > 0) {
@@ -116,15 +128,18 @@
         .trim()
         .split(/\s+/)
         .filter((s) => s.length > 0);
+      const parsedDirs = parseProviderDirsInput(customProviderDirs);
       const profile = await workspaceStore.createProfile({
         driverId: 'custom-acp',
         name: customName.trim() || 'Custom ACP',
         commandOverride: cmd,
         args,
+        ...(parsedDirs.length > 0 ? { providerDirs: parsedDirs } : {}),
       });
       showCustomForm = false;
       customCommand = '';
       customArgs = '';
+      customProviderDirs = '';
       await testProfile(profile.id);
     } catch (err) {
       actionError = err instanceof Error ? err.message : 'Failed to add custom profile';
@@ -163,6 +178,46 @@
       delete next[id];
       testingIds = next;
     }
+  }
+
+  async function saveProviderDirs(
+    profileId: string,
+    nextDirs: string[] | null,
+    clearDraft = false,
+  ): Promise<void> {
+    savingDirIds = { ...savingDirIds, [profileId]: true };
+    const clearedErrors = { ...dirErrors };
+    delete clearedErrors[profileId];
+    dirErrors = clearedErrors;
+    try {
+      await workspaceStore.updateProfile(profileId, { providerDirs: nextDirs });
+      if (clearDraft) {
+        dirDrafts = { ...dirDrafts, [profileId]: '' };
+      }
+    } catch (err) {
+      dirErrors = {
+        ...dirErrors,
+        [profileId]: err instanceof Error ? err.message : 'Failed to update provider directories',
+      };
+    } finally {
+      const nextSaving = { ...savingDirIds };
+      delete nextSaving[profileId];
+      savingDirIds = nextSaving;
+    }
+  }
+
+  async function handleAddProviderDir(
+    profile: ProviderProfile,
+    currentDirs: string[],
+  ): Promise<void> {
+    const raw = (dirDrafts[profile.id] ?? '').trim();
+    if (!raw) return;
+    const { next, added } = addProviderDir(currentDirs, raw);
+    if (!added) {
+      dirDrafts = { ...dirDrafts, [profile.id]: '' };
+      return;
+    }
+    await saveProviderDirs(profile.id, next, true);
   }
 
   async function removeProfile(id: string): Promise<void> {
@@ -270,6 +325,18 @@
               class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-100 text-[12px]"
             />
           </div>
+          <div>
+            <label class="block text-[11px] text-base-content/55" for="prov-custom-dirs">
+              Provider directories (optional, comma-separated read/write paths)
+            </label>
+            <input
+              id="prov-custom-dirs"
+              type="text"
+              placeholder="~/.my-provider, /opt/my-provider"
+              bind:value={customProviderDirs}
+              class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-100 text-[12px]"
+            />
+          </div>
           <div class="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onclick={() => (showCustomForm = false)}>Cancel</Button>
             <Button variant="primary" size="sm" disabled={addingCustom} onclick={addCustomProfile}>
@@ -290,6 +357,9 @@
           </div>
         {:else}
           {#each workspaceStore.profiles as profile (profile.id)}
+            {@const driverInfo = driversById.get(profile.driverId) ?? null}
+            {@const dirState = getEffectiveProviderDirs(profile, driverInfo)}
+            {@const savingDirs = Boolean(savingDirIds[profile.id])}
             {@const inUse = workspaceStore.bots.some(
               (b) => b.defaultProviderProfileId === profile.id,
             )}
@@ -672,6 +742,106 @@
                     {/snippet}
                   </CatalogCombobox>
                 </div>
+              </div>
+
+              <div class="mt-3.5 border-t border-base-content/8 pt-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <FolderOpen class="h-3.5 w-3.5 text-base-content/45" />
+                    <label
+                      for="prov-{profile.id}-add-dir"
+                      class="text-[11px] font-medium text-base-content/65"
+                    >
+                      Provider directories
+                    </label>
+                    <span class="text-[10px] text-base-content/40">Read / Write</span>
+                    <Badge tone={dirState.isCustom ? 'accent' : 'neutral'}>
+                      {dirState.isCustom ? 'Custom' : 'Default'}
+                    </Badge>
+                  </div>
+                  {#if dirState.isCustom}
+                    <button
+                      type="button"
+                      disabled={savingDirs}
+                      onclick={() => void saveProviderDirs(profile.id, null)}
+                      class="btn btn-ghost btn-xs h-6 gap-1 rounded-full px-2 text-[10px] text-base-content/60 hover:text-base-content"
+                    >
+                      <RotateCcw class="h-3 w-3" />
+                      Reset to default
+                    </button>
+                  {/if}
+                </div>
+
+                {#if dirState.dirs.length > 0}
+                  <div class="mt-2 flex flex-wrap gap-1.5">
+                    {#each dirState.dirs as dir (dir)}
+                      <span
+                        class="font-mono-tabular inline-flex max-w-full items-center gap-1 rounded-lg bg-base-100/85 py-0.5 pr-1 pl-2 text-[11px] text-base-content/75 ring-1 ring-base-content/8"
+                      >
+                        <span class="truncate" title={dir}>{dir}</span>
+                        <button
+                          type="button"
+                          disabled={savingDirs}
+                          onclick={() =>
+                            void saveProviderDirs(
+                              profile.id,
+                              removeProviderDir(dirState.dirs, dir),
+                            )}
+                          class="btn btn-ghost btn-xs h-4 min-h-0 w-4 rounded-full p-0 text-base-content/45 hover:text-base-content"
+                          title="Remove directory {dir}"
+                          aria-label="Remove directory {dir}"
+                        >
+                          <X class="h-3 w-3" />
+                        </button>
+                      </span>
+                    {/each}
+                  </div>
+                {:else}
+                  <div class="mt-1.5 text-[11px] text-base-content/45">
+                    No provider directories configured. Add a path if this CLI reads or writes outside the workspace.
+                  </div>
+                {/if}
+
+                <form
+                  class="mt-2 flex items-center gap-2"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    void handleAddProviderDir(profile, dirState.dirs);
+                  }}
+                >
+                  <input
+                    id="prov-{profile.id}-add-dir"
+                    type="text"
+                    value={dirDrafts[profile.id] ?? ''}
+                    oninput={(event) => {
+                      const val = (event.currentTarget as HTMLInputElement).value;
+                      dirDrafts = { ...dirDrafts, [profile.id]: val };
+                      if (dirErrors[profile.id]) {
+                        const nextErr = { ...dirErrors };
+                        delete nextErr[profile.id];
+                        dirErrors = nextErr;
+                      }
+                    }}
+                    placeholder={dirState.defaults[0]
+                      ? `${dirState.defaults[0]} or /custom/provider/dir`
+                      : '~/.provider-dir or /path/to/provider-dir'}
+                    disabled={savingDirs}
+                    class="input input-sm font-mono-tabular h-8 min-w-0 flex-1 rounded-xl bg-base-100 text-[11px]"
+                  />
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    disabled={savingDirs || !(dirDrafts[profile.id] ?? '').trim()}
+                  >
+                    <Plus class="h-3 w-3" />
+                    Add
+                  </Button>
+                </form>
+
+                {#if dirErrors[profile.id]}
+                  <div class="mt-1.5 text-[11px] text-error">{dirErrors[profile.id]}</div>
+                {/if}
               </div>
 
               {#if testErrors[profile.id]}

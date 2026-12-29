@@ -472,6 +472,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       storage: options.storage,
       runtime,
       wsHub,
+      appInternalRoot,
+      onProviderDirsChanged: async () => {
+        await Promise.all([
+          orchestrator.invalidateWarmSessions(),
+          codeSessionOrchestrator.invalidateWarmSessions(),
+        ]);
+      },
       resolveProfileEnv: (workspaceId, profile) =>
         pluginManager.resolveProviderProfileEnv(workspaceId, profile),
       redactText: (text) => pluginManager.redactText(text),

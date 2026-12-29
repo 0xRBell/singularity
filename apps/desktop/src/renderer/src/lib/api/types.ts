@@ -316,6 +316,9 @@ export interface DetectedDriver {
   displayName: string;
   transport: string;
   detection: DriverDetectionInfo;
+  defaultCommand?: string;
+  defaultArgs?: string[];
+  defaultProviderDirs?: string[];
 }
 
 export interface TestProviderProfileResult {

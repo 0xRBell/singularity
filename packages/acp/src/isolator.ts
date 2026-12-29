@@ -18,6 +18,8 @@ export interface IsolationPolicy {
   readOnlyWorktreePaths?: string[];
   gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
+  /** Provider-owned runtime/state directories allowed read-write across Seatbelt, ACP fs/*, and Approvals. */
+  providerReadWritePaths?: string[];
   /** Conversation attachment directories or delegated single files the Bot may read. */
   conversationReadPaths?: string[];
 }
@@ -30,6 +32,7 @@ export function buildCodeSessionIsolationPolicy(params: {
   readOnlyExtraPaths?: string[];
   gitMetadataWritePaths?: string[];
   sandboxRuntimeWritePaths?: string[];
+  providerReadWritePaths?: string[];
   conversationReadPaths?: string[];
 }): IsolationPolicy {
   return {
@@ -52,6 +55,9 @@ export function buildCodeSessionIsolationPolicy(params: {
       : {}),
     ...(params.sandboxRuntimeWritePaths
       ? { sandboxRuntimeWritePaths: params.sandboxRuntimeWritePaths }
+      : {}),
+    ...(params.providerReadWritePaths && params.providerReadWritePaths.length > 0
+      ? { providerReadWritePaths: params.providerReadWritePaths }
       : {}),
     ...(params.conversationReadPaths && params.conversationReadPaths.length > 0
       ? { conversationReadPaths: params.conversationReadPaths }
@@ -201,6 +207,13 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   ]);
   for (const resolved of allowWriteSubpaths) {
     lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Allow provider runtime/state directories (e.g. ~/.gemini, ~/.grok, ~/.claude, ~/.codex)
+  // BEFORE readOnlyExtraPaths and all hard-deny rules so last-match-wins keeps credential,
+  // internal, and workspace trees strictly denied.
+  for (const resolved of resolveSafeProviderSeatbeltPaths(policy)) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   // Emit readOnlyExtraPaths (e.g., ~/.agents/) BEFORE all hard-deny rules so
@@ -434,6 +447,12 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   ]);
   for (const resolved of allowWriteSubpaths) {
     lines.push(`(allow file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Allow provider runtime/state directories BEFORE readOnlyExtraPaths, peer Bot,
+  // appInternalRoot, and sensitive-host denies so hard denies always win.
+  for (const resolved of resolveSafeProviderSeatbeltPaths(policy)) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   // Emit readOnlyExtraPaths (e.g., ~/.agents/) BEFORE all hard-deny rules and do NOT
@@ -682,6 +701,217 @@ function workspaceServicesDir(policy: IsolationPolicy): string {
   return path.join(policy.workspaceRoot, 'services');
 }
 
+export function expandLeadingTilde(targetPath: string): string {
+  if (targetPath === '~') {
+    return os.homedir();
+  }
+  if (targetPath.startsWith('~/')) {
+    return path.join(os.homedir(), targetPath.slice(2));
+  }
+  return targetPath;
+}
+
+export type ProviderDirValidationResult =
+  | { valid: true; normalized: string; resolved: string }
+  | { valid: false; reason: string };
+
+/**
+ * Validates a user-configured or driver-supplied provider directory path.
+ * Accepts absolute paths and `~/...` subpaths while rejecting relative paths,
+ * filesystem root, `$HOME` (or its ancestors), hard-denied credential/internal
+ * trees, and ancestors that would expose protected trees (e.g. `~/Library` or `/etc`).
+ */
+export function validateProviderDirPath(
+  rawPath: string,
+  policy?: Partial<
+    Pick<IsolationPolicy, 'mode' | 'workspaceRoot' | 'appInternalRoot' | 'otherBotPrivateDirs'>
+  >,
+): ProviderDirValidationResult {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return { valid: false, reason: 'Provider directory path cannot be empty.' };
+  }
+  if (/[\r\n\0]/.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'Provider directory path cannot contain control characters.',
+    };
+  }
+  if (trimmed === '~') {
+    return {
+      valid: false,
+      reason:
+        'Home directory (~) cannot be used as a provider directory; specify a subdirectory such as ~/.gemini.',
+    };
+  }
+  if (trimmed.startsWith('~/')) {
+    if (trimmed.slice(2).trim().length === 0) {
+      return {
+        valid: false,
+        reason: 'Provider directory must name a subdirectory under ~/.',
+      };
+    }
+  } else if (!path.isAbsolute(trimmed)) {
+    return {
+      valid: false,
+      reason: `Provider directory "${trimmed}" must be an absolute path or start with ~/.`,
+    };
+  }
+
+  const expanded = expandLeadingTilde(trimmed);
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(expanded);
+  } catch (err) {
+    return {
+      valid: false,
+      reason: err instanceof Error ? err.message : `Unable to resolve path "${trimmed}".`,
+    };
+  }
+
+  if (resolved === path.dirname(resolved)) {
+    return {
+      valid: false,
+      reason: 'Filesystem root cannot be used as a provider directory.',
+    };
+  }
+
+  try {
+    const resolvedHome = resolveRealPathSafe(os.homedir());
+    if (isSubpath(resolvedHome, resolved)) {
+      return {
+        valid: false,
+        reason:
+          'Home directory or an ancestor of it cannot be used as a provider directory.',
+      };
+    }
+  } catch {
+    return {
+      valid: false,
+      reason: `Unable to verify path "${trimmed}" against home directory.`,
+    };
+  }
+
+  const defaultSingularityRoot = path.join(os.homedir(), '.singularity');
+  const appInternalRoots = Array.from(
+    new Set([policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v))),
+  );
+  for (const internalRoot of appInternalRoots) {
+    if (
+      isHardDeniedPath(resolved, {
+        ...policy,
+        appInternalRoot: internalRoot,
+        denyAllBotPrivateDirs: true,
+      })
+    ) {
+      return {
+        valid: false,
+        reason: `Provider directory "${trimmed}" overlaps a protected path and cannot be allowed.`,
+      };
+    }
+  }
+
+  if (policy?.workspaceRoot && isSubpath(resolved, policy.workspaceRoot)) {
+    return {
+      valid: false,
+      reason: `Provider directory "${trimmed}" cannot be inside the Singularity Workspace.`,
+    };
+  }
+
+  // Reject ancestors of protected roots (e.g. ~/Library, /etc, or the Workspace root)
+  const sensitive = sensitiveHostReadDenyPaths();
+  const protectedRoots: string[] = [
+    ...sensitive.subpaths,
+    ...sensitive.literals,
+    ...HARD_DENIED_SYSTEM_LITERALS,
+    ...appInternalRoots,
+    ...(policy?.workspaceRoot ? [policy.workspaceRoot] : []),
+    ...(policy?.otherBotPrivateDirs ?? []),
+  ];
+  for (const protectedRoot of protectedRoots) {
+    if (!protectedRoot) continue;
+    try {
+      const resolvedProtected = resolveRealPathSafe(protectedRoot);
+      if (isSubpath(resolvedProtected, resolved)) {
+        return {
+          valid: false,
+          reason: `Provider directory "${trimmed}" cannot contain protected path "${protectedRoot}".`,
+        };
+      }
+    } catch {
+      // Ignore unresolvable optional root
+    }
+  }
+
+  return { valid: true, normalized: trimmed, resolved };
+}
+
+function resolveSafeProviderSeatbeltPaths(policy: IsolationPolicy): string[] {
+  const rawPaths = policy.providerReadWritePaths ?? [];
+  if (rawPaths.length === 0) return [];
+  const validExpanded: string[] = [];
+  for (const raw of rawPaths) {
+    if (!raw) continue;
+    // Fail loudly on SBPL control characters (same contract as extraReadWritePaths)
+    escapeSeatbeltString(raw);
+    const check = validateProviderDirPath(raw, policy);
+    if (check.valid) {
+      validExpanded.push(expandLeadingTilde(check.normalized));
+    }
+  }
+  return expandCanonicalPaths(validExpanded);
+}
+
+export function isProviderReadWritePath(
+  candidatePath: string,
+  policy?: IsolationPolicy,
+  baseDir?: string,
+): boolean {
+  if (!candidatePath || candidatePath.includes('\0')) {
+    return false;
+  }
+  const rawRoots = policy?.providerReadWritePaths;
+  if (!policy || !rawRoots || rawRoots.length === 0) {
+    return false;
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(expandLeadingTilde(candidatePath), baseDir);
+  } catch {
+    return false;
+  }
+
+  if (isHardDeniedPath(resolved, policy)) {
+    return false;
+  }
+
+  if (policy.workspaceRoot) {
+    const conversationsRoot = path.join(policy.workspaceRoot, 'conversations');
+    const codeSessionsRoot = path.join(policy.workspaceRoot, 'code-sessions');
+    if (isSubpath(resolved, conversationsRoot) || isSubpath(resolved, codeSessionsRoot)) {
+      return false;
+    }
+  }
+
+  for (const peerHome of policy.otherBotHomes ?? []) {
+    if (peerHome && isSubpath(resolved, peerHome)) {
+      return false;
+    }
+  }
+
+  for (const rawRoot of rawRoots) {
+    if (!rawRoot) continue;
+    const validated = validateProviderDirPath(rawRoot, policy);
+    if (!validated.valid) continue;
+    if (isSubpath(resolved, validated.resolved)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Grok persists compaction transcripts under
  * `$GROK_HOME/agent-host/projects/<project>/agent-transcripts/<id>/compaction/`.
@@ -899,7 +1129,7 @@ export function checkPathAccess(
             policy.readOnlyWorktreePaths?.[0] ??
             policy.botHomeDir)
         : (baseDir ?? policy.botHomeDir);
-    resolved = resolveRealPathSafe(targetPath, defaultBase);
+    resolved = resolveRealPathSafe(expandLeadingTilde(targetPath), defaultBase);
   } catch (err) {
     return {
       allowed: false,
@@ -934,7 +1164,7 @@ export function checkPathAccess(
     }
   }
 
-  if (isGrokCompactionPath(resolved)) {
+  if (isGrokCompactionPath(resolved) || isProviderReadWritePath(resolved, policy)) {
     return { allowed: true, resolvedPath: resolved };
   }
 

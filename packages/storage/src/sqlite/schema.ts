@@ -38,6 +38,7 @@ export const providerProfilesTable = sqliteTable(
     defaultReasoningLevel: text('default_reasoning_level'),
     childDefaultModel: text('child_default_model'),
     childDefaultReasoningLevel: text('child_default_reasoning_level'),
+    providerDirsJson: text('provider_dirs_json'),
     envSecretRefsJson: text('env_secret_refs_json').notNull(),
     capabilitiesJson: text('capabilities_json').notNull(),
     modelCatalogJson: text('model_catalog_json').notNull().default('{}'),

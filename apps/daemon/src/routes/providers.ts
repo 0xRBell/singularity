@@ -13,7 +13,11 @@ import {
   type ProviderProfile,
   type ProviderUsageDashboard,
 } from '@singularity/contracts';
-import type { DetectionResult, ProviderDriver } from '@singularity/acp';
+import {
+  validateProviderDirPath,
+  type DetectionResult,
+  type ProviderDriver,
+} from '@singularity/acp';
 import type { StorageProvider } from '@singularity/storage';
 import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
@@ -37,11 +41,50 @@ export interface ProviderRoutesOptions {
   storage: StorageProvider;
   runtime: ProviderRuntimeAdapter;
   wsHub?: WsHub;
+  appInternalRoot?: string;
+  onProviderDirsChanged?: (profile: ProviderProfile) => Promise<void> | void;
   resolveProfileEnv?: (
     workspaceId: string,
     profile: ProviderProfile,
   ) => Promise<Record<string, string>>;
   redactText?: (text: string) => string;
+}
+
+function normalizeAndValidateProviderDirs(
+  rawDirs: string[] | null | undefined,
+  opts: { appInternalRoot?: string; workspaceRoot?: string },
+): { ok: true; dirs: string[] | null | undefined } | { ok: false; error: string } {
+  if (rawDirs === undefined || rawDirs === null) {
+    return { ok: true, dirs: rawDirs };
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of rawDirs) {
+    const check = validateProviderDirPath(raw, {
+      appInternalRoot: opts.appInternalRoot,
+      workspaceRoot: opts.workspaceRoot,
+    });
+    if (!check.valid) {
+      return { ok: false, error: check.reason };
+    }
+    if (!seen.has(check.normalized)) {
+      seen.add(check.normalized);
+      normalized.push(check.normalized);
+    }
+  }
+  return { ok: true, dirs: normalized };
+}
+
+function providerDirsEqual(
+  a: string[] | null | undefined,
+  b: string[] | null | undefined,
+): boolean {
+  const normA = a ?? null;
+  const normB = b ?? null;
+  if (normA === null && normB === null) return true;
+  if (normA === null || normB === null) return false;
+  if (normA.length !== normB.length) return false;
+  return normA.every((entry, idx) => entry === normB[idx]);
 }
 
 export function createProviderRoutes(
@@ -72,6 +115,7 @@ export function createProviderRoutes(
           authStatus: 'unknown' as AuthStatus,
           ...(driver.defaultCommand ? { defaultCommand: driver.defaultCommand } : {}),
           defaultArgs: driver.defaultArgs ?? [],
+          defaultProviderDirs: driver.getDefaultProviderDirs?.() ?? [],
         };
       }),
     );
@@ -125,7 +169,16 @@ export function createProviderRoutes(
       return c.json({ error: `Unknown driver: ${body.data.driverId}` }, 400);
     }
 
-    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const workspace = await options.storage.repos.workspaces.getDefault();
+    const workspaceId = workspace?.id ?? c.get('requestContext').workspaceId;
+
+    const validatedDirs = normalizeAndValidateProviderDirs(body.data.providerDirs, {
+      appInternalRoot: options.appInternalRoot,
+      workspaceRoot: workspace?.rootPath,
+    });
+    if (!validatedDirs.ok) {
+      return c.json({ error: validatedDirs.error }, 400);
+    }
 
     // Prevent duplicate profiles for the same built-in ACP driver (custom-acp allows multiple distinct commands)
     if (body.data.driverId !== 'custom-acp') {
@@ -154,6 +207,7 @@ export function createProviderRoutes(
       defaultReasoningLevel: body.data.defaultReasoningLevel ?? null,
       childDefaultModel: body.data.childDefaultModel ?? null,
       childDefaultReasoningLevel: body.data.childDefaultReasoningLevel ?? null,
+      providerDirs: validatedDirs.dirs ?? null,
       envSecretRefs: body.data.envSecretRefs ?? {},
       capabilities: DriverCapabilitiesSchema.parse({}),
       modelCatalog: ProviderModelCatalogSchema.parse({}),
@@ -167,7 +221,8 @@ export function createProviderRoutes(
   });
 
   router.patch('/profiles/:id', async (c) => {
-    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const workspace = await options.storage.repos.workspaces.getDefault();
+    const workspaceId = workspace?.id ?? c.get('requestContext').workspaceId;
     const existing = await options.storage.repos.providerProfiles.getById(c.req.param('id'));
     if (!existing || existing.workspaceId !== workspaceId) {
       return c.json({ error: 'Provider profile not found' }, 404);
@@ -175,6 +230,20 @@ export function createProviderRoutes(
 
     const body = await parseJsonBody(c, UpdateProviderProfileInputSchema);
     if (!body.ok) return body.response;
+
+    const validatedDirs = normalizeAndValidateProviderDirs(body.data.providerDirs, {
+      appInternalRoot: options.appInternalRoot,
+      workspaceRoot: workspace?.rootPath,
+    });
+    if (!validatedDirs.ok) {
+      return c.json({ error: validatedDirs.error }, 400);
+    }
+
+    const nextProviderDirs =
+      validatedDirs.dirs !== undefined
+        ? validatedDirs.dirs
+        : (existing.providerDirs ?? null);
+    const dirsChanged = !providerDirsEqual(existing.providerDirs, nextProviderDirs);
 
     const updated: ProviderProfile = {
       ...existing,
@@ -200,11 +269,15 @@ export function createProviderRoutes(
         body.data.childDefaultReasoningLevel !== undefined
           ? body.data.childDefaultReasoningLevel
           : (existing.childDefaultReasoningLevel ?? null),
+      providerDirs: nextProviderDirs,
       envSecretRefs: body.data.envSecretRefs ?? existing.envSecretRefs,
       updatedAt: new Date().toISOString(),
     };
 
     const saved = await options.storage.repos.providerProfiles.upsert(updated);
+    if (dirsChanged) {
+      await options.onProviderDirsChanged?.(saved);
+    }
     options.wsHub?.broadcast(workspaceId, 'provider.updated', { profile: saved });
     return c.json(saved);
   });

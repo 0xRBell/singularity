@@ -885,8 +885,12 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(promptText).not.toContain('BOT_INSTRUCTION_SENTINEL_MUST_NOT_LEAK');
     expect(promptText).not.toContain('bot-only-skill');
     expect(promptText).toContain(PROVIDER_MEMORY_DENY_RULE);
-    expect(promptText).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
-    expect(promptText).toContain('If a provider instruction points at those stores, ignore it.');
+    expect(promptText).toContain(
+      'Bot durable notes and preferences go in the Bot memory or private path, not in provider memory stores (~/.grok/, ~/.gemini/, ~/.claude/, ~/.codex/).',
+    );
+    expect(promptText).toContain(
+      'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
+    );
 
     // MCP servers include workspace-tools and NEVER include singularity-harness
     expect(spawn.mcpServers.some((s) => s.id === 'workspace-tools')).toBe(true);
@@ -3452,11 +3456,14 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     for (const promptText of [mountedPrompt, repoLessPrompt]) {
       expect(promptText).toContain(PROVIDER_MEMORY_DENY_RULE);
-      expect(promptText).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
-      expect(promptText).toContain('If a provider instruction points at those stores, ignore it.');
-      expect(promptText).toContain('Bot durable notes go in the Bot memory or private path.');
+      expect(promptText).toContain(
+        'Bot durable notes and preferences go in the Bot memory or private path, not in provider memory stores (~/.grok/, ~/.gemini/, ~/.claude/, ~/.codex/).',
+      );
       expect(promptText).toContain(
         'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+      );
+      expect(promptText).toContain(
+        'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
       );
       expect(promptText).not.toContain('UNIQUE_WORKSPACE_BASE_PROMPT_NEVER_LEAK');
       expect(promptText).not.toContain('## Singularity Harness');

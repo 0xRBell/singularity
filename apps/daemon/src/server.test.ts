@@ -1150,10 +1150,53 @@ describe('Daemon Control Plane API', () => {
         driverId: 'custom-acp',
         name: 'Custom 2',
         commandOverride: '/bin/echo',
+        providerDirs: ['~/.custom-acp-state', '/tmp/custom-acp-dir'],
       }),
     });
     expect(custom1.status).toBe(201);
     expect(custom2.status).toBe(201);
+    const custom2Body = (await custom2.json()) as ProviderProfile;
+    expect(custom2Body.providerDirs).toEqual(['~/.custom-acp-state', '/tmp/custom-acp-dir']);
+
+    // Drivers endpoint reports defaultProviderDirs
+    const driversPayload = (await (
+      await fetch(`${runningDaemon.url}/api/v1/providers/drivers`, { headers })
+    ).json()) as { drivers: Array<{ id: string; defaultProviderDirs?: string[] }> };
+    expect(driversPayload.drivers.every((d) => Array.isArray(d.defaultProviderDirs))).toBe(true);
+
+    // PATCH validates providerDirs and allows setting custom dirs or resetting to null
+    const badSshPatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerDirs: ['~/.ssh'] }),
+    });
+    expect(badSshPatch.status).toBe(400);
+
+    const badRelativePatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerDirs: ['relative/dir'] }),
+    });
+    expect(badRelativePatch.status).toBe(400);
+
+    const okDirsPatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerDirs: ['~/.gemini', '/tmp/alt-gemini'] }),
+    });
+    expect(okDirsPatch.status).toBe(200);
+    expect(((await okDirsPatch.json()) as ProviderProfile).providerDirs).toEqual([
+      '~/.gemini',
+      '/tmp/alt-gemini',
+    ]);
+
+    const resetDirsPatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerDirs: null }),
+    });
+    expect(resetDirsPatch.status).toBe(200);
+    expect(((await resetDirsPatch.json()) as ProviderProfile).providerDirs).toBeNull();
 
     // 2. Refresh models populates modelCatalog for all connected providers
     const refreshRes = (await (

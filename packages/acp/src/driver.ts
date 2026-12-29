@@ -26,6 +26,7 @@ import {
 import type { AcpTurnEvent, PermissionRequestHandler } from './events.js';
 import {
   detectSeatbeltDenial,
+  expandLeadingTilde,
   type ExecutionIsolator,
   type IsolationPolicy,
 } from './isolator.js';
@@ -143,6 +144,7 @@ export interface ProviderDriver {
   readonly defaultCommand?: string;
   readonly defaultArgs?: string[];
 
+  getDefaultProviderDirs?(env?: Record<string, string>): string[];
   detectInstallation(): Promise<DetectionResult>;
   checkAuth(profile: ProviderProfile): Promise<AuthStatus>;
   buildAuthFlow(profile: ProviderProfile): AuthFlowSpec;
@@ -548,6 +550,29 @@ export interface BaseAcpDriverConfig {
   supportsCodeMode?: boolean;
 }
 
+export function resolveEffectiveProviderDirs(
+  driver: Pick<ProviderDriver, 'getDefaultProviderDirs'> | undefined,
+  profile: Pick<ProviderProfile, 'providerDirs'>,
+  env?: Record<string, string>,
+): string[] {
+  const raw =
+    profile.providerDirs !== undefined && profile.providerDirs !== null
+      ? profile.providerDirs
+      : (driver?.getDefaultProviderDirs?.(env) ?? []);
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+  for (const entry of raw) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const expanded = expandLeadingTilde(trimmed);
+    if (!seen.has(expanded)) {
+      seen.add(expanded);
+      resolved.push(expanded);
+    }
+  }
+  return resolved;
+}
+
 export class BaseAcpDriver implements ProviderDriver {
   public readonly id: string;
   public readonly displayName: string;
@@ -775,13 +800,18 @@ export class BaseAcpDriver implements ProviderDriver {
 
   async spawnSession(params: SpawnSessionParams): Promise<AcpSessionHandle> {
     const { command, args } = this.resolveCommand(params.profile);
+    const effectiveIsolationPolicy = this.buildEffectiveIsolationPolicy(
+      params.profile,
+      params.env,
+      params.isolationPolicy,
+    );
     const spawned = this.spawnProcess(
       command,
       args,
       params.cwd,
       params.env,
       params.isolator,
-      params.isolationPolicy,
+      effectiveIsolationPolicy,
     );
 
     let authMethods: AcpAuthMethod[] = [];
@@ -910,7 +940,7 @@ export class BaseAcpDriver implements ProviderDriver {
         child: spawned.child,
         cwd: params.cwd,
         stderrLog: spawned.stderrLog,
-        isolationPolicy: params.isolationPolicy,
+        isolationPolicy: effectiveIsolationPolicy,
         fallbackSystemPrompt,
         onPermissionRequest: params.onPermissionRequest,
         onEvent: params.onEvent,
@@ -932,13 +962,18 @@ export class BaseAcpDriver implements ProviderDriver {
 
   async resumeSession(params: ResumeSessionParams): Promise<AcpSessionHandle> {
     const { command, args } = this.resolveCommand(params.profile);
+    const effectiveIsolationPolicy = this.buildEffectiveIsolationPolicy(
+      params.profile,
+      params.env,
+      params.isolationPolicy,
+    );
     const spawned = this.spawnProcess(
       command,
       args,
       params.cwd,
       params.env,
       params.isolator,
-      params.isolationPolicy,
+      effectiveIsolationPolicy,
     );
 
     let authMethods: AcpAuthMethod[] = [];
@@ -1033,7 +1068,7 @@ export class BaseAcpDriver implements ProviderDriver {
         child: spawned.child,
         cwd: params.cwd,
         stderrLog: spawned.stderrLog,
-        isolationPolicy: params.isolationPolicy,
+        isolationPolicy: effectiveIsolationPolicy,
         fallbackSystemPrompt,
         onPermissionRequest: params.onPermissionRequest,
         onEvent: params.onEvent,
@@ -1077,8 +1112,37 @@ export class BaseAcpDriver implements ProviderDriver {
     await fs.writeFile(target, `${text}\n`, 'utf8');
   }
 
+  getDefaultProviderDirs(_env?: Record<string, string>): string[] {
+    return [];
+  }
+
   protected getSandboxRuntimeWritePaths(_env: Record<string, string>): string[] {
     return [];
+  }
+
+  protected buildEffectiveIsolationPolicy(
+    profile: ProviderProfile,
+    env: Record<string, string>,
+    isolationPolicy?: IsolationPolicy,
+  ): IsolationPolicy | undefined {
+    if (!isolationPolicy) return undefined;
+    const providerDirs = resolveEffectiveProviderDirs(this, profile, env);
+    const runtimeWritePaths = this.getSandboxRuntimeWritePaths(env);
+    const mergedProviderDirs = Array.from(
+      new Set([...(isolationPolicy.providerReadWritePaths ?? []), ...providerDirs]),
+    );
+    const mergedRuntimePaths = Array.from(
+      new Set([...(isolationPolicy.sandboxRuntimeWritePaths ?? []), ...runtimeWritePaths]),
+    );
+    return {
+      ...isolationPolicy,
+      ...(mergedProviderDirs.length > 0
+        ? { providerReadWritePaths: mergedProviderDirs }
+        : {}),
+      ...(mergedRuntimePaths.length > 0
+        ? { sandboxRuntimeWritePaths: mergedRuntimePaths }
+        : {}),
+    };
   }
 
   private spawnProcess(
@@ -1102,14 +1166,16 @@ export class BaseAcpDriver implements ProviderDriver {
     ]).join(path.delimiter);
 
     const runtimeWritePaths = this.getSandboxRuntimeWritePaths(env);
+    const mergedRuntimePaths = isolationPolicy
+      ? Array.from(
+          new Set([...(isolationPolicy.sandboxRuntimeWritePaths ?? []), ...runtimeWritePaths]),
+        )
+      : [];
     const effectiveIsolationPolicy =
-      isolationPolicy && runtimeWritePaths.length > 0
+      isolationPolicy && mergedRuntimePaths.length > 0
         ? {
             ...isolationPolicy,
-            sandboxRuntimeWritePaths: [
-              ...(isolationPolicy.sandboxRuntimeWritePaths ?? []),
-              ...runtimeWritePaths,
-            ],
+            sandboxRuntimeWritePaths: mergedRuntimePaths,
           }
         : isolationPolicy;
 
@@ -1290,8 +1356,9 @@ export class AgyDriver extends BaseAcpDriver {
     });
   }
 
-  protected override getSandboxRuntimeWritePaths(): string[] {
-    return [path.join(os.homedir(), '.gemini')];
+  override getDefaultProviderDirs(env?: Record<string, string>): string[] {
+    const geminiHome = env?.GEMINI_CLI_HOME?.trim() || process.env.GEMINI_CLI_HOME?.trim();
+    return [geminiHome || '~/.gemini'];
   }
 
   override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
@@ -1328,8 +1395,13 @@ export class ClaudeAcpDriver extends BaseAcpDriver {
     });
   }
 
+  override getDefaultProviderDirs(env?: Record<string, string>): string[] {
+    const claudeDir = env?.CLAUDE_CONFIG_DIR?.trim() || process.env.CLAUDE_CONFIG_DIR?.trim();
+    return [claudeDir || '~/.claude'];
+  }
+
   protected override getSandboxRuntimeWritePaths(): string[] {
-    return [path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.npm')];
+    return [path.join(os.homedir(), '.npm')];
   }
 
   override async detectInstallation(): Promise<DetectionResult> {
@@ -1411,8 +1483,13 @@ export class CodexAcpDriver extends BaseAcpDriver {
     });
   }
 
+  override getDefaultProviderDirs(env?: Record<string, string>): string[] {
+    const codexHome = env?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim();
+    return [codexHome || '~/.codex'];
+  }
+
   protected override getSandboxRuntimeWritePaths(): string[] {
-    return [path.join(os.homedir(), '.codex'), path.join(os.homedir(), '.npm')];
+    return [path.join(os.homedir(), '.npm')];
   }
 
   override async detectInstallation(): Promise<DetectionResult> {
@@ -1494,12 +1571,11 @@ export class OpencodeDriver extends BaseAcpDriver {
     });
   }
 
-  protected override getSandboxRuntimeWritePaths(): string[] {
-    const home = os.homedir();
+  override getDefaultProviderDirs(): string[] {
     return [
-      path.join(home, '.local', 'share', 'opencode'),
-      path.join(home, '.config', 'opencode'),
-      path.join(home, '.cache', 'opencode'),
+      '~/.local/share/opencode',
+      '~/.config/opencode',
+      '~/.cache/opencode',
     ];
   }
 }
@@ -1520,9 +1596,9 @@ export class GrokDriver extends BaseAcpDriver {
     });
   }
 
-  protected override getSandboxRuntimeWritePaths(env: Record<string, string>): string[] {
-    const grokHome = env.GROK_HOME?.trim() || process.env.GROK_HOME?.trim();
-    return [grokHome || path.join(os.homedir(), '.grok')];
+  override getDefaultProviderDirs(env?: Record<string, string>): string[] {
+    const grokHome = env?.GROK_HOME?.trim() || process.env.GROK_HOME?.trim();
+    return [grokHome || '~/.grok'];
   }
 
   override async checkAuth(profile: ProviderProfile): Promise<AuthStatus> {
@@ -1606,6 +1682,7 @@ export class DriverRegistry {
       detection: DetectionResult;
       defaultCommand?: string;
       defaultArgs: string[];
+      defaultProviderDirs: string[];
     }>
   > {
     const all = this.list();
@@ -1617,6 +1694,7 @@ export class DriverRegistry {
         detection: await driver.detectInstallation(),
         ...(driver.defaultCommand ? { defaultCommand: driver.defaultCommand } : {}),
         defaultArgs: driver.defaultArgs ?? [],
+        defaultProviderDirs: driver.getDefaultProviderDirs?.() ?? [],
       })),
     );
   }

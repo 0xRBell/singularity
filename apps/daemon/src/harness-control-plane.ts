@@ -30,7 +30,7 @@ import {
   type Routine,
   type Workspace,
 } from '@singularity/contracts';
-import type { DetectionResult } from '@singularity/acp';
+import { validateProviderDirPath, type DetectionResult } from '@singularity/acp';
 import {
   initBotHomeDirectory,
   searchWorkspaceFiles,
@@ -656,6 +656,12 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         args: { type: 'array', items: { type: 'string' }, description: 'Optional CLI arguments.' },
         defaultModel: { type: ['string', 'null'], description: 'Optional default model ID.' },
         defaultReasoningLevel: { type: ['string', 'null'], description: 'Optional default reasoning level.' },
+        providerDirs: {
+          type: ['array', 'null'],
+          items: { type: 'string' },
+          description:
+            'Optional list of provider runtime/state directories allowed read-write (null resets to driver defaults).',
+        },
         envSecretRefs: {
           type: 'object',
           description: 'Map of env var name to secret ref (never pass raw secret values).',
@@ -2742,6 +2748,24 @@ export async function executeControlPlaneTool(
           return { status: 'denied', action: 'create', name: parsed.data.name };
         }
 
+        const ws = await deps.storage.repos.workspaces.getById(session.workspaceId);
+        let validatedProviderDirs: string[] | null = null;
+        if (parsed.data.providerDirs !== undefined && parsed.data.providerDirs !== null) {
+          const deduped: string[] = [];
+          const seen = new Set<string>();
+          for (const rawDir of parsed.data.providerDirs) {
+            const check = validateProviderDirPath(rawDir, { workspaceRoot: ws?.rootPath });
+            if (!check.valid) {
+              throw new Error(check.reason);
+            }
+            if (!seen.has(check.normalized)) {
+              seen.add(check.normalized);
+              deduped.push(check.normalized);
+            }
+          }
+          validatedProviderDirs = deduped;
+        }
+
         const now = new Date().toISOString();
         const profile: ProviderProfile = {
           id: `prof_${crypto.randomUUID()}`,
@@ -2754,6 +2778,7 @@ export async function executeControlPlaneTool(
           defaultReasoningLevel: parsed.data.defaultReasoningLevel ?? null,
           childDefaultModel: parsed.data.childDefaultModel ?? null,
           childDefaultReasoningLevel: parsed.data.childDefaultReasoningLevel ?? null,
+          providerDirs: validatedProviderDirs,
           envSecretRefs: parsed.data.envSecretRefs ?? {},
           capabilities: DriverCapabilitiesSchema.parse({}),
           modelCatalog: ProviderModelCatalogSchema.parse({}),
@@ -2801,6 +2826,28 @@ export async function executeControlPlaneTool(
           return { status: 'denied', action: 'update', profileId: existing.id };
         }
 
+        const ws = await deps.storage.repos.workspaces.getById(session.workspaceId);
+        let nextProviderDirs: string[] | null = existing.providerDirs ?? null;
+        if (parsed.data.providerDirs !== undefined) {
+          if (parsed.data.providerDirs === null) {
+            nextProviderDirs = null;
+          } else {
+            const deduped: string[] = [];
+            const seen = new Set<string>();
+            for (const rawDir of parsed.data.providerDirs) {
+              const check = validateProviderDirPath(rawDir, { workspaceRoot: ws?.rootPath });
+              if (!check.valid) {
+                throw new Error(check.reason);
+              }
+              if (!seen.has(check.normalized)) {
+                seen.add(check.normalized);
+                deduped.push(check.normalized);
+              }
+            }
+            nextProviderDirs = deduped;
+          }
+        }
+
         const now = new Date().toISOString();
         const updated: ProviderProfile = {
           ...existing,
@@ -2826,10 +2873,14 @@ export async function executeControlPlaneTool(
             parsed.data.childDefaultReasoningLevel !== undefined
               ? parsed.data.childDefaultReasoningLevel
               : (existing.childDefaultReasoningLevel ?? null),
+          providerDirs: nextProviderDirs,
           envSecretRefs: parsed.data.envSecretRefs ?? existing.envSecretRefs,
           updatedAt: now,
         };
         const saved = await deps.storage.repos.providerProfiles.upsert(updated);
+        if (parsed.data.providerDirs !== undefined) {
+          await deps.onInvalidateSessions?.();
+        }
         deps.wsHub?.broadcast(session.workspaceId, 'provider.updated', { profile: saved });
         await deps.storage.repos.auditLogs.append({
           id: `audit_${crypto.randomUUID()}`,
