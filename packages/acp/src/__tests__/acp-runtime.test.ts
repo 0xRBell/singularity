@@ -305,11 +305,29 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(new ClaudeAcpDriver().getDefaultProviderDirs()).toEqual(['~/.claude']);
     expect(new CodexAcpDriver().getDefaultProviderDirs()).toEqual(['~/.codex']);
     expect(new GrokDriver().getDefaultProviderDirs()).toEqual(['~/.grok']);
-    expect(new OpencodeDriver().getDefaultProviderDirs()).toEqual([
-      '~/.local/share/opencode',
-      '~/.config/opencode',
-      '~/.cache/opencode',
-    ]);
+    const savedXdg = {
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+    };
+    delete process.env.XDG_DATA_HOME;
+    delete process.env.XDG_CONFIG_HOME;
+    delete process.env.XDG_CACHE_HOME;
+    try {
+      expect(new OpencodeDriver().getDefaultProviderDirs()).toEqual([
+        '~/.local/share/opencode',
+        '~/.config/opencode',
+        '~/.cache/opencode',
+      ]);
+    } finally {
+      for (const [key, value] of Object.entries(savedXdg)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
     expect(
       new OpencodeDriver().getDefaultProviderDirs({
         XDG_DATA_HOME: '/opt/xdg/data',
