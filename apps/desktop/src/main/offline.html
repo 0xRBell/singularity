@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+    />
+    <title>Singularity — Local Daemon Offline</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f9fafc;
+        --surface: #ffffff;
+        --surface-subtle: #f1f3f7;
+        --text: #1c202a;
+        --text-muted: rgba(28, 32, 42, 0.64);
+        --border: rgba(28, 32, 42, 0.1);
+        --border-strong: rgba(28, 32, 42, 0.16);
+        --primary: #2b5cf6;
+        --primary-hover: #214ce0;
+        --primary-fg: #ffffff;
+        --error-bg: rgba(220, 38, 38, 0.07);
+        --error-border: rgba(220, 38, 38, 0.22);
+        --error-text: #b91c1c;
+        --glow-core: rgba(59, 108, 255, 0.12);
+        --glow-mid: rgba(96, 140, 255, 0.045);
+        --panel-shadow:
+          0 10px 28px -14px rgba(15, 23, 42, 0.12),
+          0 1px 2px 0 rgba(15, 23, 42, 0.04);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0d11;
+          --surface: #14161c;
+          --surface-subtle: #1b1e26;
+          --text: #eef0f4;
+          --text-muted: rgba(238, 240, 244, 0.62);
+          --border: rgba(238, 240, 244, 0.1);
+          --border-strong: rgba(238, 240, 244, 0.16);
+          --primary: #4f7cff;
+          --primary-hover: #3f6ef7;
+          --primary-fg: #ffffff;
+          --error-bg: rgba(248, 113, 113, 0.1);
+          --error-border: rgba(248, 113, 113, 0.24);
+          --error-text: #fca5a5;
+          --glow-core: rgba(42, 82, 230, 0.32);
+          --glow-mid: rgba(26, 50, 152, 0.14);
+          --panel-shadow:
+            0 12px 32px -12px rgba(0, 0, 0, 0.65),
+            0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background-color: var(--bg);
+        color: var(--text);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
+        display: flex;
+        flex-direction: column;
+        background-image: radial-gradient(
+          ellipse 58% 48% at 50% 50%,
+          var(--glow-core) 0%,
+          var(--glow-mid) 44%,
+          transparent 76%
+        );
+      }
+
+      .titlebar-drag {
+        height: 36px;
+        flex-shrink: 0;
+        -webkit-app-region: drag;
+      }
+
+      main {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+
+      .panel {
+        width: 100%;
+        max-width: 440px;
+        background-color: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: var(--panel-shadow);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+
+      .brand-mark {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background-color: var(--surface-subtle);
+        border: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .brand-name {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-muted);
+      }
+
+      h1 {
+        margin: 0 0 8px 0;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        line-height: 1.3;
+      }
+
+      .subtitle {
+        margin: 0 0 18px 0;
+        font-size: 13.5px;
+        line-height: 1.55;
+        color: var(--text-muted);
+      }
+
+      .meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background-color: var(--surface-subtle);
+        border: 1px solid var(--border);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: var(--text-muted);
+        margin-bottom: 14px;
+      }
+
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text);
+        font-weight: 500;
+        text-transform: capitalize;
+      }
+
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 9999px;
+        background-color: #ef4444;
+        flex-shrink: 0;
+      }
+
+      .status-dot[data-state='starting'] {
+        background-color: #f59e0b;
+      }
+
+      .error-box {
+        display: none;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background-color: var(--error-bg);
+        border: 1px solid var(--error-border);
+        color: var(--error-text);
+        font-size: 12.5px;
+        line-height: 1.5;
+        margin-bottom: 18px;
+        word-break: break-word;
+      }
+
+      .error-box[data-visible='true'] {
+        display: block;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 20px;
+        -webkit-app-region: no-drag;
+      }
+
+      button {
+        appearance: none;
+        font-family: inherit;
+        font-size: 13.5px;
+        font-weight: 500;
+        line-height: 1;
+        padding: 10px 16px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        cursor: pointer;
+        transition:
+          background-color 120ms ease,
+          border-color 120ms ease,
+          opacity 120ms ease;
+      }
+
+      button:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+
+      .btn-primary {
+        flex: 1 1 auto;
+        background-color: var(--primary);
+        color: var(--primary-fg);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background-color: var(--primary-hover);
+      }
+
+      .btn-secondary {
+        background-color: transparent;
+        color: var(--text);
+        border-color: var(--border-strong);
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background-color: var(--surface-subtle);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="titlebar-drag" aria-hidden="true"></div>
+    <main>
+      <section class="panel" aria-labelledby="offline-heading">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="8.25" stroke="currentColor" stroke-width="1.8" />
+              <circle cx="12" cy="12" r="2.75" fill="currentColor" />
+            </svg>
+          </div>
+          <span class="brand-name">Singularity</span>
+        </div>
+
+        <h1 id="offline-heading">Local Daemon Offline</h1>
+        <p class="subtitle">
+          Singularity could not connect to its local background daemon. Retry to restart the daemon
+          and reload your workbench.
+        </p>
+
+        <div class="meta">
+          <span id="daemon-url">http://127.0.0.1:43010</span>
+          <span class="status-pill">
+            <span id="status-dot" class="status-dot" data-state="offline"></span>
+            <span id="daemon-mode">Offline</span>
+          </span>
+        </div>
+
+        <div id="error-box" class="error-box" role="status" aria-live="polite"></div>
+
+        <div class="actions">
+          <button id="retry-btn" class="btn-primary" type="button">Retry / Restart Daemon</button>
+          <button id="quit-btn" class="btn-secondary" type="button">Quit Singularity</button>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        const daemonUrlEl = document.getElementById('daemon-url');
+        const daemonModeEl = document.getElementById('daemon-mode');
+        const statusDotEl = document.getElementById('status-dot');
+        const errorBoxEl = document.getElementById('error-box');
+        const retryBtn = document.getElementById('retry-btn');
+        const quitBtn = document.getElementById('quit-btn');
+
+        const params = new URLSearchParams(window.location.search);
+        const queryError = params.get('error');
+
+        function setError(message) {
+          if (message && message.trim().length > 0) {
+            errorBoxEl.textContent = message.trim();
+            errorBoxEl.setAttribute('data-visible', 'true');
+          } else {
+            errorBoxEl.textContent = '';
+            errorBoxEl.setAttribute('data-visible', 'false');
+          }
+        }
+
+        function applyStatus(status, fallbackError) {
+          if (status && typeof status.url === 'string' && status.url.length > 0) {
+            daemonUrlEl.textContent = status.url;
+          }
+          const mode = (status && typeof status.mode === 'string' && status.mode) || 'offline';
+          daemonModeEl.textContent = mode;
+          statusDotEl.setAttribute('data-state', mode);
+          setError((status && status.lastError) || fallbackError || '');
+        }
+
+        if (queryError) {
+          setError(queryError);
+        }
+
+        async function refreshStatus() {
+          const bridge = window.singularity;
+          if (!bridge || typeof bridge.getDaemonStatus !== 'function') {
+            return;
+          }
+          try {
+            const status = await bridge.getDaemonStatus();
+            applyStatus(status, queryError);
+          } catch (err) {
+            setError(err && err.message ? err.message : queryError || 'Unable to query daemon status.');
+          }
+        }
+
+        retryBtn.addEventListener('click', async function () {
+          const bridge = window.singularity;
+          if (!bridge || typeof bridge.retryLoadWorkbench !== 'function') {
+            window.location.reload();
+            return;
+          }
+          retryBtn.disabled = true;
+          retryBtn.textContent = 'Starting Daemon…';
+          daemonModeEl.textContent = 'starting';
+          statusDotEl.setAttribute('data-state', 'starting');
+          setError('');
+          try {
+            const status = await bridge.retryLoadWorkbench();
+            if (!status || !status.online) {
+              applyStatus(status, 'Daemon is still offline. Check ~/.singularity/logs/daemon.log.');
+              retryBtn.disabled = false;
+              retryBtn.textContent = 'Retry / Restart Daemon';
+            }
+          } catch (err) {
+            setError(err && err.message ? err.message : 'Failed to restart local daemon.');
+            daemonModeEl.textContent = 'error';
+            statusDotEl.setAttribute('data-state', 'error');
+            retryBtn.disabled = false;
+            retryBtn.textContent = 'Retry / Restart Daemon';
+          }
+        });
+
+        quitBtn.addEventListener('click', function () {
+          const bridge = window.singularity;
+          if (bridge && typeof bridge.quitApp === 'function') {
+            void bridge.quitApp();
+          } else {
+            window.close();
+          }
+        });
+
+        void refreshStatus();
+      })();
+    </script>
+  </body>
+</html>

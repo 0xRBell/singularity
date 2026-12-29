@@ -8,7 +8,8 @@
     "pnpm": ">=12.30.1"
   },
   "scripts": {
-    "dev": "pnpm --filter @singularity/daemon... build && pnpm --filter @singularity/desktop dev",
+    "dev": "pnpm --filter @singularity/daemon... build && node apps/desktop/scripts/dev.mjs",
+    "dev:web": "pnpm --filter @singularity/web dev",
     "dev:daemon": "pnpm --filter @singularity/daemon dev",
     "dev:desktop": "pnpm --filter @singularity/desktop dev",
     "dev:kill": "lsof -ti :43010 | xargs -r kill -TERM",

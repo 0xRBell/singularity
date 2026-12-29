@@ -21,7 +21,7 @@ import {
   PullRequestStatusSchema,
   WorktreeSchema,
 } from './code-sessions.js';
-import { ActorRefSchema } from './common.js';
+import { ActorRefSchema, WorkspaceSchema } from './common.js';
 import { MessageBlockSchema, MessageSchema, MessageStatusSchema } from './conversations.js';
 import { ProviderProfileSchema } from './providers.js';
 
@@ -79,6 +79,7 @@ export const WsEventTypeSchema = z.enum([
   'code_session.spawn_paused',
   'code_session.children_stopped',
   'user_layer.updated',
+  'workspace.settings_updated',
 ]);
 export type WsEventType = z.infer<typeof WsEventTypeSchema>;
 
@@ -511,6 +512,13 @@ export const UserLayerUpdatedPayloadSchema = z.object({
 });
 export type UserLayerUpdatedPayload = z.infer<typeof UserLayerUpdatedPayloadSchema>;
 
+export const WorkspaceSettingsUpdatedPayloadSchema = z.object({
+  workspace: WorkspaceSchema,
+});
+export type WorkspaceSettingsUpdatedPayload = z.infer<
+  typeof WorkspaceSettingsUpdatedPayloadSchema
+>;
+
 export const BotCycleLimitReachedPayloadSchema = BotCyclePausedStateSchema;
 export type BotCycleLimitReachedPayload = z.infer<typeof BotCycleLimitReachedPayloadSchema>;
 
@@ -609,6 +617,7 @@ export interface WsEventPayloadMap {
   'code_session.spawn_paused': CodeSessionSpawnPausedPayload;
   'code_session.children_stopped': CodeSessionChildrenStoppedPayload;
   'user_layer.updated': UserLayerUpdatedPayload;
+  'workspace.settings_updated': WorkspaceSettingsUpdatedPayload;
 }
 
 export type TypedWsEventEnvelope<K extends keyof WsEventPayloadMap = keyof WsEventPayloadMap> =

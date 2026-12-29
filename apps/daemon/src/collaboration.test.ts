@@ -97,9 +97,14 @@ function createRuntime(...drivers: ProviderDriver[]): ProviderRuntimeAdapter {
   };
 }
 
-async function connectWs(url: string): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
+async function connectWs(
+  url: string,
+  token: string,
+): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
   const events: WsEventEnvelope[] = [];
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   ws.on('message', (data) => {
     const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
     if (typeof parsed.seq === 'number') {
@@ -267,8 +272,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     });
 
     const { alpha, beta, gamma } = await setupWorkspaceAndBots(driver);
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     // 1. Create a multi-bot Channel with alpha and beta (gamma is NOT a member)
     const chanRes = await fetch(`${daemon!.url}/api/v1/conversations`, {
@@ -464,8 +469,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as Conversation;
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     const startRes = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${channel.id}/messages`, {
@@ -706,8 +711,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as Conversation;
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     const sendRes = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${dm.id}/messages`, {
@@ -891,8 +896,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as Conversation;
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     const sendRes = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${alphaDm.id}/messages`, {
@@ -1015,8 +1020,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as Conversation;
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     const sendRes = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${alphaDm.id}/messages`, {
@@ -1164,8 +1169,8 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as Conversation;
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     // 1. Multi-@-mention message wakes alpha & beta in parallel with per-turn parallel-mention notes
     const multiText = '@alpha check Gold Star hours and @beta check tomorrow weather';

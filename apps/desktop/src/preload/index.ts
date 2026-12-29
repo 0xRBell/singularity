@@ -1,11 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-export interface DaemonConfig {
-  url: string;
-  token: string | null;
-  defaultWorkspacePath: string;
-}
-
 export type DaemonLifecycleMode = 'external' | 'managed' | 'starting' | 'offline' | 'error';
 
 export interface DaemonLifecycleStatus {
@@ -18,35 +12,16 @@ export interface DaemonLifecycleStatus {
   lastError: string | null;
 }
 
-export interface TrayServiceSummary {
-  id: string;
-  name: string;
-  runtimeStatus: 'stopped' | 'starting' | 'running' | 'crashed';
-  assignedPort: number | null;
+export interface RendererTrayAction {
+  type: 'navigate';
+  view: 'approvals' | 'routines' | 'services' | 'settings';
 }
-
-export interface TrayStateUpdate {
-  daemonOnline?: boolean;
-  pendingApprovals?: number;
-  enabledRoutines?: number;
-  totalRoutines?: number;
-  runningServices?: number;
-  crashedServices?: number;
-  totalServices?: number;
-  keepDaemonOnQuit?: boolean;
-  services?: TrayServiceSummary[];
-}
-
-export type RendererTrayAction =
-  | { type: 'navigate'; view: 'approvals' | 'routines' | 'services' | 'settings' }
-  | { type: 'stop_all' };
 
 export interface SingularityBridge {
   readonly platform: NodeJS.Platform;
-  getDaemonConfig(): Promise<DaemonConfig>;
   getDaemonStatus(): Promise<DaemonLifecycleStatus>;
   restartDaemon(): Promise<DaemonLifecycleStatus>;
-  updateTrayState(patch: TrayStateUpdate): Promise<void>;
+  retryLoadWorkbench(): Promise<DaemonLifecycleStatus>;
   setLaunchAtLogin(enabled: boolean): Promise<boolean>;
   quitApp(options?: { keepDaemonOnQuit?: boolean }): Promise<void>;
   onTrayAction(listener: (action: RendererTrayAction) => void): () => void;
@@ -56,21 +31,38 @@ export interface SingularityBridge {
   openAttachment(attachmentId: string, filename: string): Promise<boolean>;
 }
 
+const trayListeners = new Set<(action: RendererTrayAction) => void>();
+let bufferedTrayAction: RendererTrayAction | null = null;
+
+ipcRenderer.on(
+  'singularity:tray-action',
+  (_event: Electron.IpcRendererEvent, action: RendererTrayAction) => {
+    if (trayListeners.size === 0) {
+      bufferedTrayAction = action;
+      return;
+    }
+    for (const listener of trayListeners) {
+      listener(action);
+    }
+  },
+);
+
 const bridge: SingularityBridge = {
   platform: process.platform,
-  getDaemonConfig: () => ipcRenderer.invoke('singularity:get-daemon-config'),
   getDaemonStatus: () => ipcRenderer.invoke('singularity:get-daemon-status'),
   restartDaemon: () => ipcRenderer.invoke('singularity:restart-daemon'),
-  updateTrayState: (patch) => ipcRenderer.invoke('singularity:update-tray-state', patch),
+  retryLoadWorkbench: () => ipcRenderer.invoke('singularity:retry-load-workbench'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('singularity:set-launch-at-login', enabled),
   quitApp: (options) => ipcRenderer.invoke('singularity:quit-app', options),
   onTrayAction: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, action: RendererTrayAction) => {
-      listener(action);
-    };
-    ipcRenderer.on('singularity:tray-action', handler);
+    trayListeners.add(listener);
+    if (bufferedTrayAction) {
+      const queued = bufferedTrayAction;
+      bufferedTrayAction = null;
+      listener(queued);
+    }
     return () => {
-      ipcRenderer.removeListener('singularity:tray-action', handler);
+      trayListeners.delete(listener);
     };
   },
   selectDirectory: () => ipcRenderer.invoke('singularity:select-directory'),

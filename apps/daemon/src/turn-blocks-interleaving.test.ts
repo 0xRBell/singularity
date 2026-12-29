@@ -166,9 +166,9 @@ async function connectWs(
   token: string,
 ): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
   const events: WsEventEnvelope[] = [];
-  const ws = new WebSocket(
-    `${baseUrl.replace(/^http/, 'ws')}/api/v1/ws?token=${encodeURIComponent(token)}`,
-  );
+  const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/api/v1/ws`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve());
     ws.once('error', reject);

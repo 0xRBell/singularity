@@ -3,7 +3,7 @@ import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer } from 'ws';
 import { createDefaultDriverRegistry, type ExecutionIsolator } from '@singularity/acp';
@@ -11,7 +11,14 @@ import type { Project, Worktree } from '@singularity/contracts';
 import type { GitCommandRunner, SecretStore } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { ApprovalGate } from './approval-gate.js';
-import { extractBearerToken, type AuthStrategy } from './auth.js';
+import {
+  AuthRateLimiter,
+  BootstrapCodeStore,
+  extractBearerToken,
+  SessionCookieManager,
+  type AuthStrategy,
+  type RequestContext,
+} from './auth.js';
 import { MemoryGardener } from './automation/memory-gardener.js';
 import { RoutineEngine } from './automation/routine-engine.js';
 import { RoutineScheduler } from './automation/scheduler.js';
@@ -27,6 +34,7 @@ import { HarnessMcpServer } from './harness-mcp.js';
 import { TurnOrchestrator } from './orchestrator.js';
 import { PluginManager } from './plugin-manager.js';
 import { createApprovalRoutes } from './routes/approvals.js';
+import { createAuthRoutes } from './routes/auth.js';
 import { createBotRoutes } from './routes/bots.js';
 import { createCodeSessionRoutes } from './routes/code-sessions.js';
 import { AttachmentSweeper } from './attachments/sweeper.js';
@@ -49,6 +57,14 @@ import { createRoutineRoutes } from './routes/routines.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createServiceRoutes } from './routes/services.js';
 import { createSystemRoutes } from './routes/system.js';
+import {
+  formatHostForUrl,
+  resolveAllowedCorsOrigins,
+  resolveAllowedHosts,
+  validateCookieCsrf,
+  validateHostHeader,
+} from './security.js';
+import { createWebAssetsHandler, resolveWebAssetsDir } from './web-assets.js';
 import { WsHub } from './ws-hub.js';
 
 export interface DaemonServerOptions {
@@ -75,6 +91,12 @@ export interface DaemonServerOptions {
   wsBufferSize?: number;
   sessionIdleTtlMs?: number;
   sessionReapIntervalMs?: number;
+  webDir?: string | null;
+  allowedHosts?: string[];
+  allowedOrigins?: string[];
+  sessionCookies?: SessionCookieManager;
+  bootstrapCodes?: BootstrapCodeStore;
+  authRateLimiter?: AuthRateLimiter;
 }
 
 export interface RunningDaemon {
@@ -82,6 +104,8 @@ export interface RunningDaemon {
   readonly port: number;
   readonly webhookUrl: string | null;
   readonly webhookPort: number | null;
+  readonly sessionCookies: SessionCookieManager;
+  readonly bootstrapCodes: BootstrapCodeStore;
   readonly wsHub: WsHub;
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
@@ -103,6 +127,8 @@ export interface RunningDaemon {
 
 export interface DaemonRuntimeContext {
   app: Hono<DaemonAppEnv>;
+  sessionCookies: SessionCookieManager;
+  bootstrapCodes: BootstrapCodeStore;
   wsHub: WsHub;
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
@@ -130,13 +156,28 @@ function createDefaultRuntimeAdapter(): ProviderRuntimeAdapter {
 }
 
 export function createDaemonContext(options: DaemonServerOptions): DaemonRuntimeContext {
+  return buildDaemonContext(options, () => options.port);
+}
+
+function buildDaemonContext(
+  options: DaemonServerOptions,
+  getPort: () => number,
+): DaemonRuntimeContext {
   const startedAt = Date.now();
   const version = options.version ?? '0.1.0';
+  const boundHost = options.host ?? '127.0.0.1';
   const runtime = options.runtime ?? createDefaultRuntimeAdapter();
   const appInternalRoot =
     options.appInternalRoot ??
     process.env.SINGULARITY_HOME ??
     path.join(os.homedir(), '.singularity');
+  const sessionCookies =
+    options.sessionCookies ??
+    new SessionCookieManager(
+      options.auth.deriveSessionSigningKey?.() ?? crypto.randomBytes(32),
+    );
+  const bootstrapCodes = options.bootstrapCodes ?? new BootstrapCodeStore();
+  const authRateLimiter = options.authRateLimiter ?? new AuthRateLimiter();
   const wsHub = new WsHub({ bufferSize: options.wsBufferSize });
   const approvalGate = new ApprovalGate(options.storage, wsHub);
   const harnessMcp = new HarnessMcpServer({
@@ -382,8 +423,9 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
 
   const resolvedWebhookPort =
     options.webhookPort ?? (options.port === 0 ? 0 : 43020);
+  // Isolated webhook listener strictly binds loopback 127.0.0.1 regardless of control-plane host
   const webhookServer = new WebhookReceiverServer({
-    host: options.host ?? '127.0.0.1',
+    host: '127.0.0.1',
     port: resolvedWebhookPort,
     storage: options.storage,
     scheduler: routineScheduler,
@@ -405,40 +447,171 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
 
   app.notFound((c) => c.json({ error: 'Not found' }, 404));
 
-  app.use(
-    '/api/*',
-    cors({
-      origin: (origin) => {
-        if (!origin) return '*';
-        if (
-          origin.startsWith('http://localhost:') ||
-          origin.startsWith('http://127.0.0.1:') ||
-          origin === 'app://singularity'
-        ) {
-          return origin;
-        }
-        return '';
-      },
-      allowHeaders: ['Authorization', 'Content-Type'],
-      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    }),
-  );
-
-  app.use('/api/v1/*', async (c, next) => {
-    const token = extractBearerToken(c.req.header('authorization'));
-    const ctx = await options.auth.authenticate(token);
-    if (!ctx) {
-      return c.json({ error: 'Unauthorized' }, 401);
+  const resolveRequestHost = (c: Context<DaemonAppEnv>): string | null => {
+    const incoming = (c.env as { incoming?: http.IncomingMessage } | undefined)?.incoming;
+    const effectivePort = getPort();
+    const headerHost = c.req.header('host');
+    if (incoming || effectivePort > 0) {
+      return headerHost ?? null;
     }
-    c.set('requestContext', ctx);
+    if (c.req.raw.headers.has('host')) {
+      return headerHost ?? null;
+    }
+    try {
+      return new URL(c.req.url).host || null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Anti-DNS-rebinding Host allowlist across the entire control plane
+  app.use('*', async (c, next) => {
+    const hostHeader = resolveRequestHost(c);
+    const allowlist = resolveAllowedHosts({
+      boundHost,
+      port: getPort(),
+      extraAllowedHosts: options.allowedHosts ?? process.env.SINGULARITY_ALLOWED_HOSTS,
+    });
+    if (!validateHostHeader(hostHeader, allowlist)) {
+      return c.json({ error: 'Forbidden host' }, 403);
+    }
+    c.set('validatedHost', hostHeader!);
     await next();
     return undefined;
   });
+
+  // Strict CORS: disabled by default, enabled only for explicitly configured origins
+  const allowedCorsOrigins = resolveAllowedCorsOrigins(
+    options.allowedOrigins !== undefined
+      ? options.allowedOrigins
+      : process.env.SINGULARITY_ALLOWED_ORIGINS,
+  );
+  const corsHandler = cors({
+    origin: (origin) => (origin && allowedCorsOrigins.has(origin) ? origin : null),
+    allowHeaders: ['Authorization', 'Content-Type'],
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    credentials: true,
+  });
+  app.use('/api/*', async (c, next) => {
+    const origin = c.req.header('origin');
+    if (origin && allowedCorsOrigins.has(origin)) {
+      return corsHandler(c, next);
+    }
+    if (c.req.method === 'OPTIONS') {
+      return c.body(null, 204);
+    }
+    await next();
+    return undefined;
+  });
+
+  const isPublicAuthRoute = (method: string, pathname: string): boolean => {
+    if (method.toUpperCase() !== 'POST') return false;
+    return pathname === '/api/v1/auth/session' || pathname === '/api/v1/auth/exchange';
+  };
+
+  const isLogoutRoute = (method: string, pathname: string): boolean =>
+    method.toUpperCase() === 'POST' && pathname === '/api/v1/auth/logout';
+
+  // Authenticate all /api/v1/* routes (except public /auth/session, /auth/exchange, and idempotent /auth/logout)
+  app.use('/api/v1/*', async (c, next) => {
+    if (isPublicAuthRoute(c.req.method, c.req.path)) {
+      await next();
+      return undefined;
+    }
+
+    if (isLogoutRoute(c.req.method, c.req.path)) {
+      const authHeader = c.req.header('authorization');
+      if (authHeader && authHeader.trim().length > 0) {
+        const token = extractBearerToken(authHeader);
+        const ctx = await options.auth.authenticate(token);
+        if (!ctx) {
+          return c.json({ error: 'Unauthorized' }, 401);
+        }
+        c.set('requestContext', { ...ctx, authMode: 'bearer' });
+        await next();
+        return undefined;
+      }
+
+      const validatedHost = c.get('validatedHost') ?? '';
+      const csrfOk = validateCookieCsrf({
+        method: c.req.method,
+        originHeader: c.req.header('origin'),
+        secFetchSiteHeader: c.req.header('sec-fetch-site'),
+        validatedHost,
+        isWebSocketUpgrade: false,
+      });
+      if (!csrfOk) {
+        return c.json({ error: 'Cross-origin request blocked' }, 403);
+      }
+
+      const rawCookie = sessionCookies.parseSessionCookie(c.req.header('cookie'));
+      if (rawCookie) {
+        const claims = sessionCookies.verify(rawCookie);
+        if (claims) {
+          c.set('sessionCookieClaims', claims);
+        }
+      }
+      await next();
+      return undefined;
+    }
+
+    const authHeader = c.req.header('authorization');
+    if (authHeader && authHeader.trim().length > 0) {
+      const token = extractBearerToken(authHeader);
+      const ctx = await options.auth.authenticate(token);
+      if (!ctx) {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      c.set('requestContext', { ...ctx, authMode: 'bearer' });
+      await next();
+      return undefined;
+    }
+
+    const rawCookie = sessionCookies.parseSessionCookie(c.req.header('cookie'));
+    if (rawCookie) {
+      const claims = sessionCookies.verify(rawCookie);
+      if (claims && options.auth.resolveSessionContext) {
+        const ctx = await options.auth.resolveSessionContext();
+        if (ctx) {
+          const validatedHost = c.get('validatedHost') ?? '';
+          const csrfOk = validateCookieCsrf({
+            method: c.req.method,
+            originHeader: c.req.header('origin'),
+            secFetchSiteHeader: c.req.header('sec-fetch-site'),
+            validatedHost,
+            isWebSocketUpgrade: false,
+          });
+          if (!csrfOk) {
+            return c.json({ error: 'Cross-origin request blocked' }, 403);
+          }
+          c.set('requestContext', { ...ctx, authMode: 'cookie' });
+          c.set('sessionCookieClaims', claims);
+          await next();
+          return undefined;
+        }
+      }
+    }
+
+    return c.json({ error: 'Unauthorized' }, 401);
+  });
+
+  app.route(
+    '/api/v1/auth',
+    createAuthRoutes({
+      auth: options.auth,
+      storage: options.storage,
+      sessionCookies,
+      bootstrapCodes,
+      rateLimiter: authRateLimiter,
+      allowedCorsOrigins,
+    }),
+  );
 
   app.route(
     '/api/v1/system',
     createSystemRoutes({
       storage: options.storage,
+      wsHub,
       version,
       startedAt,
       buildMtimeMs: options.buildMtimeMs,
@@ -641,8 +814,25 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
   app.route('/internal/mcp/code-session', codeSessionMcp.createRoutes());
   app.route('/internal/services', serviceManager.createInternalEventRoutes());
 
+  // Unmatched API / internal endpoints always return JSON 404 (never SPA HTML)
+  app.all('/api', (c) => c.json({ error: 'Not found' }, 404));
+  app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
+  app.all('/internal', (c) => c.json({ error: 'Not found' }, 404));
+  app.all('/internal/*', (c) => c.json({ error: 'Not found' }, 404));
+
+  // Static web UI assets & SPA fallback on control plane
+  const resolvedWebDir =
+    options.webDir === null
+      ? null
+      : options.webDir !== undefined
+        ? resolveWebAssetsDir({ cliWebDir: options.webDir })
+        : resolveWebAssetsDir({ envWebDir: process.env.SINGULARITY_WEB_DIR });
+  app.on(['GET', 'HEAD'], '*', createWebAssetsHandler({ webDir: resolvedWebDir }));
+
   return {
     app,
+    sessionCookies,
+    bootstrapCodes,
     wsHub,
     approvalGate,
     orchestrator,
@@ -670,8 +860,11 @@ export async function startDaemonServer(
   options: DaemonServerOptions,
 ): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
+  let boundPort = options.port;
   const {
     app,
+    sessionCookies,
+    bootstrapCodes,
     wsHub,
     approvalGate,
     orchestrator,
@@ -688,7 +881,7 @@ export async function startDaemonServer(
     memoryGardener,
     serviceManager,
     webhookServer,
-  } = createDaemonContext(options);
+  } = buildDaemonContext(options, () => boundPort);
 
   attachmentSweeper.start();
 
@@ -699,7 +892,11 @@ export async function startDaemonServer(
         hostname: host,
         port: options.port,
       },
-      () => resolve(srv as http.Server),
+      () => {
+        const addr = (srv as http.Server).address();
+        boundPort = typeof addr === 'object' && addr ? addr.port : options.port;
+        resolve(srv as http.Server);
+      },
     );
   });
 
@@ -708,19 +905,73 @@ export async function startDaemonServer(
   server.on('upgrade', (req, socket, head) => {
     void (async () => {
       try {
-        const url = new URL(req.url ?? '/', `http://${host}`);
-        if (url.pathname !== '/api/v1/ws') {
-          socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+        const allowlist = resolveAllowedHosts({
+          boundHost: host,
+          port: boundPort,
+          extraAllowedHosts: options.allowedHosts ?? process.env.SINGULARITY_ALLOWED_HOSTS,
+        });
+        if (!validateHostHeader(hostHeader, allowlist)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
           socket.destroy();
           return;
         }
 
-        const token =
-          extractBearerToken(req.headers.authorization) ??
-          url.searchParams.get('token');
-        const ctx = await options.auth.authenticate(token);
+        const url = new URL(req.url ?? '/', `http://${hostHeader}`);
+        if (url.pathname !== '/api/v1/ws') {
+          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+
+        let ctx: RequestContext | null = null;
+        const authHeader =
+          typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+
+        if (authHeader && authHeader.trim().length > 0) {
+          const bearerToken = extractBearerToken(authHeader);
+          const authenticated = await options.auth.authenticate(bearerToken);
+          if (!authenticated) {
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          ctx = { ...authenticated, authMode: 'bearer' };
+        } else {
+          const cookieHeader =
+            typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
+          const rawCookie = sessionCookies.parseSessionCookie(cookieHeader);
+          if (rawCookie) {
+            const claims = sessionCookies.verify(rawCookie);
+            if (claims && options.auth.resolveSessionContext) {
+              const resolved = await options.auth.resolveSessionContext();
+              if (resolved) {
+                const originHeader =
+                  typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+                const secFetchSiteHeader =
+                  typeof req.headers['sec-fetch-site'] === 'string'
+                    ? req.headers['sec-fetch-site']
+                    : undefined;
+                const csrfOk = validateCookieCsrf({
+                  method: 'GET',
+                  originHeader,
+                  secFetchSiteHeader,
+                  validatedHost: hostHeader!,
+                  isWebSocketUpgrade: true,
+                });
+                if (!csrfOk) {
+                  socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+                  socket.destroy();
+                  return;
+                }
+                ctx = { ...resolved, authMode: 'cookie' };
+              }
+            }
+          }
+        }
+
         if (!ctx) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
           socket.destroy();
           return;
         }
@@ -746,9 +997,15 @@ export async function startDaemonServer(
     })();
   });
 
-  const address = server.address();
-  const actualPort = typeof address === 'object' && address ? address.port : options.port;
-  const baseUrl = `http://${host}:${actualPort}`;
+  const actualPort = boundPort;
+  const trimmedHost = host.trim();
+  const internalCallbackHost =
+    trimmedHost === '0.0.0.0'
+      ? '127.0.0.1'
+      : trimmedHost === '::' || trimmedHost === '[::]'
+        ? '[::1]'
+        : formatHostForUrl(trimmedHost);
+  const baseUrl = `http://${internalCallbackHost}:${actualPort}`;
   orchestrator.setDaemonBaseUrl(baseUrl);
   codeSessionOrchestrator.setDaemonBaseUrl(baseUrl);
   serviceManager.setDaemonBaseUrl(baseUrl);
@@ -768,6 +1025,8 @@ export async function startDaemonServer(
     port: actualPort,
     webhookUrl: shouldStartWebhook ? webhookServer.url : null,
     webhookPort: shouldStartWebhook ? webhookServer.port : null,
+    sessionCookies,
+    bootstrapCodes,
     wsHub,
     approvalGate,
     orchestrator,
@@ -799,6 +1058,8 @@ export async function startDaemonServer(
       wss.close();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeIdleConnections?.();
+        server.closeAllConnections?.();
       });
     },
   };

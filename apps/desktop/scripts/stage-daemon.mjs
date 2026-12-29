@@ -7,6 +7,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopDir, '../..');
 const stageDir = path.join(desktopDir, 'build', 'daemon');
+const webDistDir = path.join(repoRoot, 'apps', 'web', 'dist');
+const webIndexHtml = path.join(webDistDir, 'index.html');
+
+if (!fs.existsSync(webIndexHtml)) {
+  console.error(
+    `[stage-daemon] Missing built web UI at ${webIndexHtml}.\n` +
+      'Run "mise exec -- pnpm --filter @singularity/web build" first.',
+  );
+  process.exit(1);
+}
 
 fs.rmSync(stageDir, { recursive: true, force: true });
 fs.mkdirSync(path.dirname(stageDir), { recursive: true });
@@ -38,3 +48,8 @@ if (fs.existsSync(distDir)) {
 for (const unused of ['src', 'tsconfig.json']) {
   fs.rmSync(path.join(stageDir, unused), { recursive: true, force: true });
 }
+
+// Stage the built @singularity/web bundle once at <resourcesPath>/daemon/web
+const stageWebDir = path.join(stageDir, 'web');
+fs.rmSync(stageWebDir, { recursive: true, force: true });
+fs.cpSync(webDistDir, stageWebDir, { recursive: true });

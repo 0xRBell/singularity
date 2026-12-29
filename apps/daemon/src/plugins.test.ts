@@ -1037,9 +1037,9 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
 
     // Connect WS to capture user_layer.updated events
     const wsEvents: Array<{ type: string; payload: unknown }> = [];
-    const ws = new WebSocket(
-      `${daemon.url.replace(/^http/, 'ws')}/api/v1/ws?token=${encodeURIComponent(ulToken)}`,
-    );
+    const ws = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/api/v1/ws`, {
+      headers: { Authorization: `Bearer ${ulToken}` },
+    });
     await new Promise<void>((resolve) => ws.once('open', () => resolve()));
     ws.on('message', (data) => {
       const parsed = JSON.parse(String(data)) as { type: string; payload?: unknown };
