@@ -58,6 +58,13 @@ export const ProviderQuotaBucketSchema = z.object({
 });
 export type ProviderQuotaBucket = z.infer<typeof ProviderQuotaBucketSchema>;
 
+export const ProviderQuotaPayAsYouGoSchema = z.object({
+  mode: z.string().min(1).optional(),
+  usedCents: z.number().finite().optional(),
+  limitCents: z.number().finite().optional(),
+});
+export type ProviderQuotaPayAsYouGo = z.infer<typeof ProviderQuotaPayAsYouGoSchema>;
+
 export const ProviderQuotaSchema = z.object({
   status: z.enum(['available', 'unavailable']),
   creditUsagePercent: z.number().finite().optional(),
@@ -65,6 +72,8 @@ export const ProviderQuotaSchema = z.object({
   prepaidBalance: z.number().finite().optional(),
   subscriptionTier: z.string().min(1).optional(),
   onDemandEnabled: z.boolean().optional(),
+  resetAt: z.string().min(1).optional(),
+  payAsYouGo: ProviderQuotaPayAsYouGoSchema.optional(),
   buckets: z.array(ProviderQuotaBucketSchema).optional(),
 });
 export type ProviderQuota = z.infer<typeof ProviderQuotaSchema>;

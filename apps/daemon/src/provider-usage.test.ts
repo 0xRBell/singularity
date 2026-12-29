@@ -2,10 +2,46 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ProviderUsageDashboard } from '@singularity/contracts';
+import type { ProviderQuota, ProviderUsageDashboard } from '@singularity/contracts';
+import type { DetectionResult, ProviderDriver } from '@singularity/acp';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
 import { LocalTokenAuthStrategy } from './auth.js';
+import type { ProviderRuntimeAdapter } from './routes/providers.js';
 import { createDaemonApp } from './server.js';
+
+function createQuotaDriver(opts: {
+  id: string;
+  fetchQuota?: ProviderDriver['fetchQuota'];
+}): ProviderDriver {
+  return {
+    id: opts.id,
+    displayName: opts.id,
+    transport: 'acp-stdio',
+    async detectInstallation(): Promise<DetectionResult> {
+      return { driverId: opts.id, installed: true };
+    },
+    async checkAuth() {
+      return 'authenticated';
+    },
+    buildAuthFlow() {
+      return { kind: 'acp-authenticate' };
+    },
+    async spawnSession() {
+      throw new Error('spawnSession is unused in quota tests');
+    },
+    async resumeSession() {
+      throw new Error('resumeSession is unused in quota tests');
+    },
+    ...(opts.fetchQuota ? { fetchQuota: opts.fetchQuota } : {}),
+  };
+}
+
+function createRuntime(...drivers: ProviderDriver[]): ProviderRuntimeAdapter {
+  return {
+    listDrivers: () => drivers,
+    getDriver: (id) => drivers.find((driver) => driver.id === id),
+  };
+}
 
 describe('provider usage API', () => {
   let tempDir: string;
@@ -29,6 +65,7 @@ describe('provider usage API', () => {
       port: 0,
       storage,
       auth: new LocalTokenAuthStrategy(token),
+      runtime: createRuntime(createQuotaDriver({ id: 'grok' })),
     });
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const init = await app.request('/api/v1/system/initialize', {
@@ -124,6 +161,7 @@ describe('provider usage API', () => {
       port: 0,
       storage,
       auth: new LocalTokenAuthStrategy(token),
+      runtime: createRuntime(createQuotaDriver({ id: 'agy' })),
     });
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const init = await app.request('/api/v1/system/initialize', {
@@ -196,5 +234,98 @@ describe('provider usage API', () => {
     expect(body.profiles[0]?.quota.creditUsagePercent).toBeUndefined();
     expect(body.profiles[0]?.quota.prepaidBalance).toBeUndefined();
     expect(body.profiles[0]?.quota.buckets).toBeUndefined();
+  });
+
+  it('returns parsed quota from fetchQuota and fails open on probe errors', async () => {
+    const grokQuota: ProviderQuota = {
+      status: 'available',
+      creditUsagePercent: 42.42686890574215,
+      currentPeriod: 'weekly',
+      subscriptionTier: 'Premium',
+      resetAt: '2027-01-01T02:30:17Z',
+      payAsYouGo: { mode: 'limited', usedCents: 0, limitCents: 100 },
+    };
+    let grokCalls = 0;
+    const app = createDaemonApp({
+      port: 0,
+      storage,
+      auth: new LocalTokenAuthStrategy(token),
+      runtime: createRuntime(
+        createQuotaDriver({
+          id: 'grok',
+          fetchQuota: async () => {
+            grokCalls += 1;
+            return grokQuota;
+          },
+        }),
+        createQuotaDriver({
+          id: 'agy',
+          fetchQuota: async () => {
+            throw new Error('agy usage probe failed');
+          },
+        }),
+      ),
+    });
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const init = await app.request('/api/v1/system/initialize', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Usage', rootPath: path.join(tempDir, 'workspace') }),
+    });
+    expect(init.status).toBe(200);
+    const workspace = (await init.json()) as { id: string };
+
+    const grokProfile = {
+      workspaceId: workspace.id,
+      commandOverride: null,
+      args: [] as string[],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append' as const,
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await storage.repos.providerProfiles.upsert({
+      ...grokProfile,
+      id: 'prof_grok_quota',
+      driverId: 'grok',
+      name: 'Grok Personal',
+    });
+    await storage.repos.providerProfiles.upsert({
+      ...grokProfile,
+      id: 'prof_agy_quota',
+      driverId: 'agy',
+      name: 'Antigravity Personal',
+    });
+
+    const res = await app.request('/api/v1/providers/usage', { headers });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ProviderUsageDashboard;
+    const grokPanel = body.profiles.find((panel) => panel.providerProfileId === 'prof_grok_quota');
+    const agyPanel = body.profiles.find((panel) => panel.providerProfileId === 'prof_agy_quota');
+    expect(grokPanel?.quota).toEqual(grokQuota);
+    expect(agyPanel?.quota).toEqual({ status: 'unavailable' });
+    expect(grokCalls).toBe(1);
+
+    const cached = await app.request('/api/v1/providers/usage', { headers });
+    expect(cached.status).toBe(200);
+    expect(grokCalls).toBe(1);
+
+    const refreshed = await app.request('/api/v1/providers/usage?refresh=1', { headers });
+    expect(refreshed.status).toBe(200);
+    expect(grokCalls).toBe(2);
+    const refreshedBody = (await refreshed.json()) as ProviderUsageDashboard;
+    expect(
+      refreshedBody.profiles.find((panel) => panel.providerProfileId === 'prof_grok_quota')?.quota,
+    ).toEqual(grokQuota);
   });
 });
