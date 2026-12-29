@@ -10,6 +10,8 @@ import {
   loadTeamCollapsed,
   openTabInList,
   pruneCodeSessionTabsMap,
+  resolveBotDisplayStatus,
+  resolveChannelDisplayStatus,
   resolveStandaloneTreeRootId,
   saveTeamCollapsed,
   shouldAutoOpenSessionsInspector,
@@ -91,6 +93,106 @@ describe('unified Left Rail Bots & Channels collapse state and collapsed indicat
       activeCount: 1,
       waitingApprovalCount: 0,
       label: '1 active',
+    });
+  });
+
+  it('derives effective Bot and Channel display status with pending approvals taking precedence', () => {
+    expect(resolveBotDisplayStatus(undefined)).toBe('idle');
+    expect(resolveBotDisplayStatus('idle', 0)).toBe('idle');
+    expect(resolveBotDisplayStatus('thinking', 0)).toBe('thinking');
+    expect(resolveBotDisplayStatus('error', 0)).toBe('error');
+    expect(resolveBotDisplayStatus('waiting_approval', 0)).toBe('waiting_approval');
+
+    // Pending approvals promote idle, thinking, error, or missing statuses to waiting_approval
+    expect(resolveBotDisplayStatus(undefined, 1)).toBe('waiting_approval');
+    expect(resolveBotDisplayStatus('idle', 2)).toBe('waiting_approval');
+    expect(resolveBotDisplayStatus('thinking', 1)).toBe('waiting_approval');
+    expect(resolveBotDisplayStatus('error', 1)).toBe('waiting_approval');
+
+    // Channel status: waiting_approval > working > idle
+    expect(resolveChannelDisplayStatus(0, 0)).toBe('idle');
+    expect(resolveChannelDisplayStatus(1, 0)).toBe('working');
+    expect(resolveChannelDisplayStatus(0, 2)).toBe('waiting_approval');
+    expect(resolveChannelDisplayStatus(2, 1)).toBe('waiting_approval');
+  });
+
+  it('counts pending approvals from approvalsStore maps in the collapsed team indicator', () => {
+    const bots = [{ id: 'bot_em' }, { id: 'bot_qa' }];
+
+    // Reloaded state: botStatuses are idle/empty, but approvalsStore has a pending approval for bot_em
+    expect(
+      computeCollapsedTeamIndicator({
+        bots,
+        botStatuses: {},
+        pendingApprovalCountByBot: { bot_em: 2 },
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 0,
+      waitingApprovalCount: 1,
+      label: '1 waiting',
+    });
+
+    // Bot promoted by pending approval does not double-count as active thinking
+    expect(
+      computeCollapsedTeamIndicator({
+        bots,
+        botStatuses: { bot_em: 'thinking', bot_qa: 'thinking' },
+        pendingApprovalCountByBot: { bot_em: 1 },
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 1,
+      waitingApprovalCount: 1,
+      label: '1 waiting · 1 active',
+    });
+
+    // Pending approval on a Channel triggers warn state and takes precedence over active turn in that Channel
+    expect(
+      computeCollapsedTeamIndicator({
+        bots,
+        botStatuses: { bot_em: 'idle', bot_qa: 'idle' },
+        channelIds: ['chan_eng'],
+        activeTurnsByConversation: { chan_eng: [{ turnId: 't_1' }] },
+        pendingApprovalCountByChannel: { chan_eng: 1 },
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 0,
+      waitingApprovalCount: 1,
+      label: '1 waiting',
+    });
+
+    // A pending approval attributed to both a Bot and its Channel is not double-counted
+    expect(
+      computeCollapsedTeamIndicator({
+        bots,
+        botStatuses: { bot_em: 'idle', bot_qa: 'idle' },
+        channelIds: ['chan_eng'],
+        pendingApprovalCountByBot: { bot_em: 1 },
+        pendingApprovalCountByChannel: { chan_eng: 1 },
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 0,
+      waitingApprovalCount: 1,
+      label: '1 waiting',
+    });
+
+    // Multiple waiting Bots or Channels report the higher waiting count
+    expect(
+      computeCollapsedTeamIndicator({
+        bots,
+        botStatuses: { bot_em: 'waiting_approval', bot_qa: 'idle' },
+        channelIds: ['chan_eng'],
+        pendingApprovalCountByBot: { bot_qa: 1 },
+        pendingApprovalCountByChannel: { chan_eng: 1 },
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 0,
+      waitingApprovalCount: 2,
+      label: '2 waiting',
     });
   });
 });

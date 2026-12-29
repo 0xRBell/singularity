@@ -21,7 +21,11 @@
     Sun,
     UserPlus,
   } from '@lucide/svelte';
-  import { computeCollapsedTeamIndicator } from '$lib/workbench-state';
+  import {
+    computeCollapsedTeamIndicator,
+    resolveBotDisplayStatus,
+    resolveChannelDisplayStatus,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
@@ -56,12 +60,35 @@
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
 
+  let pendingApprovalCountByBot = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const approval of approvalsStore.pendingApprovals) {
+      if (approval.botId) {
+        counts[approval.botId] = (counts[approval.botId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  });
+
+  let pendingApprovalCountByChannel = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const channel of conversationsStore.channels) {
+      const count = approvalsStore.pendingForConversation(channel.id).length;
+      if (count > 0) {
+        counts[channel.id] = count;
+      }
+    }
+    return counts;
+  });
+
   let collapsedTeamIndicator = $derived(
     computeCollapsedTeamIndicator({
       bots: workspaceStore.bots,
       botStatuses: conversationsStore.botStatuses,
       channelIds: conversationsStore.channels.map((c) => c.id),
       activeTurnsByConversation: conversationsStore.activeTurnsByConversation,
+      pendingApprovalCountByBot,
+      pendingApprovalCountByChannel,
     }),
   );
 
@@ -214,6 +241,11 @@
             'warn'
               ? 'bg-warning/15 text-warning'
               : 'bg-primary/12 text-primary'}"
+            title={collapsedTeamIndicator.tone === 'warn'
+              ? collapsedTeamIndicator.activeCount > 0
+                ? `${collapsedTeamIndicator.waitingApprovalCount} waiting for Approval, ${collapsedTeamIndicator.activeCount} active`
+                : `${collapsedTeamIndicator.waitingApprovalCount} waiting for Approval`
+              : `${collapsedTeamIndicator.activeCount} active`}
             data-testid="collapsed-team-indicator"
           >
             <WorkingIndicator
@@ -284,6 +316,8 @@
               ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
                 uiStore.activeTabContextKey === channel.id)}
             {@const running = conversationsStore.getActiveTurns(channel.id).length}
+            {@const pendingCount = pendingApprovalCountByChannel[channel.id] ?? 0}
+            {@const channelStatus = resolveChannelDisplayStatus(running, pendingCount)}
             <button
               type="button"
               onclick={() => selectChannel(channel)}
@@ -295,8 +329,36 @@
                 <Hash class="h-3.5 w-3.5 shrink-0 opacity-55" />
                 <span class="truncate">{channel.title}</span>
               </span>
-              {#if running > 0}
-                <WorkingIndicator phase="working" variant="dot" size="xs" />
+              {#if channelStatus === 'waiting_approval'}
+                {@const waitingTitle = `Waiting for Approval (${pendingCount})`}
+                <span
+                  class="flex shrink-0 items-center gap-1"
+                  title={waitingTitle}
+                  data-testid="channel-status-indicator-{channel.id}"
+                >
+                  <WorkingIndicator
+                    phase="waiting_approval"
+                    variant="dot"
+                    size="xs"
+                    title={waitingTitle}
+                  />
+                  <span
+                    class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+                    aria-hidden="true"
+                  >
+                    {pendingCount}
+                  </span>
+                  <span class="sr-only">{waitingTitle}</span>
+                </span>
+              {:else if channelStatus === 'working'}
+                <span
+                  class="flex shrink-0 items-center"
+                  title="Working…"
+                  data-testid="channel-status-indicator-{channel.id}"
+                >
+                  <WorkingIndicator phase="working" variant="dot" size="xs" title="Working…" />
+                  <span class="sr-only">Working…</span>
+                </span>
               {/if}
             </button>
           {/each}
@@ -319,7 +381,11 @@
                 uiStore.selectedBotId === bot.id &&
                 Boolean(uiStore.activeTabContextKey) &&
                 !uiStore.activeTabContextKey?.startsWith('tree:'))}
-            {@const status = conversationsStore.botStatuses[bot.id] ?? 'idle'}
+            {@const pendingCount = pendingApprovalCountByBot[bot.id] ?? 0}
+            {@const status = resolveBotDisplayStatus(
+              conversationsStore.botStatuses[bot.id],
+              pendingCount,
+            )}
             <div
               class="group flex items-center gap-1 rounded-xl transition-colors {active
                 ? 'bg-base-300/90 font-medium text-base-content'
@@ -328,10 +394,57 @@
               <button
                 type="button"
                 onclick={() => selectBot(bot)}
-                class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left"
+                class="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left group-hover:pr-1"
               >
-                <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="sm" />
-                <span class="truncate">{bot.name}</span>
+                <span class="flex min-w-0 items-center gap-2">
+                  <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="sm" />
+                  <span class="truncate">{bot.name}</span>
+                </span>
+                {#if status === 'waiting_approval'}
+                  {@const waitingTitle =
+                    pendingCount > 0
+                      ? `Waiting for Approval (${pendingCount})`
+                      : 'Waiting for Approval'}
+                  <span
+                    class="flex shrink-0 items-center gap-1"
+                    title={waitingTitle}
+                    data-testid="bot-status-indicator-{bot.id}"
+                  >
+                    <WorkingIndicator
+                      phase="waiting_approval"
+                      variant="dot"
+                      size="xs"
+                      title={waitingTitle}
+                    />
+                    {#if pendingCount > 0}
+                      <span
+                        class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+                        aria-hidden="true"
+                      >
+                        {pendingCount}
+                      </span>
+                    {/if}
+                    <span class="sr-only">{waitingTitle}</span>
+                  </span>
+                {:else if status === 'error'}
+                  <span
+                    class="flex shrink-0 items-center"
+                    title="Error"
+                    data-testid="bot-status-indicator-{bot.id}"
+                  >
+                    <WorkingIndicator phase="error" variant="dot" size="xs" title="Error" />
+                    <span class="sr-only">Error</span>
+                  </span>
+                {:else if status === 'thinking'}
+                  <span
+                    class="flex shrink-0 items-center"
+                    title="Working…"
+                    data-testid="bot-status-indicator-{bot.id}"
+                  >
+                    <WorkingIndicator phase="thinking" variant="dot" size="xs" title="Working…" />
+                    <span class="sr-only">Working…</span>
+                  </span>
+                {/if}
               </button>
               <button
                 type="button"

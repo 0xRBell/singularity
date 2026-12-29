@@ -144,33 +144,65 @@ export function saveTeamCollapsed(storage: StorageLike | null | undefined, colla
   }
 }
 
+export type ChannelDisplayStatus = 'idle' | 'working' | 'waiting_approval';
+
+export function resolveBotDisplayStatus(
+  runtimeStatus: BotRuntimeStatus | undefined,
+  pendingApprovalCount = 0,
+): BotRuntimeStatus {
+  if (pendingApprovalCount > 0) return 'waiting_approval';
+  return runtimeStatus ?? 'idle';
+}
+
+export function resolveChannelDisplayStatus(
+  activeTurnCount: number,
+  pendingApprovalCount = 0,
+): ChannelDisplayStatus {
+  if (pendingApprovalCount > 0) return 'waiting_approval';
+  if (activeTurnCount > 0) return 'working';
+  return 'idle';
+}
+
 export function computeCollapsedTeamIndicator(params: {
   bots: readonly Pick<Bot, 'id'>[];
   botStatuses: Readonly<Record<string, BotRuntimeStatus | undefined>>;
   channelIds?: readonly string[];
   activeTurnsByConversation?: Readonly<Record<string, readonly unknown[] | undefined>>;
+  pendingApprovalCountByBot?: Readonly<Record<string, number | undefined>>;
+  pendingApprovalCountByChannel?: Readonly<Record<string, number | undefined>>;
 }): CollapsedTeamIndicator {
-  let waitingApprovalCount = 0;
+  let waitingBots = 0;
   let thinkingBots = 0;
 
   for (const bot of params.bots) {
-    const status = params.botStatuses[bot.id] ?? 'idle';
+    const status = resolveBotDisplayStatus(
+      params.botStatuses[bot.id],
+      params.pendingApprovalCountByBot?.[bot.id] ?? 0,
+    );
     if (status === 'waiting_approval') {
-      waitingApprovalCount += 1;
+      waitingBots += 1;
     } else if (status === 'thinking') {
       thinkingBots += 1;
     }
   }
 
+  let waitingChannels = 0;
   let activeChannels = 0;
-  if (params.channelIds && params.activeTurnsByConversation) {
+  if (params.channelIds) {
     for (const channelId of params.channelIds) {
-      if ((params.activeTurnsByConversation[channelId]?.length ?? 0) > 0) {
+      const channelStatus = resolveChannelDisplayStatus(
+        params.activeTurnsByConversation?.[channelId]?.length ?? 0,
+        params.pendingApprovalCountByChannel?.[channelId] ?? 0,
+      );
+      if (channelStatus === 'waiting_approval') {
+        waitingChannels += 1;
+      } else if (channelStatus === 'working') {
         activeChannels += 1;
       }
     }
   }
 
+  const waitingApprovalCount = Math.max(waitingBots, waitingChannels);
   const activeCount = Math.max(thinkingBots, activeChannels);
 
   if (waitingApprovalCount > 0) {
