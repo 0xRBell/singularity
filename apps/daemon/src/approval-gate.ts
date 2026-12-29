@@ -14,6 +14,7 @@ import {
   buildCodeSessionIsolationPolicy,
   checkPathAccess,
   isGrokCompactionPath,
+  isHardDeniedPath,
   isProviderReadWritePath,
   resolveRealPathSafe,
   type IsolationPolicy,
@@ -2224,7 +2225,11 @@ function inspectCodeLooseShellCommandInternal(
           reason: `Shell path outside mounted worktrees: ${extractedPath}`,
         };
       }
-      if (candidatePath.startsWith('/') && isAllowedTempOrNullPath(candidatePath)) {
+      if (
+        candidatePath.startsWith('/') &&
+        isAllowedTempOrNullPath(candidatePath) &&
+        !isHardDeniedPath(candidatePath, codePolicy)
+      ) {
         continue;
       }
       const check = checkPathAccess(candidatePath, 'read', codePolicy, commandCwd);
