@@ -6,7 +6,10 @@
     projectTreeChildCodeSessions,
   } from '$lib/chat-code-sessions';
   import { descendantSessions } from '$lib/code-session-tree';
-  import { standaloneTreeContextKey } from '$lib/workbench-state';
+  import {
+    resolveBotDisplayStatus,
+    standaloneTreeContextKey,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -124,16 +127,42 @@
   let conversationApprovals = $derived(
     conversation ? approvalsStore.pendingForConversation(conversation.id) : [],
   );
-  let botStatus = $derived(bot ? (conversationsStore.botStatuses[bot.id] ?? 'idle') : 'idle');
+  let pendingApprovalCount = $derived(conversationApprovals.length);
+  let botStatus = $derived(
+    !isChannel && bot ? (conversationsStore.botStatuses[bot.id] ?? 'idle') : 'idle',
+  );
+  let botDisplayStatus = $derived(resolveBotDisplayStatus(botStatus, pendingApprovalCount));
   let anchorWorkingStatus = $derived(
     deriveConversationWorkingStatus({
       botStatus,
       activeTurns,
       messages: conversationMessages,
       checklist: conversation?.checklist,
-      pendingApprovalCount: conversationApprovals.length,
+      pendingApprovalCount,
       isChannel,
     }),
+  );
+  let isAnchorWaitingApproval = $derived(
+    pendingApprovalCount > 0 || anchorWorkingStatus.phase === 'waiting_approval',
+  );
+  let anchorWaitingTitle = $derived(
+    pendingApprovalCount > 0
+      ? `Waiting for Approval (${pendingApprovalCount})`
+      : 'Waiting for Approval',
+  );
+  let anchorBaseTitle = $derived(
+    isChannel && conversation
+      ? `#${conversation.title}`
+      : bot
+        ? `${bot.name} (@${bot.slug})`
+        : (conversation?.title ?? 'Chat'),
+  );
+  let anchorTitle = $derived(
+    isAnchorWaitingApproval
+      ? `${anchorBaseTitle} — ${anchorWaitingTitle}`
+      : anchorWorkingStatus.phase !== 'idle'
+        ? `${anchorBaseTitle} — ${anchorWorkingStatus.label}`
+        : anchorBaseTitle,
   );
   let memberCount = $derived.by(() => {
     if (!conversation || !isChannel) return 0;
@@ -314,16 +343,17 @@
               aria-selected={isAnchorActive}
               onclick={activateAnchor}
               data-testid="workspace-tab-anchor"
-              class="flex max-w-[190px] items-center gap-1.5 px-2.5 py-1.5 text-left text-[13px] font-medium whitespace-nowrap"
-              title={isChannel && conversation
-                ? `#${conversation.title}`
-                : bot
-                  ? `${bot.name} (@${bot.slug})`
-                  : (conversation?.title ?? 'Chat')}
+              class="flex items-center gap-1.5 py-1.5 pl-2.5 text-left text-[13px] font-medium whitespace-nowrap {isAnchorActive &&
+              bot
+                ? 'pr-1.5'
+                : isAnchorActive && isChannel
+                  ? 'pr-2.5 md:pr-1.5'
+                  : 'pr-2.5'}"
+              title={anchorTitle}
             >
               {#if isChannel && conversation}
                 <Hash class="h-3.5 w-3.5 shrink-0 opacity-60" />
-                <span class="truncate">{conversation.title}</span>
+                <span class="max-w-[140px] truncate">{conversation.title}</span>
                 {#if isAnchorActive && memberCount > 0}
                   <span class="font-mono-tabular hidden text-[10.5px] text-base-content/40 sm:inline">
                     {memberCount}
@@ -334,12 +364,80 @@
                   avatar={bot.avatar}
                   name={bot.name}
                   seed={bot.id}
-                  status={botStatus}
+                  status={botDisplayStatus}
                   size="xs"
                 />
-                <span class="truncate">{bot.name}</span>
+                <span class="max-w-[140px] truncate">{bot.name}</span>
               {:else if conversation}
-                <span class="truncate">{conversation.title}</span>
+                <span class="max-w-[140px] truncate">{conversation.title}</span>
+              {/if}
+
+              {#if isAnchorWaitingApproval}
+                <span
+                  class="flex shrink-0 items-center gap-1"
+                  title={anchorWaitingTitle}
+                  data-testid="workspace-tab-anchor-status"
+                >
+                  <WorkingIndicator
+                    phase="waiting_approval"
+                    variant="dot"
+                    size="xs"
+                    title={anchorWaitingTitle}
+                  />
+                  {#if pendingApprovalCount > 0}
+                    <span
+                      class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+                      aria-hidden="true"
+                    >
+                      {pendingApprovalCount}
+                    </span>
+                  {/if}
+                  <span class="sr-only">{anchorWaitingTitle}</span>
+                </span>
+              {:else if anchorWorkingStatus.phase !== 'idle'}
+                {#if isAnchorActive}
+                  <span
+                    class="flex shrink-0 items-center"
+                    title={anchorWorkingStatus.label}
+                    data-testid="workspace-tab-anchor-status"
+                  >
+                    <WorkingIndicator
+                      status={anchorWorkingStatus}
+                      variant="dot"
+                      size="xs"
+                      title={anchorWorkingStatus.label}
+                      class="md:hidden"
+                    />
+                    <span class="sr-only md:hidden">{anchorWorkingStatus.label}</span>
+                    <span class="hidden items-center gap-1.5 md:inline-flex">
+                      <span
+                        class="h-3 w-px shrink-0 bg-base-content/12"
+                        aria-hidden="true"
+                      ></span>
+                      <WorkingIndicator
+                        status={anchorWorkingStatus}
+                        variant="inline"
+                        size="xs"
+                        showElapsed={true}
+                        class="max-w-[155px] shrink"
+                      />
+                    </span>
+                  </span>
+                {:else}
+                  <span
+                    class="flex shrink-0 items-center"
+                    title={anchorWorkingStatus.label}
+                    data-testid="workspace-tab-anchor-status"
+                  >
+                    <WorkingIndicator
+                      status={anchorWorkingStatus}
+                      variant="dot"
+                      size="xs"
+                      title={anchorWorkingStatus.label}
+                    />
+                    <span class="sr-only">{anchorWorkingStatus.label}</span>
+                  </span>
+                {/if}
               {/if}
             </button>
 
@@ -364,16 +462,6 @@
               </button>
             {/if}
           </div>
-
-          {#if isAnchorActive && anchorWorkingStatus.phase !== 'idle'}
-            <WorkingIndicator
-              status={anchorWorkingStatus}
-              variant="inline"
-              size="xs"
-              showElapsed={true}
-              class="hidden max-w-[210px] shrink px-1 md:inline-flex"
-            />
-          {/if}
         {:else if standaloneRoot}
           {@const rootStatus = sessionWorkingStatus(standaloneRoot)}
           <button
