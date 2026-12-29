@@ -504,12 +504,15 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   const sensitive = sensitiveHostReadDenyPaths();
   for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
     lines.push(`(deny file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths(sensitive.literals)) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
   for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
     lines.push(`(deny file-read* (literal "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(deny file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
 
   const reallowReadSubpaths = expandCanonicalPaths([
