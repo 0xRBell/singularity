@@ -431,8 +431,9 @@ export class DaemonClient {
     return normalizeList<ProviderProfile>(raw, 'profiles');
   }
 
-  getProviderUsage(): Promise<ProviderUsageDashboard> {
-    return this.request<ProviderUsageDashboard>('/providers/usage');
+  getProviderUsage(options?: { refresh?: boolean }): Promise<ProviderUsageDashboard> {
+    const query = options?.refresh ? '?refresh=1' : '';
+    return this.request<ProviderUsageDashboard>(`/providers/usage${query}`);
   }
 
   createProviderProfile(input: CreateProviderProfileInput): Promise<ProviderProfile> {

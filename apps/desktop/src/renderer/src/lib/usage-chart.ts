@@ -1,4 +1,8 @@
-import type { ProviderUsagePoint, TurnUsage } from '@singularity/contracts';
+import type {
+  ProviderQuotaPayAsYouGo,
+  ProviderUsagePoint,
+  TurnUsage,
+} from '@singularity/contracts';
 
 export interface UsageChartBar {
   messageId: string;
@@ -40,4 +44,41 @@ export function buildUsageChartBars(series: ProviderUsagePoint[]): UsageChartBar
 
 export function formatTokenCount(value: number): string {
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
+}
+
+export function formatCreditUsagePercent(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+export function formatRemainingFraction(fraction: number): string {
+  return `${Math.round(fraction * 100)}% remaining`;
+}
+
+export function formatQuotaResetAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function formatUsdCents(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+export function formatPayAsYouGo(payAsYouGo: ProviderQuotaPayAsYouGo): string {
+  const parts: string[] = [];
+  if (payAsYouGo.usedCents !== undefined && payAsYouGo.limitCents !== undefined) {
+    parts.push(`${formatUsdCents(payAsYouGo.usedCents)} / ${formatUsdCents(payAsYouGo.limitCents)}`);
+  } else if (payAsYouGo.usedCents !== undefined) {
+    parts.push(formatUsdCents(payAsYouGo.usedCents));
+  } else if (payAsYouGo.limitCents !== undefined) {
+    parts.push(`limit ${formatUsdCents(payAsYouGo.limitCents)}`);
+  }
+  if (payAsYouGo.mode) parts.push(payAsYouGo.mode);
+  return parts.join(' · ');
 }

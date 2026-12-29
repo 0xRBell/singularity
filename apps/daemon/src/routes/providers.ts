@@ -4,6 +4,7 @@ import {
   CreateProviderProfileInputSchema,
   DriverCapabilitiesSchema,
   ProviderModelCatalogSchema,
+  ProviderQuotaSchema,
   ProviderUsageDashboardSchema,
   UNAVAILABLE_PROVIDER_QUOTA,
   UpdateProviderProfileInputSchema,
@@ -11,6 +12,7 @@ import {
   type DriverCapabilities,
   type ProviderModelCatalog,
   type ProviderProfile,
+  type ProviderQuota,
   type ProviderUsageDashboard,
 } from '@singularity/contracts';
 import {
@@ -89,14 +91,47 @@ function providerDirsEqual(
   return setA.every((entry, idx) => entry === setB[idx]);
 }
 
+const QUOTA_CACHE_TTL_MS = 60_000;
+
 export function createProviderRoutes(
   options: ProviderRoutesOptions,
 ): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
+  const quotaCache = new Map<string, { expiresAt: number; quota: ProviderQuota }>();
 
   const resolveWorkspaceId = async (ctxWorkspaceId: string): Promise<string> => {
     const ws = await options.storage.repos.workspaces.getDefault();
     return ws?.id ?? ctxWorkspaceId;
+  };
+
+  const resolveProfileQuota = async (
+    workspaceId: string,
+    profile: ProviderProfile,
+    refresh: boolean,
+  ): Promise<ProviderQuota> => {
+    const cacheKey = `${workspaceId}:${profile.id}`;
+    if (!refresh) {
+      const cached = quotaCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) return cached.quota;
+    }
+
+    const driver = options.runtime.getDriver(profile.driverId);
+    let quota: ProviderQuota = UNAVAILABLE_PROVIDER_QUOTA;
+    if (driver?.fetchQuota) {
+      try {
+        const env = options.resolveProfileEnv
+          ? await options.resolveProfileEnv(workspaceId, profile)
+          : undefined;
+        const fetched = await driver.fetchQuota(profile, env ? { env } : undefined);
+        const parsed = ProviderQuotaSchema.safeParse(fetched);
+        quota = parsed.success ? parsed.data : UNAVAILABLE_PROVIDER_QUOTA;
+      } catch {
+        quota = UNAVAILABLE_PROVIDER_QUOTA;
+      }
+    }
+
+    quotaCache.set(cacheKey, { expiresAt: Date.now() + QUOTA_CACHE_TTL_MS, quota });
+    return quota;
   };
 
   router.get('/drivers', async (c) => {
@@ -127,21 +162,23 @@ export function createProviderRoutes(
 
   router.get('/usage', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const refresh = c.req.query('refresh') === '1';
     const profiles = await options.storage.repos.providerProfiles.list(workspaceId);
-    const [series, contexts] = await Promise.all([
+    const [series, contexts, quotas] = await Promise.all([
       options.storage.repos.providerUsage.listTurnUsage(workspaceId),
       options.storage.repos.providerUsage.listContext(workspaceId),
+      Promise.all(profiles.map((profile) => resolveProfileQuota(workspaceId, profile, refresh))),
     ]);
     const contextByProfile = new Map(contexts.map((snapshot) => [snapshot.providerProfileId, snapshot]));
     const dashboard: ProviderUsageDashboard = {
       workspaceId,
-      profiles: profiles.map((profile) => ({
+      profiles: profiles.map((profile, index) => ({
         providerProfileId: profile.id,
         name: profile.name,
         driverId: profile.driverId,
         series: series.filter((point) => point.providerProfileId === profile.id),
         latestContext: contextByProfile.get(profile.id) ?? null,
-        quota: UNAVAILABLE_PROVIDER_QUOTA,
+        quota: quotas[index] ?? UNAVAILABLE_PROVIDER_QUOTA,
       })),
     };
     return c.json(ProviderUsageDashboardSchema.parse(dashboard));

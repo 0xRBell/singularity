@@ -1,19 +1,31 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte';
-  import type { ProviderUsageDashboard, ProviderUsagePanel, TurnUsage } from '@singularity/contracts';
+  import type {
+    ProviderQuotaBucket,
+    ProviderUsageDashboard,
+    ProviderUsagePanel,
+    TurnUsage,
+  } from '@singularity/contracts';
   import { daemonClient } from '$lib/api/client';
-  import { buildUsageChartBars, formatTokenCount } from '$lib/usage-chart';
+  import {
+    buildUsageChartBars,
+    formatCreditUsagePercent,
+    formatPayAsYouGo,
+    formatQuotaResetAt,
+    formatRemainingFraction,
+    formatTokenCount,
+  } from '$lib/usage-chart';
   import Button from '$lib/components/ui/Button.svelte';
 
   let dashboard = $state<ProviderUsageDashboard | null>(null);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
 
-  async function loadUsage(): Promise<void> {
+  async function loadUsage(refresh = false): Promise<void> {
     loading = true;
     errorMsg = null;
     try {
-      dashboard = await daemonClient.getProviderUsage();
+      dashboard = await daemonClient.getProviderUsage(refresh ? { refresh: true } : undefined);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to load usage';
     } finally {
@@ -48,6 +60,18 @@
   function latestUsage(panel: ProviderUsagePanel): TurnUsage | null {
     return panel.series.at(-1)?.usage ?? null;
   }
+
+  function bucketValue(bucket: ProviderQuotaBucket): string {
+    if (bucket.remainingFraction !== undefined) {
+      return formatRemainingFraction(bucket.remainingFraction);
+    }
+    if (bucket.remaining !== undefined) {
+      return bucket.limit !== undefined
+        ? `${bucket.remaining} / ${bucket.limit}`
+        : String(bucket.remaining);
+    }
+    return '—';
+  }
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
@@ -58,7 +82,7 @@
         Charts only fields a Provider Profile reported. Missing quota stays blank.
       </p>
     </div>
-    <Button variant="outline" size="sm" disabled={loading} onclick={() => void loadUsage()}>
+    <Button variant="outline" size="sm" disabled={loading} onclick={() => void loadUsage(true)}>
       <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
       Refresh
     </Button>
@@ -157,7 +181,9 @@
                   {#if panel.quota.creditUsagePercent !== undefined}
                     <div>
                       <dt class="text-[11px] text-base-content/55">Credit usage</dt>
-                      <dd class="font-mono text-[12px] tabular-nums">{panel.quota.creditUsagePercent}%</dd>
+                      <dd class="font-mono text-[12px] tabular-nums">
+                        {formatCreditUsagePercent(panel.quota.creditUsagePercent)}
+                      </dd>
                     </div>
                   {/if}
                   {#if panel.quota.subscriptionTier}
@@ -178,19 +204,38 @@
                       <dd class="text-[12px]">{panel.quota.currentPeriod}</dd>
                     </div>
                   {/if}
+                  {#if panel.quota.resetAt}
+                    <div>
+                      <dt class="text-[11px] text-base-content/55">Resets</dt>
+                      <dd class="font-mono text-[12px] tabular-nums">
+                        {formatQuotaResetAt(panel.quota.resetAt)}
+                      </dd>
+                    </div>
+                  {/if}
+                  {#if panel.quota.payAsYouGo}
+                    <div>
+                      <dt class="text-[11px] text-base-content/55">Pay as you go</dt>
+                      <dd class="font-mono text-[12px] tabular-nums">
+                        {formatPayAsYouGo(panel.quota.payAsYouGo) || '—'}
+                      </dd>
+                    </div>
+                  {/if}
+                  {#if panel.quota.onDemandEnabled !== undefined}
+                    <div>
+                      <dt class="text-[11px] text-base-content/55">On demand</dt>
+                      <dd class="text-[12px]">{panel.quota.onDemandEnabled ? 'On' : 'Off'}</dd>
+                    </div>
+                  {/if}
                   {#if panel.quota.buckets}
                     {#each panel.quota.buckets as bucket (bucket.id)}
                       <div>
                         <dt class="text-[11px] text-base-content/55">{bucket.label ?? bucket.id}</dt>
-                        <dd class="font-mono text-[12px] tabular-nums">
-                          {#if bucket.remainingFraction !== undefined}
-                            {bucket.remainingFraction}
-                          {:else if bucket.remaining !== undefined}
-                            {bucket.remaining}{#if bucket.limit !== undefined}&nbsp;/ {bucket.limit}{/if}
-                          {:else}
-                            —
-                          {/if}
-                        </dd>
+                        <dd class="font-mono text-[12px] tabular-nums">{bucketValue(bucket)}</dd>
+                        {#if bucket.resetAt}
+                          <p class="font-mono text-[11px] tabular-nums text-base-content/55">
+                            Resets {formatQuotaResetAt(bucket.resetAt)}
+                          </p>
+                        {/if}
                       </div>
                     {/each}
                   {/if}

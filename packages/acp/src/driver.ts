@@ -2,12 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AuthStatus,
-  DriverCapabilities,
-  McpServerConfig,
-  ProviderModelCatalog,
-  ProviderProfile,
+import {
+  UNAVAILABLE_PROVIDER_QUOTA,
+  type AuthStatus,
+  type DriverCapabilities,
+  type McpServerConfig,
+  type ProviderModelCatalog,
+  type ProviderProfile,
+  type ProviderQuota,
 } from '@singularity/contracts';
 import { ACP_CLIENT_CAPABILITIES } from './compaction.js';
 import {
@@ -46,6 +48,11 @@ import {
   type AcpSetConfigOptionResult,
 } from './protocol.js';
 import { AcpSessionRuntime } from './session.js';
+import {
+  parseAgyStructuredQuota,
+  parseGrokBillingQuota,
+  quotaFromProbeResult,
+} from './usage.js';
 
 export interface DetectionResult {
   driverId: string;
@@ -164,6 +171,30 @@ export interface ProviderDriver {
   ): Promise<AuthenticateResult>;
   spawnSession(params: SpawnSessionParams): Promise<AcpSessionHandle>;
   resumeSession(params: ResumeSessionParams): Promise<AcpSessionHandle>;
+  fetchQuota?(
+    profile: ProviderProfile,
+    options?: { env?: Record<string, string>; timeoutMs?: number },
+  ): Promise<ProviderQuota>;
+}
+
+const QUOTA_PROBE_TIMEOUT_MS = 8000;
+
+async function fetchCliQuota(
+  command: string,
+  parse: (value: unknown) => ProviderQuota | null,
+  options?: { env?: Record<string, string>; timeoutMs?: number },
+): Promise<ProviderQuota> {
+  try {
+    const resolved = findBinary(command);
+    if (!resolved) return UNAVAILABLE_PROVIDER_QUOTA;
+    const probe = await runProbeCommand(resolved, ['usage', '--json'], {
+      timeoutMs: options?.timeoutMs ?? QUOTA_PROBE_TIMEOUT_MS,
+      env: options?.env,
+    });
+    return quotaFromProbeResult(probe, parse);
+  } catch {
+    return UNAVAILABLE_PROVIDER_QUOTA;
+  }
 }
 
 export class SessionLoadUnsupportedError extends Error {
@@ -1381,6 +1412,13 @@ export class AgyDriver extends BaseAcpDriver {
     }
     return profile.authStatus ?? 'unknown';
   }
+
+  async fetchQuota(
+    profile: ProviderProfile,
+    options?: { env?: Record<string, string>; timeoutMs?: number },
+  ): Promise<ProviderQuota> {
+    return fetchCliQuota(this.resolveCommand(profile).command, parseAgyStructuredQuota, options);
+  }
 }
 
 export class ClaudeAcpDriver extends BaseAcpDriver {
@@ -1642,6 +1680,13 @@ export class GrokDriver extends BaseAcpDriver {
       return 'authenticated';
     }
     return profile.authStatus ?? 'unknown';
+  }
+
+  async fetchQuota(
+    profile: ProviderProfile,
+    options?: { env?: Record<string, string>; timeoutMs?: number },
+  ): Promise<ProviderQuota> {
+    return fetchCliQuota(this.resolveCommand(profile).command, parseGrokBillingQuota, options);
   }
 }
 
