@@ -69,6 +69,7 @@ import {
   DEFAULT_SESSION_IDLE_TTL_MS,
   formatChecklistForHandoff,
   makeSessionKey,
+  resolveEffectiveProviderDirs,
   resolveRealPathSafe,
   SessionPool,
   type AcpPermissionMode,
@@ -1152,6 +1153,7 @@ export class CodeSessionOrchestrator {
     writablePaths: string[],
     readOnlyPaths: string[],
     readOnlyExtraPaths: string[] = [],
+    providerReadWritePaths: string[] = [],
   ): string {
     const safeReal = (p: string): string => {
       try {
@@ -1163,11 +1165,13 @@ export class CodeSessionOrchestrator {
     const writable = writablePaths.map((p) => safeReal(p)).sort();
     const readOnly = readOnlyPaths.map((p) => safeReal(p)).sort();
     const extraReadOnly = readOnlyExtraPaths.map((p) => safeReal(p)).sort();
+    const providerDirs = providerReadWritePaths.map((p) => safeReal(p)).sort();
     return JSON.stringify({
       epoch: this.warmSessionEpoch,
       writable,
       readOnly,
       extraReadOnly,
+      providerDirs,
     });
   }
 
@@ -2982,6 +2986,11 @@ export class CodeSessionOrchestrator {
         ...workspaceMcpServers,
       ];
 
+      const providerReadWritePaths = resolveEffectiveProviderDirs(
+        driver,
+        profile,
+        providerEnv,
+      );
       const sessionAttachmentReadPaths = ws?.rootPath
         ? [path.join(ws.rootPath, 'code-sessions', codeSessionId, 'attachments')]
         : [];
@@ -2992,6 +3001,7 @@ export class CodeSessionOrchestrator {
         readOnlyWorktreePaths: effectiveReadOnlyPaths,
         gitMetadataWritePaths,
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+        ...(providerReadWritePaths.length > 0 ? { providerReadWritePaths } : {}),
         ...(sessionAttachmentReadPaths.length > 0
           ? { conversationReadPaths: sessionAttachmentReadPaths }
           : {}),
@@ -3111,6 +3121,7 @@ export class CodeSessionOrchestrator {
           writableWorktreePaths: effectiveWritablePaths,
           readOnlyWorktreePaths: effectivePolicyReadOnlyPaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+          ...(providerReadWritePaths.length > 0 ? { providerReadWritePaths } : {}),
           ...(sessionAttachmentReadPaths.length > 0
             ? { conversationReadPaths: sessionAttachmentReadPaths }
             : {}),
@@ -3141,6 +3152,7 @@ export class CodeSessionOrchestrator {
         effectiveWritablePaths,
         effectiveReadOnlyPaths,
         readOnlyExtraPaths,
+        providerReadWritePaths,
       );
       const previousFingerprint = this.sessionMountFingerprint.get(codeSessionId);
       if (previousFingerprint !== undefined && previousFingerprint !== mountFingerprint) {

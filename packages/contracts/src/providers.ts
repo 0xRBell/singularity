@@ -63,6 +63,7 @@ export const ProviderProfileSchema = z.object({
   defaultReasoningLevel: z.string().nullable().optional(),
   childDefaultModel: z.string().nullable().default(null),
   childDefaultReasoningLevel: z.string().nullable().optional(),
+  providerDirs: z.array(z.string().trim().min(1)).nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).default({}),
   capabilities: DriverCapabilitiesSchema.prefault({}),
   modelCatalog: ProviderModelCatalogSchema.optional(),
@@ -81,6 +82,7 @@ export const CreateProviderProfileInputSchema = z.object({
   defaultReasoningLevel: z.string().trim().min(1).nullable().optional(),
   childDefaultModel: z.string().trim().min(1).nullable().optional(),
   childDefaultReasoningLevel: z.string().trim().min(1).nullable().optional(),
+  providerDirs: z.array(z.string().trim().min(1)).nullable().optional(),
   envSecretRefs: z.record(z.string(), z.string()).optional(),
 });
 export type CreateProviderProfileInput = z.infer<typeof CreateProviderProfileInputSchema>;
@@ -114,6 +116,7 @@ export const DetectedDriverInfoSchema = z.object({
   authStatus: AuthStatusSchema.default('unknown'),
   defaultCommand: z.string().optional(),
   defaultArgs: z.array(z.string()).default([]),
+  defaultProviderDirs: z.array(z.string()).default([]),
 });
 export type DetectedDriverInfo = z.infer<typeof DetectedDriverInfoSchema>;
 

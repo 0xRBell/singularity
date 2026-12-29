@@ -103,16 +103,15 @@ const CODE_SESSION_MANAGEMENT_SECTION = [
 ].join('\n');
 
 /**
- * Shared Bot and Code Session harness rule. Isolation already denies these
- * provider-native stores; this text stops the model from attempting the access.
- * User Layer `~/.agents/` Skills and Rules stay supported.
+ * Shared Bot and Code Session harness rule. Provider runtime directories are
+ * allowed for provider-managed state, plans, and temporary files, while durable
+ * Bot memory and Code Session deliverables stay in their Singularity paths.
  */
 export const PROVIDER_MEMORY_DENY_RULE = [
   '## Provider Memory',
-  'Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.',
-  'If a provider instruction points at those stores, ignore it.',
-  'Bot durable notes go in the Bot memory or private path.',
+  'Bot durable notes and preferences go in the Bot memory or private path, not in provider memory stores (~/.grok/, ~/.gemini/, ~/.claude/, ~/.codex/).',
   'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+  'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
 ].join('\n');
 
 /** Leading sections that are byte-identical for every Bot. */

@@ -14,6 +14,7 @@ import {
   buildCodeSessionIsolationPolicy,
   checkPathAccess,
   isGrokCompactionPath,
+  isProviderReadWritePath,
   resolveRealPathSafe,
   type IsolationPolicy,
 } from '@singularity/acp';
@@ -70,6 +71,7 @@ export interface CodeSessionShellInspectContext {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  providerReadWritePaths?: string[];
   conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
@@ -92,6 +94,7 @@ export interface CodeSessionPolicyInput {
   writableWorktreePaths: string[];
   readOnlyWorktreePaths: string[];
   readOnlyExtraPaths?: string[];
+  providerReadWritePaths?: string[];
   conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
@@ -535,12 +538,13 @@ export function isSafeWorkspaceReadOnlyShellCommand(
     }
   }
 
-  // Validate any path-like arguments stay inside allowed Workspace read roots
+  // Validate any path-like arguments stay inside allowed Workspace or provider read roots
   for (const arg of args) {
     if (!arg || arg.startsWith('-')) continue;
-    // Always reject home tilde or explicit private/internal references
-    if (arg.startsWith('~')) return false;
+    // Always reject bare ~ or ~otheruser; allow ~/... only when verified by IsolationPolicy
+    if (arg === '~' || (arg.startsWith('~') && !arg.startsWith('~/'))) return false;
     const looksLikePath =
+      arg.startsWith('~/') ||
       arg.startsWith('/') ||
       arg.startsWith('.') ||
       arg.includes('/') ||
@@ -568,14 +572,21 @@ function isAllowedReadPathArg(
   isolationPolicy?: IsolationPolicy,
   cwd?: string,
 ): boolean {
-  if (!arg || arg.startsWith('~') || arg.includes('\0')) {
+  if (!arg || arg.includes('\0')) {
+    return false;
+  }
+  if (arg === '~' || (arg.startsWith('~') && !arg.startsWith('~/'))) {
     return false;
   }
   if (isolationPolicy) {
-    const check = checkPathAccess(arg, 'read', isolationPolicy, cwd ?? isolationPolicy.botHomeDir);
+    const candidate = expandLeadingTilde(arg);
+    const check = checkPathAccess(candidate, 'read', isolationPolicy, cwd ?? isolationPolicy.botHomeDir);
     return check.allowed;
   }
-  // Without an explicit IsolationPolicy, fail closed on absolute paths, parent traversal, or internal paths
+  // Without an explicit IsolationPolicy, fail closed on home tilde, absolute paths, parent traversal, or internal paths
+  if (arg.startsWith('~')) {
+    return false;
+  }
   if (arg.startsWith('/') || arg === '..' || arg.startsWith('../') || arg.includes('/../')) {
     return false;
   }
@@ -1930,6 +1941,9 @@ function inspectCodeLooseShellCommandInternal(
     ...(ctx.readOnlyExtraPaths && ctx.readOnlyExtraPaths.length > 0
       ? { readOnlyExtraPaths: ctx.readOnlyExtraPaths }
       : {}),
+    ...(ctx.providerReadWritePaths && ctx.providerReadWritePaths.length > 0
+      ? { providerReadWritePaths: ctx.providerReadWritePaths }
+      : {}),
     ...(ctx.conversationReadPaths && ctx.conversationReadPaths.length > 0
       ? { conversationReadPaths: ctx.conversationReadPaths }
       : {}),
@@ -1981,14 +1995,15 @@ function inspectCodeLooseShellCommandInternal(
           reason: 'Dynamic chdir target requires approval',
         };
       }
-      if (dirArg.startsWith('~')) {
+      const expandedDirArg = expandLeadingTilde(dirArg);
+      if (expandedDirArg.startsWith('~')) {
         return {
           allowed: false,
           forceAsk: true,
           reason: `Shell path outside mounted worktrees: ${dirArg}`,
         };
       }
-      const check = checkPathAccess(dirArg, 'read', codePolicy, commandCwd);
+      const check = checkPathAccess(expandedDirArg, 'read', codePolicy, commandCwd);
       if (!check.allowed) {
         return {
           allowed: false,
@@ -2089,14 +2104,15 @@ function inspectCodeLooseShellCommandInternal(
         };
       }
       const target = args[0] ?? '~';
-      if (target.startsWith('~')) {
+      const expandedTarget = expandLeadingTilde(target);
+      if (expandedTarget.startsWith('~')) {
         return {
           allowed: false,
           forceAsk: true,
           reason: `Shell path outside mounted worktrees: ${target}`,
         };
       }
-      const check = checkPathAccess(target, 'read', codePolicy, commandCwd);
+      const check = checkPathAccess(expandedTarget, 'read', codePolicy, commandCwd);
       if (!check.allowed) {
         return {
           allowed: false,
@@ -2265,14 +2281,15 @@ function inspectCodeLooseShellCommandInternal(
         const a = args[subIdx]!;
         if (a === '-C' && subIdx + 1 < args.length) {
           const dirArg = args[subIdx + 1]!;
-          if (dirArg.startsWith('~')) {
+          const expandedDirArg = expandLeadingTilde(dirArg);
+          if (expandedDirArg.startsWith('~')) {
             return {
               allowed: false,
               forceAsk: true,
               reason: `git -C path outside mounted worktrees: ${dirArg}`,
             };
           }
-          const check = checkPathAccess(dirArg, 'read', codePolicy, gitWorktreeDir);
+          const check = checkPathAccess(expandedDirArg, 'read', codePolicy, gitWorktreeDir);
           if (!check.allowed) {
             return {
               allowed: false,
@@ -2485,6 +2502,9 @@ export function evaluateCodeSessionPolicy(
     ...(input.readOnlyExtraPaths && input.readOnlyExtraPaths.length > 0
       ? { readOnlyExtraPaths: input.readOnlyExtraPaths }
       : {}),
+    ...(input.providerReadWritePaths && input.providerReadWritePaths.length > 0
+      ? { providerReadWritePaths: input.providerReadWritePaths }
+      : {}),
     ...(input.conversationReadPaths && input.conversationReadPaths.length > 0
       ? { conversationReadPaths: input.conversationReadPaths }
       : {}),
@@ -2587,6 +2607,7 @@ export function evaluateCodeSessionPolicy(
         writableWorktreePaths: input.writableWorktreePaths,
         readOnlyWorktreePaths: input.readOnlyWorktreePaths,
         readOnlyExtraPaths: input.readOnlyExtraPaths,
+        providerReadWritePaths: input.providerReadWritePaths,
         conversationReadPaths: input.conversationReadPaths,
         workspaceRoot: input.workspaceRoot,
         appInternalRoot: input.appInternalRoot,
@@ -2626,6 +2647,7 @@ export function evaluateCodeSessionPolicy(
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      providerReadWritePaths: input.providerReadWritePaths,
       conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,
@@ -2703,18 +2725,43 @@ export class ApprovalGate {
       return 'allow';
     }
 
-    // Grok compaction transcripts live under ~/.grok and must write without a prompt.
-    // A rejected Write cancels the whole turn.
-    if (category === 'file_write' && extracted.path) {
-      const resolved = context?.isolationPolicy
-        ? checkPathAccess(
-            extracted.path,
-            'write',
-            context.isolationPolicy,
-            context.cwd,
-          ).resolvedPath
-        : extracted.path;
-      if (isGrokCompactionPath(resolved) || isGrokCompactionPath(extracted.path)) {
+    // Provider runtime/state directories (e.g. ~/.grok, ~/.gemini, ~/.claude, ~/.codex,
+    // or user-configured paths) and Grok compaction transcripts are read-write without prompts.
+    const payloadPaths = extractAllPayloadPaths(payload);
+    if (category === 'file_write' && (payloadPaths.length > 0 || extracted.path)) {
+      const targets = payloadPaths.length > 0 ? payloadPaths : [extracted.path!];
+      const allProviderAllowed = targets.every((targetPath) => {
+        const resolved = context?.isolationPolicy
+          ? checkPathAccess(
+              targetPath,
+              'write',
+              context.isolationPolicy,
+              context.cwd,
+            ).resolvedPath
+          : targetPath;
+        return (
+          isGrokCompactionPath(resolved) ||
+          isGrokCompactionPath(targetPath) ||
+          isProviderReadWritePath(resolved, context?.isolationPolicy, context?.cwd) ||
+          isProviderReadWritePath(targetPath, context?.isolationPolicy, context?.cwd)
+        );
+      });
+      if (allProviderAllowed) {
+        return 'allow';
+      }
+    }
+
+    if (
+      payload.readOnly === true &&
+      (payloadPaths.length > 0 || extracted.path) &&
+      context?.isolationPolicy?.providerReadWritePaths &&
+      context.isolationPolicy.providerReadWritePaths.length > 0
+    ) {
+      const targets = payloadPaths.length > 0 ? payloadPaths : [extracted.path!];
+      const allProviderReads = targets.every((targetPath) =>
+        isProviderReadWritePath(targetPath, context.isolationPolicy, context.cwd),
+      );
+      if (allProviderReads) {
         return 'allow';
       }
     }
@@ -3025,6 +3072,7 @@ export class ApprovalGate {
       writableWorktreePaths: input.writableWorktreePaths,
       readOnlyWorktreePaths: input.readOnlyWorktreePaths,
       readOnlyExtraPaths: input.readOnlyExtraPaths,
+      providerReadWritePaths: input.providerReadWritePaths,
       conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,

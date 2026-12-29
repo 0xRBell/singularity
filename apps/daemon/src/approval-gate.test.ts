@@ -150,6 +150,179 @@ describe('ApprovalGate', () => {
     ).toBe('allow');
   });
 
+  it('auto-allows reads, writes, and shell access inside configured providerReadWritePaths for Bots and Code Sessions', async () => {
+    const geminiDir = path.join(os.homedir(), '.gemini');
+    const grokDir = path.join(os.homedir(), '.grok');
+    const brainNote = path.join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'notes.md');
+    const grokPlan = path.join(grokDir, 'plans', 'plan.md');
+    const sshKey = path.join(os.homedir(), '.ssh', 'id_rsa');
+
+    const botPolicy = {
+      workspaceRoot: '/tmp/singularity-ws',
+      appInternalRoot: '/tmp/singularity-internal',
+      botHomeDir: '/tmp/singularity-ws/bots/helper',
+      botPrivateDir: '/tmp/singularity-ws/bots/helper/private',
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir: '/tmp/singularity-ws/shared',
+      extraReadWritePaths: [],
+      providerReadWritePaths: [geminiDir, grokDir],
+    };
+
+    // Bot in strict `ask` mode still auto-allows provider dir reads and writes
+    const askBot = {
+      ...bot,
+      autonomyPolicy: { mode: 'ask' as const, rules: [] },
+    };
+    expect(
+      gate.evaluatePolicy(askBot, 'file_write', { path: brainNote }, 'Write brain note', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(askBot, 'file_write', { path: '~/.grok/plans/plan.md' }, 'Write plan', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        askBot,
+        'mcp_tool',
+        { readOnly: true, path: brainNote },
+        'Read brain note',
+        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
+      ),
+    ).toBe('allow');
+    // Unconfigured outside paths & ~/.ssh remain blocked/asked
+    expect(
+      gate.evaluatePolicy(askBot, 'file_write', { path: sshKey }, 'Write ssh', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
+    ).toBe('ask');
+
+    // Bot in `workspace_auto` allows read-only shell commands inside provider dirs (including ~/)
+    const wsAutoBot = {
+      ...bot,
+      autonomyPolicy: { mode: 'workspace_auto' as const, rules: [] },
+    };
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'shell',
+        { command: `cat "${brainNote}"` },
+        'Cat brain note',
+        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'shell',
+        { command: 'ls ~/.gemini/antigravity-cli' },
+        'List gemini dir',
+        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
+      ),
+    ).toBe('allow');
+    expect(
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'shell',
+        { command: 'cat ~/.ssh/id_rsa' },
+        'Cat ssh key',
+        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
+      ),
+    ).toBe('ask');
+
+    // Code Session in both code_default (Supervised) and code_loose (Auto)
+    const wt = '/tmp/singularity-code/worktrees/proj_1/feat-prov';
+    const baseCodeInput = {
+      cwd: wt,
+      defaultBranchesByWorktree: new Map([[wt, 'main']]),
+      currentBranchesByWorktree: new Map([[wt, 'singularity/feat-prov']]),
+      writableWorktreePaths: [wt],
+      readOnlyWorktreePaths: [],
+      providerReadWritePaths: [geminiDir, grokDir],
+    };
+
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_default',
+        category: 'file_write',
+        payload: { path: brainNote },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_default',
+        category: 'mcp_tool',
+        payload: { readOnly: true, path: grokPlan },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: `mkdir -p "${geminiDir}/scratch" && cat ~/.grok/plans/plan.md` },
+      }).outcome,
+    ).toBe('allow');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: 'cd ~/.gemini && ls' },
+      }).outcome,
+    ).toBe('allow');
+    // Still blocks ~/.ssh and other unconfigured host directories
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_loose',
+        category: 'shell',
+        payload: { command: 'cat ~/.ssh/id_rsa' },
+      }).outcome,
+    ).toBe('ask');
+    expect(
+      evaluateCodeSessionPolicy({
+        ...baseCodeInput,
+        autonomyPolicy: 'code_default',
+        category: 'file_write',
+        payload: { path: path.join(os.homedir(), '.claude', 'settings.json') },
+      }).outcome,
+    ).toBe('ask');
+
+    // End-to-end requestCodeSessionPermission must forward providerReadWritePaths and auto-approve without queueing
+    const pendingBefore = gate.pendingCount;
+    const writeDecision = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_prov_1',
+      title: 'Write Gemini brain note',
+      ...baseCodeInput,
+      autonomyPolicy: 'code_default',
+      category: 'file_write',
+      payload: { path: brainNote },
+    });
+    expect(writeDecision).toBe('approve_once');
+
+    const shellDecision = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_prov_1',
+      title: 'Inspect Grok plan',
+      ...baseCodeInput,
+      autonomyPolicy: 'code_loose',
+      category: 'shell',
+      payload: { command: 'cat ~/.grok/plans/plan.md' },
+    });
+    expect(shellDecision).toBe('approve_once');
+    expect(gate.pendingCount).toBe(pendingBefore);
+  });
+
   it('handles concurrent resolveApproval calls without double-resolution races', async () => {
     const permPromise = gate.requestPermission({
       workspaceId: 'ws_1',

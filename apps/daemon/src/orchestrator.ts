@@ -42,6 +42,7 @@ import {
   DEFAULT_SESSION_IDLE_TTL_MS,
   formatArchivedTranscript,
   makeSessionKey,
+  resolveEffectiveProviderDirs,
   resolveRealPathSafe,
   SessionPool,
   type AcpSessionHandle,
@@ -1579,7 +1580,6 @@ export class TurnOrchestrator {
       try {
       const allBots = await this.options.storage.repos.bots.list(workspaceId);
       const cwd = ws?.rootPath ? path.join(ws.rootPath, 'bots', bot.slug) : process.cwd();
-      const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot);
       const isolator =
         this.explicitIsolator ??
         createExecutionIsolator(Boolean(ws?.isolationGlobalEnabled && bot.isolationEnabled));
@@ -1596,6 +1596,10 @@ export class TurnOrchestrator {
               : Promise.resolve(undefined),
           this.options.storage.repos.projects.list(workspaceId),
         ]);
+      const providerReadWritePaths = resolveEffectiveProviderDirs(driver, profile, providerEnv);
+      const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
+        providerReadWritePaths,
+      });
 
       const systemPromptParts = composeSystemPromptParts({
         workspace: ws,
@@ -2973,9 +2977,12 @@ export class TurnOrchestrator {
       ws?.rootPath && params.attachments && params.attachments.length > 0
         ? params.attachments.map((att) => path.join(ws.rootPath, att.relativePath))
         : [];
+    const providerEnv = await this.resolveProviderEnv(workspaceId, profile);
+    const providerReadWritePaths = resolveEffectiveProviderDirs(driver, profile, providerEnv);
     const isolationPolicy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
       writableWorktreePaths: params.writableWorktreePaths,
       readOnlyWorktreePaths: params.readOnlyWorktreePaths,
+      providerReadWritePaths,
       ...(consultAttachmentReadPaths.length > 0
         ? { extraConversationReadPaths: consultAttachmentReadPaths }
         : {}),
@@ -3032,10 +3039,12 @@ export class TurnOrchestrator {
         : {}),
     });
 
-    const [mcpServers, providerEnv] = await Promise.all([
-      this.buildEffectiveMcpServers(workspaceId, bot, profile, harnessToken),
-      this.resolveProviderEnv(workspaceId, profile),
-    ]);
+    const mcpServers = await this.buildEffectiveMcpServers(
+      workspaceId,
+      bot,
+      profile,
+      harnessToken,
+    );
 
     let cancelled = false;
     let handle: AcpSessionHandle | null = null;
@@ -4339,8 +4348,11 @@ export class TurnOrchestrator {
     const cwd = ws?.rootPath
       ? path.join(ws.rootPath, 'bots', targetBot.slug)
       : process.cwd();
+    const providerEnv = await this.resolveProviderEnv(session.workspaceId, profile);
+    const providerReadWritePaths = resolveEffectiveProviderDirs(driver, profile, providerEnv);
     const isolationPolicy = await this.buildIsolationPolicy(ws, session.workspaceId, targetBot, {
       extraConversationReadPaths: delegated.readPaths,
+      providerReadWritePaths,
       conversation: targetDirectChat,
     });
     const isolator =
@@ -4390,15 +4402,12 @@ export class TurnOrchestrator {
       hopCount: nextHopCount,
     });
 
-    const [mcpServers, providerEnv] = await Promise.all([
-      this.buildEffectiveMcpServers(
-        session.workspaceId,
-        targetBot,
-        profile,
-        delegationHarnessToken,
-      ),
-      this.resolveProviderEnv(session.workspaceId, profile),
-    ]);
+    const mcpServers = await this.buildEffectiveMcpServers(
+      session.workspaceId,
+      targetBot,
+      profile,
+      delegationHarnessToken,
+    );
 
     let driverTerminal: DriverTerminalState = null;
     let handle: AcpSessionHandle | null = null;
@@ -5106,9 +5115,16 @@ export class TurnOrchestrator {
             const cwd = ws?.rootPath
               ? path.join(ws.rootPath, 'bots', bot.slug)
               : process.cwd();
+            const providerEnvForPolicy = await this.resolveProviderEnv(workspaceId, profile);
+            const providerReadWritePaths = resolveEffectiveProviderDirs(
+              driver,
+              profile,
+              providerEnvForPolicy,
+            );
             const policy = await this.buildIsolationPolicy(ws, workspaceId, bot, {
               readOnlyWorktreePaths: job.readOnlyWorktreePaths,
               extraConversationReadPaths: job.extraConversationReadPaths,
+              providerReadWritePaths,
               conversation,
             });
             const checkMode = payload.readOnly === true ? 'read' : 'write';
@@ -5603,10 +5619,17 @@ export class TurnOrchestrator {
     const userLayerRoPaths = this.options.pluginManager
       ? await this.options.pluginManager.getReadOnlyUserLayerPaths(params.workspaceId)
       : [];
+    const providerEnv = await this.resolveProviderEnv(params.workspaceId, params.profile);
+    const providerReadWritePaths = resolveEffectiveProviderDirs(
+      params.driver,
+      params.profile,
+      providerEnv,
+    );
     const requestedRoFingerprint = JSON.stringify({
       worktrees: requestedRoPaths,
       userLayer: Array.from(new Set(userLayerRoPaths.filter(Boolean))).sort(),
       conversation: Array.from(new Set((params.extraConversationReadPaths ?? []).filter(Boolean))).sort(),
+      providerDirs: Array.from(new Set(providerReadWritePaths.filter(Boolean))).sort(),
     });
     const prevRoFingerprint = this.sessionReadOnlyFingerprint.get(params.sessionKey) ?? '';
     const readOnlyPathsChanged =
@@ -5644,6 +5667,7 @@ export class TurnOrchestrator {
       {
         readOnlyWorktreePaths: requestedRoPaths,
         extraConversationReadPaths: params.extraConversationReadPaths,
+        providerReadWritePaths,
         conversation: params.conversation,
       },
     );
@@ -5655,14 +5679,12 @@ export class TurnOrchestrator {
     const [
       promptCtx,
       effectiveMcpServers,
-      providerEnv,
       channelMemberBots,
       registeredProjects,
       allProviderProfiles,
     ] = await Promise.all([
       this.buildPromptContext(params.workspace, params.workspaceId, params.bot),
       this.buildEffectiveMcpServers(params.workspaceId, params.bot, params.profile),
-      this.resolveProviderEnv(params.workspaceId, params.profile),
       params.conversation.kind === 'channel'
         ? this.resolveChannelMemberBots(params.workspaceId, params.conversation)
         : params.conversation.kind === 'thread'
@@ -6014,6 +6036,7 @@ export class TurnOrchestrator {
       writableWorktreePaths?: string[];
       readOnlyWorktreePaths?: string[];
       extraConversationReadPaths?: string[];
+      providerReadWritePaths?: string[];
       conversation?: Conversation;
     },
   ): Promise<IsolationPolicy | undefined> {
@@ -6063,6 +6086,10 @@ export class TurnOrchestrator {
       ...(writableWorktreePaths.length > 0 ? { writableWorktreePaths } : {}),
       ...(readOnlyWorktreePaths.length > 0 ? { readOnlyWorktreePaths } : {}),
       ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
+      ...(worktreeAccess?.providerReadWritePaths &&
+      worktreeAccess.providerReadWritePaths.length > 0
+        ? { providerReadWritePaths: worktreeAccess.providerReadWritePaths }
+        : {}),
       ...(conversationReadPaths.length > 0 ? { conversationReadPaths } : {}),
     };
   }

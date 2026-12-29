@@ -737,6 +737,13 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON provider_context_usage(workspace_id);
     `,
   },
+  {
+    version: 16,
+    name: '0016_provider_profile_dirs',
+    sql: `
+      ALTER TABLE provider_profiles ADD COLUMN provider_dirs_json TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

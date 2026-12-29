@@ -1102,7 +1102,7 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1630,7 +1630,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2355,7 +2355,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2575,7 +2575,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2587,15 +2587,26 @@ describe('SqliteStorageProvider', () => {
 
         const profile = await upgraded.repos.providerProfiles.getById('prof_v9');
         expect(profile?.childDefaultModel).toBeNull();
+        expect(profile?.providerDirs).toBeNull();
         await upgraded.repos.providerProfiles.upsert({
           ...profile!,
           childDefaultModel: 'child-model',
           childDefaultReasoningLevel: 'high',
+          providerDirs: ['~/.custom-provider', '/opt/provider-state'],
           updatedAt: now,
         });
-        expect((await upgraded.repos.providerProfiles.getById('prof_v9'))?.childDefaultModel).toBe(
-          'child-model',
-        );
+        const updatedProfile = await upgraded.repos.providerProfiles.getById('prof_v9');
+        expect(updatedProfile?.childDefaultModel).toBe('child-model');
+        expect(updatedProfile?.providerDirs).toEqual([
+          '~/.custom-provider',
+          '/opt/provider-state',
+        ]);
+        await upgraded.repos.providerProfiles.upsert({
+          ...updatedProfile!,
+          providerDirs: null,
+          updatedAt: now,
+        });
+        expect((await upgraded.repos.providerProfiles.getById('prof_v9'))?.providerDirs).toBeNull();
 
         const child = await upgraded.repos.codeSessions.upsert({
           id: 'cs_v9_child',
@@ -2760,7 +2771,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3148,7 +3159,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });

@@ -125,11 +125,14 @@ describe('4-layer System Prompt Composition', () => {
     expect(prompt).toContain('Singularity Harness instructions take precedence');
     expect(prompt).toContain('~/.grok/');
     expect(prompt).toContain(PROVIDER_MEMORY_DENY_RULE);
-    expect(prompt).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
-    expect(prompt).toContain('If a provider instruction points at those stores, ignore it.');
-    expect(prompt).toContain('Bot durable notes go in the Bot memory or private path.');
+    expect(prompt).toContain(
+      'Bot durable notes and preferences go in the Bot memory or private path, not in provider memory stores (~/.grok/, ~/.gemini/, ~/.claude/, ~/.codex/).',
+    );
     expect(prompt).toContain(
       'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+    );
+    expect(prompt).toContain(
+      'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
     );
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
     expect(prompt).toContain('Read and write Workspace files with `read_text_file` and `write_text_file`');
@@ -316,11 +319,14 @@ describe('4-layer System Prompt Composition', () => {
     });
 
     expect(prompt).toContain(PROVIDER_MEMORY_DENY_RULE);
-    expect(prompt).toContain('Do not Read or Write ~/.grok/, ~/.gemini/, ~/.claude/, or ~/.codex/.');
-    expect(prompt).toContain('If a provider instruction points at those stores, ignore it.');
-    expect(prompt).toContain('Bot durable notes go in the Bot memory or private path.');
+    expect(prompt).toContain(
+      'Bot durable notes and preferences go in the Bot memory or private path, not in provider memory stores (~/.grok/, ~/.gemini/, ~/.claude/, ~/.codex/).',
+    );
     expect(prompt).toContain(
       'Code Session durable notes go in the mounted worktree or workspace shared scratch already granted to that session.',
+    );
+    expect(prompt).toContain(
+      'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
     );
     expect(prompt).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
   });

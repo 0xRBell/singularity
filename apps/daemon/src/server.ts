@@ -368,7 +368,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
     routineEngine,
     routineScheduler,
     runtime,
-    onInvalidateSessions: (botId) => orchestrator.invalidateWarmSessions(botId),
+    appInternalRoot,
+    onInvalidateSessions: async (botId) => {
+      await orchestrator.invalidateWarmSessions(botId);
+      if (!botId) {
+        await codeSessionOrchestrator.invalidateWarmSessions();
+      }
+    },
     onCloseBotSessions: (botId) => orchestrator.closeSessionsForBot(botId),
   });
 
@@ -472,6 +478,13 @@ export function createDaemonContext(options: DaemonServerOptions): DaemonRuntime
       storage: options.storage,
       runtime,
       wsHub,
+      appInternalRoot,
+      onProviderDirsChanged: async () => {
+        await Promise.all([
+          orchestrator.invalidateWarmSessions(),
+          codeSessionOrchestrator.invalidateWarmSessions(),
+        ]);
+      },
       resolveProfileEnv: (workspaceId, profile) =>
         pluginManager.resolveProviderProfileEnv(workspaceId, profile),
       redactText: (text) => pluginManager.redactText(text),

@@ -209,6 +209,22 @@ function parseModelCatalog(raw: string | null | undefined): ProviderModelCatalog
   }
 }
 
+function parseProviderDirs(raw: string | null | undefined): string[] | null {
+  if (raw == null) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    if (!parsed.every((entry): entry is string => typeof entry === 'string')) {
+      return null;
+    }
+    return parsed
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+  } catch {
+    return null;
+  }
+}
+
 function toProviderProfile(
   row: typeof schema.providerProfilesTable.$inferSelect,
 ): ProviderProfile {
@@ -223,6 +239,7 @@ function toProviderProfile(
     defaultReasoningLevel: row.defaultReasoningLevel ?? null,
     childDefaultModel: row.childDefaultModel ?? null,
     childDefaultReasoningLevel: row.childDefaultReasoningLevel ?? null,
+    providerDirs: parseProviderDirs(row.providerDirsJson),
     envSecretRefs: parseJson<Record<string, string>>(row.envSecretRefsJson),
     capabilities: parseJson<DriverCapabilities>(row.capabilitiesJson),
     modelCatalog: parseModelCatalog(row.modelCatalogJson),
@@ -868,6 +885,10 @@ function buildRepositories(
           defaultReasoningLevel: profile.defaultReasoningLevel ?? null,
           childDefaultModel: profile.childDefaultModel ?? null,
           childDefaultReasoningLevel: profile.childDefaultReasoningLevel ?? null,
+          providerDirsJson:
+            profile.providerDirs !== undefined && profile.providerDirs !== null
+              ? JSON.stringify(profile.providerDirs)
+              : null,
           envSecretRefsJson: JSON.stringify(profile.envSecretRefs),
           capabilitiesJson: JSON.stringify(profile.capabilities),
           modelCatalogJson: JSON.stringify(normalizedCatalog),
@@ -888,6 +909,7 @@ function buildRepositories(
               defaultReasoningLevel: values.defaultReasoningLevel,
               childDefaultModel: values.childDefaultModel,
               childDefaultReasoningLevel: values.childDefaultReasoningLevel,
+              providerDirsJson: values.providerDirsJson,
               envSecretRefsJson: values.envSecretRefsJson,
               capabilitiesJson: values.capabilitiesJson,
               modelCatalogJson: values.modelCatalogJson,
@@ -901,6 +923,7 @@ function buildRepositories(
           defaultReasoningLevel: values.defaultReasoningLevel,
           childDefaultModel: values.childDefaultModel,
           childDefaultReasoningLevel: values.childDefaultReasoningLevel,
+          providerDirs: profile.providerDirs ?? null,
           modelCatalog: normalizedCatalog,
         };
       },

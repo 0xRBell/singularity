@@ -8,9 +8,14 @@ import type { ProviderProfile } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { extractModelCatalog } from '../config-options.js';
 import {
+  AgyDriver,
   AuthRequiredError,
+  ClaudeAcpDriver,
+  CodexAcpDriver,
   CustomAcpDriver,
   GrokDriver,
+  OpencodeDriver,
+  resolveEffectiveProviderDirs,
   SessionLoadUnsupportedError,
 } from '../driver.js';
 import type { AcpTurnEvent } from '../events.js';
@@ -259,6 +264,83 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(
       shouldHardDenyIsolatedFilesystemAccess(compactionPayload, 'file_write'),
     ).toBe(false);
+
+    // Configured providerReadWritePaths allows both read and write without hard-denying
+    const policyWithGemini: IsolationPolicy = {
+      ...policy,
+      providerReadWritePaths: [path.join(os.homedir(), '.gemini')],
+    };
+    const geminiPath = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', 'note.md');
+    const geminiWritePayload = normalizePermissionPayload({
+      category: 'file_write',
+      toolCall: {
+        toolCallId: 't-gemini-write',
+        title: 'Write artifact',
+        kind: 'edit',
+        rawInput: { path: geminiPath },
+      },
+      cwd: botHomeDir,
+      isolationPolicy: policyWithGemini,
+    });
+    expect(geminiWritePayload.outsideWorkspace).toBe(false);
+    expect(shouldHardDenyIsolatedFilesystemAccess(geminiWritePayload, 'file_write')).toBe(false);
+
+    const geminiReadPayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      toolCall: {
+        toolCallId: 't-gemini-read',
+        title: 'Read artifact',
+        kind: 'read',
+        rawInput: { path: '~/.gemini/antigravity-cli/brain/note.md' },
+      },
+      cwd: botHomeDir,
+      isolationPolicy: policyWithGemini,
+    });
+    expect(geminiReadPayload.readOnly).toBe(true);
+    expect(geminiReadPayload.outsideWorkspace).toBe(false);
+    expect(shouldHardDenyIsolatedFilesystemAccess(geminiReadPayload, 'mcp_tool')).toBe(false);
+
+    // Built-in drivers expose default provider directories and respect profile overrides
+    expect(new AgyDriver().getDefaultProviderDirs()).toEqual(['~/.gemini']);
+    expect(new ClaudeAcpDriver().getDefaultProviderDirs()).toEqual(['~/.claude']);
+    expect(new CodexAcpDriver().getDefaultProviderDirs()).toEqual(['~/.codex']);
+    expect(new GrokDriver().getDefaultProviderDirs()).toEqual(['~/.grok']);
+    expect(new OpencodeDriver().getDefaultProviderDirs()).toEqual([
+      '~/.local/share/opencode',
+      '~/.config/opencode',
+      '~/.cache/opencode',
+    ]);
+    expect(
+      new OpencodeDriver().getDefaultProviderDirs({
+        XDG_DATA_HOME: '/opt/xdg/data',
+        XDG_CONFIG_HOME: '/opt/xdg/config',
+        XDG_CACHE_HOME: '/opt/xdg/cache',
+      }),
+    ).toEqual([
+      '/opt/xdg/data/opencode',
+      '/opt/xdg/config/opencode',
+      '/opt/xdg/cache/opencode',
+    ]);
+    expect(new CustomAcpDriver().getDefaultProviderDirs()).toEqual([]);
+
+    expect(
+      resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: null }),
+    ).toEqual([path.join(os.homedir(), '.gemini')]);
+    expect(
+      resolveEffectiveProviderDirs(new AgyDriver(), {
+        providerDirs: ['~/custom-gemini', '/opt/gemini'],
+      }),
+    ).toEqual([path.join(os.homedir(), 'custom-gemini'), '/opt/gemini']);
+    expect(
+      resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: [] }),
+    ).toEqual([]);
+    expect(
+      resolveEffectiveProviderDirs(
+        new GrokDriver(),
+        { providerDirs: null },
+        { GROK_HOME: '/opt/grok-home' },
+      ),
+    ).toEqual(['/opt/grok-home']);
   });
 
   it('testConnection detects auth_required and handles ENOENT/startup crashes safely', async () => {
@@ -1000,10 +1082,12 @@ describe('ACP Session Runtime & Driver Integration', () => {
       extraReadWritePaths: [],
     };
 
+    let seenProviderPaths: string[] | undefined;
     let seenRuntimePaths: string[] | undefined;
     const recordingIsolator = {
       kind: 'macos-seatbelt' as const,
       wrapSpawn(command: string, args: string[], effectivePolicy: IsolationPolicy) {
+        seenProviderPaths = effectivePolicy.providerReadWritePaths;
         seenRuntimePaths = effectivePolicy.sandboxRuntimeWritePaths;
         return { command, args };
       },
@@ -1027,11 +1111,32 @@ describe('ACP Session Runtime & Driver Integration', () => {
     });
 
     try {
+      expect(seenProviderPaths).toContain(customGrokHome);
       expect(seenRuntimePaths).toContain(customGrokHome);
       // Original caller policy must not be mutated
+      expect(policy.providerReadWritePaths).toBeUndefined();
       expect(policy.sandboxRuntimeWritePaths).toBeUndefined();
     } finally {
       await handle.close();
+    }
+
+    // Opting out of Agent provider dir access (providerDirs: []) still keeps Seatbelt runtime write access so the CLI can boot
+    seenProviderPaths = undefined;
+    seenRuntimePaths = undefined;
+    const optOutHandle = await driver.spawnSession({
+      profile: { ...profile, providerDirs: [] },
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: recordingIsolator,
+      isolationPolicy: policy,
+      env: { GROK_HOME: customGrokHome },
+    });
+    try {
+      expect(seenProviderPaths).toBeUndefined();
+      expect(seenRuntimePaths).toContain(customGrokHome);
+    } finally {
+      await optOutHandle.close();
     }
   });
 
