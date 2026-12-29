@@ -11,7 +11,7 @@ The top-level environment containing all **Bots**, **Channels**, **Direct Chats*
 _Avoid_: Project, vault, organization
 
 **Actor**:
-A human, **Bot**, **Routine**, **Service**, or **Connector** that can send messages, trigger actions, or author records.
+A human, **Bot**, **Routine**, **Service**, **Connector**, or **Harness** that can send messages, trigger actions, or author records.
 _Avoid_: Agent, Code Session, sender, principal, entity
 
 **Bot**:
@@ -41,8 +41,16 @@ _Avoid_: Todo, todo list, task list, plan doc
 ### Agents & Projects
 
 **Agent**:
-A durable, task-scoped fresh-context worker executed by a **Provider Profile**, optionally mounting one or more **Worktrees** for repository work or running without a repository for research, analysis, writing, or MCP workflows. It may be started directly by a human on a **Project**, spawned as a child of another **Agent**, or dispatched and managed by a **Bot** (which can steer it, wake on its outcomes, and link it to a **Direct Chat**, **Channel**, or **Thread** for visibility without cluttering the Left Rail).
+A durable, task-scoped fresh-context worker executed by a **Provider Profile**, optionally mounting one or more **Worktrees** for repository work or running without a repository for research, analysis, writing, or MCP workflows. It may be started directly by a human on a **Project**, spawned as a child of another **Agent**, dispatched and managed by a **Bot** (which can steer it, wake on its outcomes, and link it to a **Direct Chat**, **Channel**, or **Thread** for visibility without cluttering the Left Rail), or invoked by an external **Harness** over MCP.
 _Avoid_: Code Session, Session, thread, chat, Consult, collaborative session, Managed Session
+
+**Harness**:
+An external MCP client application (such as Claude Desktop, Claude Code, Codex, Cursor, or Antigravity) that connects to Singularity's MCP server to create, resume, inspect, or cancel **Agents** and their **Runs**.
+_Avoid_: Client, caller, external orchestrator, MCP connection
+
+**Run**:
+A single prompt execution within an **Agent**, producing streamed output and a terminal status, addressable by ID for polling, cancellation, or MCP resource subscription.
+_Avoid_: Turn, job, task, invocation
 
 **Agent Reference**:
 A read-only pointer to an **Agent** attached to a single message in a **Direct Chat**, **Channel**, or **Thread** so a **Bot** can inspect its context.
