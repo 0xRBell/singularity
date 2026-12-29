@@ -1,6 +1,6 @@
 # Automated Browser Inspection (`singularity-browser`)
 
-**One-liner:** `packages/browser` owns the transport-agnostic CDP automation engine and `--remote-debugging-pipe` Chromium launcher; `apps/daemon` owns browser session lifecycle, URL/autonomy governance, screenshot artifacts, and the built-in `singularity-browser` **MCP Server**; the web renderer (`apps/desktop/src/renderer`) owns inline screenshot previews and browser settings. Zero Electron main-process involvement.
+**One-liner:** `packages/browser` owns the transport-agnostic CDP automation engine and `--remote-debugging-pipe` Chromium launcher; `apps/daemon` owns browser session lifecycle, URL/autonomy governance, screenshot artifacts, and the built-in `singularity-browser` **MCP Server**; the web workbench (`apps/web`) owns inline screenshot previews and browser settings. Zero Electron main-process involvement.
 **Status:** Ready
 **Depends on:** None (builds on existing internal HTTP MCP servers, `ApprovalGate`, `ImageProcessor`, and daemon HTTP/WS routes).
 **References:** [`GLOSSARY.md`](../GLOSSARY.md), [`ADR-0001`](../docs/adr/0001-decoupled-local-daemon.md), [`ADR-0003`](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [`ADR-0007`](../docs/adr/0007-attachments-live-on-the-workspace-filesystem.md), [`ADR-0019`](../docs/adr/0019-daemon-cdp-headless-browser.md), [`designs/ui-principles.md`](./ui-principles.md).
@@ -132,7 +132,7 @@ Browser Session (per ownerKey):
 - **Image resizing:** Reuse `ImageProcessor` / `createDefaultImageProcessor` from [`apps/daemon/src/attachments/image-processor.ts`](../apps/daemon/src/attachments/image-processor.ts).
 - **Artifact sweeping:** Follow [`apps/daemon/src/attachments/sweeper.ts`](../apps/daemon/src/attachments/sweeper.ts) timer + unref lifecycle pattern.
 - **Approval enforcement:** Extend [`apps/daemon/src/approval-gate.ts`](../apps/daemon/src/approval-gate.ts) (`evaluateCodeSessionPolicy` and `ApprovalGate.evaluatePolicy`) with a self-gated `singularity-browser` allowlist at the ACP transport layer (just like `CODE_GIT_SELF_GATED_TOOLS` and `isHarnessMcp`), while `BrowserMcpServer` calls `ApprovalGate` internally for origin checks.
-- **Image lightbox & Blob URL fetching:** Reuse [`AttachmentLightbox.svelte`](../apps/desktop/src/renderer/src/lib/components/chat/AttachmentLightbox.svelte) and the authenticated Blob URL pattern from [`MessageAttachments.svelte`](../apps/desktop/src/renderer/src/lib/components/chat/MessageAttachments.svelte) + [`apps/desktop/src/renderer/src/lib/api/client.ts`](../apps/desktop/src/renderer/src/lib/api/client.ts) (`DaemonClient`).
+- **Image lightbox & Blob URL fetching:** Reuse [`AttachmentLightbox.svelte`](../apps/web/src/lib/components/chat/AttachmentLightbox.svelte) and the authenticated Blob URL pattern from [`MessageAttachments.svelte`](../apps/web/src/lib/components/chat/MessageAttachments.svelte) + [`apps/web/src/lib/api/client.ts`](../apps/web/src/lib/api/client.ts) (`DaemonClient`).
 
 ### Packages / Files to Create or Modify
 
@@ -164,11 +164,11 @@ Browser Session (per ownerKey):
    - Modify `apps/daemon/src/approval-gate.ts` — self-gate `singularity-browser` at ACP transport layer (matching `singularity-code-git` / `singularity-harness`).
    - Modify `apps/daemon/src/orchestrator.ts` & `apps/daemon/src/code/code-session-orchestrator.ts` — inject `singularity-browser` MCP server when `workspace.settings.browserInspectionEnabled` is true (and for Bots, `bot.mcpOverrides['singularity-browser'] !== false`), grant read-only `conversationReadPaths` access to `<workspaceRoot>/browser-artifacts/<ownerScope>`, revoke token & close browser session on session teardown/archive/delete.
    - Modify `apps/daemon/src/system-prompt.ts` & `apps/daemon/src/code/orchestration-protocol.ts` — add concise 4-line browser inspection guidance (prefer `browser_snapshot` + `browser_inspect` + `browser_emulate` Light/Dark + `browser_screenshot`; never sleep in loops, use `browser_wait`).
-5. **`apps/desktop/src/renderer`** *(pure web UI — zero Electron main-process edits)*
-   - Modify `apps/desktop/src/renderer/src/lib/api/client.ts` — add `getBrowserStatus()` and `getBrowserArtifactBlobUrl(artifactId)`.
-   - Modify `apps/desktop/src/renderer/src/lib/turn-timeline.ts` — classify `browser_*` tools under a `'browser'` category (clean step labels like `Inspecting localhost:5173`, `Captured screenshot`) and export `extractBrowserScreenshotArtifact(call: ToolCallBlock): BrowserScreenshotArtifactMeta | null`.
-   - Modify `apps/desktop/src/renderer/src/lib/components/chat/TurnTimeline.svelte` & `ToolDrawer.svelte` — render an inline clickable screenshot thumbnail (with viewport + light/dark caption) directly under `browser_screenshot` tool calls, opening `AttachmentLightbox.svelte` on click.
-   - Modify `apps/desktop/src/renderer/src/lib/components/workbench/SettingsView.svelte` — add **Browser Inspection** toggle (`browserInspectionEnabled`), detected browser status pill (`Ready · Google Chrome` / `Not found`), and optional custom `browserExecutablePath` input.
+5. **`apps/web`** *(pure web UI — zero Electron main-process edits)*
+   - Modify `apps/web/src/lib/api/client.ts` — add `getBrowserStatus()` and `getBrowserArtifactBlobUrl(artifactId)`.
+   - Modify `apps/web/src/lib/turn-timeline.ts` — classify `browser_*` tools under a `'browser'` category (clean step labels like `Inspecting localhost:5173`, `Captured screenshot`) and export `extractBrowserScreenshotArtifact(call: ToolCallBlock): BrowserScreenshotArtifactMeta | null`.
+   - Modify `apps/web/src/lib/components/chat/TurnTimeline.svelte` & `ToolDrawer.svelte` — render an inline clickable screenshot thumbnail (with viewport + light/dark caption) directly under `browser_screenshot` tool calls, opening `AttachmentLightbox.svelte` on click.
+   - Modify `apps/web/src/lib/components/workbench/SettingsView.svelte` — add **Browser Inspection** toggle (`browserInspectionEnabled`), detected browser status pill (`Ready · Google Chrome` / `Not found`), and optional custom `browserExecutablePath` input.
 
 ### Tool Signatures (`singularity-browser` MCP Server)
 
@@ -192,7 +192,7 @@ All tools accept optional `tabId?: string` (defaults to the session's active tab
 | `browser_tabs` | `{ action: 'list' \| 'new' \| 'switch' \| 'close', tabId?: string, url?: string }` | `{ activeTabId, tabs: Array<{ tabId, url, title }> }`. |
 | `browser_close` | `{}` | `{ ok: true, closedTabs }` — closes the caller's browser session immediately. |
 
-### UI Surface (`apps/desktop/src/renderer`)
+### UI Surface (`apps/web`)
 Follow [`designs/ui-principles.md`](./ui-principles.md) (hairline borders, neutral Light/Dark surfaces, quiet chrome, zero modal popups on tool completion):
 - **TurnTimeline / ToolDrawer screenshot preview:**
   - When a completed `browser_screenshot` `tool_call` parses via `extractBrowserScreenshotArtifact`, show a compact rounded thumbnail (`max-h-44 max-w-[280px]`, `1px` `border-base-content/10`, `rounded-xl`) with a subtle mono caption (`1280×800 · dark · localhost:5173`).
@@ -220,8 +220,8 @@ Follow [`designs/ui-principles.md`](./ui-principles.md) (hairline borders, neutr
    - *Exit check:* `mise exec -- pnpm --filter @singularity/daemon build && mise exec -- pnpm --filter @singularity/daemon test` pass including end-to-end MCP tool + approval + artifact HTTP tests with a mock `BrowserHostBackend`.
 
 4. **Milestone 4 — Renderer UI (Inline Screenshot Previews & Settings)** *(depends on M1, M3; can also start pure helper work in parallel with M3 after M1)*: Add `DaemonClient` browser methods, `turn-timeline.ts` browser tool formatting + `extractBrowserScreenshotArtifact`, inline clickable screenshot thumbnails + `AttachmentLightbox` in `TurnTimeline.svelte` / `ToolDrawer.svelte`, and the `SettingsView.svelte` toggle, status badge, and optional executable path input.
-   - *Owns:* `apps/desktop/src/renderer/**`
-   - *Exit check:* `mise exec -- pnpm --filter @singularity/desktop typecheck && mise exec -- pnpm --filter @singularity/desktop test` pass + Light/Dark visual verification.
+   - *Owns:* `apps/web/**`
+   - *Exit check:* `mise exec -- pnpm --filter @singularity/web typecheck && mise exec -- pnpm --filter @singularity/web test` pass + Light/Dark visual verification.
 
 ---
 
@@ -251,5 +251,5 @@ All three must pass with zero errors or warnings.
 - `(M4)` `extractBrowserScreenshotArtifact` extracts valid metadata and ignores non-browser or malformed tool outputs; `TurnTimeline` renders loading, loaded thumbnail -> `AttachmentLightbox`, and missing-artifact fallback cleanly; `SettingsView` toggles `browserInspectionEnabled`, displays live detected browser status, and saves `browserExecutablePath`.
 
 ### Manual / Visual Checks
-- Run `apps/daemon` **standalone without Electron** (`mise exec -- pnpm dev:daemon`) + web UI (`mise exec -- pnpm --filter @singularity/desktop dev:web`) in a normal browser, confirm Settings shows `Ready · <detected Chromium>` and an **Agent** can run `browser_navigate`, `browser_emulate({ colorScheme: 'dark' })`, `browser_snapshot`, `browser_inspect`, and `browser_screenshot` end-to-end with zero focus stealing and clean Chromium process exit after idle/shutdown.
+- Run `apps/daemon` **standalone without Electron** (`mise exec -- pnpm dev:daemon`) + web UI (`mise exec -- pnpm dev:web`, or open the daemon-served UI directly on `http://127.0.0.1:43010`) in a normal browser, confirm Settings shows `Ready · <detected Chromium>` and an **Agent** can run `browser_navigate`, `browser_emulate({ colorScheme: 'dark' })`, `browser_snapshot`, `browser_inspect`, and `browser_screenshot` end-to-end with zero focus stealing and clean Chromium process exit after idle/shutdown.
 - Visually inspect the rendered inline screenshot thumbnail, `AttachmentLightbox`, and Settings controls in both **Light** (`singularity-light`) and **Dark** (`singularity-dark`) themes (using `singularity-browser` itself once built).

@@ -14,6 +14,7 @@ import {
   initWorkspaceFilesystem,
   type StorageProvider,
 } from '@singularity/storage';
+import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
 export type StopAllResult =
@@ -26,6 +27,7 @@ export type StopAllResult =
 
 export interface SystemRoutesOptions {
   storage: StorageProvider;
+  wsHub?: WsHub;
   version: string;
   startedAt: number;
   buildMtimeMs?: number;
@@ -143,6 +145,7 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
     if (options.onSettingsUpdated) {
       await options.onSettingsUpdated();
     }
+    options.wsHub?.broadcast(saved.id, 'workspace.settings_updated', { workspace: saved });
     return c.json(saved);
   });
 

@@ -130,9 +130,14 @@ function waitForWsEvent(
   });
 }
 
-async function connectWs(url: string): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
+async function connectWs(
+  url: string,
+  token: string,
+): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
   const events: WsEventEnvelope[] = [];
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   ws.on('message', (data) => {
     const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
     if (typeof parsed.seq === 'number') {
@@ -729,8 +734,8 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
       })
     ).json()) as Conversation;
 
-    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     // 1. Turn 1 crashes mid-stream -> must become 'interrupted' with preserved partial text & reason
     const t1 = (await (

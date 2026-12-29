@@ -118,9 +118,14 @@ function createRuntime(driver: ProviderDriver): ProviderRuntimeAdapter {
   };
 }
 
-async function connectWs(url: string): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
+async function connectWs(
+  url: string,
+  token: string,
+): Promise<{ ws: WebSocket; events: WsEventEnvelope[] }> {
   const events: WsEventEnvelope[] = [];
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   ws.on('message', (data) => {
     const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
     if (typeof parsed.seq === 'number') {
@@ -259,8 +264,8 @@ describe('Attachment orchestrator delivery', () => {
     expect(silent.status).toBe(201);
     expect(prompts).toHaveLength(0);
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
     const mentioned = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${channel.id}/messages`, {
         method: 'POST',
@@ -314,8 +319,8 @@ describe('Attachment orchestrator delivery', () => {
     ).json()) as Conversation;
 
     const attachment = await uploadPng(dm.id);
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
     const sent = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${dm.id}/messages`, {
         method: 'POST',
@@ -391,8 +396,8 @@ describe('Attachment orchestrator delivery', () => {
     ).json()) as Conversation;
     const attachment = await uploadPng(dm.id, 'notes.png');
 
-    const wsUrl = daemon!.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
     const sent = (await (
       await fetch(`${daemon!.url}/api/v1/conversations/${dm.id}/messages`, {
         method: 'POST',

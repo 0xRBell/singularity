@@ -207,6 +207,8 @@ export class WebhookReceiverServer {
     this.server = null;
     await new Promise<void>((resolve) => {
       srv.close(() => resolve());
+      srv.closeIdleConnections?.();
+      srv.closeAllConnections?.();
     });
   }
 

@@ -6,6 +6,8 @@ import {
   ApprovalCategorySchema,
   ApprovalSchema,
   ArchiveCodeSessionInputSchema,
+  AuthSessionResultSchema,
+  AuthStatusResponseSchema,
   AutonomyPolicySchema,
   BotAvatarSchema,
   BotCycleLimitReachedPayloadSchema,
@@ -39,6 +41,7 @@ import {
   UpdateBotInputSchema,
   ConversationSchema,
   CreateBotInputSchema,
+  CreateAuthSessionInputSchema,
   CreateCodeSessionInputSchema,
   CreateConversationInputSchema,
   CreateMcpServerInputSchema,
@@ -52,6 +55,7 @@ import {
   DirtyWorktreeInfoSchema,
   DiscoveredSkillSchema,
   DriverCapabilitiesSchema,
+  ExchangeBootstrapCodeInputSchema,
   GenerateBotAvatarInputSchema,
   GenerateBotAvatarResponseSchema,
   GetCodeSessionResponseSchema,
@@ -129,6 +133,7 @@ import {
   WebhookIngressStatusSchema,
   WorkspaceSchema,
   WorkspaceSettingsSchema,
+  WorkspaceSettingsUpdatedPayloadSchema,
   WorktreeDiffResponseSchema,
   WorktreeFileEntrySchema,
   WorktreeOriginSchema,
@@ -1975,5 +1980,79 @@ describe('@singularity/contracts Phase 1 schemas', () => {
         run: gardenRun,
       }).run.id,
     ).toBe('mg_1');
+  });
+
+  it('validates daemon-served UI auth contracts and workspace.settings_updated WS event', () => {
+    expect(CreateAuthSessionInputSchema.parse({ token: '  abc123  ' })).toEqual({
+      token: 'abc123',
+    });
+    expect(CreateAuthSessionInputSchema.safeParse({ token: '   ' }).success).toBe(false);
+
+    expect(ExchangeBootstrapCodeInputSchema.parse({ code: '  bstrap_0123  ' })).toEqual({
+      code: 'bstrap_0123',
+    });
+    expect(ExchangeBootstrapCodeInputSchema.safeParse({ code: '' }).success).toBe(false);
+
+    expect(
+      AuthSessionResultSchema.parse({
+        ok: true,
+        expiresAt: now,
+      }),
+    ).toEqual({
+      ok: true,
+      expiresAt: now,
+    });
+    expect(
+      AuthSessionResultSchema.safeParse({ ok: false, expiresAt: now }).success,
+    ).toBe(false);
+    expect(
+      AuthSessionResultSchema.safeParse({ ok: true, expiresAt: 'not-a-date' }).success,
+    ).toBe(false);
+
+    const status = AuthStatusResponseSchema.parse({
+      authenticated: true,
+      mode: 'cookie',
+      actor: { kind: 'human', id: 'local-owner' },
+      workspaceId: 'ws_default',
+    });
+    expect(status.mode).toBe('cookie');
+    expect(
+      AuthStatusResponseSchema.parse({
+        authenticated: true,
+        mode: 'bearer',
+        actor: { kind: 'human', id: 'local-owner' },
+        workspaceId: 'ws_default',
+      }).mode,
+    ).toBe('bearer');
+    expect(
+      AuthStatusResponseSchema.safeParse({
+        authenticated: false,
+        mode: 'cookie',
+        actor: { kind: 'human', id: 'local-owner' },
+        workspaceId: 'ws_default',
+      }).success,
+    ).toBe(false);
+    expect(
+      AuthStatusResponseSchema.safeParse({
+        authenticated: true,
+        mode: 'query',
+        actor: { kind: 'human', id: 'local-owner' },
+        workspaceId: 'ws_default',
+      }).success,
+    ).toBe(false);
+
+    expect(WsEventTypeSchema.parse('workspace.settings_updated')).toBe(
+      'workspace.settings_updated',
+    );
+    const workspace = WorkspaceSchema.parse({
+      id: 'ws_default',
+      name: 'Singularity',
+      rootPath: '/Users/dev/Singularity',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(
+      WorkspaceSettingsUpdatedPayloadSchema.parse({ workspace }).workspace.id,
+    ).toBe('ws_default');
   });
 });

@@ -154,10 +154,13 @@ function waitForWsEvent(
 
 async function connectWs(
   url: string,
+  token: string,
 ): Promise<{ ws: WebSocket; events: WsEventEnvelope[]; rawFrames: unknown[] }> {
   const events: WsEventEnvelope[] = [];
   const rawFrames: unknown[] = [];
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   ws.on('message', (data) => {
     const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
     rawFrames.push(parsed);
@@ -470,8 +473,8 @@ describe('Daemon Control Plane API', () => {
     expect(reuseConvRes.status).toBe(200);
     expect(((await reuseConvRes.json()) as Conversation).id).toBe(conv.id);
 
-    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     // 5. Send message -> streaming + inline approval
     const sendRes = await fetch(
@@ -523,14 +526,14 @@ describe('Daemon Control Plane API', () => {
     expect(msgsBody.messages[1]?.blocks.some((b) => b.kind === 'thought')).toBe(true);
 
     // 6. Test WS ?afterSeq replay ordering & sequence_reset
-    const replay = await connectWs(`${wsUrl}&afterSeq=1`);
+    const replay = await connectWs(`${wsUrl}?afterSeq=1`, token);
     await waitForWsEvent(replay.events, (e) => e.type === 'turn.completed');
     expect(replay.events.every((e) => e.seq > 1)).toBe(true);
     for (let i = 1; i < replay.events.length; i += 1) {
       expect(replay.events[i]!.seq).toBeGreaterThan(replay.events[i - 1]!.seq);
     }
 
-    const futureReplay = await connectWs(`${wsUrl}&afterSeq=99999`);
+    const futureReplay = await connectWs(`${wsUrl}?afterSeq=99999`, token);
     await new Promise((r) => setTimeout(r, 50));
     expect(futureReplay.rawFrames).toContainEqual(
       expect.objectContaining({ type: 'resync_required', reason: 'sequence_reset' }),
@@ -657,8 +660,8 @@ describe('Daemon Control Plane API', () => {
       })
     ).json()) as Conversation;
 
-    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     // 1. Start Turn 1 -> blocks on approval -> cancelTurn expires approval & interrupts turn
     const t1Res = (await (
@@ -917,8 +920,8 @@ describe('Daemon Control Plane API', () => {
     expect(page3.nextCursor).toBeNull();
 
     // 2. Verify workspace_auto auto-approves inside bot home and prompts for outside workspace
-    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
       method: 'POST',
@@ -1238,8 +1241,8 @@ describe('Daemon Control Plane API', () => {
       })
     ).json()) as Conversation;
 
-    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + `/api/v1/ws?token=${token}`;
-    const { ws, events } = await connectWs(wsUrl);
+    const wsUrl = runningDaemon.url.replace('http://', 'ws://') + '/api/v1/ws';
+    const { ws, events } = await connectWs(wsUrl, token);
 
     await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
       method: 'POST',

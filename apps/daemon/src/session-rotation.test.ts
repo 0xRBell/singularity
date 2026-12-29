@@ -962,8 +962,10 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     });
 
     const rotatedEvents: WsEventEnvelope[] = [];
-    const wsUrl = `${daemon.url.replace(/^http/, 'ws')}/api/v1/ws?token=${token}`;
-    const ws = new WebSocket(wsUrl);
+    const wsUrl = `${daemon.url.replace(/^http/, 'ws')}/api/v1/ws`;
+    const ws = new WebSocket(wsUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     ws.on('message', (data) => {
       const parsed = JSON.parse(data.toString('utf8')) as WsEventEnvelope;
       if (parsed.type === 'session.rotated') {

@@ -1,8 +1,10 @@
 import type { Context } from 'hono';
-import type { RequestContext } from '../auth.js';
+import type { RequestContext, SessionCookieClaims } from '../auth.js';
 
 export type DaemonAppVariables = {
   requestContext: RequestContext;
+  validatedHost?: string;
+  sessionCookieClaims?: SessionCookieClaims;
 };
 
 export type DaemonAppEnv = {

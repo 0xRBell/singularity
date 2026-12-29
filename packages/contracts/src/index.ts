@@ -1,4 +1,5 @@
 export * from './common.js';
+export * from './auth.js';
 export * from './checklists.js';
 export * from './providers.js';
 export * from './usage.js';

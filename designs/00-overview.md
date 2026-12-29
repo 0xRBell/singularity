@@ -20,22 +20,27 @@ Singularity is a local-first, macOS-first collaborative desktop workbench where 
 
 ## 2. High-Level System Architecture
 
-Singularity splits into a headless local daemon (`apps/daemon`) and an Electron desktop client (`apps/desktop`), inspired by T3 Code's server/client separation ([ADR-0001](../docs/adr/0001-decoupled-local-daemon.md)).
+Singularity splits into a headless local daemon (`apps/daemon`) that directly serves the standalone Svelte 5 workbench (`apps/web`) over HTTP, paired with a thin optional Electron desktop shell (`apps/desktop`) ([ADR-0001](../docs/adr/0001-decoupled-local-daemon.md), [ADR-0021](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md)).
 
 ```mermaid
 flowchart TB
-    subgraph Desktop["apps/desktop (Electron + Svelte 5 + daisyUI v5)"]
-        UI["Svelte 5 Workbench UI"]
-        Tray["macOS Menu Bar Tray & Lifecycle Shell"]
-        Preload["Typed Preload Bridge"]
+    subgraph Web["apps/web (Vite + Svelte 5 + daisyUI v5)"]
+        UI["Svelte 5 Workbench UI\n(Served by Daemon on :43010)"]
+        Bridge["desktopBridge Adapter"]
+    end
+
+    subgraph Desktop["apps/desktop (Thin Electron Shell)"]
+        Win["BrowserWindow -> Daemon URL"]
+        Tray["macOS Menu Bar Tray & Direct WS Sync"]
+        Preload["Minimal Typed Preload Bridge"]
     end
 
     subgraph Daemon["apps/daemon (Headless Local Control Plane)"]
-        API["HTTP + WebSocket API\n(Pluggable Auth Middleware)"]
+        API["HTTP + WebSocket API & Static UI\n(Pluggable Auth + HttpOnly Cookie)"]
         Orch["Conversation & @mention\nOrchestrator"]
         ACP["ACP Manager & Driver Registry\n(packages/acp)"]
         Plug["Plugin, MCP, Skill &\nHook Manager (packages/plugins)"]
-        Rout["Routine Scheduler &\nWebhook Receiver"]
+        Rout["Routine Scheduler &\nWebhook Receiver (:43020)"]
         Sup["Process Supervisor\n(Always-On Services)"]
         Appr["Autonomy Policy &\nApproval Queue"]
         Repo["Storage Repositories\n(packages/storage)"]
@@ -51,8 +56,10 @@ flowchart TB
         Tunnel["Optional Tunnel Ingress\n(Cloudflare / Tailscale / ngrok)"]
     end
 
-    UI <-->|"HTTP / WebSocket"| API
-    Tray -->|"Spawn / Health / Launchd"| Daemon
+    UI <-->|"Same-Origin HTTP / WS"| API
+    Win -.->|"Loads + Seeds Cookie"| UI
+    Tray <-->|"Bearer HTTP / WS + Lifecycle"| API
+    Bridge -.->|"Optional Native Hooks"| Preload
     API --> Orch
     API --> Appr
     API --> Rout
@@ -92,8 +99,9 @@ singularity/
 ├── .agents/
 │   └── references/                 # Vendored agent references (e.g. svelte-5-llms.txt)
 ├── apps/
-│   ├── daemon/                     # Headless Node/TS control plane server
-│   └── desktop/                    # electron-vite + Svelte 5 + daisyUI v5 app
+│   ├── daemon/                     # Headless Node/TS control plane server + static UI host
+│   ├── web/                        # Standalone Vite + Svelte 5 + daisyUI v5 workbench UI
+│   └── desktop/                    # Thin Electron shell (main + preload + tray + packaging)
 ├── packages/
 │   ├── contracts/                  # Shared Zod schemas, domain types, HTTP/WS wire contracts
 │   ├── storage/                    # Swappable Repository interfaces + default SQLite adapter
@@ -108,8 +116,9 @@ singularity/
 
 - `packages/contracts` has **zero** internal dependencies (pure TypeScript + Zod).
 - `packages/storage`, `packages/acp`, and `packages/plugins` depend only on `packages/contracts` (never on `apps/daemon` or Electron).
-- `apps/daemon` composes `packages/*` and has **zero** Electron imports so it can run headless via CLI or `launchd`.
-- `apps/desktop` depends only on `packages/contracts` (for typed HTTP/WS client bindings) and never touches SQLite or ACP subprocesses directly.
+- `apps/daemon` composes `packages/*`, serves `apps/web/dist` on `:43010`, and has **zero** Electron imports so it can run headless via CLI or `launchd`.
+- `apps/web` depends only on `packages/contracts` (for typed HTTP/WS client bindings), has **zero** Electron imports, and feature-detects optional desktop capabilities via `desktopBridge`.
+- `apps/desktop` is a thin Electron shell (`main` + `preload` + packaging) that depends only on `packages/contracts` (plus `ws` for direct main-process tray sync) and never touches SQLite or ACP subprocesses directly.
 
 ---
 
@@ -121,7 +130,7 @@ Even though v1 is strictly single-user local-first, three lightweight seams are 
 
 1. **Workspace Scoping**: Every persistent record carries a `workspaceId` (defaulting to a single local **Workspace** in v1).
 2. **Typed Actor Identity**: Every message, **Approval**, **Routine** run, and audit event references a typed `ActorRef` (`{ kind: 'human' | 'bot' | 'routine' | 'service' | 'connector', id: string }`) instead of hardcoding a boolean `isUser` flag.
-3. **Pluggable Daemon Auth Middleware**: All HTTP/WS routes pass through an `AuthMiddleware` that resolves a `RequestContext` (`actorId`, `workspaceId`, `scopes`). In v1, the desktop app authenticates automatically using a locally generated bearer token stored in `~/.singularity/daemon.token` (mode `0600`). Multi-user OAuth/JWT or remote pairing swaps only the middleware implementation.
+3. **Pluggable Daemon Auth Middleware**: All HTTP/WS routes pass through an `AuthMiddleware` that resolves a `RequestContext` (`actorId`, `workspaceId`, `scopes`). In v1, CLI/Electron main clients authenticate with a locally generated bearer token stored in `~/.singularity/daemon.token` (mode `0600`), while browsers and Electron's `BrowserWindow` authenticate via an `HttpOnly; SameSite=Strict` HMAC-SHA256 session cookie derived from `daemon.token` ([ADR-0021](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md)). Multi-user OAuth/JWT or remote pairing swaps only the middleware implementation.
 
 ### 4.2 OS-Abstraction Seams (macOS-First, Portable Core)
 
@@ -156,6 +165,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | [`ui-principles.md`](./ui-principles.md) | Visual principles, tokens, type, motion, interaction, **Bot** work, and UI anti-patterns |
 | [`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md) | **Implemented.** **Bot** memory lifecycle, **Session Rotation**, ephemeral **Routine** runs, **Memory Gardening**, and Warm search MCP tools |
 | [`browser-inspection.md`](./browser-inspection.md) | **Ready.** Built-in automated browser inspection (`singularity-browser`, `packages/browser`, daemon-owned headless Chromium via CDP pipe) |
+| [`daemon-served-ui.md`](./daemon-served-ui.md) | **Implemented.** Standalone `apps/web` served by `apps/daemon` on `:43010`, HMAC `HttpOnly` cookie session auth, and thin Electron shell (SIN-13) |
 
 ### Archive
 
@@ -165,4 +175,4 @@ Completed implementation specs live in [`archive/`](./archive/). Do not read tha
 
 ## 6. Implementation Status
 
-Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, chat **Attachments**, and **Bot** memory lifecycle / **Session Rotation** ([`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md)) are implemented. Completed historical specs live in [`archive/`](./archive/).
+Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, chat **Attachments**, **Bot** memory lifecycle / **Session Rotation** ([`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md)), and the daemon-served standalone web UI & thin Electron shell ([`daemon-served-ui.md`](./daemon-served-ui.md)) are implemented. Completed historical specs live in [`archive/`](./archive/).

@@ -7,45 +7,60 @@ import {
   defaultDaemonEntryCandidates,
   resolveDaemonPort,
 } from './daemon-lifecycle';
+import { DaemonSyncClient } from './daemon-sync';
+import {
+  isAllowedWindowNavigation,
+  resolveAuthoritativeWorkspaceRoot,
+  resolveTargetWorkbenchUrl,
+  seedWindowSessionCookie,
+  type SeedWindowSessionCookieResult,
+} from './shell-helpers';
 import { SingularityTray } from './tray';
-import type { TrayAction, TrayStateSnapshot } from './tray-model';
+import type { TrayAction } from './tray-model';
 
 const APP_NAME = 'Singularity';
+const OFFLINE_HTML_PATH = path.join(__dirname, 'offline.html');
 
 if (process.platform === 'darwin') {
   app.setName(APP_NAME);
 }
 
 let mainWindow: BrowserWindow | null = null;
+let windowShowingOffline = false;
+let workbenchLoaded = false;
+let pendingTrayNavigateAction: Extract<TrayAction, { type: 'navigate' }> | null = null;
 let tray: SingularityTray | null = null;
 let daemonManager: DaemonLifecycleManager | null = null;
+let daemonSync: DaemonSyncClient | null = null;
+let activeDaemonPort = resolveDaemonPort();
 let isQuitting = false;
 let healthPollTimer: ReturnType<typeof setInterval> | null = null;
 
-function readLocalDaemonConfig(): {
-  url: string;
-  token: string | null;
-  defaultWorkspacePath: string;
-} {
-  const port = resolveDaemonPort();
+function readLocalDaemonToken(): string | null {
   const internalRoot =
     process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
   const tokenPath = path.join(internalRoot, 'daemon.token');
 
-  let token: string | null = null;
   try {
     if (fs.existsSync(tokenPath)) {
-      token = fs.readFileSync(tokenPath, 'utf8').trim() || null;
+      return fs.readFileSync(tokenPath, 'utf8').trim() || null;
     }
   } catch {
-    token = null;
+    return null;
   }
+  return null;
+}
 
-  return {
-    url: `http://127.0.0.1:${port}`,
-    token,
-    defaultWorkspacePath: path.join(os.homedir(), 'Singularity'),
-  };
+function getDaemonBaseUrl(port = activeDaemonPort): string {
+  return `http://127.0.0.1:${port}`;
+}
+
+function getTargetWorkbenchUrl(port = activeDaemonPort): string {
+  return resolveTargetWorkbenchUrl(port, process.env.ELECTRON_RENDERER_URL);
+}
+
+function getTargetOrigin(port = activeDaemonPort): string {
+  return new URL(getTargetWorkbenchUrl(port)).origin;
 }
 
 function isSafeExternalUrl(rawUrl: string): boolean {
@@ -57,24 +72,12 @@ function isSafeExternalUrl(rawUrl: string): boolean {
   }
 }
 
-async function resolveAuthoritativeWorkspaceRoot(): Promise<string | null> {
-  const cfg = readLocalDaemonConfig();
-  if (!cfg.token) return null;
-  try {
-    const res = await fetch(`${cfg.url}/api/v1/workspace`, {
-      headers: { Authorization: `Bearer ${cfg.token}` },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { workspace?: { rootPath?: unknown } };
-    return typeof data.workspace?.rootPath === 'string' ? data.workspace.rootPath : null;
-  } catch {
-    return null;
-  }
-}
-
 async function resolveSafeWorkspaceRevealTarget(relativePath: string): Promise<string | null> {
   if (!relativePath || relativePath.includes('\0')) return null;
-  const workspaceRoot = await resolveAuthoritativeWorkspaceRoot();
+  const workspaceRoot = await resolveAuthoritativeWorkspaceRoot({
+    daemonUrl: getDaemonBaseUrl(),
+    token: readLocalDaemonToken(),
+  });
   if (!workspaceRoot) return null;
   try {
     const canonicalRoot = fs.realpathSync(workspaceRoot);
@@ -92,16 +95,67 @@ async function resolveSafeWorkspaceRevealTarget(relativePath: string): Promise<s
   }
 }
 
-function isAllowedRendererNavigation(targetUrl: string): boolean {
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devUrl) {
-    try {
-      return new URL(targetUrl).origin === new URL(devUrl).origin;
-    } catch {
-      return false;
-    }
+async function seedCookieForWindow(
+  win: BrowserWindow,
+  port = activeDaemonPort,
+): Promise<SeedWindowSessionCookieResult> {
+  const token = readLocalDaemonToken();
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Local daemon token not found (~/.singularity/daemon.token).',
+    };
   }
-  return targetUrl.startsWith('file://');
+
+  return seedWindowSessionCookie({
+    daemonUrl: getDaemonBaseUrl(port),
+    targetOrigin: getTargetOrigin(port),
+    token,
+    setCookie: (details) => win.webContents.session.cookies.set(details),
+  });
+}
+
+async function loadOfflinePage(
+  win: BrowserWindow,
+  errorMessage?: string | null,
+): Promise<void> {
+  if (win.isDestroyed()) return;
+  windowShowingOffline = true;
+  workbenchLoaded = false;
+  try {
+    await win.loadFile(
+      OFFLINE_HTML_PATH,
+      errorMessage ? { query: { error: errorMessage } } : undefined,
+    );
+  } catch {
+    // Ignore secondary load failures if window closed mid-load
+  }
+}
+
+async function loadWorkbenchInWindow(
+  win: BrowserWindow,
+  port = activeDaemonPort,
+): Promise<{ ok: boolean; error?: string }> {
+  if (win.isDestroyed()) return { ok: false, error: 'Main window was closed.' };
+
+  workbenchLoaded = false;
+  const seeded = await seedCookieForWindow(win, port);
+  if (!seeded.ok) {
+    const error = seeded.error ?? 'Failed to authenticate with local daemon.';
+    await loadOfflinePage(win, error);
+    return { ok: false, error };
+  }
+
+  windowShowingOffline = false;
+  try {
+    await win.loadURL(getTargetWorkbenchUrl(port));
+    return { ok: true };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to load Singularity workbench.';
+    await loadOfflinePage(win, message);
+    return { ok: false, error: message };
+  }
 }
 
 function showMainWindow(): BrowserWindow {
@@ -134,22 +188,35 @@ function dispatchTrayAction(action: TrayAction): void {
       break;
     case 'navigate': {
       const win = showMainWindow();
-      win.webContents.send('singularity:tray-action', action);
+      if (workbenchLoaded && !windowShowingOffline && !win.webContents.isLoadingMainFrame()) {
+        win.webContents.send('singularity:tray-action', action);
+      } else {
+        pendingTrayNavigateAction = action;
+      }
       break;
     }
     case 'stop_all': {
-      const win = showMainWindow();
-      win.webContents.send('singularity:tray-action', action);
+      void daemonSync?.stopAll();
       break;
     }
     case 'restart_daemon': {
       if (daemonManager) {
         tray?.update({ daemonOnline: false, daemonMode: 'starting' });
-        void daemonManager.restart().then((status) => {
+        void daemonManager.restart().then(async (status) => {
           tray?.update({
             daemonOnline: status.online,
             daemonMode: status.mode,
           });
+          if (status.online) {
+            void daemonSync?.refreshNow();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              if (windowShowingOffline) {
+                await loadWorkbenchInWindow(mainWindow);
+              } else {
+                await seedCookieForWindow(mainWindow);
+              }
+            }
+          }
         });
       }
       break;
@@ -216,10 +283,35 @@ function createWindow(): BrowserWindow {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedRendererNavigation(url)) {
+    if (!isAllowedWindowNavigation(url, getTargetOrigin(), OFFLINE_HTML_PATH)) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) {
         void shell.openExternal(url);
+      }
+    }
+  });
+
+  win.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return;
+      if (validatedURL.startsWith('file://')) return;
+      const reason = errorDescription
+        ? `Could not load Singularity workbench (${errorDescription}).`
+        : 'Could not load Singularity workbench.';
+      void loadOfflinePage(win, reason);
+    },
+  );
+
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    const currentUrl = win.webContents.getURL();
+    if (!windowShowingOffline && currentUrl && !currentUrl.startsWith('file://')) {
+      workbenchLoaded = true;
+      if (pendingTrayNavigateAction) {
+        const queued = pendingTrayNavigateAction;
+        pendingTrayNavigateAction = null;
+        win.webContents.send('singularity:tray-action', queued);
       }
     }
   });
@@ -249,64 +341,19 @@ function createWindow(): BrowserWindow {
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      windowShowingOffline = false;
+      workbenchLoaded = false;
     }
   });
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  const status = daemonManager?.getStatus();
+  if (status?.online) {
+    void loadWorkbenchInWindow(win);
   } else {
-    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    void loadOfflinePage(win, status?.lastError ?? 'Local daemon is offline.');
   }
 
   return win;
-}
-
-function sanitizeTrayPatch(raw: unknown): Partial<TrayStateSnapshot> {
-  if (!raw || typeof raw !== 'object') return {};
-  const obj = raw as Record<string, unknown>;
-  const patch: Partial<TrayStateSnapshot> = {};
-
-  if (typeof obj.daemonOnline === 'boolean') patch.daemonOnline = obj.daemonOnline;
-  if (typeof obj.pendingApprovals === 'number') {
-    patch.pendingApprovals = Math.max(0, Math.floor(obj.pendingApprovals));
-  }
-  if (typeof obj.enabledRoutines === 'number') {
-    patch.enabledRoutines = Math.max(0, Math.floor(obj.enabledRoutines));
-  }
-  if (typeof obj.totalRoutines === 'number') {
-    patch.totalRoutines = Math.max(0, Math.floor(obj.totalRoutines));
-  }
-  if (typeof obj.runningServices === 'number') {
-    patch.runningServices = Math.max(0, Math.floor(obj.runningServices));
-  }
-  if (typeof obj.crashedServices === 'number') {
-    patch.crashedServices = Math.max(0, Math.floor(obj.crashedServices));
-  }
-  if (typeof obj.totalServices === 'number') {
-    patch.totalServices = Math.max(0, Math.floor(obj.totalServices));
-  }
-  if (typeof obj.keepDaemonOnQuit === 'boolean') {
-    patch.keepDaemonOnQuit = obj.keepDaemonOnQuit;
-    daemonManager?.setKeepDaemonOnQuit(obj.keepDaemonOnQuit);
-  }
-  if (Array.isArray(obj.services)) {
-    patch.services = obj.services
-      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
-      .slice(0, 12)
-      .map((s) => ({
-        id: String(s.id ?? ''),
-        name: String(s.name ?? 'Service'),
-        runtimeStatus:
-          s.runtimeStatus === 'running' ||
-          s.runtimeStatus === 'starting' ||
-          s.runtimeStatus === 'crashed'
-            ? s.runtimeStatus
-            : 'stopped',
-        assignedPort: typeof s.assignedPort === 'number' ? s.assignedPort : null,
-      }));
-  }
-
-  return patch;
 }
 
 app.whenReady().then(async () => {
@@ -318,23 +365,46 @@ app.whenReady().then(async () => {
     }
   }
 
-  const port = resolveDaemonPort();
+  activeDaemonPort = resolveDaemonPort();
   daemonManager = new DaemonLifecycleManager({
-    port,
+    port: activeDaemonPort,
     daemonEntryCandidates: defaultDaemonEntryCandidates(__dirname),
   });
 
-  tray = new SingularityTray(port, dispatchTrayAction);
+  tray = new SingularityTray(activeDaemonPort, dispatchTrayAction);
   tray.init();
 
-  ipcMain.handle('singularity:get-daemon-config', () => readLocalDaemonConfig());
+  daemonSync = new DaemonSyncClient({
+    baseUrl: getDaemonBaseUrl(activeDaemonPort),
+    readToken: readLocalDaemonToken,
+    onStateChange: (patch) => {
+      tray?.update(patch);
+    },
+    onKeepDaemonOnQuitChange: (keep) => {
+      daemonManager?.setKeepDaemonOnQuit(keep);
+    },
+    onAuthRotated: () => {
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) return;
+      if (windowShowingOffline) {
+        void loadWorkbenchInWindow(win);
+      } else {
+        void seedCookieForWindow(win).then((res) => {
+          if (res.ok && !win.isDestroyed()) {
+            win.webContents.reload();
+          }
+        });
+      }
+    },
+  });
+
   ipcMain.handle('singularity:get-daemon-status', async () => {
     if (!daemonManager) {
       return {
         online: false,
         mode: 'offline',
-        port,
-        url: `http://127.0.0.1:${port}`,
+        port: activeDaemonPort,
+        url: getDaemonBaseUrl(activeDaemonPort),
         pid: null,
         keepDaemonOnQuit: true,
         lastError: null,
@@ -345,6 +415,7 @@ app.whenReady().then(async () => {
     tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
     return status;
   });
+
   ipcMain.handle('singularity:restart-daemon', async () => {
     if (!daemonManager) {
       throw new Error('Daemon manager not initialized');
@@ -352,12 +423,46 @@ app.whenReady().then(async () => {
     tray?.update({ daemonOnline: false, daemonMode: 'starting' });
     const status = await daemonManager.restart();
     tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
+    if (status.online) {
+      void daemonSync?.refreshNow();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (windowShowingOffline) {
+          await loadWorkbenchInWindow(mainWindow);
+        } else {
+          await seedCookieForWindow(mainWindow);
+        }
+      }
+    }
     return status;
   });
-  ipcMain.handle('singularity:update-tray-state', (_event, rawPatch: unknown) => {
-    const patch = sanitizeTrayPatch(rawPatch);
-    tray?.update(patch);
+
+  ipcMain.handle('singularity:retry-load-workbench', async () => {
+    if (!daemonManager) {
+      throw new Error('Daemon manager not initialized');
+    }
+    tray?.update({ daemonOnline: false, daemonMode: 'starting' });
+    const alreadyHealthy = await daemonManager.checkHealth();
+    const status = alreadyHealthy
+      ? daemonManager.getStatus()
+      : await daemonManager.restart();
+    tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
+    if (status.online) {
+      void daemonSync?.refreshNow();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const loaded = await loadWorkbenchInWindow(mainWindow);
+        if (!loaded.ok) {
+          return {
+            ...status,
+            online: false,
+            mode: 'error',
+            lastError: loaded.error ?? status.lastError,
+          };
+        }
+      }
+    }
+    return status;
   });
+
   ipcMain.handle('singularity:set-launch-at-login', (_event, enabled: unknown) => {
     const next = Boolean(enabled);
     try {
@@ -367,6 +472,7 @@ app.whenReady().then(async () => {
       return false;
     }
   });
+
   ipcMain.handle('singularity:quit-app', (_event, opts?: { keepDaemonOnQuit?: boolean }) => {
     if (typeof opts?.keepDaemonOnQuit === 'boolean') {
       daemonManager?.setKeepDaemonOnQuit(opts.keepDaemonOnQuit);
@@ -375,6 +481,7 @@ app.whenReady().then(async () => {
     isQuitting = true;
     app.quit();
   });
+
   ipcMain.handle('singularity:select-directory', async () => {
     const focused = BrowserWindow.getFocusedWindow();
     const options: Electron.OpenDialogOptions = {
@@ -389,6 +496,7 @@ app.whenReady().then(async () => {
     }
     return result.filePaths[0] ?? null;
   });
+
   ipcMain.handle('singularity:open-external', async (_event, url: unknown) => {
     if (typeof url !== 'string' || !isSafeExternalUrl(url)) {
       return false;
@@ -396,6 +504,7 @@ app.whenReady().then(async () => {
     await shell.openExternal(url);
     return true;
   });
+
   ipcMain.handle('singularity:reveal-workspace-path', async (_event, relativePath: unknown) => {
     if (typeof relativePath !== 'string') {
       return false;
@@ -405,33 +514,51 @@ app.whenReady().then(async () => {
     shell.showItemInFolder(safeTarget);
     return true;
   });
-  ipcMain.handle('singularity:open-attachment', async (_event, attachmentId: unknown, filename: unknown) => {
-    if (typeof attachmentId !== 'string' || typeof filename !== 'string') {
-      return false;
-    }
-    const config = readLocalDaemonConfig();
-    if (!config.token) return false;
-    const safeName = path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
-    const res = await fetch(`${config.url}/api/v1/attachments/${encodeURIComponent(attachmentId)}`, {
-      headers: { Authorization: `Bearer ${config.token}` },
-    });
-    if (!res.ok) return false;
-    const tempPath = path.join(os.tmpdir(), `singularity-attachment-${attachmentId}-${safeName}`);
-    fs.writeFileSync(tempPath, Buffer.from(await res.arrayBuffer()));
-    const opened = await shell.openPath(tempPath);
-    return opened === '';
-  });
 
-  // Start or attach to local daemon before showing window
+  ipcMain.handle(
+    'singularity:open-attachment',
+    async (_event, attachmentId: unknown, filename: unknown) => {
+      if (
+        typeof attachmentId !== 'string' ||
+        typeof filename !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(attachmentId)
+      ) {
+        return false;
+      }
+      const token = readLocalDaemonToken();
+      if (!token) return false;
+      const safeName =
+        path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
+      const res = await fetch(
+        `${getDaemonBaseUrl()}/api/v1/attachments/${encodeURIComponent(attachmentId)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) return false;
+      const tempPath = path.join(
+        os.tmpdir(),
+        `singularity-attachment-${attachmentId}-${safeName}`,
+      );
+      fs.writeFileSync(tempPath, Buffer.from(await res.arrayBuffer()));
+      const opened = await shell.openPath(tempPath);
+      return opened === '';
+    },
+  );
+
+  // Start or attach to local daemon before creating the window
   const initialStatus = await daemonManager.ensureRunning();
   tray.update({
     daemonOnline: initialStatus.online,
     daemonMode: initialStatus.mode,
   });
 
+  // Start direct main-process tray synchronization regardless of window state
+  daemonSync.start();
+
   createWindow();
 
-  // Periodic lightweight health sync for tray even while window is hidden
+  // Periodic lightweight health sync for daemon mode (managed/external/offline)
   healthPollTimer = setInterval(() => {
     if (!daemonManager) return;
     void daemonManager.checkHealth().then(() => {
@@ -453,6 +580,7 @@ app.on('before-quit', () => {
     clearInterval(healthPollTimer);
     healthPollTimer = null;
   }
+  daemonSync?.stop();
   daemonManager?.handleAppQuit();
   tray?.destroy();
 });

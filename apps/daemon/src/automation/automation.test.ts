@@ -789,7 +789,9 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     expect(detail.data.manifest?.command).toBe(process.execPath);
 
     // Connect WebSocket client and subscribe to service logs
-    const ws = new WebSocket(`${daemon.url.replace('http://', 'ws://')}/api/v1/ws?token=${token}`);
+    const ws = new WebSocket(`${daemon.url.replace('http://', 'ws://')}/api/v1/ws`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const wsEvents: WsEventEnvelope[] = [];
     await new Promise<void>((resolve) => ws.once('open', resolve));
     ws.on('message', (raw) => {
