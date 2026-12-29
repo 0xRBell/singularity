@@ -11,7 +11,6 @@
     Hash,
     Moon,
     ChartColumn,
-    MoreHorizontal,
     PanelLeft,
     Pencil,
     Plus,
@@ -41,9 +40,9 @@
   let createMenuTriggerEl = $state<HTMLButtonElement | null>(null);
   let createMenuPanelEl = $state<HTMLDivElement | null>(null);
 
-  let moreToolsOpen = $state(false);
-  let moreToolsTriggerEl = $state<HTMLButtonElement | null>(null);
-  let moreToolsPanelEl = $state<HTMLDivElement | null>(null);
+  let settingsMenuOpen = $state(false);
+  let settingsMenuTriggerEl = $state<HTMLButtonElement | null>(null);
+  let settingsMenuPanelEl = $state<HTMLDivElement | null>(null);
 
   let connectionDotClass = $derived(
     uiStore.connectionState === 'online'
@@ -53,8 +52,9 @@
       : 'bg-error',
   );
 
-  let moreActive = $derived(
-    uiStore.activeView === 'plugins' ||
+  let settingsMenuActive = $derived(
+    uiStore.activeView === 'settings' ||
+      uiStore.activeView === 'plugins' ||
       uiStore.activeView === 'providers' ||
       uiStore.activeView === 'usage' ||
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
@@ -129,11 +129,11 @@
       createMenuOpen = false;
     }
     if (
-      moreToolsOpen &&
-      !moreToolsTriggerEl?.contains(target) &&
-      !moreToolsPanelEl?.contains(target)
+      settingsMenuOpen &&
+      !settingsMenuTriggerEl?.contains(target) &&
+      !settingsMenuPanelEl?.contains(target)
     ) {
-      moreToolsOpen = false;
+      settingsMenuOpen = false;
     }
   }
 
@@ -144,10 +144,10 @@
       createMenuOpen = false;
       queueMicrotask(() => createMenuTriggerEl?.focus());
     }
-    if (moreToolsOpen) {
+    if (settingsMenuOpen) {
       e.preventDefault();
-      moreToolsOpen = false;
-      queueMicrotask(() => moreToolsTriggerEl?.focus());
+      settingsMenuOpen = false;
+      queueMicrotask(() => settingsMenuTriggerEl?.focus());
     }
   }
 </script>
@@ -526,24 +526,24 @@
 
       <div class="relative">
         <button
-          bind:this={moreToolsTriggerEl}
+          bind:this={settingsMenuTriggerEl}
           type="button"
-          onclick={() => (moreToolsOpen = !moreToolsOpen)}
+          onclick={() => (settingsMenuOpen = !settingsMenuOpen)}
           aria-haspopup="menu"
-          aria-expanded={moreToolsOpen}
-          class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {moreToolsOpen ||
-          moreActive
+          aria-expanded={settingsMenuOpen}
+          class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {settingsMenuOpen ||
+          settingsMenuActive
             ? 'bg-base-300 text-base-content'
             : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
-          title="More Tools"
-          aria-label="More Tools"
+          title="Settings & Tools"
+          aria-label="Settings & Tools"
         >
-          <MoreHorizontal class="h-3.5 w-3.5" />
+          <Settings class="h-3.5 w-3.5" />
         </button>
 
-        {#if moreToolsOpen}
+        {#if settingsMenuOpen}
           <div
-            bind:this={moreToolsPanelEl}
+            bind:this={settingsMenuPanelEl}
             role="menu"
             class="floating-panel absolute right-0 bottom-full z-40 mb-2 w-44 overflow-hidden rounded-xl border border-base-content/10 bg-base-200 p-1"
           >
@@ -551,7 +551,7 @@
               type="button"
               role="menuitem"
               onclick={() => {
-                moreToolsOpen = false;
+                settingsMenuOpen = false;
                 uiStore.setView('plugins');
               }}
               class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
@@ -566,7 +566,7 @@
               type="button"
               role="menuitem"
               onclick={() => {
-                moreToolsOpen = false;
+                settingsMenuOpen = false;
                 uiStore.setView('providers');
               }}
               class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
@@ -581,7 +581,7 @@
               type="button"
               role="menuitem"
               onclick={() => {
-                moreToolsOpen = false;
+                settingsMenuOpen = false;
                 uiStore.setView('usage');
               }}
               class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
@@ -596,7 +596,7 @@
               type="button"
               role="menuitem"
               onclick={() => {
-                moreToolsOpen = false;
+                settingsMenuOpen = false;
                 uiStore.openFilesInspector();
               }}
               class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-base-content/75 transition-colors hover:bg-base-300/65 hover:text-base-content"
@@ -609,22 +609,25 @@
                 <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
               {/if}
             </button>
+            <div role="separator" class="my-1 h-px bg-base-content/8"></div>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                settingsMenuOpen = false;
+                uiStore.setView('settings');
+              }}
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              'settings'
+                ? 'bg-base-300/90 font-medium text-base-content'
+                : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
+            >
+              <Settings class="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>Settings</span>
+            </button>
           </div>
         {/if}
       </div>
-
-      <button
-        type="button"
-        onclick={() => uiStore.setView('settings')}
-        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
-        'settings'
-          ? 'bg-base-300 text-base-content'
-          : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
-        title="Settings"
-        aria-label="Settings"
-      >
-        <Settings class="h-3.5 w-3.5" />
-      </button>
 
       <button
         type="button"
