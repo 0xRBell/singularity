@@ -13,7 +13,13 @@
   } from '@lucide/svelte';
   import { projectChatCodeSessions, projectTreeChildCodeSessions } from '$lib/chat-code-sessions';
   import { countEnabledMcpForBot, isSkillEnabledForBot } from '$lib/plugins-helpers';
-  import { findRootCodeSessionId, isStandaloneTreeContextKey } from '$lib/workbench-state';
+  import {
+    botPresenceAvatarProps,
+    computePendingApprovalCountsForRail,
+    findRootCodeSessionId,
+    isStandaloneTreeContextKey,
+    resolveBotPresence,
+  } from '$lib/workbench-state';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
@@ -250,6 +256,25 @@
       (s) => !s.shadowedBy && s.enabled && isSkillEnabledForBot(s.name, selectedBot),
     ).length;
   });
+  let railPendingApprovalCounts = $derived(
+    computePendingApprovalCountsForRail({
+      approvals: approvalsStore.pendingApprovals,
+      approvalsHydrated: approvalsStore.hydrated,
+      codeSessions: codeSessionsStore.sessions,
+      channels: conversationsStore.channels,
+    }),
+  );
+  let selectedBotPresence = $derived(
+    selectedBot
+      ? resolveBotPresence({
+          botId: selectedBot.id,
+          runtimeStatus: conversationsStore.botStatuses[selectedBot.id],
+          pendingApprovalCount: railPendingApprovalCounts.byBot[selectedBot.id] ?? 0,
+          sessions: codeSessionsStore.sessions,
+        })
+      : 'idle',
+  );
+  let selectedBotAvatar = $derived(botPresenceAvatarProps(selectedBotPresence));
 </script>
 
 <aside
@@ -641,7 +666,8 @@
               avatar={selectedBot.avatar}
               name={selectedBot.name}
               seed={selectedBot.id}
-              status={conversationsStore.botStatuses[selectedBot.id] ?? 'idle'}
+              status={selectedBotAvatar.status}
+              working={selectedBotAvatar.working}
               size="lg"
               framed={true}
             />

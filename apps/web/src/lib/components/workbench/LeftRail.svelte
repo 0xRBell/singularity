@@ -22,9 +22,10 @@
     UserPlus,
   } from '@lucide/svelte';
   import {
+    botPresenceAvatarProps,
     computeCollapsedTeamIndicator,
     computePendingApprovalCountsForRail,
-    resolveBotDisplayStatus,
+    resolveBotPresence,
     resolveChannelDisplayStatus,
   } from '$lib/workbench-state';
   import { desktopBridge } from '$lib/desktop-bridge';
@@ -85,6 +86,7 @@
       activeTurnsByConversation: conversationsStore.activeTurnsByConversation,
       pendingApprovalCountByBot,
       pendingApprovalCountByChannel,
+      codeSessions: codeSessionsStore.sessions,
     }),
   );
 
@@ -455,10 +457,14 @@
                 Boolean(uiStore.activeTabContextKey) &&
                 !uiStore.activeTabContextKey?.startsWith('tree:'))}
             {@const pendingCount = pendingApprovalCountByBot[bot.id] ?? 0}
-            {@const status = resolveBotDisplayStatus(
-              conversationsStore.botStatuses[bot.id],
-              pendingCount,
-            )}
+            {@const presence = resolveBotPresence({
+              botId: bot.id,
+              runtimeStatus: conversationsStore.botStatuses[bot.id],
+              pendingApprovalCount: pendingCount,
+              sessions: codeSessionsStore.sessions,
+            })}
+            {@const avatar = botPresenceAvatarProps(presence)}
+            {@const status = avatar.status}
             <div
               class="group flex items-center gap-1 rounded-xl transition-colors {active
                 ? 'bg-base-300/90 font-medium text-base-content'
@@ -470,7 +476,14 @@
                 class="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left group-hover:pr-1"
               >
                 <span class="flex min-w-0 items-center gap-2">
-                  <BotAvatar avatar={bot.avatar} name={bot.name} seed={bot.id} {status} size="sm" />
+                  <BotAvatar
+                    avatar={bot.avatar}
+                    name={bot.name}
+                    seed={bot.id}
+                    status={avatar.status}
+                    working={avatar.working}
+                    size="sm"
+                  />
                   <span class="truncate">{bot.name}</span>
                 </span>
                 {#if status === 'waiting_approval'}

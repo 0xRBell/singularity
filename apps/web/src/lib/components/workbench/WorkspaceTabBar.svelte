@@ -3,7 +3,12 @@
   import { Hash, Pencil, Plus, Search, X } from '@lucide/svelte';
   import { projectChatCodeSessions, projectTreeChildCodeSessions } from '$lib/chat-code-sessions';
   import { descendantSessions } from '$lib/code-session-tree';
-  import { resolveBotDisplayStatus, standaloneTreeContextKey } from '$lib/workbench-state';
+  import {
+    botPresenceAvatarProps,
+    computePendingApprovalCountsForRail,
+    resolveBotPresence,
+    standaloneTreeContextKey,
+  } from '$lib/workbench-state';
   import { desktopBridge } from '$lib/desktop-bridge';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -126,7 +131,25 @@
   let botStatus = $derived(
     !isChannel && bot ? (conversationsStore.botStatuses[bot.id] ?? 'idle') : 'idle',
   );
-  let botDisplayStatus = $derived(resolveBotDisplayStatus(botStatus, pendingApprovalCount));
+  let railPendingApprovalCounts = $derived(
+    computePendingApprovalCountsForRail({
+      approvals: approvalsStore.pendingApprovals,
+      approvalsHydrated: approvalsStore.hydrated,
+      codeSessions: codeSessionsStore.sessions,
+      channels: conversationsStore.channels,
+    }),
+  );
+  let botPresence = $derived(
+    bot
+      ? resolveBotPresence({
+          botId: bot.id,
+          runtimeStatus: conversationsStore.botStatuses[bot.id],
+          pendingApprovalCount: railPendingApprovalCounts.byBot[bot.id] ?? 0,
+          sessions: codeSessionsStore.sessions,
+        })
+      : 'idle',
+  );
+  let botAvatar = $derived(botPresenceAvatarProps(botPresence));
   let anchorWorkingStatus = $derived(
     deriveConversationWorkingStatus({
       botStatus,
@@ -365,7 +388,8 @@
                     avatar={bot.avatar}
                     name={bot.name}
                     seed={bot.id}
-                    status={botDisplayStatus}
+                    status={botAvatar.status}
+                    working={botAvatar.working}
                     size="xs"
                   />
                   <span class="max-w-[140px] truncate">{bot.name}</span>
