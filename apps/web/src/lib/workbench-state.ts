@@ -12,6 +12,7 @@ export type MainView =
   | 'code_session'
   | 'new_code_session'
   | 'approvals'
+  | 'harnesses'
   | 'routines'
   | 'services'
   | 'plugins'
@@ -106,11 +107,18 @@ export function resolveStandaloneTreeRootId(
 }
 
 export interface ReturnContext {
-  kind: 'bot' | 'channel' | 'thread';
+  kind: 'bot' | 'channel' | 'thread' | 'harnesses';
   botId?: string | null;
   conversationId?: string | null;
   threadId?: string | null;
   label: string;
+}
+
+export function buildReturnContextForHarnesses(): ReturnContext {
+  return {
+    kind: 'harnesses',
+    label: 'Harnesses',
+  };
 }
 
 export interface CollapsedTeamIndicator {

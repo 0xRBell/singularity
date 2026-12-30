@@ -16,6 +16,8 @@ import {
   ATTACHMENT_MAX_MESSAGE_BYTES,
   ATTACHMENT_MAX_PER_MESSAGE,
   type ActorKind,
+  type AgentRun,
+  type AgentRunStatus,
   type Approval,
   type Attachment,
   type AttachmentKind,
@@ -610,7 +612,31 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     lastTurnInitiator: (row.lastTurnInitiator as CodeSessionTurnInitiator | null) ?? null,
     unattendedSpawnCount: row.unattendedSpawnCount ?? 0,
     childCount: 0,
+    createdByActorKind: (row.createdByActorKind as ActorKind) ?? 'human',
+    createdByActorId: row.createdByActorId ?? null,
+    externalCwd: row.externalCwd ?? null,
+    readOnly: Boolean(row.readOnly),
     createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toAgentRun(row: typeof schema.agentRunsTable.$inferSelect): AgentRun {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    codeSessionId: row.codeSessionId,
+    turnId: row.turnId,
+    initiatorKind: row.initiatorKind as ActorKind,
+    initiatorId: row.initiatorId ?? null,
+    status: row.status as AgentRunStatus,
+    output: row.output ?? null,
+    stopReason: row.stopReason ?? null,
+    error: row.error ?? null,
+    durationMs: row.durationMs,
+    toolCallCount: row.toolCallCount,
+    startedAt: row.startedAt,
+    completedAt: row.completedAt ?? null,
     updatedAt: row.updatedAt,
   };
 }
@@ -3009,6 +3035,9 @@ function buildRepositories(
         if (opts?.linkedConversationId) {
           conds.push(eq(schema.codeSessionsTable.linkedConversationId, opts.linkedConversationId));
         }
+        if (opts?.createdByActorKind) {
+          conds.push(eq(schema.codeSessionsTable.createdByActorKind, opts.createdByActorKind));
+        }
         if (opts?.projectId) {
           conds.push(
             sql`EXISTS (
@@ -3062,6 +3091,10 @@ function buildRepositories(
               : null,
           lastTurnInitiator: session.lastTurnInitiator ?? null,
           unattendedSpawnCount: session.unattendedSpawnCount ?? 0,
+          createdByActorKind: session.createdByActorKind ?? 'human',
+          createdByActorId: session.createdByActorId ?? null,
+          externalCwd: session.externalCwd ?? null,
+          readOnly: session.readOnly ?? false,
           createdAt: session.createdAt,
           updatedAt: session.updatedAt,
         };
@@ -3081,6 +3114,18 @@ function buildRepositories(
           linkedBotId: values.linkedBotId,
           updatedAt: values.updatedAt,
         };
+        if (session.createdByActorKind !== undefined) {
+          updateSet.createdByActorKind = session.createdByActorKind;
+        }
+        if (session.createdByActorId !== undefined) {
+          updateSet.createdByActorId = session.createdByActorId;
+        }
+        if (session.externalCwd !== undefined) {
+          updateSet.externalCwd = session.externalCwd;
+        }
+        if (session.readOnly !== undefined) {
+          updateSet.readOnly = session.readOnly;
+        }
         db.insert(schema.codeSessionsTable)
           .values(values)
           .onConflictDoUpdate({
@@ -3093,6 +3138,10 @@ function buildRepositories(
             checklistJson: schema.codeSessionsTable.checklistJson,
             lastTurnInitiator: schema.codeSessionsTable.lastTurnInitiator,
             unattendedSpawnCount: schema.codeSessionsTable.unattendedSpawnCount,
+            createdByActorKind: schema.codeSessionsTable.createdByActorKind,
+            createdByActorId: schema.codeSessionsTable.createdByActorId,
+            externalCwd: schema.codeSessionsTable.externalCwd,
+            readOnly: schema.codeSessionsTable.readOnly,
           })
           .from(schema.codeSessionsTable)
           .where(eq(schema.codeSessionsTable.id, session.id))
@@ -3103,6 +3152,12 @@ function buildRepositories(
             (persisted?.lastTurnInitiator as CodeSessionTurnInitiator | null) ??
             values.lastTurnInitiator,
           unattendedSpawnCount: persisted?.unattendedSpawnCount ?? values.unattendedSpawnCount,
+          createdByActorKind:
+            (persisted?.createdByActorKind as ActorKind | undefined) ?? values.createdByActorKind,
+          createdByActorId:
+            persisted !== undefined ? persisted.createdByActorId : values.createdByActorId,
+          externalCwd: persisted !== undefined ? persisted.externalCwd : values.externalCwd,
+          readOnly: persisted !== undefined ? Boolean(persisted.readOnly) : values.readOnly,
           childCount: session.childCount ?? 0,
           checklist: parseChecklistJson(persisted?.checklistJson),
         });
@@ -3386,6 +3441,134 @@ function buildRepositories(
           .set({ unattendedSpawnCount: 0 })
           .where(eq(schema.codeSessionsTable.id, rootCodeSessionId))
           .run();
+      },
+    },
+
+    agentRuns: {
+      async create(run) {
+        const values = {
+          id: run.id,
+          workspaceId: run.workspaceId,
+          codeSessionId: run.codeSessionId,
+          turnId: run.turnId,
+          initiatorKind: run.initiatorKind,
+          initiatorId: run.initiatorId ?? null,
+          status: run.status,
+          output: run.output ?? null,
+          stopReason: run.stopReason ?? null,
+          error: run.error ?? null,
+          durationMs: run.durationMs,
+          toolCallCount: run.toolCallCount,
+          startedAt: run.startedAt,
+          completedAt: run.completedAt ?? null,
+          updatedAt: run.updatedAt,
+        };
+        db.insert(schema.agentRunsTable).values(values).run();
+        return toAgentRun(values);
+      },
+      async getById(id) {
+        const row = db
+          .select()
+          .from(schema.agentRunsTable)
+          .where(eq(schema.agentRunsTable.id, id))
+          .get();
+        return row ? toAgentRun(row) : null;
+      },
+      async getByTurnId(codeSessionId, turnId) {
+        const row = db
+          .select()
+          .from(schema.agentRunsTable)
+          .where(
+            and(
+              eq(schema.agentRunsTable.codeSessionId, codeSessionId),
+              eq(schema.agentRunsTable.turnId, turnId),
+            ),
+          )
+          .orderBy(desc(schema.agentRunsTable.startedAt), sql`rowid DESC`)
+          .limit(1)
+          .get();
+        return row ? toAgentRun(row) : null;
+      },
+      async getActiveByCodeSession(codeSessionId) {
+        const row = db
+          .select()
+          .from(schema.agentRunsTable)
+          .where(
+            and(
+              eq(schema.agentRunsTable.codeSessionId, codeSessionId),
+              inArray(schema.agentRunsTable.status, ['running', 'waiting_approval']),
+            ),
+          )
+          .orderBy(desc(schema.agentRunsTable.startedAt), sql`rowid DESC`)
+          .limit(1)
+          .get();
+        return row ? toAgentRun(row) : null;
+      },
+      async listByCodeSession(codeSessionId, limit = 50) {
+        if (limit <= 0) return [];
+        return db
+          .select()
+          .from(schema.agentRunsTable)
+          .where(eq(schema.agentRunsTable.codeSessionId, codeSessionId))
+          .orderBy(desc(schema.agentRunsTable.startedAt), sql`rowid DESC`)
+          .limit(limit)
+          .all()
+          .map(toAgentRun);
+      },
+      async listByWorkspace(workspaceId, opts) {
+        const limit = opts?.limit ?? 50;
+        if (limit <= 0) return [];
+        const conds = [eq(schema.agentRunsTable.workspaceId, workspaceId)];
+        if (opts?.status) {
+          conds.push(eq(schema.agentRunsTable.status, opts.status));
+        }
+        return db
+          .select()
+          .from(schema.agentRunsTable)
+          .where(and(...conds))
+          .orderBy(desc(schema.agentRunsTable.startedAt), sql`rowid DESC`)
+          .limit(limit)
+          .all()
+          .map(toAgentRun);
+      },
+      async update(id, patch) {
+        const setValues: Partial<typeof schema.agentRunsTable.$inferInsert> = {};
+        if (patch.status !== undefined) setValues.status = patch.status;
+        if (patch.output !== undefined) setValues.output = patch.output;
+        if (patch.stopReason !== undefined) setValues.stopReason = patch.stopReason;
+        if (patch.error !== undefined) setValues.error = patch.error;
+        if (patch.durationMs !== undefined) setValues.durationMs = patch.durationMs;
+        if (patch.toolCallCount !== undefined) setValues.toolCallCount = patch.toolCallCount;
+        if (patch.completedAt !== undefined) setValues.completedAt = patch.completedAt;
+        if (patch.updatedAt !== undefined) setValues.updatedAt = patch.updatedAt;
+        if (Object.keys(setValues).length === 0) {
+          return this.getById(id);
+        }
+        const res = db
+          .update(schema.agentRunsTable)
+          .set(setValues)
+          .where(eq(schema.agentRunsTable.id, id))
+          .run();
+        if (res.changes === 0) return null;
+        return this.getById(id);
+      },
+      async markActiveInterruptedOnBoot(workspaceId, nowIso) {
+        const res = db
+          .update(schema.agentRunsTable)
+          .set({
+            status: 'interrupted',
+            error: 'daemon_restarted',
+            completedAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .where(
+            and(
+              eq(schema.agentRunsTable.workspaceId, workspaceId),
+              inArray(schema.agentRunsTable.status, ['running', 'waiting_approval']),
+            ),
+          )
+          .run();
+        return res.changes;
       },
     },
 
@@ -4341,12 +4524,37 @@ function buildRepositories(
   };
 }
 
+interface TxContextState {
+  depth: number;
+  root: { active: boolean };
+}
+
+function wrapRepositories(
+  rawRepos: StorageRepositories,
+  serialize: <T>(fn: () => Promise<T>) => Promise<T>,
+): StorageRepositories {
+  const wrapped: Record<string, unknown> = {};
+  for (const [repoName, rawRepo] of Object.entries(rawRepos)) {
+    const wrappedRepo: Record<string, unknown> = {};
+    for (const [methodName, method] of Object.entries(rawRepo as Record<string, unknown>)) {
+      if (typeof method === 'function') {
+        wrappedRepo[methodName] = (...args: unknown[]) =>
+          serialize(() => (method as (...a: unknown[]) => Promise<unknown>).apply(rawRepo, args));
+      } else {
+        wrappedRepo[methodName] = method;
+      }
+    }
+    wrapped[repoName] = wrappedRepo;
+  }
+  return wrapped as unknown as StorageRepositories;
+}
+
 export class SqliteStorageProvider implements StorageProvider {
   public readonly kind = 'sqlite';
   private readonly sqlite: Database.Database;
   private readonly db: BetterSQLite3Database<typeof schema>;
   public readonly repos: StorageRepositories;
-  private readonly txContext = new AsyncLocalStorage<{ depth: number }>();
+  private readonly txContext = new AsyncLocalStorage<TxContextState>();
   private txQueue: Promise<void> = Promise.resolve();
   private savepointSeq = 0;
 
@@ -4357,7 +4565,28 @@ export class SqliteStorageProvider implements StorageProvider {
     this.sqlite = new Database(options.dbPath);
     configureSqlitePragmas(this.sqlite);
     this.db = drizzle(this.sqlite, { schema });
-    this.repos = buildRepositories(this.sqlite, this.db);
+    const rawRepos = buildRepositories(this.sqlite, this.db);
+    this.repos = wrapRepositories(rawRepos, (fn) => this.serializeTopLevelOp(fn));
+  }
+
+  private async serializeTopLevelOp<T>(fn: () => Promise<T>): Promise<T> {
+    const active = this.txContext.getStore();
+    if (active?.root.active) {
+      return fn();
+    }
+
+    const previous = this.txQueue;
+    let release!: () => void;
+    this.txQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
   }
 
   async migrate(): Promise<void> {
@@ -4370,11 +4599,14 @@ export class SqliteStorageProvider implements StorageProvider {
 
   async transaction<T>(fn: (repos: StorageRepositories) => Promise<T>): Promise<T> {
     const active = this.txContext.getStore();
-    if (active) {
+    if (active?.root.active) {
       const spName = `sp_${++this.savepointSeq}`;
       this.sqlite.exec(`SAVEPOINT ${spName}`);
       try {
-        const result = await this.txContext.run({ depth: active.depth + 1 }, () => fn(this.repos));
+        const result = await this.txContext.run(
+          { depth: active.depth + 1, root: active.root },
+          () => fn(this.repos),
+        );
         this.sqlite.exec(`RELEASE SAVEPOINT ${spName}`);
         return result;
       } catch (error) {
@@ -4392,14 +4624,19 @@ export class SqliteStorageProvider implements StorageProvider {
 
     await previous;
     try {
+      const root = { active: true };
       this.sqlite.exec('BEGIN IMMEDIATE');
       try {
-        const result = await this.txContext.run({ depth: 1 }, () => fn(this.repos));
+        const result = await this.txContext.run({ depth: 1, root }, () => fn(this.repos));
         this.sqlite.exec('COMMIT');
         return result;
       } catch (error) {
-        this.sqlite.exec('ROLLBACK');
+        if (this.sqlite.inTransaction) {
+          this.sqlite.exec('ROLLBACK');
+        }
         throw error;
+      } finally {
+        root.active = false;
       }
     } finally {
       release();

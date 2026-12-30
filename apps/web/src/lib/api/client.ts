@@ -38,6 +38,7 @@ import type {
   AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   AddConversationMemberInput,
+  AgentRun,
   ApproveUserLayerItemInput,
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
@@ -75,6 +76,7 @@ import type {
   ListCodeMessagesResponse,
   ListMessagesResult,
   ListProjectBranchesResponse,
+  McpConfigSnippetResponse,
   McpHealthResult,
   McpServerRecord,
   OpenPullRequestInput,
@@ -227,6 +229,49 @@ export function extractBootstrapCodeFromHash(
   }
 
   return rawCode.length > 0 ? rawCode : null;
+}
+
+export function extractAgentDeepLinkFromLocation(
+  loc?: BrowserLocationLike | null,
+  historyObj?: BrowserHistoryLike | null,
+): string | null {
+  if (!loc) return null;
+
+  if (loc.search) {
+    const rawSearch = loc.search.startsWith('?') ? loc.search.slice(1) : loc.search;
+    const searchParams = new URLSearchParams(rawSearch);
+    if (searchParams.has('agent')) {
+      const rawAgentId = searchParams.get('agent')?.trim() ?? '';
+      searchParams.delete('agent');
+      const remainingSearch = searchParams.toString();
+      const nextUrl = `${loc.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${loc.hash}`;
+      try {
+        historyObj?.replaceState({}, '', nextUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+      return rawAgentId.length > 0 ? rawAgentId : null;
+    }
+  }
+
+  if (loc.hash) {
+    const rawHash = loc.hash.startsWith('#') ? loc.hash.slice(1) : loc.hash;
+    const hashParams = new URLSearchParams(rawHash);
+    if (hashParams.has('agent')) {
+      const rawAgentId = hashParams.get('agent')?.trim() ?? '';
+      hashParams.delete('agent');
+      const remainingHash = hashParams.toString();
+      const nextUrl = `${loc.pathname}${loc.search}${remainingHash ? `#${remainingHash}` : ''}`;
+      try {
+        historyObj?.replaceState({}, '', nextUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+      return rawAgentId.length > 0 ? rawAgentId : null;
+    }
+  }
+
+  return null;
 }
 
 export class DaemonClient {
@@ -411,6 +456,10 @@ export class DaemonClient {
     }>('/system/stop-all', {
       method: 'POST',
     });
+  }
+
+  getMcpConfig(): Promise<McpConfigSnippetResponse> {
+    return this.request<McpConfigSnippetResponse>('/system/mcp-config');
   }
 
   // ---- Providers & Drivers ----
@@ -1303,13 +1352,25 @@ export class DaemonClient {
   async listCodeSessions(opts?: {
     status?: 'active' | 'archived' | 'all';
     projectId?: string;
+    origin?: 'all' | 'human' | 'bot' | 'harness';
   }): Promise<CodeSessionSummary[]> {
     const params = new URLSearchParams();
     if (opts?.status) params.set('status', opts.status);
     if (opts?.projectId) params.set('projectId', opts.projectId);
+    if (opts?.origin) params.set('origin', opts.origin);
     const qs = params.toString();
     const raw = await this.request<unknown>(`/code-sessions${qs ? `?${qs}` : ''}`);
     return normalizeList<CodeSessionSummary>(raw, 'codeSessions');
+  }
+
+  async listCodeSessionRuns(id: string, opts?: { limit?: number }): Promise<AgentRun[]> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const raw = await this.request<unknown>(
+      `/code-sessions/${encodeURIComponent(id)}/runs${qs ? `?${qs}` : ''}`,
+    );
+    return normalizeList<AgentRun>(raw, 'runs');
   }
 
   createCodeSession(input: CreateCodeSessionInput): Promise<CreateCodeSessionResponse> {

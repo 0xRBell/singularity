@@ -1,6 +1,13 @@
 import { z } from 'zod';
 
-export const ActorKindSchema = z.enum(['human', 'bot', 'routine', 'service', 'connector']);
+export const ActorKindSchema = z.enum([
+  'human',
+  'bot',
+  'routine',
+  'service',
+  'connector',
+  'harness',
+]);
 export type ActorKind = z.infer<typeof ActorKindSchema>;
 
 export const ActorRefSchema = z.object({
@@ -55,20 +62,61 @@ export const SessionRotationPolicyOverrideSchema = z
   .partial();
 export type SessionRotationPolicyOverride = z.infer<typeof SessionRotationPolicyOverrideSchema>;
 
+export const CodeAutonomyPolicySchema = z.enum(['code_default', 'code_loose']);
+export type CodeAutonomyPolicy = z.infer<typeof CodeAutonomyPolicySchema>;
+
+const SafePathStringSchema = z
+  .string()
+  .trim()
+  .min(1, 'Path cannot be empty')
+  .refine((value) => !value.includes('\0'), 'Path must not contain null bytes');
+
+const WorkspaceSettingsFieldsShape = {
+  keepDaemonOnQuit: z.boolean(),
+  launchAtLogin: z.boolean(),
+  webhookPort: z.number().int().min(1024).max(65535),
+  tunnelProvider: z.enum(['none', 'cloudflare', 'tailscale', 'ngrok']),
+  tunnelConfig: z.record(z.string(), z.unknown()),
+  userAgentsEnabled: z.boolean(),
+  codeSpawnPause: z.number().int().min(1).max(100),
+  botAutonomousCycleLimit: z.number().int().min(1).max(50),
+  autoVacuumMergedPullRequests: z.boolean(),
+  agentIdleVacuumHours: z.number().int().min(0).max(720),
+  sessionRotation: SessionRotationPolicyOverrideSchema,
+  mcpAllowedRoots: z.array(SafePathStringSchema),
+  mcpDefaultAutonomyPolicy: CodeAutonomyPolicySchema,
+  mcpAllowAutoPolicy: z.boolean(),
+  mcpApprovalTimeoutSec: z.number().int().min(10).max(3600),
+  mcpDefaultSyncTimeoutSec: z.number().int().min(5).max(300),
+};
+
 export const WorkspaceSettingsSchema = z.object({
-  keepDaemonOnQuit: z.boolean().default(true),
-  launchAtLogin: z.boolean().default(false),
-  webhookPort: z.number().int().min(1024).max(65535).default(43020),
-  tunnelProvider: z.enum(['none', 'cloudflare', 'tailscale', 'ngrok']).default('none'),
-  tunnelConfig: z.record(z.string(), z.unknown()).default({}),
-  userAgentsEnabled: z.boolean().default(true),
-  codeSpawnPause: z.number().int().min(1).max(100).default(8),
-  botAutonomousCycleLimit: z.number().int().min(1).max(50).default(6),
-  autoVacuumMergedPullRequests: z.boolean().default(true),
-  agentIdleVacuumHours: z.number().int().min(0).max(720).default(24),
+  keepDaemonOnQuit: WorkspaceSettingsFieldsShape.keepDaemonOnQuit.default(true),
+  launchAtLogin: WorkspaceSettingsFieldsShape.launchAtLogin.default(false),
+  webhookPort: WorkspaceSettingsFieldsShape.webhookPort.default(43020),
+  tunnelProvider: WorkspaceSettingsFieldsShape.tunnelProvider.default('none'),
+  tunnelConfig: WorkspaceSettingsFieldsShape.tunnelConfig.default({}),
+  userAgentsEnabled: WorkspaceSettingsFieldsShape.userAgentsEnabled.default(true),
+  codeSpawnPause: WorkspaceSettingsFieldsShape.codeSpawnPause.default(8),
+  botAutonomousCycleLimit: WorkspaceSettingsFieldsShape.botAutonomousCycleLimit.default(6),
+  autoVacuumMergedPullRequests:
+    WorkspaceSettingsFieldsShape.autoVacuumMergedPullRequests.default(true),
+  agentIdleVacuumHours: WorkspaceSettingsFieldsShape.agentIdleVacuumHours.default(24),
   sessionRotation: SessionRotationPolicySchema.prefault({}).optional(),
+  mcpAllowedRoots: WorkspaceSettingsFieldsShape.mcpAllowedRoots.default([]).optional(),
+  mcpDefaultAutonomyPolicy: WorkspaceSettingsFieldsShape.mcpDefaultAutonomyPolicy
+    .default('code_default')
+    .optional(),
+  mcpAllowAutoPolicy: WorkspaceSettingsFieldsShape.mcpAllowAutoPolicy.default(false).optional(),
+  mcpApprovalTimeoutSec: WorkspaceSettingsFieldsShape.mcpApprovalTimeoutSec.default(300).optional(),
+  mcpDefaultSyncTimeoutSec: WorkspaceSettingsFieldsShape.mcpDefaultSyncTimeoutSec
+    .default(120)
+    .optional(),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
+
+export const WorkspaceSettingsPatchSchema = z.object(WorkspaceSettingsFieldsShape).partial();
+export type WorkspaceSettingsPatch = z.infer<typeof WorkspaceSettingsPatchSchema>;
 
 export const WorkspaceSchema = z.object({
   id: z.string().min(1),
@@ -84,12 +132,6 @@ export const WorkspaceSchema = z.object({
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;
 
-const SafePathStringSchema = z
-  .string()
-  .trim()
-  .min(1, 'Path cannot be empty')
-  .refine((value) => !value.includes('\0'), 'Path must not contain null bytes');
-
 export const InitializeWorkspaceInputSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   rootPath: SafePathStringSchema.optional(),
@@ -104,7 +146,7 @@ export const UpdateWorkspaceSettingsInputSchema = z.object({
   baseSystemPrompt: z.string().optional(),
   maxAutonomousHops: z.number().int().min(1).max(50).optional(),
   isolationGlobalEnabled: z.boolean().optional(),
-  settings: WorkspaceSettingsSchema.partial().optional(),
+  settings: WorkspaceSettingsPatchSchema.optional(),
 });
 export type UpdateWorkspaceSettingsInput = z.infer<typeof UpdateWorkspaceSettingsInputSchema>;
 

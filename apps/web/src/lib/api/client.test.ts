@@ -3,6 +3,7 @@ import type { Approval, Workspace, WsEventEnvelope } from '@singularity/contract
 import {
   DaemonApiError,
   DaemonClient,
+  extractAgentDeepLinkFromLocation,
   extractBootstrapCodeFromHash,
   type WebSocketLike,
 } from './client';
@@ -757,6 +758,80 @@ describe('extractBootstrapCodeFromHash', () => {
   });
 });
 
+describe('extractAgentDeepLinkFromLocation', () => {
+  it('extracts ?agent=<id> matching AgentRunManager.buildDashboardUrl and strips only agent param', () => {
+    const replacedUrls: string[] = [];
+    const historyObj = {
+      replaceState: (_data: unknown, _unused: string, url?: string | URL | null) => {
+        if (url != null) replacedUrls.push(String(url));
+      },
+    };
+
+    const agentId = extractAgentDeepLinkFromLocation(
+      {
+        pathname: '/',
+        search: '?agent=cs_harness_123',
+        hash: '',
+      },
+      historyObj,
+    );
+    expect(agentId).toBe('cs_harness_123');
+    expect(replacedUrls).toEqual(['/']);
+  });
+
+  it('preserves unrelated query params and hash fragments (including #code=)', () => {
+    const replacedUrls: string[] = [];
+    const historyObj = {
+      replaceState: (_data: unknown, _unused: string, url?: string | URL | null) => {
+        if (url != null) replacedUrls.push(String(url));
+      },
+    };
+
+    const agentId = extractAgentDeepLinkFromLocation(
+      {
+        pathname: '/',
+        search: '?foo=1&agent=cs_abc&bar=2',
+        hash: '#section=top',
+      },
+      historyObj,
+    );
+    expect(agentId).toBe('cs_abc');
+    expect(replacedUrls).toEqual(['/?foo=1&bar=2#section=top']);
+  });
+
+  it('supports #agent=<id> fallback and returns null when absent or empty', () => {
+    const replacedUrls: string[] = [];
+    const historyObj = {
+      replaceState: (_data: unknown, _unused: string, url?: string | URL | null) => {
+        if (url != null) replacedUrls.push(String(url));
+      },
+    };
+
+    expect(
+      extractAgentDeepLinkFromLocation(
+        { pathname: '/', search: '', hash: '#agent=cs_hash_9' },
+        historyObj,
+      ),
+    ).toBe('cs_hash_9');
+    expect(replacedUrls).toEqual(['/']);
+
+    const replaceState = vi.fn();
+    expect(extractAgentDeepLinkFromLocation(null, { replaceState })).toBeNull();
+    expect(
+      extractAgentDeepLinkFromLocation({ pathname: '/', search: '', hash: '' }, { replaceState }),
+    ).toBeNull();
+    expect(replaceState).not.toHaveBeenCalled();
+
+    expect(
+      extractAgentDeepLinkFromLocation(
+        { pathname: '/', search: '?agent=%20', hash: '' },
+        { replaceState },
+      ),
+    ).toBeNull();
+    expect(replaceState).toHaveBeenCalledWith({}, '', '/');
+  });
+});
+
 describe('DaemonClient Projects & Code Sessions', () => {
   const baseUrl = 'http://127.0.0.1:43010';
 
@@ -1459,5 +1534,66 @@ describe('DaemonClient Bot Autonomous Cycles & Implementor Defaults', () => {
       'http://127.0.0.1:43010/api/v1/bots/bot_1/memory/garden',
     );
     expect(fetchMock.mock.calls[5]?.[1]?.method).toBe('POST');
+  });
+
+  it('calls Harness origin filter, Agent Runs list, and MCP config routes under /api/v1', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ codeSessions: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          runs: [
+            {
+              id: 'run_1',
+              workspaceId: 'ws_1',
+              codeSessionId: 'cs_h1',
+              turnId: 'turn_1',
+              initiatorKind: 'harness',
+              initiatorId: 'claude-code',
+              status: 'completed',
+              output: 'ok',
+              stopReason: 'end_turn',
+              error: null,
+              durationMs: 1200,
+              toolCallCount: 2,
+              startedAt: '2026-12-30T10:00:00.000Z',
+              completedAt: '2026-12-30T10:00:01.200Z',
+              updatedAt: '2026-12-30T10:00:01.200Z',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          daemonUrl: 'http://127.0.0.1:43010',
+          mcpUrl: 'http://127.0.0.1:43010/mcp',
+          stdioCommand: 'singularity stdio',
+          snippets: {
+            claudeDesktop: '{}',
+            cursor: '{}',
+            codex: '',
+            streamableHttp: '{}',
+          },
+        }),
+      );
+
+    const client = new DaemonClient({ fetchImpl: fetchMock, baseUrl });
+
+    const sessions = await client.listCodeSessions({ status: 'all', origin: 'harness' });
+    expect(sessions).toEqual([]);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions?status=all&origin=harness',
+    );
+
+    const runs = await client.listCodeSessionRuns('cs_h1', { limit: 25 });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.id).toBe('run_1');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:43010/api/v1/code-sessions/cs_h1/runs?limit=25',
+    );
+
+    const mcpConfig = await client.getMcpConfig();
+    expect(mcpConfig.mcpUrl).toBe('http://127.0.0.1:43010/mcp');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('http://127.0.0.1:43010/api/v1/system/mcp-config');
   });
 });

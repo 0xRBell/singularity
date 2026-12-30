@@ -25,6 +25,7 @@
   import {
     flattenCodeSessionRail,
     isConversationManagedSession,
+    isHarnessManagedSession,
     parentGlancePullRequest,
     treePullRequestBindings,
   } from '$lib/code-session-tree';
@@ -272,7 +273,9 @@
     if (!session) return;
     lastAutoExpandedSelectedId = selectedId;
     const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
-    if (isConversationManagedSession(session, byId)) return;
+    if (isConversationManagedSession(session, byId) || isHarnessManagedSession(session, byId)) {
+      return;
+    }
     for (const mount of session.mounts) {
       uiStore.expandProject(mount.worktree.projectId);
     }
@@ -292,7 +295,11 @@
     const byId = new Map(sessions.map((s) => [s.id, s]));
     for (const session of sessions) {
       if (knownSessionIds.has(session.id)) continue;
-      if (session.status === 'active' && !isConversationManagedSession(session, byId)) {
+      if (
+        session.status === 'active' &&
+        !isConversationManagedSession(session, byId) &&
+        !isHarnessManagedSession(session, byId)
+      ) {
         for (const mount of session.mounts) {
           uiStore.expandProject(mount.worktree.projectId);
         }
@@ -540,12 +547,14 @@
           archived: false,
           expandedIds: expandedIdSet(),
           excludeConversationManaged: true,
+          excludeHarnessManaged: true,
         })}
         {@const archivedRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
           projectId: project.id,
           archived: true,
           expandedIds: expandedIdSet(),
           excludeConversationManaged: true,
+          excludeHarnessManaged: true,
         })}
         {@const collapsedGlance = projectCollapsed
           ? computeCollapsedProjectGlance({
@@ -553,6 +562,7 @@
               sessions: codeSessionsStore.sessions,
               pendingApprovalCountBySession,
               excludeConversationManaged: true,
+              excludeHarnessManaged: true,
             })
           : null}
         {@const anyActiveOnProject = codeSessionsStore.activeSessionsForProject(project.id).length}

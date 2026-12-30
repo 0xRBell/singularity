@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@singularity/acp": "workspace:*",
     "@singularity/contracts": "workspace:*",
     "@singularity/plugins": "workspace:*",

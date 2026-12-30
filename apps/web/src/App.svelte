@@ -2,7 +2,13 @@
   import { onMount } from 'svelte';
   import type { CodeSessionCreatedPayload } from '@singularity/contracts';
   import { PanelLeft, PanelRight, RefreshCw, Search } from '@lucide/svelte';
-  import { DaemonApiError, daemonClient, extractBootstrapCodeFromHash } from '$lib/api/client';
+  import {
+    DaemonApiError,
+    daemonClient,
+    extractAgentDeepLinkFromLocation,
+    extractBootstrapCodeFromHash,
+  } from '$lib/api/client';
+  import { isHarnessManagedSession } from '$lib/code-session-tree';
   import { desktopBridge } from '$lib/desktop-bridge';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import {
@@ -24,6 +30,7 @@
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import CodeSessionCanvas from '$lib/components/code/CodeSessionCanvas.svelte';
   import NewCodeSessionView from '$lib/components/code/NewCodeSessionView.svelte';
+  import HarnessesView from '$lib/components/harnesses/HarnessesView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
   import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -248,9 +255,40 @@
         codeSessionsStore.hydrate(),
       ]);
 
+      const deepLinkAgentId =
+        typeof window !== 'undefined'
+          ? extractAgentDeepLinkFromLocation(window.location, window.history)
+          : null;
+
+      let openedDeepLink = false;
+      if (deepLinkAgentId) {
+        let target = codeSessionsStore.getSession(deepLinkAgentId);
+        if (!target) {
+          await codeSessionsStore.openSession(deepLinkAgentId).catch(() => {});
+          target = codeSessionsStore.getSession(deepLinkAgentId);
+        }
+        if (target) {
+          const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
+          if (isHarnessManagedSession(target, byId)) {
+            uiStore.selectHarnessAgent(target.id);
+          } else {
+            const projectId = target.mounts[0]?.worktree.projectId ?? null;
+            const treeRootId = resolveStandaloneTreeRootId(target.id, codeSessionsStore.sessions);
+            if (treeRootId) {
+              uiStore.openStandaloneTreeTab(treeRootId, target.id, projectId);
+            } else {
+              uiStore.selectCodeSession(target.id, projectId);
+            }
+          }
+          await codeSessionsStore.openSession(target.id).catch(() => {});
+          openedDeepLink = true;
+        }
+      }
+
       const firstChannel = conversationsStore.channels[0];
       const firstBot = workspaceStore.bots[0];
       if (
+        !openedDeepLink &&
         uiStore.activeView === 'chat' &&
         !uiStore.selectedConversationId &&
         !uiStore.selectedBotId
@@ -337,7 +375,9 @@
         ) {
           const tabKey = uiStore.activeTabContextKey;
           uiStore.selectedCodeSessionId = null;
-          if (tabKey && !isStandaloneTreeContextKey(tabKey)) {
+          if (uiStore.returnContext?.kind === 'harnesses') {
+            uiStore.navigateBackFromCodeSession();
+          } else if (tabKey && !isStandaloneTreeContextKey(tabKey)) {
             const remaining = uiStore.getOpenCodeSessionTabs(tabKey);
             if (remaining.length > 0) {
               uiStore.selectedCodeSessionId = remaining[0]!;
@@ -651,6 +691,8 @@
 
       {#if uiStore.activeView === 'approvals'}
         <ApprovalsInbox />
+      {:else if uiStore.activeView === 'harnesses'}
+        <HarnessesView />
       {:else if uiStore.activeView === 'routines'}
         <RoutinesView />
       {:else if uiStore.activeView === 'services'}

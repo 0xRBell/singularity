@@ -1,7 +1,7 @@
 # Single CLI App, Embedded `/mcp` Server & `Harnesses` Workbench View
 
 **One-liner:** `apps/daemon` owns the external `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk`), durable **Run** lifecycle, git common-dir **Project** auto-registration, and **Agent** execution; `apps/cli` owns the `singularity` CLI and `stdio` MCP bridge; `@singularity/web` owns the pinned **`Harnesses`** view and Settings → MCP configuration; `apps/desktop` stays an optional thin Electron shell.
-**Status:** In Progress
+**Status:** Implemented
 **Depends on:** PR `#58` (`feat(daemon,web,desktop): serve standalone web UI from daemon and shrink Electron to thin shell`, serving `@singularity/web` from `apps/daemon` on `:43010`) and [`designs/shift-left-mechanical-gates.md`](./shift-left-mechanical-gates.md) (Phase 1 green `pnpm gate` baseline).
 **References:** [`GLOSSARY.md`](../GLOSSARY.md), [`ADR-0001`](../docs/adr/0001-decoupled-local-daemon.md), [`ADR-0002`](../docs/adr/0002-acp-first-provider-architecture.md), [`ADR-0003`](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [`ADR-0004`](../docs/adr/0004-singularity-owns-the-code-session-tree.md), [`ADR-0005`](../docs/adr/0005-managed-worktrees-follow-the-code-session.md), [`ADR-0015`](../docs/adr/0015-native-acp-agent-driven-checklists.md), [`ADR-0021`](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md), [`ADR-0022`](../docs/adr/0022-embed-mcp-server-and-cli-in-daemon.md), [`designs/ui-principles.md`](./ui-principles.md).
 

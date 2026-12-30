@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentRunSchema, PendingApprovalSummarySchema } from './agent-runs.js';
 import { ApprovalDecisionSchema, ApprovalSchema } from './approvals.js';
 import {
   RoutineRunSchema,
@@ -78,6 +79,7 @@ export const WsEventTypeSchema = z.enum([
   'code_session.counterpart_message',
   'code_session.spawn_paused',
   'code_session.children_stopped',
+  'agent_run.updated',
   'user_layer.updated',
   'workspace.settings_updated',
 ]);
@@ -500,6 +502,12 @@ export type CodeSessionChildrenStoppedPayload = z.infer<
   typeof CodeSessionChildrenStoppedPayloadSchema
 >;
 
+export const AgentRunUpdatedPayloadSchema = z.object({
+  run: AgentRunSchema,
+  pendingApproval: PendingApprovalSummarySchema.nullable().optional(),
+});
+export type AgentRunUpdatedPayload = z.infer<typeof AgentRunUpdatedPayloadSchema>;
+
 export const UserLayerUpdatedPayloadSchema = z.object({
   workspaceId: z.string().min(1),
   enabled: z.boolean(),
@@ -612,6 +620,7 @@ export interface WsEventPayloadMap {
   'code_session.counterpart_message': CodeSessionCounterpartMessagePayload;
   'code_session.spawn_paused': CodeSessionSpawnPausedPayload;
   'code_session.children_stopped': CodeSessionChildrenStoppedPayload;
+  'agent_run.updated': AgentRunUpdatedPayload;
   'user_layer.updated': UserLayerUpdatedPayload;
   'workspace.settings_updated': WorkspaceSettingsUpdatedPayload;
 }

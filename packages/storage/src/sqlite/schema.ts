@@ -390,6 +390,10 @@ export const codeSessionsTable = sqliteTable(
     checklistJson: text('checklist_json'),
     lastTurnInitiator: text('last_turn_initiator'),
     unattendedSpawnCount: integer('unattended_spawn_count').notNull().default(0),
+    createdByActorKind: text('created_by_actor_kind').notNull().default('human'),
+    createdByActorId: text('created_by_actor_id'),
+    externalCwd: text('external_cwd'),
+    readOnly: integer('read_only', { mode: 'boolean' }).notNull().default(false),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -399,7 +403,42 @@ export const codeSessionsTable = sqliteTable(
       table.status,
       table.updatedAt,
     ),
+    index('idx_code_sessions_workspace_actor').on(
+      table.workspaceId,
+      table.createdByActorKind,
+      table.updatedAt,
+    ),
     index('idx_code_sessions_parent').on(table.parentCodeSessionId, table.createdAt),
+  ],
+);
+
+export const agentRunsTable = sqliteTable(
+  'agent_runs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspacesTable.id, { onDelete: 'cascade' }),
+    codeSessionId: text('code_session_id')
+      .notNull()
+      .references(() => codeSessionsTable.id, { onDelete: 'cascade' }),
+    turnId: text('turn_id').notNull(),
+    initiatorKind: text('initiator_kind').notNull(),
+    initiatorId: text('initiator_id'),
+    status: text('status').notNull(),
+    output: text('output'),
+    stopReason: text('stop_reason'),
+    error: text('error'),
+    durationMs: integer('duration_ms').notNull().default(0),
+    toolCallCount: integer('tool_call_count').notNull().default(0),
+    startedAt: text('started_at').notNull(),
+    completedAt: text('completed_at'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_agent_runs_session_started').on(table.codeSessionId, table.startedAt),
+    index('idx_agent_runs_workspace_status').on(table.workspaceId, table.status),
+    index('idx_agent_runs_turn').on(table.codeSessionId, table.turnId),
   ],
 );
 

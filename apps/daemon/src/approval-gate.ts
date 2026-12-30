@@ -61,7 +61,10 @@ interface PendingApprovalEntry {
   turnId?: string;
   botId: string | null;
   timer?: ReturnType<typeof setTimeout>;
-  onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+  onWaitStateChange?: (
+    state: 'waiting_approval' | 'running',
+    approval?: Approval,
+  ) => void | Promise<void>;
   resolve: (decision: ApprovalDecision) => void;
 }
 
@@ -113,7 +116,12 @@ export interface CodeSessionApprovalRequestInput extends CodeSessionPolicyInput 
   messageId?: string | null;
   turnId?: string;
   title: string;
-  onWaitStateChange?: (state: 'waiting_approval' | 'running') => void | Promise<void>;
+  /** Optional unattended approval timeout in ms (e.g. Harness mcpApprovalTimeoutSec * 1000). */
+  approvalTimeoutMs?: number | null;
+  onWaitStateChange?: (
+    state: 'waiting_approval' | 'running',
+    approval?: Approval,
+  ) => void | Promise<void>;
 }
 
 export interface StandaloneApprovalInput {
@@ -2954,8 +2962,54 @@ export class ApprovalGate {
 
     const saved = await this.storage.repos.approvals.upsert(approval);
 
+    let settled = false;
+    let settledDecision: ApprovalDecision | null = null;
+    let resolveDecision!: (decision: ApprovalDecision) => void;
+    const entry: PendingApprovalEntry = {
+      approvalId: saved.id,
+      workspaceId: input.workspaceId,
+      conversationId: input.conversationId,
+      codeSessionId: input.codeSessionId ?? null,
+      turnId: input.turnId,
+      botId: latestBot.id,
+      onWaitStateChange: input.onWaitStateChange,
+      resolve: (decision) => {
+        resolveDecision(decision);
+      },
+    };
+    const decisionPromise = new Promise<ApprovalDecision>((resolve) => {
+      resolveDecision = (decision) => {
+        if (settled) return;
+        settled = true;
+        settledDecision = decision;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = undefined;
+        }
+        resolve(decision);
+      };
+    });
+    if (
+      input.unattendedApprovalMode === 'deny_on_timeout' &&
+      typeof input.approvalTimeoutMs === 'number' &&
+      input.approvalTimeoutMs > 0
+    ) {
+      entry.timer = setTimeout(() => {
+        void this.expireEntries([entry], 'Denied automatically on unattended approval timeout');
+      }, input.approvalTimeoutMs);
+      entry.timer.unref?.();
+    }
+    this.pending.set(saved.id, entry);
+
     if (input.onWaitStateChange) {
-      await Promise.resolve(input.onWaitStateChange('waiting_approval')).catch(() => undefined);
+      const waitStatePromise = Promise.resolve(input.onWaitStateChange('waiting_approval')).catch(
+        () => undefined,
+      );
+      await Promise.race([waitStatePromise, decisionPromise]);
+    }
+
+    if (settled) {
+      return settledDecision ?? 'deny';
     }
 
     this.wsHub.broadcast(input.workspaceId, 'bot.status_changed', {
@@ -2973,29 +3027,7 @@ export class ApprovalGate {
       });
     }
 
-    return new Promise<ApprovalDecision>((resolve) => {
-      const entry: PendingApprovalEntry = {
-        approvalId: saved.id,
-        workspaceId: input.workspaceId,
-        conversationId: input.conversationId,
-        codeSessionId: input.codeSessionId ?? null,
-        turnId: input.turnId,
-        botId: latestBot.id,
-        onWaitStateChange: input.onWaitStateChange,
-        resolve,
-      };
-      if (
-        input.unattendedApprovalMode === 'deny_on_timeout' &&
-        typeof input.approvalTimeoutMs === 'number' &&
-        input.approvalTimeoutMs > 0
-      ) {
-        entry.timer = setTimeout(() => {
-          void this.expireEntries([entry], 'Denied automatically on unattended approval timeout');
-        }, input.approvalTimeoutMs);
-        entry.timer.unref?.();
-      }
-      this.pending.set(saved.id, entry);
-    });
+    return decisionPromise;
   }
 
   async createStandaloneApproval(input: StandaloneApprovalInput): Promise<Approval> {
@@ -3092,8 +3124,50 @@ export class ApprovalGate {
 
     const saved = await this.storage.repos.approvals.upsert(approval);
 
+    let settled = false;
+    let settledDecision: ApprovalDecision | null = null;
+    let resolveDecision!: (decision: ApprovalDecision) => void;
+    const entry: PendingApprovalEntry = {
+      approvalId: saved.id,
+      workspaceId: input.workspaceId,
+      conversationId: null,
+      codeSessionId: input.codeSessionId,
+      turnId: input.turnId,
+      botId: null,
+      onWaitStateChange: input.onWaitStateChange,
+      resolve: (decision) => {
+        resolveDecision(decision);
+      },
+    };
+    const decisionPromise = new Promise<ApprovalDecision>((resolve) => {
+      resolveDecision = (decision) => {
+        if (settled) return;
+        settled = true;
+        settledDecision = decision;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = undefined;
+        }
+        resolve(decision);
+      };
+    });
+    if (typeof input.approvalTimeoutMs === 'number' && input.approvalTimeoutMs > 0) {
+      entry.timer = setTimeout(() => {
+        void this.expireEntries([entry], 'Timed out waiting for approval');
+      }, input.approvalTimeoutMs);
+      entry.timer.unref?.();
+    }
+    this.pending.set(saved.id, entry);
+
     if (input.onWaitStateChange) {
-      await Promise.resolve(input.onWaitStateChange('waiting_approval')).catch(() => undefined);
+      const waitStatePromise = Promise.resolve(
+        input.onWaitStateChange('waiting_approval', saved),
+      ).catch(() => undefined);
+      await Promise.race([waitStatePromise, decisionPromise]);
+    }
+
+    if (settled) {
+      return settledDecision ?? 'deny';
     }
 
     this.wsHub.broadcast(input.workspaceId, 'approval.created', {
@@ -3106,19 +3180,7 @@ export class ApprovalGate {
       });
     }
 
-    return new Promise<ApprovalDecision>((resolve) => {
-      const entry: PendingApprovalEntry = {
-        approvalId: saved.id,
-        workspaceId: input.workspaceId,
-        conversationId: null,
-        codeSessionId: input.codeSessionId,
-        turnId: input.turnId,
-        botId: null,
-        onWaitStateChange: input.onWaitStateChange,
-        resolve,
-      };
-      this.pending.set(saved.id, entry);
-    });
+    return decisionPromise;
   }
 
   async resolveApproval(
@@ -3317,29 +3379,35 @@ export class ApprovalGate {
   private async expireEntries(entries: PendingApprovalEntry[], reason: string): Promise<number> {
     let count = 0;
     for (const entry of entries) {
-      if (!this.pending.has(entry.approvalId)) continue;
-      if (entry.timer) clearTimeout(entry.timer);
-      this.pending.delete(entry.approvalId);
-      if (entry.onWaitStateChange) {
-        await Promise.resolve(entry.onWaitStateChange('running')).catch(() => undefined);
-      }
+      if (this.resolving.has(entry.approvalId) || !this.pending.has(entry.approvalId)) continue;
+      this.resolving.add(entry.approvalId);
+      try {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.pending.delete(entry.approvalId);
 
-      const existing = await this.storage.repos.approvals.getById(entry.approvalId);
-      if (existing && existing.status === 'pending') {
-        const expired: Approval = {
-          ...existing,
-          status: 'expired',
-          resolutionNote: reason,
-          resolvedAt: new Date().toISOString(),
-        };
-        const saved = await this.storage.repos.approvals.upsert(expired);
-        this.wsHub.broadcast(saved.workspaceId, 'approval.resolved', {
-          approval: saved,
-        });
-      }
+        const existing = await this.storage.repos.approvals.getById(entry.approvalId);
+        if (existing && existing.status === 'pending') {
+          const expired: Approval = {
+            ...existing,
+            status: 'expired',
+            resolutionNote: reason,
+            resolvedAt: new Date().toISOString(),
+          };
+          const saved = await this.storage.repos.approvals.upsert(expired);
+          this.wsHub.broadcast(saved.workspaceId, 'approval.resolved', {
+            approval: saved,
+          });
+        }
 
-      entry.resolve('deny');
-      count += 1;
+        if (entry.onWaitStateChange) {
+          await Promise.resolve(entry.onWaitStateChange('running')).catch(() => undefined);
+        }
+
+        entry.resolve('deny');
+        count += 1;
+      } finally {
+        this.resolving.delete(entry.approvalId);
+      }
     }
     return count;
   }

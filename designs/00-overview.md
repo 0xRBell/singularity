@@ -25,7 +25,7 @@ Singularity splits into a headless local daemon (`apps/daemon`) that directly se
 ```mermaid
 flowchart TB
     subgraph Web["apps/web (Vite + Svelte 5 + daisyUI v5)"]
-        UI["Svelte 5 Workbench UI\n(Served by Daemon on :43010)"]
+        UI["Svelte 5 Workbench UI\n(Served by Daemon on :43010;\nincludes Harnesses & Settings MCP)"]
         Bridge["desktopBridge Adapter"]
     end
 
@@ -35,9 +35,13 @@ flowchart TB
         Preload["Minimal Typed Preload Bridge"]
     end
 
+    subgraph CLI["apps/cli (singularity CLI)"]
+        CliBin["singularity CLI & stdio MCP Bridge\n(Zero Electron / Zero SQLite)"]
+    end
+
     subgraph Daemon["apps/daemon (Headless Local Control Plane)"]
-        API["HTTP + WebSocket API & Static UI\n(Pluggable Auth + HttpOnly Cookie)"]
-        Orch["Conversation & @mention\nOrchestrator"]
+        API["HTTP + WebSocket + /mcp API & Static UI\n(Pluggable Auth + HttpOnly Cookie)"]
+        Orch["Conversation, @mention &\nAgent Run Orchestrator"]
         ACP["ACP Manager & Driver Registry\n(packages/acp)"]
         Plug["Plugin, MCP, Skill &\nHook Manager (packages/plugins)"]
         Rout["Routine Scheduler &\nWebhook Receiver (:43020)"]
@@ -50,6 +54,7 @@ flowchart TB
         DB[("SQLite DB (Default)\nWAL + FTS5\n~/.singularity/")]
         FS["Workspace Filesystem\n~/Singularity/\n(shared, bots, services)"]
         Keychain["OS Keychain\n(SecretStore)"]
+        Harnesses["External MCP Harnesses\n(Claude Code, Codex, Cursor)"]
         Agents["ACP Agent Subprocesses\n(agy, claude-agent-acp, codex-acp)"]
         MCPs["MCP Servers\n(stdio / Streamable HTTP)"]
         Services["Supervised Services\n(Node / Python / Shell)"]
@@ -59,6 +64,9 @@ flowchart TB
     UI <-->|"Same-Origin HTTP / WS"| API
     Win -.->|"Loads + Seeds Cookie"| UI
     Tray <-->|"Bearer HTTP / WS + Lifecycle"| API
+    Harnesses <-->|"stdio JSON-RPC"| CliBin
+    CliBin <-->|"Bearer HTTP (/mcp & /api/v1/*)"| API
+    Harnesses -.->|"Bearer Streamable HTTP (/mcp)"| API
     Bridge -.->|"Optional Native Hooks"| Preload
     API --> Orch
     API --> Appr
@@ -99,8 +107,9 @@ singularity/
 ├── .agents/
 │   └── references/                 # Vendored agent references (e.g. svelte-5-llms.txt)
 ├── apps/
-│   ├── daemon/                     # Headless Node/TS control plane server + static UI host
-│   ├── web/                        # Standalone Vite + Svelte 5 + daisyUI v5 workbench UI
+│   ├── daemon/                     # Headless Node/TS control plane server, /mcp server + static UI host
+│   ├── cli/                        # Standalone singularity CLI & stdio MCP bridge (@singularity/cli)
+│   ├── web/                        # Standalone Vite + Svelte 5 + daisyUI v5 workbench UI (incl. Harnesses view)
 │   └── desktop/                    # Thin Electron shell (main + preload + tray + packaging)
 ├── packages/
 │   ├── contracts/                  # Shared Zod schemas, domain types, HTTP/WS wire contracts
@@ -116,7 +125,8 @@ singularity/
 
 - `packages/contracts` has **zero** internal dependencies (pure TypeScript + Zod).
 - `packages/storage`, `packages/acp`, and `packages/plugins` depend only on `packages/contracts` (never on `apps/daemon` or Electron).
-- `apps/daemon` composes `packages/*`, serves `apps/web/dist` on `:43010`, and has **zero** Electron imports so it can run headless via CLI or `launchd`.
+- `apps/daemon` composes `packages/*`, serves `apps/web/dist` and the external `/mcp` Streamable HTTP server on `:43010`, and has **zero** Electron imports so it can run headless via CLI or `launchd`.
+- `apps/cli` depends only on `packages/contracts`, has **zero** Electron imports and **zero** direct SQLite queries, and coordinates with `apps/daemon` via HTTP/lifecycle helpers (or spawns `apps/daemon/dist/index.js`).
 - `apps/web` depends only on `packages/contracts` (for typed HTTP/WS client bindings), has **zero** Electron imports, and feature-detects optional desktop capabilities via `desktopBridge`.
 - `apps/desktop` is a thin Electron shell (`main` + `preload` + packaging) that depends only on `packages/contracts` (plus `ws` for direct main-process tray sync) and never touches SQLite or ACP subprocesses directly.
 
@@ -129,8 +139,8 @@ singularity/
 Even though v1 is strictly single-user local-first, three lightweight seams are baked in from day one:
 
 1. **Workspace Scoping**: Every persistent record carries a `workspaceId` (defaulting to a single local **Workspace** in v1).
-2. **Typed Actor Identity**: Every message, **Approval**, **Routine** run, and audit event references a typed `ActorRef` (`{ kind: 'human' | 'bot' | 'routine' | 'service' | 'connector', id: string }`) instead of hardcoding a boolean `isUser` flag.
-3. **Pluggable Daemon Auth Middleware**: All HTTP/WS routes pass through an `AuthMiddleware` that resolves a `RequestContext` (`actorId`, `workspaceId`, `scopes`). In v1, CLI/Electron main clients authenticate with a locally generated bearer token stored in `~/.singularity/daemon.token` (mode `0600`), while browsers and Electron's `BrowserWindow` authenticate via an `HttpOnly; SameSite=Strict` HMAC-SHA256 session cookie derived from `daemon.token` ([ADR-0021](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md)). Multi-user OAuth/JWT or remote pairing swaps only the middleware implementation.
+2. **Typed Actor Identity**: Every message, **Agent**, **Run**, **Approval**, **Routine** run, and audit event references a typed `ActorRef` (`{ kind: 'human' | 'bot' | 'routine' | 'service' | 'connector' | 'harness', id: string }`) instead of hardcoding a boolean `isUser` flag. External **Harnesses** use the `harness` **Actor** kind.
+3. **Pluggable Daemon Auth Middleware**: All HTTP/WS/MCP routes pass through an `AuthMiddleware` that resolves a `RequestContext` (`actorId`, `workspaceId`, `scopes`). In v1, CLI, external **Harness** (`/mcp`), and Electron main clients authenticate with a locally generated bearer token stored in `~/.singularity/daemon.token` (mode `0600`), while browsers and Electron's `BrowserWindow` authenticate via an `HttpOnly; SameSite=Strict` HMAC-SHA256 session cookie derived from `daemon.token` ([ADR-0021](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md)). Multi-user OAuth/JWT or remote pairing swaps only the middleware implementation.
 
 ### 4.2 OS-Abstraction Seams (macOS-First, Portable Core)
 
@@ -167,7 +177,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | [`browser-inspection.md`](./browser-inspection.md) | **Ready.** Built-in automated browser inspection (`singularity-browser`, `packages/browser`, daemon-owned headless Chromium via CDP pipe) |
 | [`daemon-served-ui.md`](./daemon-served-ui.md) | **Implemented.** Standalone `apps/web` served by `apps/daemon` on `:43010`, HMAC `HttpOnly` cookie session auth, and thin Electron shell (SIN-13) |
 | [`shift-left-mechanical-gates.md`](./shift-left-mechanical-gates.md) | **Implemented.** Phase 1 shift-left mechanical gates (`pnpm gate`, ESLint 9 + Svelte 5, Prettier, Vitest architectural fitness suite, `knip`, `lefthook`, and portable harness hooks) |
-| [`cli-and-mcp-server.md`](./cli-and-mcp-server.md) | **Ready.** Phase 2 single `singularity` CLI (`apps/cli`), embedded external `/mcp` server on `apps/daemon`, durable **Runs**, and the **`Harnesses`** workbench view |
+| [`cli-and-mcp-server.md`](./cli-and-mcp-server.md) | **Implemented.** Phase 2 single `singularity` CLI (`apps/cli`), embedded external `/mcp` server on `apps/daemon`, durable **Runs**, `harness` **Actor** kind, and the **`Harnesses`** workbench view |
 
 ### Archive
 
@@ -177,4 +187,4 @@ Completed implementation specs live in [`archive/`](./archive/). Do not read tha
 
 ## 6. Implementation Status
 
-Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, chat **Attachments**, **Bot** memory lifecycle / **Session Rotation** ([`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md)), and the daemon-served standalone web UI & thin Electron shell ([`daemon-served-ui.md`](./daemon-served-ui.md)) are implemented. Completed historical specs live in [`archive/`](./archive/).
+Phases 0–7, User Layer, chat UI, Pull Request bindings, chat-linked Code Sessions, Checklists, the unified workbench & Bot-managed **Agents**, chat **Attachments**, **Bot** memory lifecycle / **Session Rotation** ([`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md)), the daemon-served standalone web UI & thin Electron shell ([`daemon-served-ui.md`](./daemon-served-ui.md)), the Phase 1 shift-left mechanical gates ([`shift-left-mechanical-gates.md`](./shift-left-mechanical-gates.md)), and the Phase 2 single `singularity` CLI (`apps/cli`), embedded `/mcp` server & durable **Runs** on `apps/daemon`, `harness` **Actor** kind, and pinned **`Harnesses`** workbench view + Settings → MCP panel in `apps/web` ([`cli-and-mcp-server.md`](./cli-and-mcp-server.md)) are implemented. Completed historical specs live in [`archive/`](./archive/).

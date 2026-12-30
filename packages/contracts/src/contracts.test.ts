@@ -3,6 +3,10 @@ import {
   ActorKindSchema,
   ActorRefSchema,
   AddCodeSessionMountInputSchema,
+  AGENT_RUN_TERMINAL_STATUSES,
+  AgentRunSchema,
+  AgentRunStatusSchema,
+  AgentRunUpdatedPayloadSchema,
   ApprovalCategorySchema,
   ApprovalSchema,
   ArchiveCodeSessionInputSchema,
@@ -68,13 +72,26 @@ import {
   ImportMcpJsonInputSchema,
   InitializeWorkspaceInputSchema,
   InstallPluginInputSchema,
+  ListAgentRunsResponseSchema,
   ListCodeMessagesResponseSchema,
   ListCodeSessionsResponseSchema,
   ListProjectBranchesResponseSchema,
   ListProjectsResponseSchema,
   ListWorktreesResponseSchema,
   MAX_IMAGE_AVATAR_DATA_URL_LENGTH,
+  McpAgentSummarySchema,
+  McpCancelRunInputSchema,
+  McpCancelRunOutputSchema,
+  McpConfigSnippetResponseSchema,
+  McpCreateAgentInputSchema,
+  McpGetRunInputSchema,
   McpHealthResultSchema,
+  McpListAgentsInputSchema,
+  McpListAgentsOutputSchema,
+  McpListProvidersOutputSchema,
+  McpProviderSummarySchema,
+  McpResumeAgentInputSchema,
+  McpRunResultSchema,
   MemoryGardenRunSchema,
   MemoryGardenRunStatusSchema,
   MemoryGardenRunTriggerSchema,
@@ -82,6 +99,7 @@ import {
   MessageBlockSchema,
   MessageSchema,
   OpenPullRequestInputSchema,
+  PendingApprovalSummarySchema,
   PluginCatalogSchema,
   PluginFormatSchema,
   PluginPreviewInputSchema,
@@ -130,8 +148,10 @@ import {
   UpdateRoutineInputSchema,
   UpdateRulesDocumentInputSchema,
   UpdateServiceInputSchema,
+  UpdateWorkspaceSettingsInputSchema,
   WebhookIngressStatusSchema,
   WorkspaceSchema,
+  WorkspaceSettingsPatchSchema,
   WorkspaceSettingsSchema,
   WorkspaceSettingsUpdatedPayloadSchema,
   WorktreeDiffResponseSchema,
@@ -142,6 +162,7 @@ import {
   WsEventEnvelopeSchema,
   WsEventTypeSchema,
   WsServerControlFrameSchema,
+  isTerminalAgentRunStatus,
 } from './index.js';
 
 describe('@singularity/contracts Phase 1 schemas', () => {
@@ -2076,5 +2097,332 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(WorkspaceSettingsUpdatedPayloadSchema.parse({ workspace }).workspace.id).toBe(
       'ws_default',
     );
+  });
+
+  it('validates harness actor kind, WorkspaceSettings MCP defaults/bounds, AgentRun, MCP tool schemas, and agent_run.updated WS event', () => {
+    expect(ActorKindSchema.parse('harness')).toBe('harness');
+    expect(CodeSessionTurnInitiatorSchema.parse('harness')).toBe('harness');
+    expect(CodeAutonomyPolicySchema.parse('code_default')).toBe('code_default');
+
+    const defaultSettings = WorkspaceSettingsSchema.parse({});
+    expect(defaultSettings.keepDaemonOnQuit).toBe(true);
+    expect(defaultSettings.launchAtLogin).toBe(false);
+    expect(defaultSettings.webhookPort).toBe(43020);
+    expect(defaultSettings.tunnelProvider).toBe('none');
+    expect(defaultSettings.tunnelConfig).toEqual({});
+    expect(defaultSettings.userAgentsEnabled).toBe(true);
+    expect(defaultSettings.codeSpawnPause).toBe(8);
+    expect(defaultSettings.botAutonomousCycleLimit).toBe(6);
+    expect(defaultSettings.autoVacuumMergedPullRequests).toBe(true);
+    expect(defaultSettings.agentIdleVacuumHours).toBe(24);
+    expect(defaultSettings.sessionRotation).toEqual({
+      idleRotateHours: 24,
+      maxTurnsPerSession: 40,
+      distillMinTurns: 4,
+      handoffTailMessages: 6,
+    });
+    expect(defaultSettings.mcpAllowedRoots).toEqual([]);
+    expect(defaultSettings.mcpDefaultAutonomyPolicy).toBe('code_default');
+    expect(defaultSettings.mcpAllowAutoPolicy).toBe(false);
+    expect(defaultSettings.mcpApprovalTimeoutSec).toBe(300);
+    expect(defaultSettings.mcpDefaultSyncTimeoutSec).toBe(120);
+
+    // Partial workspace settings patch must NEVER inject defaults for omitted fields (BLOCKER-2)
+    const partialUpdate = UpdateWorkspaceSettingsInputSchema.parse({
+      settings: { codeSpawnPause: 12 },
+    });
+    expect(partialUpdate.settings).toEqual({ codeSpawnPause: 12 });
+    expect(Object.keys(partialUpdate.settings ?? {})).toEqual(['codeSpawnPause']);
+
+    const emptyPatch = UpdateWorkspaceSettingsInputSchema.parse({ settings: {} });
+    expect(emptyPatch.settings).toEqual({});
+    expect(Object.keys(emptyPatch.settings ?? {})).toEqual([]);
+
+    const rotationOnlyPatch = WorkspaceSettingsPatchSchema.parse({
+      sessionRotation: { idleRotateHours: 12 },
+    });
+    expect(rotationOnlyPatch).toEqual({ sessionRotation: { idleRotateHours: 12 } });
+    expect(Object.keys(rotationOnlyPatch)).toEqual(['sessionRotation']);
+    expect(Object.keys(rotationOnlyPatch.sessionRotation ?? {})).toEqual(['idleRotateHours']);
+
+    const mcpRootsPatch = UpdateWorkspaceSettingsInputSchema.parse({
+      settings: { mcpAllowedRoots: ['  /Users/dev/repos  '] },
+    });
+    expect(mcpRootsPatch.settings).toEqual({ mcpAllowedRoots: ['/Users/dev/repos'] });
+    expect(Object.keys(mcpRootsPatch.settings ?? {})).toEqual(['mcpAllowedRoots']);
+
+    expect(
+      UpdateWorkspaceSettingsInputSchema.safeParse({ settings: { codeSpawnPause: 0 } }).success,
+    ).toBe(false);
+    expect(
+      UpdateWorkspaceSettingsInputSchema.safeParse({ settings: { mcpApprovalTimeoutSec: 9 } })
+        .success,
+    ).toBe(false);
+    expect(
+      UpdateWorkspaceSettingsInputSchema.safeParse({
+        settings: { mcpAllowedRoots: ['/tmp/bad\0root'] },
+      }).success,
+    ).toBe(false);
+
+    // Merging partial patch onto persisted settings preserves untouched fields
+    const persistedSettings = WorkspaceSettingsSchema.parse({
+      webhookPort: 44444,
+      tunnelProvider: 'tailscale',
+      mcpAllowedRoots: ['/Users/dev/repos'],
+      mcpDefaultAutonomyPolicy: 'code_loose',
+      mcpAllowAutoPolicy: true,
+      mcpApprovalTimeoutSec: 600,
+      mcpDefaultSyncTimeoutSec: 180,
+    });
+    const mergedSettings = WorkspaceSettingsSchema.parse({
+      ...persistedSettings,
+      ...partialUpdate.settings,
+    });
+    expect(mergedSettings.codeSpawnPause).toBe(12);
+    expect(mergedSettings.webhookPort).toBe(44444);
+    expect(mergedSettings.tunnelProvider).toBe('tailscale');
+    expect(mergedSettings.mcpAllowedRoots).toEqual(['/Users/dev/repos']);
+    expect(mergedSettings.mcpDefaultAutonomyPolicy).toBe('code_loose');
+    expect(mergedSettings.mcpAllowAutoPolicy).toBe(true);
+    expect(mergedSettings.mcpApprovalTimeoutSec).toBe(600);
+    expect(mergedSettings.mcpDefaultSyncTimeoutSec).toBe(180);
+
+    const customSettings = WorkspaceSettingsSchema.parse({
+      mcpAllowedRoots: ['  /Users/dev/repos  '],
+      mcpDefaultAutonomyPolicy: 'code_loose',
+      mcpAllowAutoPolicy: true,
+      mcpApprovalTimeoutSec: 10,
+      mcpDefaultSyncTimeoutSec: 300,
+    });
+    expect(customSettings.mcpAllowedRoots).toEqual(['/Users/dev/repos']);
+    expect(customSettings.mcpDefaultAutonomyPolicy).toBe('code_loose');
+    expect(customSettings.mcpAllowAutoPolicy).toBe(true);
+
+    expect(WorkspaceSettingsSchema.safeParse({ mcpAllowedRoots: ['/tmp/bad\0root'] }).success).toBe(
+      false,
+    );
+    expect(WorkspaceSettingsSchema.safeParse({ mcpAllowedRoots: ['   '] }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ mcpApprovalTimeoutSec: 9 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ mcpApprovalTimeoutSec: 3601 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ mcpDefaultSyncTimeoutSec: 4 }).success).toBe(false);
+    expect(WorkspaceSettingsSchema.safeParse({ mcpDefaultSyncTimeoutSec: 301 }).success).toBe(
+      false,
+    );
+
+    const defaultSession = CodeSessionSchema.parse({
+      id: 'cs_default',
+      workspaceId: 'ws_1',
+      title: 'Human session',
+      slug: 'human-session',
+      providerProfileId: 'prof_1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(defaultSession.createdByActorKind).toBe('human');
+    expect(defaultSession.createdByActorId).toBeNull();
+    expect(defaultSession.externalCwd).toBeNull();
+    expect(defaultSession.readOnly).toBe(false);
+
+    const harnessSession = CodeSessionSchema.parse({
+      id: 'cs_harness',
+      workspaceId: 'ws_1',
+      title: 'Harness session',
+      slug: 'harness-session',
+      providerProfileId: 'prof_1',
+      createdByActorKind: 'harness',
+      createdByActorId: 'claude-code',
+      externalCwd: '/Users/dev/repo/packages/core',
+      readOnly: true,
+      lastTurnInitiator: 'harness',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(harnessSession.createdByActorKind).toBe('harness');
+    expect(harnessSession.createdByActorId).toBe('claude-code');
+    expect(harnessSession.externalCwd).toBe('/Users/dev/repo/packages/core');
+    expect(harnessSession.readOnly).toBe(true);
+
+    expect(AGENT_RUN_TERMINAL_STATUSES).toEqual([
+      'completed',
+      'failed',
+      'cancelled',
+      'interrupted',
+    ]);
+    expect(isTerminalAgentRunStatus('running')).toBe(false);
+    expect(isTerminalAgentRunStatus('waiting_approval')).toBe(false);
+    for (const status of AGENT_RUN_TERMINAL_STATUSES) {
+      expect(AgentRunStatusSchema.parse(status)).toBe(status);
+      expect(isTerminalAgentRunStatus(status)).toBe(true);
+    }
+
+    const run = AgentRunSchema.parse({
+      id: 'run_1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_harness',
+      turnId: 'turn_1',
+      initiatorKind: 'harness',
+      initiatorId: 'claude-code',
+      status: 'running',
+      startedAt: now,
+      updatedAt: now,
+    });
+    expect(run.output).toBeNull();
+    expect(run.stopReason).toBeNull();
+    expect(run.error).toBeNull();
+    expect(run.durationMs).toBe(0);
+    expect(run.toolCallCount).toBe(0);
+    expect(run.completedAt).toBeNull();
+
+    const pendingApproval = PendingApprovalSummarySchema.parse({
+      id: 'appr_1',
+      category: 'shell',
+      title: 'Run pnpm test',
+    });
+    const runResult = McpRunResultSchema.parse({
+      agent_id: 'cs_harness',
+      run_id: 'run_1',
+      status: 'waiting_approval',
+      duration_ms: 1500,
+      tool_call_count: 2,
+      worktree_path: '/Users/dev/repo',
+      dashboard_url: 'http://127.0.0.1:43010/?codeSessionId=cs_harness',
+      resource_uri: 'singularity://runs/run_1',
+      next_action: 'Approve in Singularity UI or poll get_run',
+      pending_approval: pendingApproval,
+    });
+    expect(runResult.pending_approval?.category).toBe('shell');
+    expect(ListAgentRunsResponseSchema.parse({ runs: [run] }).runs).toHaveLength(1);
+
+    const createAgentInput = McpCreateAgentInputSchema.parse({
+      provider: 'codex',
+      prompt: 'Audit auth middleware',
+      cwd: '  /Users/dev/repo  ',
+      create_worktree: true,
+      autonomy_policy: 'supervised',
+      timeout_seconds: 60,
+      harness_name: 'claude-code',
+    });
+    expect(createAgentInput.role).toBe('writer');
+    expect(createAgentInput.cwd).toBe('/Users/dev/repo');
+    expect(
+      McpCreateAgentInputSchema.safeParse({
+        provider: 'codex',
+        prompt: 'Hi',
+        cwd: '/tmp/\0evil',
+      }).success,
+    ).toBe(false);
+    expect(
+      McpCreateAgentInputSchema.safeParse({
+        provider: 'codex',
+        prompt: 'Hi',
+        timeout_seconds: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      McpCreateAgentInputSchema.safeParse({
+        provider: 'codex',
+        prompt: 'Hi',
+        timeout_seconds: 301,
+      }).success,
+    ).toBe(false);
+
+    const resumeInput = McpResumeAgentInputSchema.parse({
+      agent_id: 'cs_harness',
+      prompt: 'Continue with tests',
+      async: true,
+    });
+    expect(resumeInput.async).toBe(true);
+    expect(
+      McpResumeAgentInputSchema.safeParse({
+        agent_id: 'cs_harness',
+        prompt: '   ',
+      }).success,
+    ).toBe(false);
+
+    expect(McpGetRunInputSchema.parse({ run_id: 'run_1', wait_seconds: 0 }).wait_seconds).toBe(0);
+    expect(McpGetRunInputSchema.parse({ run_id: 'run_1', wait_seconds: 300 }).wait_seconds).toBe(
+      300,
+    );
+    expect(McpGetRunInputSchema.safeParse({ run_id: 'run_1', wait_seconds: -1 }).success).toBe(
+      false,
+    );
+    expect(McpGetRunInputSchema.safeParse({ run_id: 'run_1', wait_seconds: 301 }).success).toBe(
+      false,
+    );
+
+    expect(McpListAgentsInputSchema.parse({}).limit).toBe(20);
+    expect(McpListAgentsInputSchema.safeParse({ limit: 0 }).success).toBe(false);
+    expect(McpListAgentsInputSchema.safeParse({ limit: 101 }).success).toBe(false);
+
+    const agentSummary = McpAgentSummarySchema.parse({
+      id: 'cs_harness',
+      provider_profile_id: 'prof_1',
+      title: 'Audit auth',
+      harness_name: 'claude-code',
+      cwd: '/Users/dev/repo',
+      status: 'active',
+      runtime_state: 'idle',
+      autonomy_policy: 'code_default',
+      updated_at: now,
+      dashboard_url: 'http://127.0.0.1:43010/?codeSessionId=cs_harness',
+    });
+    expect(McpListAgentsOutputSchema.parse({ agents: [agentSummary] }).agents).toHaveLength(1);
+
+    expect(McpCancelRunInputSchema.parse({ run_id: 'run_1' }).run_id).toBe('run_1');
+    expect(McpCancelRunOutputSchema.parse({ run_id: 'run_1', status: 'cancelled' }).status).toBe(
+      'cancelled',
+    );
+
+    expect('commandOverride' in McpProviderSummarySchema.shape).toBe(false);
+    expect('args' in McpProviderSummarySchema.shape).toBe(false);
+    expect('envSecretRefs' in McpProviderSummarySchema.shape).toBe(false);
+    const providersOutput = McpListProvidersOutputSchema.parse({
+      providers: [
+        {
+          id: 'prof_1',
+          name: 'Codex',
+          driver_id: 'codex',
+          available: true,
+          auth_status: 'authenticated',
+          default_model: 'gpt-5',
+          default_effort: 'high',
+          commandOverride: '/usr/local/bin/secret-cmd',
+          args: ['--api-key=secret'],
+          envSecretRefs: { OPENAI_API_KEY: 'secret_ref_1' },
+        },
+      ],
+    });
+    expect(providersOutput.providers[0]).not.toHaveProperty('commandOverride');
+    expect(providersOutput.providers[0]).not.toHaveProperty('args');
+    expect(providersOutput.providers[0]).not.toHaveProperty('envSecretRefs');
+
+    const snippets = McpConfigSnippetResponseSchema.parse({
+      daemonUrl: 'http://127.0.0.1:43010',
+      mcpUrl: 'http://127.0.0.1:43010/mcp',
+      stdioCommand: 'singularity stdio',
+      snippets: {
+        claudeDesktop: '{"mcpServers":{}}',
+        cursor: '{"mcpServers":{}}',
+        codex: '[mcp_servers.singularity]',
+        streamableHttp: '{"url":"http://127.0.0.1:43010/mcp"}',
+      },
+    });
+    expect(snippets.mcpUrl).toBe('http://127.0.0.1:43010/mcp');
+
+    expect(WsEventTypeSchema.parse('agent_run.updated')).toBe('agent_run.updated');
+    const wsPayload = AgentRunUpdatedPayloadSchema.parse({
+      run,
+      pendingApproval,
+    });
+    expect(wsPayload.run.id).toBe('run_1');
+    expect(
+      WsEventEnvelopeSchema.parse({
+        seq: 10,
+        ts: now,
+        workspaceId: 'ws_1',
+        type: 'agent_run.updated',
+        payload: wsPayload,
+      }).type,
+    ).toBe('agent_run.updated');
   });
 });

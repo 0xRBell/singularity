@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Approval, ApprovalDecision } from '@singularity/contracts';
   import { AlertTriangle, Check, Code2, ShieldCheck, X } from '@lucide/svelte';
+  import { isHarnessManagedSession } from '$lib/code-session-tree';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { shouldShowApproveAlways } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -134,11 +135,16 @@
               <button
                 type="button"
                 onclick={() => {
-                  const pid = codeSession?.mounts[0]?.worktree.projectId ?? null;
-                  uiStore.selectCodeSession(approval.codeSessionId, pid);
-                  if (approval.codeSessionId) {
-                    void codeSessionsStore.openSession(approval.codeSessionId).catch(() => {});
+                  const sessionId = approval.codeSessionId;
+                  if (!sessionId) return;
+                  const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
+                  if (codeSession && isHarnessManagedSession(codeSession, byId)) {
+                    uiStore.selectHarnessAgent(sessionId);
+                  } else {
+                    const pid = codeSession?.mounts[0]?.worktree.projectId ?? null;
+                    uiStore.selectCodeSession(sessionId, pid);
                   }
+                  void codeSessionsStore.openSession(sessionId).catch(() => {});
                 }}
                 class="inline-flex items-center gap-1 rounded-full bg-base-300/80 px-2 py-0.5 text-[10.5px] font-medium text-base-content/75 transition-colors hover:bg-primary/15 hover:text-primary"
                 title="Open Agent"

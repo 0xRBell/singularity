@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { CodeAutonomyPolicy } from '@singularity/contracts';
   import { Check, LogOut, Power, RotateCw } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import {
@@ -7,8 +8,15 @@
     clampCodeSpawnPause,
   } from '$lib/code-session-tree';
   import { desktopBridge, type DaemonLifecycleStatus } from '$lib/desktop-bridge';
+  import {
+    clampMcpApprovalTimeoutSec,
+    clampMcpDefaultSyncTimeoutSec,
+    formatAllowedRootsText,
+    parseAllowedRootsText,
+  } from '$lib/harnesses-view';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import McpSettingsSection from '$lib/components/settings/McpSettingsSection.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
 
@@ -42,6 +50,11 @@
   let isolationGlobalEnabled = $state(true);
   let keepDaemonOnQuit = $state(true);
   let launchAtLogin = $state(false);
+  let mcpAllowedRootsText = $state('');
+  let mcpDefaultAutonomyPolicy = $state<CodeAutonomyPolicy>('code_default');
+  let mcpAllowAutoPolicy = $state(false);
+  let mcpApprovalTimeoutSec = $state(300);
+  let mcpDefaultSyncTimeoutSec = $state(120);
   let syncedWorkspaceId: string | null = null;
   let savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,7 +76,26 @@
       isolationGlobalEnabled = ws.isolationGlobalEnabled;
       keepDaemonOnQuit = ws.settings.keepDaemonOnQuit;
       launchAtLogin = ws.settings.launchAtLogin;
+      mcpAllowedRootsText = formatAllowedRootsText(ws.settings.mcpAllowedRoots);
+      mcpAllowAutoPolicy = ws.settings.mcpAllowAutoPolicy ?? false;
+      mcpDefaultAutonomyPolicy = mcpAllowAutoPolicy
+        ? (ws.settings.mcpDefaultAutonomyPolicy ?? 'code_default')
+        : 'code_default';
+      mcpApprovalTimeoutSec = ws.settings.mcpApprovalTimeoutSec ?? 300;
+      mcpDefaultSyncTimeoutSec = ws.settings.mcpDefaultSyncTimeoutSec ?? 120;
     }
+  });
+
+  $effect(() => {
+    if (uiStore.settingsFocusSection !== 'mcp' || typeof document === 'undefined') return;
+    const section = document.getElementById('settings-mcp');
+    if (section) {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      section.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+    uiStore.settingsFocusSection = null;
   });
 
   $effect(() => {
@@ -105,6 +137,11 @@
           botAutonomousCycleLimit: clampBotAutonomousCycleLimit(botAutonomousCycleLimit),
           autoVacuumMergedPullRequests,
           agentIdleVacuumHours: clampAgentIdleVacuumHours(agentIdleVacuumHours),
+          mcpAllowedRoots: parseAllowedRootsText(mcpAllowedRootsText),
+          mcpDefaultAutonomyPolicy: mcpAllowAutoPolicy ? mcpDefaultAutonomyPolicy : 'code_default',
+          mcpAllowAutoPolicy,
+          mcpApprovalTimeoutSec: clampMcpApprovalTimeoutSec(mcpApprovalTimeoutSec),
+          mcpDefaultSyncTimeoutSec: clampMcpDefaultSyncTimeoutSec(mcpDefaultSyncTimeoutSec),
         },
       });
       if (desktopBridge.canManageDesktopLifecycle) {
@@ -369,6 +406,14 @@
           </label>
         {/if}
       </div>
+
+      <McpSettingsSection
+        bind:allowedRootsText={mcpAllowedRootsText}
+        bind:mcpDefaultAutonomyPolicy
+        bind:mcpAllowAutoPolicy
+        bind:mcpApprovalTimeoutSec
+        bind:mcpDefaultSyncTimeoutSec
+      />
 
       <div class="flex justify-end">
         <Button type="submit" variant="primary" size="md" disabled={saving}>

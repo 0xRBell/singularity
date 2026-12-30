@@ -129,6 +129,21 @@ export function isConversationManagedSession(
   return false;
 }
 
+export function isHarnessManagedSession(
+  session: CodeSessionSummary,
+  byId: ReadonlyMap<string, CodeSessionSummary>,
+): boolean {
+  let cursor: CodeSessionSummary | undefined = session;
+  const visited = new Set<string>();
+  while (cursor) {
+    if (cursor.createdByActorKind === 'harness') return true;
+    if (!cursor.parentCodeSessionId || visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    cursor = byId.get(cursor.parentCodeSessionId);
+  }
+  return false;
+}
+
 export function flattenCodeSessionRail(
   sessions: readonly CodeSessionSummary[],
   opts: {
@@ -136,14 +151,17 @@ export function flattenCodeSessionRail(
     archived: boolean;
     expandedIds: ReadonlySet<string>;
     excludeConversationManaged?: boolean;
+    excludeHarnessManaged?: boolean;
   },
 ): CodeSessionRailRow[] {
+  const excludeHarnessManaged = opts.excludeHarnessManaged ?? true;
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const status = opts.archived ? 'archived' : 'active';
   const eligible = (session: CodeSessionSummary): boolean =>
     session.status === status &&
     sessionMountedOnProject(session, opts.projectId) &&
-    (!opts.excludeConversationManaged || !isConversationManagedSession(session, byId));
+    (!opts.excludeConversationManaged || !isConversationManagedSession(session, byId)) &&
+    (!excludeHarnessManaged || !isHarnessManagedSession(session, byId));
   const inProject = sessions.filter(eligible);
 
   const isTopLevel = (session: CodeSessionSummary): boolean => {

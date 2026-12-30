@@ -124,6 +124,10 @@
     if (pid) {
       return codeSessionsStore.projects.find((p) => p.id === pid)?.name ?? 'Project';
     }
+    if (session.externalCwd) {
+      const parts = session.externalCwd.replace(/\/+$/, '').split('/').filter(Boolean);
+      return parts[parts.length - 1] ?? session.externalCwd;
+    }
     return 'Fresh context';
   });
 
@@ -526,21 +530,29 @@
         : `${desktopBridge.isDesktop ? 'titlebar-drag ' : ''}py-2.5 ${uiStore.leftRailOpen ? 'pl-6' : ''}`}"
     >
       <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-2">
-        {#if uiStore.returnContext && !embeddedInTabBar}
+        {#if uiStore.returnContext && (!embeddedInTabBar || uiStore.returnContext.kind === 'harnesses')}
           <button
             type="button"
             onclick={() => void handleNavigateBack()}
             data-testid="code-session-back-breadcrumb"
-            class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/65 transition-colors hover:bg-base-200/80 hover:text-base-content"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/65 transition-colors hover:bg-base-200/80 hover:text-base-content focus-visible:outline-2 focus-visible:outline-primary"
             title="Back to {uiStore.returnContext.label}"
+            aria-label="Back to {uiStore.returnContext.label}"
           >
             <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
-            <span class="max-w-[10rem] truncate">Back to {uiStore.returnContext.label}</span>
+            <span class="max-w-[10rem] truncate">
+              {uiStore.returnContext.kind === 'harnesses'
+                ? uiStore.returnContext.label
+                : `Back to ${uiStore.returnContext.label}`}
+            </span>
           </button>
           <span class="h-3.5 w-px shrink-0 bg-base-content/12" aria-hidden="true"></span>
         {/if}
 
-        <span class="max-w-[9rem] shrink-0 truncate text-[13px] font-medium text-base-content/50">
+        <span
+          class="max-w-[9rem] shrink-0 truncate text-[13px] font-medium text-base-content/50"
+          title={session.externalCwd ?? undefined}
+        >
           {projectName}
         </span>
         <span class="shrink-0 text-base-content/25">/</span>
@@ -627,21 +639,24 @@
             <div
               bind:this={sessionMenuPanelEl}
               role="menu"
-              class="floating-panel absolute top-full right-0 z-40 mt-1.5 w-44 overflow-hidden rounded-xl border border-base-content/10 bg-base-200 py-1 shadow-lg"
+              class="floating-panel absolute top-full right-0 z-40 mt-1.5 min-w-44 w-max overflow-hidden rounded-xl border border-base-content/10 bg-base-200 py-1 shadow-lg"
             >
               {#if !isArchived}
                 <button
                   type="button"
                   role="menuitem"
-                  disabled={archiving || isRunning}
+                  disabled={archiving}
+                  title={isRunning
+                    ? 'Stop active run and archive this Agent'
+                    : 'Archive this Agent'}
                   onclick={() => {
                     closeSessionMenu(false);
                     void handleArchive(false);
                   }}
                   class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-base-content/80 transition-colors hover:bg-base-300/70 disabled:opacity-40"
                 >
-                  <Archive class="h-3.5 w-3.5" />
-                  Archive
+                  <Archive class="h-3.5 w-3.5 shrink-0" />
+                  <span>{isRunning ? 'Archive (stops active run)' : 'Archive'}</span>
                 </button>
               {/if}
               <button
@@ -654,7 +669,7 @@
                 }}
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-error/85 transition-colors hover:bg-error/10 disabled:opacity-40"
               >
-                <Trash2 class="h-3.5 w-3.5" />
+                <Trash2 class="h-3.5 w-3.5 shrink-0" />
                 Delete
               </button>
             </div>

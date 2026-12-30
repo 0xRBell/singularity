@@ -1608,4 +1608,89 @@ describe('ApprovalGate', () => {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('resolves requestCodeSessionPermission immediately as deny when cancelForCodeSession fires during onWaitStateChange (MAJOR-4)', async () => {
+    const now = new Date().toISOString();
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_cancel_race',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Cancel Race Agent',
+      slug: 'cancel-race-agent',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    let releaseWaitState!: () => void;
+    const waitStateDeferred = new Promise<void>((resolve) => {
+      releaseWaitState = resolve;
+    });
+    let enteredWaitState!: () => void;
+    const enteredWaitStatePromise = new Promise<void>((resolve) => {
+      enteredWaitState = resolve;
+    });
+    const observedStates: string[] = [];
+
+    const worktree = '/tmp/singularity-code/worktrees/proj_1/feat-cancel-race';
+    const permissionPromise = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_cancel_race',
+      turnId: 'turn_cancel_race',
+      title: 'Run shell command',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      payload: { command: 'npm test' },
+      cwd: worktree,
+      defaultBranchesByWorktree: new Map([[worktree, 'main']]),
+      currentBranchesByWorktree: new Map([[worktree, 'singularity/feat-cancel-race']]),
+      writableWorktreePaths: [worktree],
+      readOnlyWorktreePaths: [],
+      approvalTimeoutMs: 60_000,
+      onWaitStateChange: async (state) => {
+        observedStates.push(state);
+        if (state === 'waiting_approval') {
+          enteredWaitState();
+          await waitStateDeferred;
+        }
+      },
+    });
+
+    await enteredWaitStatePromise;
+    expect(gate.pendingCount).toBe(1);
+
+    // Fire cancelForCodeSession while onWaitStateChange('waiting_approval') is still yielded
+    const cancelledCount = await gate.cancelForCodeSession('cs_cancel_race', 'Stopped mid-wait');
+    expect(cancelledCount).toBe(1);
+
+    // Must resolve to 'deny' immediately without hanging (even before waitStateDeferred releases!)
+    const decision = await Promise.race([
+      permissionPromise,
+      new Promise<'HUNG'>((resolve) => setTimeout(() => resolve('HUNG'), 500)),
+    ]);
+    expect(decision).toBe('deny');
+    expect(gate.pendingCount).toBe(0);
+    expect(observedStates).toEqual(['waiting_approval', 'running']);
+
+    const approvals = await storage.repos.approvals.list('ws_1', {
+      codeSessionId: 'cs_cancel_race',
+    });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.status).toBe('expired');
+    expect(approvals[0]!.resolutionNote).toBe('Stopped mid-wait');
+
+    // Releasing the original deferred afterwards must remain clean
+    releaseWaitState();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gate.pendingCount).toBe(0);
+  });
 });

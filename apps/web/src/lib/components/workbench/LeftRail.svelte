@@ -13,6 +13,7 @@
     ChartColumn,
     PanelLeft,
     Pencil,
+    Plug,
     Plus,
     Search,
     Server,
@@ -26,7 +27,9 @@
     resolveChannelDisplayStatus,
   } from '$lib/workbench-state';
   import { desktopBridge } from '$lib/desktop-bridge';
+  import { computeHarnessesRailBadge } from '$lib/harnesses-view';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
   import { servicesStore } from '$lib/stores/services.svelte';
@@ -91,6 +94,24 @@
       pendingApprovalCountByBot,
       pendingApprovalCountByChannel,
     }),
+  );
+
+  let harnessesActive = $derived(
+    uiStore.activeView === 'harnesses' ||
+      (uiStore.activeView === 'code_session' && uiStore.returnContext?.kind === 'harnesses'),
+  );
+
+  let pendingApprovalCountByHarnessSession = $derived.by(() => {
+    if (!approvalsStore.hydrated) return undefined;
+    const counts: Record<string, number> = {};
+    for (const session of codeSessionsStore.activeHarnessSessions) {
+      counts[session.id] = approvalsStore.pendingForCodeSession(session.id).length;
+    }
+    return counts;
+  });
+
+  let harnessesBadge = $derived(
+    computeHarnessesRailBadge(codeSessionsStore.sessions, pendingApprovalCountByHarnessSession),
   );
 
   let servicesTooltip = $derived(
@@ -200,8 +221,8 @@
     </div>
   </div>
 
-  <!-- Pinned Approvals Row -->
-  <div class="px-2.5 pb-2.5">
+  <!-- Pinned Approvals & Harnesses Rows -->
+  <div class="space-y-0.5 px-2.5 pb-2.5">
     <button
       type="button"
       onclick={() => uiStore.setView('approvals')}
@@ -219,6 +240,53 @@
           class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
         >
           {approvalsStore.pendingCount}
+        </span>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      onclick={() => uiStore.setView('harnesses')}
+      data-testid="left-rail-harnesses"
+      class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {harnessesActive
+        ? 'bg-base-300/90 font-medium text-base-content'
+        : 'text-base-content/75 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <span class="flex items-center gap-2.5">
+        <Plug class="h-4 w-4 shrink-0 opacity-75" />
+        <span>Harnesses</span>
+      </span>
+      {#if harnessesBadge.tone === 'warn'}
+        {@const waitingTitle = `Waiting for Approval (${harnessesBadge.pendingApprovalCount})`}
+        <span
+          class="flex shrink-0 items-center gap-1"
+          title={waitingTitle}
+          data-testid="harnesses-status-indicator"
+        >
+          <WorkingIndicator phase="waiting_approval" variant="dot" size="xs" title={waitingTitle} />
+          <span
+            class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
+            aria-hidden="true"
+          >
+            {harnessesBadge.pendingApprovalCount}
+          </span>
+          <span class="sr-only">{waitingTitle}</span>
+        </span>
+      {:else if harnessesBadge.tone === 'accent'}
+        {@const runningTitle = `${harnessesBadge.runningCount} running`}
+        <span
+          class="flex shrink-0 items-center gap-1"
+          title={runningTitle}
+          data-testid="harnesses-status-indicator"
+        >
+          <WorkingIndicator phase="working" variant="dot" size="xs" title={runningTitle} />
+          <span
+            class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/14 px-1.5 text-[10px] font-semibold text-primary"
+            aria-hidden="true"
+          >
+            {harnessesBadge.runningCount}
+          </span>
+          <span class="sr-only">{runningTitle}</span>
         </span>
       {/if}
     </button>

@@ -76,6 +76,24 @@ export interface NormalizedRepoRoot {
   currentBranch: string | null;
 }
 
+export interface ResolvedGitRepo {
+  kind: 'git';
+  canonicalPath: string;
+  projectRootPath: string;
+  projectName: string;
+  defaultBranch: string;
+  projectBranch: string | null;
+  worktreePath: string;
+  worktreeBranch: string | null;
+}
+
+export interface ResolvedNonGitDir {
+  kind: 'non_git';
+  canonicalPath: string;
+}
+
+export type ResolvedRepoOrDir = ResolvedGitRepo | ResolvedNonGitDir;
+
 export interface ParsedGitWorktree {
   path: string;
   head: string;
@@ -435,6 +453,112 @@ export class GitWorktreeService {
       name: path.basename(rootPath),
       defaultBranch,
       currentBranch,
+    };
+  }
+
+  async resolveRepoAndWorktree(inputPath: string): Promise<ResolvedRepoOrDir> {
+    if (!inputPath || !inputPath.trim() || inputPath.includes('\0')) {
+      throw new GitWorktreeError('INVALID_PATH', 'Path is empty or contains NUL byte', 400);
+    }
+    const expanded = path.resolve(expandTilde(inputPath));
+
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(expanded);
+    } catch {
+      throw new GitWorktreeError('PATH_NOT_FOUND', `Path does not exist: ${expanded}`, 400);
+    }
+    if (!stat.isDirectory()) {
+      throw new GitWorktreeError('INVALID_PATH', `Path is not a directory: ${expanded}`, 400);
+    }
+
+    const canonicalPath = await fs.promises.realpath(expanded);
+
+    let isBareOut: string;
+    try {
+      const res = await this.runExec('git', [
+        '-C',
+        canonicalPath,
+        'rev-parse',
+        '--is-bare-repository',
+      ]);
+      isBareOut = res.stdout.trim();
+    } catch {
+      return { kind: 'non_git', canonicalPath };
+    }
+
+    if (isBareOut === 'true') {
+      throw new GitWorktreeError(
+        'BARE_REPO',
+        `Bare git repositories cannot be registered as Projects: ${canonicalPath}`,
+        400,
+      );
+    }
+
+    let insideWorkTreeOut: string;
+    try {
+      const res = await this.runExec('git', [
+        '-C',
+        canonicalPath,
+        'rev-parse',
+        '--is-inside-work-tree',
+      ]);
+      insideWorkTreeOut = res.stdout.trim();
+    } catch {
+      return { kind: 'non_git', canonicalPath };
+    }
+
+    if (insideWorkTreeOut !== 'true') {
+      return { kind: 'non_git', canonicalPath };
+    }
+
+    const toplevelRes = await this.runExec('git', [
+      '-C',
+      canonicalPath,
+      'rev-parse',
+      '--show-toplevel',
+    ]);
+    const worktreePath = await fs.promises.realpath(toplevelRes.stdout.trim());
+
+    let projectRootPath = worktreePath;
+    try {
+      const worktrees = await this.listGitWorktrees(worktreePath);
+      const mainWorktree = worktrees.find((wt) => !wt.bare);
+      if (mainWorktree) {
+        projectRootPath = mainWorktree.path;
+      } else {
+        const gitDirs = await this.resolveWorktreeGitDirs(worktreePath);
+        if (gitDirs && path.basename(gitDirs.gitCommonDir) === '.git') {
+          projectRootPath = await fs.promises.realpath(path.dirname(gitDirs.gitCommonDir));
+        }
+      }
+    } catch {
+      const gitDirs = await this.resolveWorktreeGitDirs(worktreePath);
+      if (gitDirs && path.basename(gitDirs.gitCommonDir) === '.git') {
+        try {
+          projectRootPath = await fs.promises.realpath(path.dirname(gitDirs.gitCommonDir));
+        } catch {
+          projectRootPath = path.dirname(gitDirs.gitCommonDir);
+        }
+      }
+    }
+
+    const worktreeBranch = await this.getCurrentBranch(worktreePath);
+    const projectBranch =
+      projectRootPath === worktreePath
+        ? worktreeBranch
+        : await this.getCurrentBranch(projectRootPath);
+    const defaultBranch = await this.detectDefaultBranch(projectRootPath, projectBranch);
+
+    return {
+      kind: 'git',
+      canonicalPath,
+      projectRootPath,
+      projectName: path.basename(projectRootPath),
+      defaultBranch,
+      projectBranch,
+      worktreePath,
+      worktreeBranch,
     };
   }
 

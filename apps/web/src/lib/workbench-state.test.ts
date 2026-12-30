@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyStarterInstructions,
   buildReturnContextForConversation,
+  buildReturnContextForHarnesses,
   closeTabInList,
   computeCollapsedTeamIndicator,
   ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
@@ -257,6 +258,11 @@ describe('returnContext breadcrumb builders', () => {
       threadId: 'thr_1',
       label: '#engineering thread',
     });
+
+    expect(buildReturnContextForHarnesses()).toEqual({
+      kind: 'harnesses',
+      label: 'Harnesses',
+    });
   });
 });
 
@@ -350,6 +356,18 @@ describe('shouldAutoOpenSessionsInspector', () => {
       shouldAutoOpenSessionsInspector({
         session: botDispatchedRoot,
         activeView: 'code_session',
+        selectedConversationId: 'dm_em',
+        selectedBotId: 'bot_em',
+        inspectorOpen: false,
+        inspectorTab: 'details',
+        dismissedForVisit: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAutoOpenSessionsInspector({
+        session: botDispatchedRoot,
+        activeView: 'harnesses',
         selectedConversationId: 'dm_em',
         selectedBotId: 'bot_em',
         inspectorOpen: false,

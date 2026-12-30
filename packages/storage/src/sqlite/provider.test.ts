@@ -1107,7 +1107,7 @@ describe('SqliteStorageProvider', () => {
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
       expect(versions.map((v) => v.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
       ]);
 
       const sess = rawDb
@@ -1648,7 +1648,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2387,7 +2387,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2609,7 +2609,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2805,7 +2805,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3203,7 +3203,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3676,5 +3676,614 @@ describe('SqliteStorageProvider', () => {
         usage: { inputTokens: 11, outputTokens: 4, totalTokens: 15 },
       },
     ]);
+  });
+
+  it('migrates v16 databases idempotently to 0017, round-trips codeSessions actor/cwd, and supports agentRuns CRUD & boot recovery', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-m1-v16-'));
+    const dbPath = path.join(tmpDir, 'v16.db');
+    const t0 = '2026-12-20T10:00:00.000Z';
+    const t1 = '2026-12-20T10:01:00.000Z';
+    const t2 = '2026-12-20T10:02:00.000Z';
+    const t3 = '2026-12-20T10:03:00.000Z';
+
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 16)) {
+        raw.exec(migration.sql);
+        raw
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
+          .run(migration.version, migration.name, t0);
+      }
+
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+           VALUES ('ws_v16', 'V16 Workspace', '/tmp/ws-v16', ?, 6, 1, '{}', 1, ?, ?)`,
+        )
+        .run(DEFAULT_APP_BASE_PROMPT, t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+           VALUES ('ws_other16', 'Other Workspace', '/tmp/ws-other16', ?, 6, 1, '{}', 1, ?, ?)`,
+        )
+        .run(DEFAULT_APP_BASE_PROMPT, t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, command_override, args_json, default_model, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_v16', 'ws_v16', 'codex', 'Codex', NULL, '[]', NULL, '{}', '{}', 'authenticated', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO provider_profiles (id, workspace_id, driver_id, name, command_override, args_json, default_model, env_secret_refs_json, capabilities_json, auth_status, created_at, updated_at)
+           VALUES ('prof_other16', 'ws_other16', 'codex', 'Codex Other', NULL, '[]', NULL, '{}', '{}', 'authenticated', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO code_sessions (id, workspace_id, title, slug, provider_profile_id, created_at, updated_at)
+           VALUES ('cs_legacy_v16', 'ws_v16', 'Legacy Human Agent', 'legacy-human', 'prof_v16', ?, ?)`,
+        )
+        .run(t0, t0);
+      raw
+        .prepare(
+          `INSERT INTO code_messages (id, workspace_id, code_session_id, author_kind, content_md, created_at)
+           VALUES ('cmsg_legacy_v16', 'ws_v16', 'cs_legacy_v16', 'human', 'Existing message survives rebuild', ?)`,
+        )
+        .run(t0);
+
+      // Run migration 17 twice to verify idempotency
+      runSqliteMigrations(raw);
+      runSqliteMigrations(raw);
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual(SQLITE_MIGRATIONS.map((m) => m.version));
+      raw.close();
+
+      const upgraded = createSqliteStorageProvider({ dbPath });
+      try {
+        await upgraded.migrate();
+
+        // Legacy code_session gets backfilled defaults and preserves referencing child rows
+        const legacy = await upgraded.repos.codeSessions.getById('cs_legacy_v16');
+        expect(legacy?.createdByActorKind).toBe('human');
+        expect(legacy?.createdByActorId).toBeNull();
+        expect(legacy?.externalCwd).toBeNull();
+        expect(legacy?.readOnly).toBe(false);
+        const legacyMsgs = await upgraded.repos.codeMessages.listByCodeSession('cs_legacy_v16');
+        expect(legacyMsgs.messages.map((m) => m.id)).toEqual(['cmsg_legacy_v16']);
+
+        // Backwards-compatible upsert without actor/cwd fields preserves defaults & updates cleanly
+        await upgraded.repos.codeSessions.upsert({
+          ...legacy!,
+          title: 'Legacy Renamed',
+          updatedAt: t1,
+        });
+        expect((await upgraded.repos.codeSessions.getById('cs_legacy_v16'))?.title).toBe(
+          'Legacy Renamed',
+        );
+
+        // Harness-created codeSession round-trips actor, externalCwd, and readOnly
+        const harnessCs = await upgraded.repos.codeSessions.upsert({
+          id: 'cs_harness_1',
+          workspaceId: 'ws_v16',
+          parentCodeSessionId: null,
+          title: 'Review PR #58',
+          slug: 'review-pr-58',
+          lifecycle: 'collaborative',
+          providerProfileId: 'prof_v16',
+          model: 'gpt-5',
+          effort: 'high',
+          autonomyPolicy: 'code_default',
+          codeMode: 'off',
+          status: 'active',
+          briefJson: null,
+          linkedConversationId: null,
+          linkedBotId: null,
+          createdByActorKind: 'harness',
+          createdByActorId: 'claude-code',
+          externalCwd: '/tmp/repo/packages/core',
+          readOnly: true,
+          createdAt: t1,
+          updatedAt: t1,
+        });
+        expect(harnessCs.createdByActorKind).toBe('harness');
+        expect(harnessCs.createdByActorId).toBe('claude-code');
+        expect(harnessCs.externalCwd).toBe('/tmp/repo/packages/core');
+        expect(harnessCs.readOnly).toBe(true);
+        expect((await upgraded.repos.codeSessions.getById('cs_harness_1'))?.readOnly).toBe(true);
+
+        // last_turn_initiator accepts 'harness' after migration 17 CHECK expansion
+        await upgraded.repos.codeSessions.setLastTurnInitiator('cs_harness_1', 'harness');
+        expect((await upgraded.repos.codeSessions.getById('cs_harness_1'))?.lastTurnInitiator).toBe(
+          'harness',
+        );
+
+        // Upsert omitting optional actor/cwd/readOnly fields preserves existing values
+        const reupsertedHarness = await upgraded.repos.codeSessions.upsert({
+          id: 'cs_harness_1',
+          workspaceId: 'ws_v16',
+          parentCodeSessionId: null,
+          title: 'Review PR #58 (updated)',
+          slug: 'review-pr-58',
+          lifecycle: 'collaborative',
+          providerProfileId: 'prof_v16',
+          model: 'gpt-5',
+          effort: 'high',
+          autonomyPolicy: 'code_default',
+          codeMode: 'off',
+          status: 'active',
+          briefJson: null,
+          linkedConversationId: null,
+          linkedBotId: null,
+          createdAt: t1,
+          updatedAt: t2,
+        });
+        expect(reupsertedHarness.createdByActorKind).toBe('harness');
+        expect(reupsertedHarness.createdByActorId).toBe('claude-code');
+        expect(reupsertedHarness.externalCwd).toBe('/tmp/repo/packages/core');
+        expect(reupsertedHarness.readOnly).toBe(true);
+        expect((await upgraded.repos.codeSessions.getById('cs_harness_1'))?.readOnly).toBe(true);
+
+        // Explicitly setting readOnly: false updates read_only cleanly
+        const writableHarness = await upgraded.repos.codeSessions.upsert({
+          ...reupsertedHarness,
+          readOnly: false,
+          updatedAt: t2,
+        });
+        expect(writableHarness.readOnly).toBe(false);
+        expect((await upgraded.repos.codeSessions.getById('cs_harness_1'))?.readOnly).toBe(false);
+
+        // list({ createdByActorKind }) filter
+        const harnessList = await upgraded.repos.codeSessions.list('ws_v16', {
+          createdByActorKind: 'harness',
+        });
+        expect(harnessList.map((cs) => cs.id)).toEqual(['cs_harness_1']);
+        const humanList = await upgraded.repos.codeSessions.list('ws_v16', {
+          createdByActorKind: 'human',
+        });
+        expect(humanList.map((cs) => cs.id)).toEqual(['cs_legacy_v16']);
+
+        // Other workspace code_session for boot recovery isolation check
+        await upgraded.repos.codeSessions.upsert({
+          id: 'cs_other_1',
+          workspaceId: 'ws_other16',
+          parentCodeSessionId: null,
+          title: 'Other WS Harness',
+          slug: 'other-ws-harness',
+          lifecycle: 'collaborative',
+          providerProfileId: 'prof_other16',
+          model: null,
+          effort: null,
+          autonomyPolicy: 'code_default',
+          codeMode: 'off',
+          status: 'active',
+          briefJson: null,
+          linkedConversationId: null,
+          linkedBotId: null,
+          createdByActorKind: 'harness',
+          createdByActorId: 'cursor',
+          externalCwd: null,
+          createdAt: t0,
+          updatedAt: t0,
+        });
+
+        // AgentRunRepository CRUD
+        const runDone = await upgraded.repos.agentRuns.create({
+          id: 'run_done',
+          workspaceId: 'ws_v16',
+          codeSessionId: 'cs_harness_1',
+          turnId: 'turn_1',
+          initiatorKind: 'harness',
+          initiatorId: 'claude-code',
+          status: 'completed',
+          output: 'All good',
+          stopReason: 'end_turn',
+          error: null,
+          durationMs: 1200,
+          toolCallCount: 3,
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+        });
+        expect(runDone.id).toBe('run_done');
+        expect((await upgraded.repos.agentRuns.getById('run_done'))?.output).toBe('All good');
+        expect(await upgraded.repos.agentRuns.getById('run_missing')).toBeNull();
+        expect((await upgraded.repos.agentRuns.getByTurnId('cs_harness_1', 'turn_1'))?.id).toBe(
+          'run_done',
+        );
+        expect(await upgraded.repos.agentRuns.getActiveByCodeSession('cs_harness_1')).toBeNull();
+
+        await upgraded.repos.agentRuns.create({
+          id: 'run_running',
+          workspaceId: 'ws_v16',
+          codeSessionId: 'cs_harness_1',
+          turnId: 'turn_2',
+          initiatorKind: 'harness',
+          initiatorId: 'claude-code',
+          status: 'running',
+          output: null,
+          stopReason: null,
+          error: null,
+          durationMs: 0,
+          toolCallCount: 0,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+        });
+        // Same startedAt timestamp as run_running -> rowid DESC breaks tie so run_wait is newest
+        await upgraded.repos.agentRuns.create({
+          id: 'run_wait',
+          workspaceId: 'ws_v16',
+          codeSessionId: 'cs_harness_1',
+          turnId: 'turn_3',
+          initiatorKind: 'harness',
+          initiatorId: 'claude-code',
+          status: 'running',
+          output: null,
+          stopReason: null,
+          error: null,
+          durationMs: 0,
+          toolCallCount: 0,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+        });
+        const updatedWait = await upgraded.repos.agentRuns.update('run_wait', {
+          status: 'waiting_approval',
+          toolCallCount: 1,
+          updatedAt: t2,
+        });
+        expect(updatedWait?.status).toBe('waiting_approval');
+        expect(updatedWait?.toolCallCount).toBe(1);
+        expect(
+          await upgraded.repos.agentRuns.update('run_missing', { status: 'failed' }),
+        ).toBeNull();
+
+        expect((await upgraded.repos.agentRuns.getActiveByCodeSession('cs_harness_1'))?.id).toBe(
+          'run_wait',
+        );
+        expect(
+          (await upgraded.repos.agentRuns.listByCodeSession('cs_harness_1')).map((r) => r.id),
+        ).toEqual(['run_wait', 'run_running', 'run_done']);
+        expect(
+          (await upgraded.repos.agentRuns.listByCodeSession('cs_harness_1', 2)).map((r) => r.id),
+        ).toEqual(['run_wait', 'run_running']);
+        expect(
+          (
+            await upgraded.repos.agentRuns.listByWorkspace('ws_v16', { status: 'waiting_approval' })
+          ).map((r) => r.id),
+        ).toEqual(['run_wait']);
+
+        // Other workspace active run must remain untouched by ws_v16 boot recovery
+        await upgraded.repos.agentRuns.create({
+          id: 'run_other_ws',
+          workspaceId: 'ws_other16',
+          codeSessionId: 'cs_other_1',
+          turnId: 'turn_other',
+          initiatorKind: 'harness',
+          initiatorId: 'cursor',
+          status: 'running',
+          output: null,
+          stopReason: null,
+          error: null,
+          durationMs: 0,
+          toolCallCount: 0,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+        });
+
+        // markActiveInterruptedOnBoot transitions running + waiting_approval -> interrupted
+        expect(await upgraded.repos.agentRuns.markActiveInterruptedOnBoot('ws_v16', t3)).toBe(2);
+        const recoveredRunning = await upgraded.repos.agentRuns.getById('run_running');
+        expect(recoveredRunning?.status).toBe('interrupted');
+        expect(recoveredRunning?.error).toBe('daemon_restarted');
+        expect(recoveredRunning?.completedAt).toBe(t3);
+        expect(recoveredRunning?.updatedAt).toBe(t3);
+
+        const recoveredWait = await upgraded.repos.agentRuns.getById('run_wait');
+        expect(recoveredWait?.status).toBe('interrupted');
+        expect(recoveredWait?.error).toBe('daemon_restarted');
+        expect(recoveredWait?.completedAt).toBe(t3);
+
+        // Terminal run and other workspace's active run remain untouched
+        expect((await upgraded.repos.agentRuns.getById('run_done'))?.status).toBe('completed');
+        expect((await upgraded.repos.agentRuns.getById('run_other_ws'))?.status).toBe('running');
+        expect(await upgraded.repos.agentRuns.getActiveByCodeSession('cs_harness_1')).toBeNull();
+
+        // Cascade delete on parent code_sessions removes agent_runs rows
+        await upgraded.repos.codeSessions.delete('cs_harness_1');
+        expect(await upgraded.repos.agentRuns.getById('run_done')).toBeNull();
+        expect(await upgraded.repos.agentRuns.getById('run_running')).toBeNull();
+        expect(await upgraded.repos.agentRuns.getById('run_wait')).toBeNull();
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes top-level claimWriterLocks against concurrent storage.transaction rollbacks without deadlocking in-transaction calls (MAJOR-2)', async () => {
+    await storage.repos.workspaces.upsert({
+      id: 'ws_race',
+      name: 'Race WS',
+      rootPath: '/tmp/singularity-race',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+        codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
+      },
+      initialized: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_race',
+      workspaceId: 'ws_race',
+      driverId: 'codex',
+      name: 'Codex',
+      commandOverride: null,
+      args: [],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: false,
+        supportsModelSelection: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storage.repos.projects.upsert({
+      id: 'proj_race',
+      workspaceId: 'ws_race',
+      name: 'race-repo',
+      rootPath: '/tmp/race-repo',
+      primaryWorktreeId: null,
+      defaultBranch: 'main',
+      createdAt: now,
+    });
+    await storage.repos.worktrees.upsert({
+      id: 'wt_race',
+      workspaceId: 'ws_race',
+      projectId: 'proj_race',
+      origin: 'mounted',
+      path: '/tmp/race-repo',
+      branch: 'main',
+      createdByCodeSessionId: null,
+      createdAt: now,
+    });
+
+    for (const [id, title] of [
+      ['cs_race_a', 'Session A'],
+      ['cs_race_b', 'Session B'],
+    ] as const) {
+      await storage.repos.codeSessions.upsert({
+        id,
+        workspaceId: 'ws_race',
+        parentCodeSessionId: null,
+        title,
+        slug: id,
+        lifecycle: 'collaborative',
+        providerProfileId: 'prof_race',
+        model: null,
+        effort: null,
+        autonomyPolicy: 'code_default',
+        codeMode: 'off',
+        status: 'active',
+        briefJson: null,
+        linkedConversationId: null,
+        linkedBotId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await storage.repos.codeSessions.upsertMount({
+        workspaceId: 'ws_race',
+        codeSessionId: id,
+        worktreeId: 'wt_race',
+        role: 'reader',
+        mountedAt: now,
+      });
+    }
+
+    // Part 1: Exact MAJOR-2 reproduction — Coroutine A holds storage.transaction across an await
+    // doing unrelated work and then throws (rolling back), while Coroutine B concurrently calls
+    // top-level storage.repos.codeSessions.claimWriterLocks(...). Without txQueue serialization,
+    // B's sqlite.transaction().immediate() would silently demote to a SAVEPOINT inside A and get
+    // wiped out when A rolls back.
+    let signalTx1Entered!: () => void;
+    const tx1Entered = new Promise<void>((resolve) => {
+      signalTx1Entered = resolve;
+    });
+    let releaseTx1!: () => void;
+    const tx1Gate = new Promise<void>((resolve) => {
+      releaseTx1 = resolve;
+    });
+
+    const tx1 = storage.transaction(async (repos) => {
+      await repos.auditLogs.append({
+        id: 'aud_race_rollback_1',
+        workspaceId: 'ws_race',
+        actor: { kind: 'human', id: 'u1' },
+        action: 'race.tx_1',
+        targetType: 'code_session',
+        targetId: 'cs_race_a',
+        detail: {},
+        createdAt: now,
+      });
+      signalTx1Entered();
+      await tx1Gate;
+      throw new Error('rollback coroutine A1');
+    });
+
+    await tx1Entered;
+
+    let claimB1Settled = false;
+    const claimB1Promise = storage.repos.codeSessions
+      .claimWriterLocks('cs_race_b', ['wt_race'])
+      .then((res) => {
+        claimB1Settled = true;
+        return res;
+      });
+
+    // Give microtasks & timers a turn: claimB1 must wait on txQueue instead of running inside tx1
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(claimB1Settled).toBe(false);
+
+    releaseTx1();
+    await expect(tx1).rejects.toThrow('rollback coroutine A1');
+
+    // B's writer lock commits cleanly after A's rollback and survives intact
+    expect(await claimB1Promise).toEqual({ ok: true });
+    expect(await storage.repos.auditLogs.listRecent('ws_race')).toEqual([]);
+    expect((await storage.repos.codeSessions.listMounts('cs_race_b'))[0]?.role).toBe('writer');
+
+    // Release B's lock before Part 2
+    expect(await storage.repos.codeSessions.releaseWriterLocks('cs_race_b')).toBe(1);
+
+    // Part 2: Calling claimWriterLocks from INSIDE storage.transaction must NOT deadlock,
+    // rolls back with its own transaction on failure, and never causes a phantom conflict for a
+    // concurrent top-level caller waiting on txQueue.
+    let signalTx2Entered!: () => void;
+    const tx2Entered = new Promise<void>((resolve) => {
+      signalTx2Entered = resolve;
+    });
+    let releaseTx2!: () => void;
+    const tx2Gate = new Promise<void>((resolve) => {
+      releaseTx2 = resolve;
+    });
+
+    const tx2 = storage.transaction(async (repos) => {
+      const claimInsideA = await repos.codeSessions.claimWriterLocks('cs_race_a', ['wt_race']);
+      expect(claimInsideA).toEqual({ ok: true });
+      signalTx2Entered();
+      await tx2Gate;
+      throw new Error('rollback coroutine A2');
+    });
+
+    await tx2Entered;
+
+    let claimB2Settled = false;
+    const claimB2Promise = storage.repos.codeSessions
+      .claimWriterLocks('cs_race_b', ['wt_race'])
+      .then((res) => {
+        claimB2Settled = true;
+        return res;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(claimB2Settled).toBe(false);
+
+    releaseTx2();
+    await expect(tx2).rejects.toThrow('rollback coroutine A2');
+
+    expect(await claimB2Promise).toEqual({ ok: true });
+    const mountsA = await storage.repos.codeSessions.listMounts('cs_race_a');
+    const mountsB = await storage.repos.codeSessions.listMounts('cs_race_b');
+    expect(mountsA[0]?.role).toBe('reader');
+    expect(mountsB[0]?.role).toBe('writer');
+  });
+
+  it('rolls back disableForeignKeys migrations atomically when PRAGMA foreign_key_check detects a violation (MINOR-1)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-fk-rollback-'));
+    const dbPath = path.join(tmpDir, 'fk-broken.db');
+
+    try {
+      const raw = new Database(dbPath);
+      configureSqlitePragmas(raw);
+      raw.exec(`
+        CREATE TABLE _singularity_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 16)) {
+        raw.exec(migration.sql);
+        raw
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
+          .run(migration.version, migration.name, now);
+      }
+
+      raw
+        .prepare(
+          `INSERT INTO workspaces (id, name, root_path, base_system_prompt, max_autonomous_hops, isolation_global_enabled, settings_json, initialized, created_at, updated_at)
+           VALUES ('ws_fk', 'FK Workspace', '/tmp/ws-fk', ?, 6, 1, '{}', 1, ?, ?)`,
+        )
+        .run(DEFAULT_APP_BASE_PROMPT, now, now);
+
+      // Inject an orphaned foreign key row (code_messages -> missing code_session_id) before v17 runs
+      raw.pragma('foreign_keys = OFF');
+      raw
+        .prepare(
+          `INSERT INTO code_messages (id, workspace_id, code_session_id, author_kind, content_md, created_at)
+           VALUES ('cmsg_orphan', 'ws_fk', 'cs_nonexistent', 'human', 'orphan', ?)`,
+        )
+        .run(now);
+      raw.pragma('foreign_keys = ON');
+
+      expect(() => runSqliteMigrations(raw)).toThrow(
+        /Foreign key check failed during migration 0017_harness_agents_and_runs/,
+      );
+
+      // Verify full atomic rollback: version 17 was NOT recorded, agent_runs was NOT created,
+      // code_sessions was NOT rebuilt, and PRAGMA foreign_keys was restored to ON (1).
+      const versions = (
+        raw.prepare('SELECT version FROM _singularity_migrations ORDER BY version').all() as {
+          version: number;
+        }[]
+      ).map((r) => r.version);
+      expect(versions).toEqual(
+        SQLITE_MIGRATIONS.filter((m) => m.version <= 16).map((m) => m.version),
+      );
+
+      const agentRunsTable = raw
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'")
+        .get();
+      expect(agentRunsTable).toBeUndefined();
+
+      const codeSessionCols = (
+        raw.prepare('PRAGMA table_info(code_sessions)').all() as { name: string }[]
+      ).map((c) => c.name);
+      expect(codeSessionCols).not.toContain('read_only');
+      expect(codeSessionCols).not.toContain('external_cwd');
+      expect(raw.pragma('foreign_keys', { simple: true })).toBe(1);
+
+      raw.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

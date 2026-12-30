@@ -9,6 +9,7 @@ import {
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import {
+  BOOTSTRAP_CODE_TTL_MS,
   extractBearerToken,
   type AuthRateLimiter,
   type AuthStrategy,
@@ -196,6 +197,20 @@ export function createAuthRoutes(options: AuthRoutesOptions): Hono<DaemonAppEnv>
     const secure = isHttpsRequest(c.req.raw.headers, isEncryptedConnection(c));
     c.header('Set-Cookie', options.sessionCookies.formatClearCookieHeader({ secure }));
     return c.json({ ok: true }, 200);
+  });
+
+  router.post('/bootstrap-code', (c) => {
+    const ctx = c.get('requestContext');
+    if (ctx.authMode !== 'bearer' || (ctx.actor.kind as string) !== 'human') {
+      return c.json(
+        {
+          error: 'Bootstrap codes may only be minted via bearer authentication by a human actor',
+        },
+        403,
+      );
+    }
+    const code = options.bootstrapCodes.mint();
+    return c.json({ code, expiresInMs: BOOTSTRAP_CODE_TTL_MS }, 200);
   });
 
   router.get('/status', (c) => {

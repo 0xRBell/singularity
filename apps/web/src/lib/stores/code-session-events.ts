@@ -1,6 +1,8 @@
 import {
   appendTextBlock,
   finalizeInFlightBlocks,
+  type AgentRun,
+  type AgentRunUpdatedPayload,
   type Approval,
   type ApprovalCreatedPayload,
   type ApprovalResolvedPayload,
@@ -53,6 +55,7 @@ export interface CodeSessionEventState {
   messagesBySession: Record<string, CodeMessage[]>;
   streamingBySession: Record<string, CodeSessionStreamingState | null>;
   prStatusBySession: Record<string, CodeSessionPrStatusResponse>;
+  runsBySession?: Record<string, AgentRun[]>;
 }
 
 export interface CodeSessionLockConflict {
@@ -152,6 +155,27 @@ export function upsertCodeMessageInMap(
   };
 }
 
+export function upsertAgentRunInMap(
+  map: Record<string, AgentRun[]>,
+  codeSessionId: string,
+  incoming: AgentRun,
+): Record<string, AgentRun[]> {
+  const existing = map[codeSessionId] ?? [];
+  const idx = existing.findIndex((r) => r.id === incoming.id);
+  const next =
+    idx >= 0 ? existing.map((r, i) => (i === idx ? incoming : r)) : [incoming, ...existing];
+  next.sort(
+    (a, b) =>
+      b.startedAt.localeCompare(a.startedAt) ||
+      b.updatedAt.localeCompare(a.updatedAt) ||
+      b.id.localeCompare(a.id),
+  );
+  return {
+    ...map,
+    [codeSessionId]: next,
+  };
+}
+
 function messageStatusRank(status: CodeMessage['status']): number {
   return status === 'streaming' ? 0 : 1;
 }
@@ -241,15 +265,18 @@ export function pruneDeletedProjectFromState(
   let messagesBySession = state.messagesBySession;
   let streamingBySession = state.streamingBySession;
   let prStatusBySession = state.prStatusBySession;
+  let runsBySession = state.runsBySession;
 
   if (prunedSessionIds.length > 0) {
     messagesBySession = { ...state.messagesBySession };
     streamingBySession = { ...state.streamingBySession };
     prStatusBySession = { ...state.prStatusBySession };
+    runsBySession = state.runsBySession ? { ...state.runsBySession } : undefined;
     for (const id of prunedSessionIds) {
       delete messagesBySession[id];
       delete streamingBySession[id];
       delete prStatusBySession[id];
+      if (runsBySession) delete runsBySession[id];
     }
   }
 
@@ -260,6 +287,7 @@ export function pruneDeletedProjectFromState(
       messagesBySession,
       streamingBySession,
       prStatusBySession,
+      ...(runsBySession !== undefined ? { runsBySession } : {}),
     },
     prunedSessionIds,
   };
@@ -480,12 +508,15 @@ export function applyCodeSessionWsEvent(
       delete streamingBySession[p.codeSessionId];
       const prStatusBySession = { ...state.prStatusBySession };
       delete prStatusBySession[p.codeSessionId];
+      const runsBySession = state.runsBySession ? { ...state.runsBySession } : undefined;
+      if (runsBySession) delete runsBySession[p.codeSessionId];
       return {
         ...state,
         sessions: state.sessions.filter((s) => s.id !== p.codeSessionId),
         messagesBySession,
         streamingBySession,
         prStatusBySession,
+        ...(runsBySession !== undefined ? { runsBySession } : {}),
       };
     }
 
@@ -914,6 +945,68 @@ export function applyCodeSessionWsEvent(
         streamingBySession[id] = null;
       }
       return { ...state, sessions, streamingBySession };
+    }
+
+    case 'agent_run.updated': {
+      const p = event.payload as AgentRunUpdatedPayload;
+      const run = p?.run;
+      if (!run?.codeSessionId) return state;
+
+      const runsBySession = upsertAgentRunInMap(state.runsBySession ?? {}, run.codeSessionId, run);
+      const sessionRuns = runsBySession[run.codeSessionId] ?? [];
+      const otherActiveRun = sessionRuns.find(
+        (r) => r.id !== run.id && (r.status === 'running' || r.status === 'waiting_approval'),
+      );
+
+      const sessions = updateSessionSummary(state.sessions, run.codeSessionId, (s) => {
+        if (s.status === 'archived') {
+          return {
+            ...s,
+            runtimeState: 'idle',
+            pendingApprovalCount: 0,
+            updatedAt: run.updatedAt > s.updatedAt ? run.updatedAt : s.updatedAt,
+          };
+        }
+
+        let runtimeState: CodeSessionRuntimeState = s.runtimeState;
+        let lastTurnStatus: CodeSessionLastTurnStatus | null = s.lastTurnStatus;
+        let pendingApprovalCount = s.pendingApprovalCount;
+
+        if (run.status === 'waiting_approval') {
+          runtimeState = 'waiting_approval';
+          pendingApprovalCount = Math.max(1, s.pendingApprovalCount);
+        } else if (run.status === 'running') {
+          runtimeState = 'running';
+          lastTurnStatus = null;
+          if (p.pendingApproval === null && s.runtimeState === 'waiting_approval') {
+            pendingApprovalCount = 0;
+          }
+        } else if (!otherActiveRun) {
+          runtimeState = 'idle';
+          pendingApprovalCount = 0;
+          if (run.status === 'completed') {
+            lastTurnStatus = 'completed';
+          } else if (run.status === 'failed') {
+            lastTurnStatus = 'failed';
+          } else if (run.status === 'cancelled' || run.status === 'interrupted') {
+            lastTurnStatus = 'interrupted';
+          }
+        }
+
+        return {
+          ...s,
+          runtimeState,
+          lastTurnStatus,
+          pendingApprovalCount,
+          updatedAt: run.updatedAt > s.updatedAt ? run.updatedAt : s.updatedAt,
+        };
+      });
+
+      return {
+        ...state,
+        sessions,
+        runsBySession,
+      };
     }
 
     default:

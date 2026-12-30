@@ -25,12 +25,14 @@ import { RoutineScheduler } from './automation/scheduler.js';
 import { ServiceManager } from './automation/service-manager.js';
 import { WebhookReceiverServer } from './automation/webhook-server.js';
 import { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
+import { AgentRunManager } from './code/agent-run-manager.js';
 import { AgentVacuumService } from './code/agent-vacuum.js';
 import { CodeGitMcpServer } from './code/code-git-mcp.js';
 import { CodeSessionMcpServer } from './code/code-session-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 import { GitWorktreeService } from './code/git-worktree.js';
 import { HarnessMcpServer } from './harness-mcp.js';
+import { ExternalMcpServer } from './mcp/server.js';
 import { TurnOrchestrator } from './orchestrator.js';
 import { PluginManager } from './plugin-manager.js';
 import { createApprovalRoutes } from './routes/approvals.js';
@@ -91,6 +93,7 @@ export interface DaemonServerOptions {
   wsBufferSize?: number;
   sessionIdleTtlMs?: number;
   sessionReapIntervalMs?: number;
+  mcpProgressIntervalMs?: number;
   webDir?: string | null;
   allowedHosts?: string[];
   allowedOrigins?: string[];
@@ -110,6 +113,8 @@ export interface RunningDaemon {
   readonly approvalGate: ApprovalGate;
   readonly orchestrator: TurnOrchestrator;
   readonly codeSessionOrchestrator: CodeSessionOrchestrator;
+  readonly agentRunManager: AgentRunManager;
+  readonly externalMcp: ExternalMcpServer;
   readonly botSdlcOrchestrator: BotSdlcOrchestrator;
   readonly agentVacuum: AgentVacuumService;
   readonly gitWorktree: GitWorktreeService;
@@ -133,6 +138,8 @@ export interface DaemonRuntimeContext {
   approvalGate: ApprovalGate;
   orchestrator: TurnOrchestrator;
   codeSessionOrchestrator: CodeSessionOrchestrator;
+  agentRunManager: AgentRunManager;
+  externalMcp: ExternalMcpServer;
   botSdlcOrchestrator: BotSdlcOrchestrator;
   agentVacuum: AgentVacuumService;
   gitWorktree: GitWorktreeService;
@@ -254,6 +261,35 @@ function buildDaemonContext(
   codeSessionOrchestratorRef = codeSessionOrchestrator;
   codeGitMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
   codeSessionMcp.setCodeSessionOrchestrator(codeSessionOrchestrator);
+
+  const resolveDaemonBaseUrl = (): string => {
+    const trimmed = boundHost.trim();
+    const callbackHost =
+      trimmed === '0.0.0.0'
+        ? '127.0.0.1'
+        : trimmed === '::' || trimmed === '[::]'
+          ? '[::1]'
+          : formatHostForUrl(trimmed);
+    return `http://${callbackHost}:${getPort()}`;
+  };
+
+  const agentRunManager = new AgentRunManager({
+    storage: options.storage,
+    wsHub,
+    gitWorktree,
+    codeSessionOrchestrator,
+    runtime,
+    ...(options.port > 0 ? { daemonBaseUrl: resolveDaemonBaseUrl() } : {}),
+  });
+
+  const externalMcp = new ExternalMcpServer({
+    storage: options.storage,
+    agentRunManager,
+    version,
+    ...(options.mcpProgressIntervalMs !== undefined
+      ? { progressIntervalMs: options.mcpProgressIntervalMs }
+      : {}),
+  });
 
   const botSdlcOrchestrator = new BotSdlcOrchestrator({
     storage: options.storage,
@@ -493,6 +529,48 @@ function buildDaemonContext(
     return undefined;
   });
 
+  const mcpCorsHandler = cors({
+    origin: (origin) => (origin && allowedCorsOrigins.has(origin) ? origin : null),
+    allowHeaders: [
+      'Authorization',
+      'Content-Type',
+      'Accept',
+      'Mcp-Session-Id',
+      'Mcp-Protocol-Version',
+      'Last-Event-ID',
+    ],
+    exposeHeaders: ['Mcp-Session-Id'],
+    allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    credentials: true,
+  });
+
+  const handleMcpCors = async (c: Context<DaemonAppEnv>, next: () => Promise<void>) => {
+    const origin = c.req.header('origin');
+    if (origin && allowedCorsOrigins.has(origin)) {
+      return mcpCorsHandler(c, next);
+    }
+    if (c.req.method === 'OPTIONS') {
+      return c.body(null, 204);
+    }
+    await next();
+    return undefined;
+  };
+  app.use('/mcp', handleMcpCors);
+  app.use('/mcp/', handleMcpCors);
+
+  const requireMcpBearerAuth = async (c: Context<DaemonAppEnv>, next: () => Promise<void>) => {
+    const token = extractBearerToken(c.req.header('authorization'));
+    const ctx = await options.auth.authenticate(token);
+    if (!ctx) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    c.set('requestContext', { ...ctx, authMode: 'bearer' });
+    await next();
+    return undefined;
+  };
+  app.use('/mcp', requireMcpBearerAuth);
+  app.use('/mcp/', requireMcpBearerAuth);
+
   const isPublicAuthRoute = (method: string, pathname: string): boolean => {
     if (method.toUpperCase() !== 'POST') return false;
     return pathname === '/api/v1/auth/session' || pathname === '/api/v1/auth/exchange';
@@ -604,6 +682,7 @@ function buildDaemonContext(
       version,
       startedAt,
       buildMtimeMs: options.buildMtimeMs,
+      getDaemonUrl: resolveDaemonBaseUrl,
       onStopAll: async () => {
         const [stoppedBotTurns, stoppedCodeSessionTurns] = await Promise.all([
           orchestrator.stopAll(),
@@ -803,6 +882,12 @@ function buildDaemonContext(
   app.route('/internal/mcp/code-session', codeSessionMcp.createRoutes());
   app.route('/internal/services', serviceManager.createInternalEventRoutes());
 
+  // External Streamable HTTP /mcp endpoint behind Bearer AuthStrategy (never on webhook port)
+  app.on(['POST', 'GET', 'DELETE'], '/mcp', (c) => externalMcp.handleRequest(c));
+  app.on(['POST', 'GET', 'DELETE'], '/mcp/', (c) => externalMcp.handleRequest(c));
+  app.all('/mcp', (c) => externalMcp.handleRequest(c));
+  app.all('/mcp/', (c) => externalMcp.handleRequest(c));
+
   // Unmatched API / internal endpoints always return JSON 404 (never SPA HTML)
   app.all('/api', (c) => c.json({ error: 'Not found' }, 404));
   app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
@@ -826,6 +911,8 @@ function buildDaemonContext(
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    agentRunManager,
+    externalMcp,
     botSdlcOrchestrator,
     agentVacuum,
     gitWorktree,
@@ -856,6 +943,8 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    agentRunManager,
+    externalMcp,
     botSdlcOrchestrator,
     agentVacuum,
     gitWorktree,
@@ -995,6 +1084,7 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
   const baseUrl = `http://${internalCallbackHost}:${actualPort}`;
   orchestrator.setDaemonBaseUrl(baseUrl);
   codeSessionOrchestrator.setDaemonBaseUrl(baseUrl);
+  agentRunManager.setDaemonBaseUrl(baseUrl);
   serviceManager.setDaemonBaseUrl(baseUrl);
 
   const shouldStartWebhook = options.startWebhookListener ?? true;
@@ -1018,6 +1108,8 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
     approvalGate,
     orchestrator,
     codeSessionOrchestrator,
+    agentRunManager,
+    externalMcp,
     botSdlcOrchestrator,
     agentVacuum,
     gitWorktree,
@@ -1033,6 +1125,7 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
     async close() {
       attachmentSweeper.stop();
       memoryGardener.stop();
+      await externalMcp.close();
       await webhookServer.close();
       agentVacuum.close();
       routineScheduler.close();

@@ -1,7 +1,10 @@
 import type {
   ProviderContextSnapshot,
   ProviderUsagePoint,
+  ActorKind,
   ActorRef,
+  AgentRun,
+  AgentRunStatus,
   Approval,
   ApprovalStatus,
   Attachment,
@@ -275,9 +278,21 @@ export type ClaimWriterLocksResult =
       };
     };
 
-export type CodeSessionWrite = Omit<CodeSession, 'unattendedSpawnCount' | 'childCount'> & {
+export type CodeSessionWrite = Omit<
+  CodeSession,
+  | 'unattendedSpawnCount'
+  | 'childCount'
+  | 'createdByActorKind'
+  | 'createdByActorId'
+  | 'externalCwd'
+  | 'readOnly'
+> & {
   unattendedSpawnCount?: number;
   childCount?: number;
+  createdByActorKind?: ActorKind;
+  createdByActorId?: string | null;
+  externalCwd?: string | null;
+  readOnly?: boolean;
 };
 
 export interface CodeSessionRepository {
@@ -288,6 +303,7 @@ export interface CodeSessionRepository {
       projectId?: string;
       linkedBotId?: string;
       linkedConversationId?: string;
+      createdByActorKind?: ActorKind;
     },
   ): Promise<CodeSession[]>;
   getById(id: string): Promise<CodeSession | null>;
@@ -514,6 +530,35 @@ export interface MemoryGardenRunRepository {
   markRunningFailedOnBoot(workspaceId: string): Promise<number>;
 }
 
+export interface AgentRunRepository {
+  create(run: AgentRun): Promise<AgentRun>;
+  getById(id: string): Promise<AgentRun | null>;
+  getByTurnId(codeSessionId: string, turnId: string): Promise<AgentRun | null>;
+  getActiveByCodeSession(codeSessionId: string): Promise<AgentRun | null>;
+  listByCodeSession(codeSessionId: string, limit?: number): Promise<AgentRun[]>;
+  listByWorkspace(
+    workspaceId: string,
+    opts?: { status?: AgentRunStatus; limit?: number },
+  ): Promise<AgentRun[]>;
+  update(
+    id: string,
+    patch: Partial<
+      Pick<
+        AgentRun,
+        | 'status'
+        | 'output'
+        | 'stopReason'
+        | 'error'
+        | 'durationMs'
+        | 'toolCallCount'
+        | 'completedAt'
+        | 'updatedAt'
+      >
+    >,
+  ): Promise<AgentRun | null>;
+  markActiveInterruptedOnBoot(workspaceId: string, nowIso: string): Promise<number>;
+}
+
 export interface StorageRepositories {
   workspaces: WorkspaceRepository;
   providerProfiles: ProviderProfileRepository;
@@ -531,6 +576,7 @@ export interface StorageRepositories {
   projects: ProjectRepository;
   worktrees: WorktreeRepository;
   codeSessions: CodeSessionRepository;
+  agentRuns: AgentRunRepository;
   pullRequestBindings: PullRequestBindingRepository;
   codeMessages: CodeMessageRepository;
   providerUsage: ProviderUsageRepository;

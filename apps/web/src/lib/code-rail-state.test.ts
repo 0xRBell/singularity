@@ -186,6 +186,40 @@ describe('computeCollapsedProjectGlance', () => {
     });
   });
 
+  it('excludes Harness-managed Agents and their descendants from collapsed Project glance by default', () => {
+    const standalone = makeSession({ id: 'cs_standalone', runtimeState: 'idle' });
+    const harnessRoot = makeSession({
+      id: 'cs_harness_root',
+      createdByActorKind: 'harness',
+      createdByActorId: 'cursor',
+      runtimeState: 'waiting_approval',
+      pendingApprovalCount: 2,
+    });
+    const harnessChild = makeSession({
+      id: 'cs_harness_child',
+      parentCodeSessionId: 'cs_harness_root',
+      runtimeState: 'running',
+    });
+
+    const glance = computeCollapsedProjectGlance({
+      projectId: 'proj_1',
+      sessions: [standalone, harnessRoot, harnessChild],
+      pendingApprovalCountBySession: { cs_harness_root: 2 },
+    });
+
+    expect(glance).toEqual({
+      activeCount: 1,
+      archivedCount: 0,
+      runningCount: 0,
+      waitingApprovalCount: 0,
+      failingPrCount: 0,
+      openPrCount: 0,
+      primaryPrGlance: null,
+      urgency: 'none',
+      ariaSummary: '1 active Agent',
+    });
+  });
+
   it('prioritizes waiting approval > failing PR > running > open PR and uses live approval counts', () => {
     const readyPr = makePr({ number: 10, glance: 'ready' });
     const failingPr = makePr({ number: 11, glance: 'checks_failing' });

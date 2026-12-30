@@ -1,5 +1,6 @@
 import type {
   AddCodeSessionMountInput,
+  AgentRun,
   CodeMessage,
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
@@ -16,6 +17,7 @@ import type {
   WsEventEnvelope,
 } from '@singularity/contracts';
 import { daemonClient } from '../api/client';
+import { isHarnessManagedSession } from '../code-session-tree';
 import {
   applyCodeSessionWsEvent,
   countActiveCodeSessionTurns,
@@ -37,18 +39,27 @@ class CodeSessionsStore {
   loadingOlderBySession = $state<Record<string, boolean>>({});
   streamingBySession = $state<Record<string, CodeSessionStreamingState | null>>({});
   prStatusBySession = $state<Record<string, CodeSessionPrStatusResponse>>({});
+  runsBySession = $state<Record<string, AgentRun[]>>({});
   refreshingPrBySession = $state<Record<string, boolean>>({});
   reopenWarningsBySession = $state<Record<string, string[]>>({});
   branchesByProject = $state<Record<string, ListProjectBranchesResponse>>({});
   loadingBranchesByProject = $state<Record<string, boolean>>({});
   loading = $state(false);
+  loadingHarnesses = $state(false);
   error = $state<string | null>(null);
+  harnessesError = $state<string | null>(null);
 
   private openSessionSeq = new Map<string, number>();
   private inflightOpen = new Map<string, Promise<void>>();
 
   activeSessions = $derived(this.sessions.filter((s) => s.status === 'active'));
   archivedSessions = $derived(this.sessions.filter((s) => s.status === 'archived'));
+  harnessSessions = $derived.by(() => {
+    const byId = new Map(this.sessions.map((s) => [s.id, s]));
+    return this.sessions.filter((s) => isHarnessManagedSession(s, byId));
+  });
+  activeHarnessSessions = $derived(this.harnessSessions.filter((s) => s.status === 'active'));
+  archivedHarnessSessions = $derived(this.harnessSessions.filter((s) => s.status === 'archived'));
   activeTurnCount = $derived(countActiveCodeSessionTurns(this.sessions));
 
   getSession(id: string | null | undefined): CodeSessionSummary | null {
@@ -90,10 +101,36 @@ class CodeSessionsStore {
       this.sessions = sortCodeSessions(sessions);
       void this.refreshAllPullRequests(false);
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'Failed to load Projects and Code Sessions';
+      this.error = err instanceof Error ? err.message : 'Failed to load Projects and Agents';
     } finally {
       this.loading = false;
     }
+  }
+
+  async refreshHarnessSessions(): Promise<void> {
+    this.loadingHarnesses = true;
+    this.harnessesError = null;
+    try {
+      const fresh = await daemonClient.listCodeSessions({ status: 'all', origin: 'harness' });
+      const freshIds = new Set(fresh.map((s) => s.id));
+      const kept = this.sessions.filter(
+        (s) => s.createdByActorKind !== 'harness' && !freshIds.has(s.id),
+      );
+      this.sessions = sortCodeSessions([...kept, ...fresh]);
+    } catch (err) {
+      this.harnessesError = err instanceof Error ? err.message : 'Failed to load Harness Agents';
+    } finally {
+      this.loadingHarnesses = false;
+    }
+  }
+
+  async loadRuns(codeSessionId: string, limit = 50): Promise<AgentRun[]> {
+    const runs = await daemonClient.listCodeSessionRuns(codeSessionId, { limit });
+    this.runsBySession = {
+      ...this.runsBySession,
+      [codeSessionId]: runs,
+    };
+    return runs;
   }
 
   async registerProject(path: string, name?: string): Promise<ProjectWithWorktrees> {
@@ -115,6 +152,7 @@ class CodeSessionsStore {
         messagesBySession: this.messagesBySession,
         streamingBySession: this.streamingBySession,
         prStatusBySession: this.prStatusBySession,
+        runsBySession: this.runsBySession,
       },
       id,
     );
@@ -123,6 +161,7 @@ class CodeSessionsStore {
     this.messagesBySession = state.messagesBySession;
     this.streamingBySession = state.streamingBySession;
     this.prStatusBySession = state.prStatusBySession;
+    if (state.runsBySession) this.runsBySession = state.runsBySession;
     if (id in this.branchesByProject) {
       const nextBranches = { ...this.branchesByProject };
       delete nextBranches[id];
@@ -245,6 +284,9 @@ class CodeSessionsStore {
           ...this.hasMoreBySession,
           [id]: messagesRes.hasMore,
         };
+        if (detail.codeSession.createdByActorKind === 'harness') {
+          void this.loadRuns(id).catch(() => {});
+        }
         void this.refreshPrStatus(id, false).catch(() => {});
       } finally {
         if (this.openSessionSeq.get(id) === seq) {
@@ -528,6 +570,9 @@ class CodeSessionsStore {
     const prStatusBySession = { ...this.prStatusBySession };
     delete prStatusBySession[id];
     this.prStatusBySession = prStatusBySession;
+    const runsBySession = { ...this.runsBySession };
+    delete runsBySession[id];
+    this.runsBySession = runsBySession;
   }
 
   syncPendingApprovalCount(codeSessionId: string, count: number): void {
@@ -638,6 +683,7 @@ class CodeSessionsStore {
         messagesBySession: this.messagesBySession,
         streamingBySession: this.streamingBySession,
         prStatusBySession: this.prStatusBySession,
+        runsBySession: this.runsBySession,
       },
       event,
     );
@@ -651,6 +697,9 @@ class CodeSessionsStore {
     }
     if (next.prStatusBySession !== this.prStatusBySession) {
       this.prStatusBySession = next.prStatusBySession;
+    }
+    if (next.runsBySession && next.runsBySession !== this.runsBySession) {
+      this.runsBySession = next.runsBySession;
     }
   }
 }

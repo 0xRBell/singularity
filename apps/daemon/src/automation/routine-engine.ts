@@ -164,6 +164,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
 
 export class RoutineEngine {
   private readonly activeByRoutine = new Map<string, ActiveRunControl>();
+  private readonly drainingByRoutine = new Map<string, Promise<void>>();
   private readonly queueByRoutine = new Map<string, QueuedTriggerEntry[]>();
   private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly appInternalRoot: string;
@@ -179,7 +180,7 @@ export class RoutineEngine {
   }
 
   public isRunning(routineId: string): boolean {
-    return this.activeByRoutine.has(routineId);
+    return this.activeByRoutine.has(routineId) || this.drainingByRoutine.has(routineId);
   }
 
   public getQueuedCount(routineId: string): number {
@@ -189,8 +190,16 @@ export class RoutineEngine {
   public async waitForRoutineIdle(routineId: string): Promise<void> {
     while (true) {
       const active = this.activeByRoutine.get(routineId);
-      if (!active) return;
-      await active.settled.catch(() => undefined);
+      if (active) {
+        await active.settled.catch(() => undefined);
+        continue;
+      }
+      const draining = this.drainingByRoutine.get(routineId);
+      if (draining) {
+        await draining.catch(() => undefined);
+        continue;
+      }
+      return;
     }
   }
 
@@ -202,6 +211,10 @@ export class RoutineEngine {
     this.retryTimers.clear();
     this.queueByRoutine.clear();
 
+    const drainingRuns = Array.from(this.drainingByRoutine.values());
+    if (drainingRuns.length > 0) {
+      await Promise.allSettled(drainingRuns);
+    }
     const activeRuns = Array.from(this.activeByRoutine.values());
     await Promise.allSettled(activeRuns.map((run) => run.cancel()));
     await Promise.allSettled(activeRuns.map((run) => run.settled));
@@ -374,7 +387,7 @@ export class RoutineEngine {
 
   private drainQueue(routineId: string): void {
     if (this.closed) return;
-    if (this.activeByRoutine.has(routineId)) return;
+    if (this.activeByRoutine.has(routineId) || this.drainingByRoutine.has(routineId)) return;
     const queue = this.queueByRoutine.get(routineId);
     const next = queue?.shift();
     if (queue && queue.length === 0) {
@@ -382,9 +395,11 @@ export class RoutineEngine {
     }
     if (!next) return;
 
-    void (async () => {
+    const drainPromise = (async () => {
+      if (this.closed) return;
       const latestRoutine =
         (await this.options.storage.repos.routines.getById(routineId)) ?? next.routine;
+      if (this.closed) return;
       const now = new Date().toISOString();
       const updatedRoutine: Routine = {
         ...latestRoutine,
@@ -392,13 +407,20 @@ export class RoutineEngine {
         updatedAt: now,
       };
       await this.options.storage.repos.routines.upsert(updatedRoutine);
+      if (this.closed) return;
       const startedRun: RoutineRun = {
         ...next.initialRun,
         startedAt: now,
       };
       await this.persistAndBroadcastRun(startedRun, updatedRoutine);
+      if (this.closed) return;
       void this.startActiveRun(updatedRoutine, startedRun, next.triggerPayload);
-    })();
+    })().finally(() => {
+      if (this.drainingByRoutine.get(routineId) === drainPromise) {
+        this.drainingByRoutine.delete(routineId);
+      }
+    });
+    this.drainingByRoutine.set(routineId, drainPromise);
   }
 
   private async executeRunWithRetries(

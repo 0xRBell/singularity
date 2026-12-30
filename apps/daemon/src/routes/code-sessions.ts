@@ -12,7 +12,9 @@ import {
   RefreshCodeSessionPullRequestsInputSchema,
   SendCodeMessageInputSchema,
   UpdateCodeSessionInputSchema,
+  type ActorKind,
   type CodeSessionStatus,
+  type ListAgentRunsResponse,
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import {
@@ -92,10 +94,16 @@ export function createCodeSessionRoutes(options: CodeSessionRoutesOptions): Hono
     if (statusParam === 'active' || statusParam === 'archived' || statusParam === 'all') {
       status = statusParam;
     }
+    const originParam = c.req.query('origin');
+    let createdByActorKind: ActorKind | undefined;
+    if (originParam === 'human' || originParam === 'bot' || originParam === 'harness') {
+      createdByActorKind = originParam;
+    }
     const projectId = c.req.query('projectId') || undefined;
     const codeSessions = await options.orchestrator.listCodeSessions(workspaceId, {
       status,
       projectId,
+      createdByActorKind,
     });
     return c.json({ codeSessions });
   });
@@ -231,6 +239,21 @@ export function createCodeSessionRoutes(options: CodeSessionRoutesOptions): Hono
     } catch (err) {
       return handleError(c, err);
     }
+  });
+
+  router.get('/:id/runs', async (c) => {
+    const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
+    const id = c.req.param('id');
+    const session = await options.storage.repos.codeSessions.getById(id);
+    if (!session || session.workspaceId !== workspaceId) {
+      return c.json({ error: 'Code Session not found' }, 404);
+    }
+
+    const limitRaw = c.req.query('limit');
+    const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 50, 1), 200) : 50;
+    const runs = await options.storage.repos.agentRuns.listByCodeSession(id, limit);
+    const response: ListAgentRunsResponse = { runs };
+    return c.json(response);
   });
 
   router.get('/:id/messages', async (c) => {

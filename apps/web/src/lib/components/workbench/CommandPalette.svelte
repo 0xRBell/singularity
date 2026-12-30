@@ -36,6 +36,7 @@
     SearchServiceHit,
   } from '@singularity/contracts';
   import { daemonClient } from '$lib/api/client';
+  import { isHarnessManagedSession } from '$lib/code-session-tree';
   import {
     buildCodeSessionSearchHits,
     buildProjectSearchHits,
@@ -769,8 +770,14 @@
     }
 
     if (item.section === 'code_sessions') {
-      const projectId = item.hit.projectIds[0] ?? null;
-      uiStore.selectCodeSession(item.hit.id, projectId);
+      const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
+      const session = byId.get(item.hit.id);
+      if (session && isHarnessManagedSession(session, byId)) {
+        uiStore.selectHarnessAgent(item.hit.id);
+      } else {
+        const projectId = item.hit.projectIds[0] ?? null;
+        uiStore.selectCodeSession(item.hit.id, projectId);
+      }
       await codeSessionsStore.openSession(item.hit.id).catch(() => {});
       return;
     }
@@ -778,7 +785,13 @@
     if (item.section === 'projects') {
       const target = resolveProjectJumpTarget(item.hit.id, codeSessionsStore.sessions);
       if (target.kind === 'session') {
-        uiStore.selectCodeSession(target.codeSessionId, target.projectId);
+        const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
+        const session = byId.get(target.codeSessionId);
+        if (session && isHarnessManagedSession(session, byId)) {
+          uiStore.selectHarnessAgent(target.codeSessionId);
+        } else {
+          uiStore.selectCodeSession(target.codeSessionId, target.projectId);
+        }
         await codeSessionsStore.openSession(target.codeSessionId).catch(() => {});
       } else {
         uiStore.openNewCodeSession(target.projectId);

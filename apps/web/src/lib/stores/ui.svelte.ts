@@ -6,6 +6,7 @@ import {
   setProjectCollapsedInMap,
 } from '../code-rail-state';
 import {
+  buildReturnContextForHarnesses,
   closeTabInList,
   isStandaloneTreeContextKey,
   loadTeamCollapsed,
@@ -92,6 +93,7 @@ class UiStore {
   editingBotId = $state<string | null>(null);
   editingBotInitialTab = $state<'general' | 'memory'>('general');
   newChannelModalOpen = $state(false);
+  settingsFocusSection = $state<'mcp' | null>(null);
   globalError = $state<string | null>(null);
 
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -490,6 +492,12 @@ class UiStore {
     }
   }
 
+  selectHarnessAgent(sessionId: string): void {
+    this.selectCodeSession(sessionId, undefined, {
+      returnContext: buildReturnContextForHarnesses(),
+    });
+  }
+
   openNewCodeSession(projectId?: string | null): void {
     this.activeTabContextKey = null;
     this.activeView = 'new_code_session';
@@ -523,6 +531,9 @@ class UiStore {
       if (ctx.threadId) {
         this.activeThreadId = ctx.threadId;
       }
+    } else if (ctx.kind === 'harnesses') {
+      this.selectedCodeSessionId = null;
+      this.activeView = 'harnesses';
     }
 
     if (ctx.kind === 'thread' && ctx.threadId) {
@@ -646,6 +657,14 @@ class UiStore {
       this.returnContext = null;
       this.returnInspectorState = null;
     }
+    if (view !== 'settings') {
+      this.settingsFocusSection = null;
+    }
+  }
+
+  openSettingsSection(section: 'mcp'): void {
+    this.settingsFocusSection = section;
+    this.setView('settings');
   }
 
   openRoutine(routineId?: string): void {

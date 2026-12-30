@@ -6,6 +6,7 @@ import {
   InitializeWorkspaceInputSchema,
   UpdateWorkspaceSettingsInputSchema,
   WorkspaceSettingsSchema,
+  type McpConfigSnippetResponse,
   type SystemHealth,
   type Workspace,
 } from '@singularity/contracts';
@@ -31,6 +32,8 @@ export interface SystemRoutesOptions {
   version: string;
   startedAt: number;
   buildMtimeMs?: number;
+  daemonUrl?: string;
+  getDaemonUrl?: () => string;
   onStopAll?: () => Promise<StopAllResult>;
   onSettingsUpdated?: () => Promise<void>;
   onWorkspaceInitialized?: (workspaceId: string) => Promise<void>;
@@ -122,15 +125,51 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       return c.json({ error: 'Workspace not initialized' }, 404);
     }
 
+    let mergedSettings = ws.settings;
+    if (body.data.settings) {
+      const patch: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(body.data.settings)) {
+        if (value !== undefined) {
+          patch[key] = value;
+        }
+      }
+      if (body.data.settings.sessionRotation !== undefined) {
+        const rotationPatch: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(body.data.settings.sessionRotation)) {
+          if (value !== undefined) {
+            rotationPatch[key] = value;
+          }
+        }
+        patch.sessionRotation = {
+          ...(ws.settings.sessionRotation ?? {}),
+          ...rotationPatch,
+        };
+      }
+      mergedSettings = WorkspaceSettingsSchema.parse({
+        ...ws.settings,
+        ...patch,
+      });
+    }
+
+    // Never allow storing code_loose as the MCP default autonomy policy when
+    // Harness Auto policy is disabled.
+    if (
+      mergedSettings.mcpAllowAutoPolicy !== true &&
+      mergedSettings.mcpDefaultAutonomyPolicy === 'code_loose'
+    ) {
+      mergedSettings = {
+        ...mergedSettings,
+        mcpDefaultAutonomyPolicy: 'code_default',
+      };
+    }
+
     const updated: Workspace = {
       ...ws,
       name: body.data.name ?? ws.name,
       baseSystemPrompt: body.data.baseSystemPrompt ?? ws.baseSystemPrompt,
       maxAutonomousHops: body.data.maxAutonomousHops ?? ws.maxAutonomousHops,
       isolationGlobalEnabled: body.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
-      settings: body.data.settings
-        ? WorkspaceSettingsSchema.parse({ ...ws.settings, ...body.data.settings })
-        : ws.settings,
+      settings: mergedSettings,
       updatedAt: new Date().toISOString(),
     };
 
@@ -158,6 +197,70 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
         ? { stoppedCodeSessionTurns: res.stoppedCodeSessionTurns }
         : {}),
     });
+  });
+
+  router.get('/mcp-config', (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json({ error: 'Only human actors may view MCP configuration' }, 403);
+    }
+
+    const configuredUrl = (options.getDaemonUrl?.() ?? options.daemonUrl ?? '').replace(/\/+$/, '');
+    let daemonUrl = configuredUrl;
+    if (!daemonUrl || /:0$/.test(daemonUrl)) {
+      try {
+        daemonUrl = new URL(c.req.url).origin;
+      } catch {
+        daemonUrl = 'http://127.0.0.1:43010';
+      }
+    }
+    const mcpUrl = `${daemonUrl}/mcp`;
+    const stdioCommand = 'singularity stdio';
+    const stdioJsonSnippet = JSON.stringify(
+      {
+        mcpServers: {
+          singularity: {
+            command: 'singularity',
+            args: ['stdio'],
+          },
+        },
+      },
+      null,
+      2,
+    );
+    const codexSnippet = [
+      '[mcp_servers.singularity]',
+      'command = "singularity"',
+      'args = ["stdio"]',
+    ].join('\n');
+    const streamableHttpSnippet = JSON.stringify(
+      {
+        mcpServers: {
+          singularity: {
+            type: 'http',
+            url: mcpUrl,
+            headers: {
+              Authorization: 'Bearer <token from ~/.singularity/daemon.token>',
+            },
+          },
+        },
+      },
+      null,
+      2,
+    );
+
+    const response: McpConfigSnippetResponse = {
+      daemonUrl,
+      mcpUrl,
+      stdioCommand,
+      snippets: {
+        claudeDesktop: stdioJsonSnippet,
+        cursor: stdioJsonSnippet,
+        codex: codexSnippet,
+        streamableHttp: streamableHttpSnippet,
+      },
+    };
+    return c.json(response, 200);
   });
 
   router.post('/shutdown', (c) => {

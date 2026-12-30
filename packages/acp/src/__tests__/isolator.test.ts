@@ -7,9 +7,12 @@ import {
   buildCodeSessionIsolationPolicy,
   buildSeatbeltProfile,
   checkPathAccess,
+  checkSandboxRootSafety,
   createExecutionIsolator,
   detectSeatbeltDenial,
+  getHardDeniedHostRoots,
   HARD_DENIED_SYSTEM_LITERALS,
+  isDangerousSandboxRoot,
   isGrokCompactionPath,
   isHardDeniedPath,
   isProviderReadWritePath,
@@ -1728,6 +1731,167 @@ describe('ExecutionIsolator & Path ACL', () => {
         ).toThrow();
       } finally {
         denySshProbe.cleanup?.();
+      }
+    }
+  });
+
+  it('rejects dangerous sandbox roots and guarantees hard denies beat poisoned writableWorktreePaths in checkPathAccess and Seatbelt (BLOCKER-1)', () => {
+    const { root, policy: baseBotPolicy } = makeTempWorkspace();
+    const home = os.homedir();
+    const siblingRepo = path.join(root, 'legit-repo');
+    const managedWorktree = path.join(
+      baseBotPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-safe',
+    );
+    fs.mkdirSync(siblingRepo, { recursive: true });
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    const tokenPath = path.join(baseBotPolicy.appInternalRoot, 'daemon.token');
+    fs.writeFileSync(tokenPath, 'super-secret-daemon-token\n', 'utf8');
+
+    const roots = getHardDeniedHostRoots({
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+    });
+    expect(roots.subpaths).toContain(path.join(home, '.ssh'));
+    expect(roots.subpaths).toContain(path.join(home, '.aws'));
+    expect(roots.subpaths).toContain(path.join(home, '.gnupg'));
+    expect(roots.subpaths).toContain(path.join(home, '.kube'));
+    expect(roots.subpaths).toContain(path.join(home, '.docker'));
+    expect(roots.subpaths).toContain(path.join(home, 'Library', 'Keychains'));
+    expect(roots.subpaths).toContain(path.join(home, '.singularity'));
+    expect(roots.subpaths).toContain(baseBotPolicy.appInternalRoot);
+    expect(roots.subpaths).toContain(baseBotPolicy.workspaceRoot);
+
+    const safetyOpts = {
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+    };
+
+    // Legitimate sibling directory is safe
+    expect(isDangerousSandboxRoot(siblingRepo, safetyOpts)).toBe(false);
+    expect(checkSandboxRootSafety(siblingRepo, safetyOpts).safe).toBe(true);
+
+    // Managed worktrees are rejected as arbitrary caller cwds, allowed only with allowManagedAppInternalSubdirs
+    expect(isDangerousSandboxRoot(managedWorktree, safetyOpts)).toBe(true);
+    expect(
+      isDangerousSandboxRoot(managedWorktree, {
+        ...safetyOpts,
+        allowManagedAppInternalSubdirs: true,
+      }),
+    ).toBe(false);
+
+    // Dangerous roots: /, ~, home ancestor, appInternalRoot, workspaceRoot, their ancestors, and sensitive host dirs
+    const dangerousCandidates = [
+      '/',
+      '~',
+      home,
+      path.dirname(home),
+      root, // ancestor of both workspaceRoot and appInternalRoot
+      path.join(home, '.singularity'),
+      path.join(home, '.singularity', 'sub'),
+      baseBotPolicy.appInternalRoot,
+      path.join(baseBotPolicy.appInternalRoot, 'sub'),
+      baseBotPolicy.workspaceRoot,
+      path.join(baseBotPolicy.workspaceRoot, 'bots'),
+      path.join(baseBotPolicy.workspaceRoot, 'shared'),
+      path.join(home, '.ssh'),
+      path.join(home, '.ssh', 'keys'),
+      path.join(home, '.aws'),
+      path.join(home, '.gnupg'),
+      path.join(home, '.kube'),
+      path.join(home, '.docker'),
+      path.join(home, 'Library'),
+      path.join(home, 'Library', 'Keychains'),
+      '/etc',
+      '/etc/passwd',
+    ];
+    for (const candidate of dangerousCandidates) {
+      expect(isDangerousSandboxRoot(candidate, safetyOpts), candidate).toBe(true);
+    }
+
+    // Even if misconfigured directly into writableWorktreePaths / readOnlyWorktreePaths,
+    // checkPathAccess and Seatbelt MUST deny hard-denied targets!
+    const poisonedCodePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: baseBotPolicy.workspaceRoot,
+      appInternalRoot: baseBotPolicy.appInternalRoot,
+      writableWorktreePaths: [
+        siblingRepo,
+        '/',
+        home,
+        baseBotPolicy.appInternalRoot,
+        baseBotPolicy.workspaceRoot,
+        path.join(baseBotPolicy.workspaceRoot, 'bots'),
+        path.join(home, '.ssh'),
+        path.join(home, '.docker'),
+      ],
+      readOnlyWorktreePaths: [path.join(home, '.aws')],
+    });
+
+    // Legitimate repo still works
+    expect(
+      checkPathAccess(path.join(siblingRepo, 'index.ts'), 'write', poisonedCodePolicy).allowed,
+    ).toBe(true);
+
+    // Hard-denied paths ALWAYS fail BEFORE inWritable/inReadOnly
+    const hardDeniedTargets = [
+      path.join(home, '.ssh', 'id_rsa'),
+      path.join(home, '.docker', 'config.json'),
+      path.join(home, '.aws', 'credentials'),
+      tokenPath,
+      path.join(baseBotPolicy.botHomeDir, 'notes.md'),
+      path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'),
+      '/etc/passwd',
+    ];
+    for (const target of hardDeniedTargets) {
+      expect(checkPathAccess(target, 'read', poisonedCodePolicy).allowed, `read ${target}`).toBe(
+        false,
+      );
+      expect(checkPathAccess(target, 'write', poisonedCodePolicy).allowed, `write ${target}`).toBe(
+        false,
+      );
+    }
+
+    // Seatbelt profile MUST NOT emit allow rules for poisoned roots
+    const profile = buildSeatbeltProfile(poisonedCodePolicy);
+    expect(profile).not.toContain('(allow file-read* file-write* (subpath "/"))');
+    expect(profile).not.toContain(
+      `(allow file-read* file-write* (subpath "${fs.realpathSync(home)}"))`,
+    );
+    expect(profile).not.toContain(
+      `(allow file-read* file-write* (subpath "${fs.realpathSync(baseBotPolicy.appInternalRoot)}"))`,
+    );
+    expect(profile).not.toContain(
+      `(allow file-read* file-write* (subpath "${path.resolve(home, '.ssh')}"))`,
+    );
+    expect(profile).not.toContain(
+      `(allow file-read* file-write* (subpath "${path.resolve(home, '.docker')}"))`,
+    );
+
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      const realToken = fs.realpathSync(tokenPath);
+      const tokenProbe = isolator.wrapSpawn('/bin/cat', [realToken], poisonedCodePolicy);
+      try {
+        expect(() =>
+          execFileSync(tokenProbe.command, tokenProbe.args, { stdio: 'pipe' }),
+        ).toThrow();
+      } finally {
+        tokenProbe.cleanup?.();
+      }
+
+      if (fs.existsSync(path.join(home, '.ssh'))) {
+        const sshProbe = isolator.wrapSpawn(
+          '/bin/ls',
+          [path.join(home, '.ssh')],
+          poisonedCodePolicy,
+        );
+        try {
+          expect(() => execFileSync(sshProbe.command, sshProbe.args, { stdio: 'pipe' })).toThrow();
+        } finally {
+          sshProbe.cleanup?.();
+        }
       }
     }
   });
