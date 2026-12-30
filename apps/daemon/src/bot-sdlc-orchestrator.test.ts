@@ -1121,6 +1121,35 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     );
     expect(agentSpawn?.isolationPolicy?.readOnlyWorktreePaths).toContain(project.rootPath);
     expect(agentSpawn?.systemPrompt?.text).toContain('## Agent Environment');
+    expect(agentSpawn?.isolationPolicy?.botHomeDir).toBe(path.join(workspaceRoot, 'bots', 'em'));
+    expect(agentSpawn?.isolationPolicy?.writableWorktreePaths).toContain(
+      path.join(workspaceRoot, 'bots', 'em'),
+    );
+    expect(agentSpawn?.isolationPolicy?.writableWorktreePaths).toContain(
+      path.join(workspaceRoot, 'services'),
+    );
+
+    const artifactsFile = path.join(
+      workspaceRoot,
+      'bots',
+      'em',
+      'artifacts',
+      'poteto-method-guide.html',
+    );
+    const ownPrivate = path.join(workspaceRoot, 'bots', 'em', 'private', 'notes.md');
+    const peerPrivate = path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.md');
+    fs.mkdirSync(path.dirname(artifactsFile), { recursive: true });
+    fs.writeFileSync(artifactsFile, '<html>old</html>\n', 'utf8');
+    fs.writeFileSync(ownPrivate, 'own-private\n', 'utf8');
+    fs.writeFileSync(peerPrivate, 'peer-private\n', 'utf8');
+    const linkedPolicy = agentSpawn!.isolationPolicy!;
+    expect(checkPathAccess(artifactsFile, 'read', linkedPolicy).allowed).toBe(true);
+    expect(checkPathAccess(artifactsFile, 'write', linkedPolicy).allowed).toBe(true);
+    expect(checkPathAccess(ownPrivate, 'read', linkedPolicy).allowed).toBe(true);
+    expect(checkPathAccess(peerPrivate, 'read', linkedPolicy).allowed).toBe(false);
+    expect(
+      checkPathAccess(path.join(appInternalRoot, 'daemon.token'), 'read', linkedPolicy).allowed,
+    ).toBe(false);
 
     // Repo-less parent can spawn a repo-less child Agent
     const childSpawn = await codeOrchestrator.spawnChildren(
@@ -1148,6 +1177,17 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     expect(humanAgent.codeSession.linkedConversationId).toBe(engChannel.id);
     expect(humanAgent.codeSession.linkedBotId).toBeNull();
     await waitFor(() => codeOrchestrator.getRuntimeState(humanAgent.codeSession.id) === 'idle');
+    const humanSpawn = spawnedParams.find((p) =>
+      p.cwd.includes(path.join('agent-scratch', humanAgent.codeSession.id)),
+    );
+    expect(humanSpawn?.isolationPolicy?.botHomeDir ?? '').toBe('');
+    expect(
+      checkPathAccess(
+        path.join(workspaceRoot, 'bots', 'em', 'private', 'notes.md'),
+        'read',
+        humanSpawn!.isolationPolicy!,
+      ).allowed,
+    ).toBe(false);
 
     // Deleting repo-less Agent cleans up its scratch dir
     const scratchPath = path.join(appInternalRoot, 'agent-scratch', humanAgent.codeSession.id);

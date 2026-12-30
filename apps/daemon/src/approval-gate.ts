@@ -79,6 +79,11 @@ export interface CodeSessionShellInspectContext {
   conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
+  botHomeDir?: string;
+  botPrivateDir?: string;
+  sharedDir?: string;
+  otherBotHomes?: string[];
+  otherBotPrivateDirs?: string[];
 }
 
 export interface CodeSessionShellInspectResult {
@@ -102,6 +107,11 @@ export interface CodeSessionPolicyInput {
   conversationReadPaths?: string[];
   workspaceRoot?: string;
   appInternalRoot?: string;
+  botHomeDir?: string;
+  botPrivateDir?: string;
+  sharedDir?: string;
+  otherBotHomes?: string[];
+  otherBotPrivateDirs?: string[];
 }
 
 export interface CodeSessionPolicyResult {
@@ -1961,6 +1971,15 @@ function inspectCodeLooseShellCommandInternal(
     ...(ctx.conversationReadPaths && ctx.conversationReadPaths.length > 0
       ? { conversationReadPaths: ctx.conversationReadPaths }
       : {}),
+    ...(ctx.botHomeDir ? { botHomeDir: ctx.botHomeDir } : {}),
+    ...(ctx.botPrivateDir ? { botPrivateDir: ctx.botPrivateDir } : {}),
+    ...(ctx.sharedDir ? { sharedDir: ctx.sharedDir } : {}),
+    ...(ctx.otherBotHomes && ctx.otherBotHomes.length > 0
+      ? { otherBotHomes: ctx.otherBotHomes }
+      : {}),
+    ...(ctx.otherBotPrivateDirs && ctx.otherBotPrivateDirs.length > 0
+      ? { otherBotPrivateDirs: ctx.otherBotPrivateDirs }
+      : {}),
   });
 
   const segments = splitShellChainRespectingSubstitutions(cleanedCommand);
@@ -2529,6 +2548,15 @@ export function evaluateCodeSessionPolicy(input: CodeSessionPolicyInput): CodeSe
     ...(input.conversationReadPaths && input.conversationReadPaths.length > 0
       ? { conversationReadPaths: input.conversationReadPaths }
       : {}),
+    ...(input.botHomeDir ? { botHomeDir: input.botHomeDir } : {}),
+    ...(input.botPrivateDir ? { botPrivateDir: input.botPrivateDir } : {}),
+    ...(input.sharedDir ? { sharedDir: input.sharedDir } : {}),
+    ...(input.otherBotHomes && input.otherBotHomes.length > 0
+      ? { otherBotHomes: input.otherBotHomes }
+      : {}),
+    ...(input.otherBotPrivateDirs && input.otherBotPrivateDirs.length > 0
+      ? { otherBotPrivateDirs: input.otherBotPrivateDirs }
+      : {}),
   });
 
   const extracted = extractApprovalFields(input.category, input.payload, input.title ?? '');
@@ -2632,6 +2660,11 @@ export function evaluateCodeSessionPolicy(input: CodeSessionPolicyInput): CodeSe
         conversationReadPaths: input.conversationReadPaths,
         workspaceRoot: input.workspaceRoot,
         appInternalRoot: input.appInternalRoot,
+        botHomeDir: input.botHomeDir,
+        botPrivateDir: input.botPrivateDir,
+        sharedDir: input.sharedDir,
+        otherBotHomes: input.otherBotHomes,
+        otherBotPrivateDirs: input.otherBotPrivateDirs,
       });
       if (!inspect.allowed) {
         return {
@@ -2672,6 +2705,11 @@ export function evaluateCodeSessionPolicy(input: CodeSessionPolicyInput): CodeSe
       conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,
+      botHomeDir: input.botHomeDir,
+      botPrivateDir: input.botPrivateDir,
+      sharedDir: input.sharedDir,
+      otherBotHomes: input.otherBotHomes,
+      otherBotPrivateDirs: input.otherBotPrivateDirs,
     });
     if (inspect.allowed) {
       return { outcome: 'allow', forceAsk: false };
@@ -3086,6 +3124,11 @@ export class ApprovalGate {
       conversationReadPaths: input.conversationReadPaths,
       workspaceRoot: input.workspaceRoot,
       appInternalRoot: input.appInternalRoot,
+      botHomeDir: input.botHomeDir,
+      botPrivateDir: input.botPrivateDir,
+      sharedDir: input.sharedDir,
+      otherBotHomes: input.otherBotHomes,
+      otherBotPrivateDirs: input.otherBotPrivateDirs,
     });
 
     if (evaluation.outcome === 'allow') {

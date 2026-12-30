@@ -90,7 +90,10 @@ import {
   type StoredAttachment,
 } from '@singularity/storage';
 import { extractApprovalFields, type ApprovalGate } from '../approval-gate.js';
-import { buildAttachmentPromptBlocks } from '../attachments/delivery.js';
+import {
+  buildAttachmentPromptBlocks,
+  listMemberConversationReadPaths,
+} from '../attachments/delivery.js';
 import {
   createDefaultImageProcessor,
   type ImageProcessor,
@@ -810,6 +813,83 @@ export class CodeSessionOrchestrator {
 
   private getAgentScratchDir(codeSessionId: string): string {
     return path.join(this.appInternalRoot, 'agent-scratch', codeSessionId);
+  }
+
+  private async collectLinkedBotReadOnlyRepoPaths(
+    workspaceId: string,
+    botId: string,
+  ): Promise<string[]> {
+    const paths = new Set<string>();
+    const [projects, sessions, allMounts, allWorktrees] = await Promise.all([
+      this.options.storage.repos.projects.list(workspaceId),
+      this.options.storage.repos.codeSessions.list(workspaceId, { status: 'active' }),
+      this.options.storage.repos.codeSessions.listMountsByWorkspace(workspaceId),
+      this.options.storage.repos.worktrees.listByWorkspace(workspaceId),
+    ]);
+    for (const project of projects) {
+      if (project.rootPath) paths.add(project.rootPath);
+    }
+
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
+    const ownedSessionIds = new Set<string>();
+    for (const session of sessions) {
+      let cur: typeof session | undefined = session;
+      const visited = new Set<string>();
+      while (cur && cur.parentCodeSessionId && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        cur = sessionById.get(cur.parentCodeSessionId);
+      }
+      if ((cur?.linkedBotId ?? session.linkedBotId) === botId) {
+        ownedSessionIds.add(session.id);
+      }
+    }
+
+    const worktreeById = new Map(allWorktrees.map((w) => [w.id, w]));
+    for (const mount of allMounts) {
+      if (!ownedSessionIds.has(mount.codeSessionId)) continue;
+      const wt = worktreeById.get(mount.worktreeId);
+      if (wt?.path) paths.add(wt.path);
+    }
+
+    return Array.from(paths).sort();
+  }
+
+  private async resolveLinkedBotIsolation(
+    workspaceId: string,
+    workspaceRoot: string,
+    linkedBotId: string,
+  ): Promise<{
+    botHomeDir: string;
+    botPrivateDir: string;
+    sharedDir: string;
+    otherBotHomes: string[];
+    otherBotPrivateDirs: string[];
+    readOnlyRepoPaths: string[];
+    conversationReadPaths: string[];
+  } | null> {
+    const bot = await this.options.storage.repos.bots.getById(linkedBotId);
+    if (!bot || bot.workspaceId !== workspaceId) return null;
+    const allBots = await this.options.storage.repos.bots.list(workspaceId, {
+      includeArchived: true,
+    });
+    const otherBots = allBots.filter((candidate) => candidate.id !== bot.id);
+    const botHomeDir = path.join(workspaceRoot, 'bots', bot.slug);
+    return {
+      botHomeDir,
+      botPrivateDir: path.join(botHomeDir, 'private'),
+      sharedDir: path.join(workspaceRoot, 'shared'),
+      otherBotHomes: otherBots.map((candidate) => path.join(workspaceRoot, 'bots', candidate.slug)),
+      otherBotPrivateDirs: otherBots.map((candidate) =>
+        path.join(workspaceRoot, 'bots', candidate.slug, 'private'),
+      ),
+      readOnlyRepoPaths: await this.collectLinkedBotReadOnlyRepoPaths(workspaceId, bot.id),
+      conversationReadPaths: await listMemberConversationReadPaths(
+        this.options.storage,
+        workspaceRoot,
+        workspaceId,
+        bot.id,
+      ),
+    };
   }
 
   public async createDispatchedRootSession(
@@ -3276,6 +3356,39 @@ export class CodeSessionOrchestrator {
         }
       }
 
+      const linkedBotIsolation =
+        codeSession.linkedBotId && ws?.rootPath
+          ? await this.resolveLinkedBotIsolation(workspaceId, ws.rootPath, codeSession.linkedBotId)
+          : null;
+      if (linkedBotIsolation) {
+        const writableSet = new Set(effectiveWritablePaths);
+        const mergedReadOnly = Array.from(
+          new Set([...effectiveReadOnlyPaths, ...linkedBotIsolation.readOnlyRepoPaths]),
+        ).filter((candidate) => candidate && !writableSet.has(candidate));
+        effectiveReadOnlyPaths = mergedReadOnly;
+        effectivePolicyReadOnlyPaths = Array.from(
+          new Set([...effectivePolicyReadOnlyPaths, ...linkedBotIsolation.readOnlyRepoPaths]),
+        ).filter((candidate) => candidate && !writableSet.has(candidate));
+        if (isRepoLess && !trimmedExternalCwd && !codeSession.readOnly) {
+          const extraWritable = [
+            linkedBotIsolation.botHomeDir,
+            path.join(ws!.rootPath, 'services'),
+          ];
+          for (const extra of extraWritable) {
+            if (extra && !writableSet.has(extra)) {
+              effectiveWritablePaths.push(extra);
+              writableSet.add(extra);
+            }
+          }
+          effectiveReadOnlyPaths = effectiveReadOnlyPaths.filter(
+            (candidate) => !writableSet.has(candidate),
+          );
+          effectivePolicyReadOnlyPaths = effectivePolicyReadOnlyPaths.filter(
+            (candidate) => !writableSet.has(candidate),
+          );
+        }
+      }
+
       const [
         systemPromptText,
         workspaceMcpServers,
@@ -3338,6 +3451,12 @@ export class CodeSessionOrchestrator {
       const sessionAttachmentReadPaths = ws?.rootPath
         ? [path.join(ws.rootPath, 'code-sessions', codeSessionId, 'attachments')]
         : [];
+      const conversationReadPaths = Array.from(
+        new Set([
+          ...sessionAttachmentReadPaths,
+          ...(linkedBotIsolation?.conversationReadPaths ?? []),
+        ]),
+      );
       const isolationPolicy = buildCodeSessionIsolationPolicy({
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
@@ -3346,8 +3465,15 @@ export class CodeSessionOrchestrator {
         gitMetadataWritePaths,
         ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
         ...(providerReadWritePaths.length > 0 ? { providerReadWritePaths } : {}),
-        ...(sessionAttachmentReadPaths.length > 0
-          ? { conversationReadPaths: sessionAttachmentReadPaths }
+        ...(conversationReadPaths.length > 0 ? { conversationReadPaths } : {}),
+        ...(linkedBotIsolation
+          ? {
+              botHomeDir: linkedBotIsolation.botHomeDir,
+              botPrivateDir: linkedBotIsolation.botPrivateDir,
+              sharedDir: linkedBotIsolation.sharedDir,
+              otherBotHomes: linkedBotIsolation.otherBotHomes,
+              otherBotPrivateDirs: linkedBotIsolation.otherBotPrivateDirs,
+            }
           : {}),
       });
 
@@ -3470,11 +3596,18 @@ export class CodeSessionOrchestrator {
           readOnlyWorktreePaths: effectivePolicyReadOnlyPaths,
           ...(readOnlyExtraPaths.length > 0 ? { readOnlyExtraPaths } : {}),
           ...(providerReadWritePaths.length > 0 ? { providerReadWritePaths } : {}),
-          ...(sessionAttachmentReadPaths.length > 0
-            ? { conversationReadPaths: sessionAttachmentReadPaths }
-            : {}),
+          ...(conversationReadPaths.length > 0 ? { conversationReadPaths } : {}),
           workspaceRoot: ws?.rootPath ?? '',
           appInternalRoot: this.appInternalRoot,
+          ...(linkedBotIsolation
+            ? {
+                botHomeDir: linkedBotIsolation.botHomeDir,
+                botPrivateDir: linkedBotIsolation.botPrivateDir,
+                sharedDir: linkedBotIsolation.sharedDir,
+                otherBotHomes: linkedBotIsolation.otherBotHomes,
+                otherBotPrivateDirs: linkedBotIsolation.otherBotPrivateDirs,
+              }
+            : {}),
           ...(activeTurn.approvalTimeoutMs
             ? { approvalTimeoutMs: activeTurn.approvalTimeoutMs }
             : {}),
