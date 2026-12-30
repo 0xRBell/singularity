@@ -25,10 +25,7 @@ import {
   MAX_MEMORY_INDEX_FILES,
   type TurnOrchestrator,
 } from '../orchestrator.js';
-import {
-  EPISODIC_DECAY_DAYS,
-  formatGardenFileList,
-} from '../bot-memory.js';
+import { EPISODIC_DECAY_DAYS, formatGardenFileList } from '../bot-memory.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import type { WsHub } from '../ws-hub.js';
 import { parseCronExpression, validateTimezone, type ParsedCronExpression } from './cron.js';
@@ -45,10 +42,7 @@ const MAX_SCAN_DEPTH = 4;
 const MAX_SCAN_FILES = 1_000;
 const HANDOFF_ARCHIVE_FILE_RE = /^handoff-.*\.md$/i;
 
-export function buildMemoryGardenPrompt(input: {
-  botSlug: string;
-  activeFiles: string[];
-}): string {
+export function buildMemoryGardenPrompt(input: { botSlug: string; activeFiles: string[] }): string {
   const grouped = formatGardenFileList(input.activeFiles);
   return [
     `You are performing a scheduled Memory Gardening pass for @${input.botSlug}.`,

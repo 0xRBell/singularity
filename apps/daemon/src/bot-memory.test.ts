@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  classifyBotMemoryPath,
-  formatGardenFileList,
-  groupBotMemoryFiles,
-} from './bot-memory.js';
+import { classifyBotMemoryPath, formatGardenFileList, groupBotMemoryFiles } from './bot-memory.js';
 
 describe('classifyBotMemoryPath', () => {
   it('classifies Hot, typed Warm, Cold, handoff, and legacy files', () => {
@@ -40,11 +36,7 @@ describe('groupBotMemoryFiles', () => {
 
 describe('formatGardenFileList', () => {
   it('renders typed sections for the gardening prompt', () => {
-    const lines = formatGardenFileList([
-      'MEMORY.md',
-      'legacy.md',
-      'semantic/preferences.md',
-    ]);
+    const lines = formatGardenFileList(['MEMORY.md', 'legacy.md', 'semantic/preferences.md']);
     expect(lines).toEqual([
       'Hot index (1):',
       '- MEMORY.md',

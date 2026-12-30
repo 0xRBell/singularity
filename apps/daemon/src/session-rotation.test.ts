@@ -732,9 +732,7 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
         permissionDecisions.promptHasCognitiveGate = text.includes('Salience gate')
           ? 'approve_once'
           : 'deny';
-        permissionDecisions.promptForbidsChatSummary = text.includes(
-          'Do NOT store chat summaries',
-        )
+        permissionDecisions.promptForbidsChatSummary = text.includes('Do NOT store chat summaries')
           ? 'approve_once'
           : 'deny';
         const perm = params.onPermissionRequest!;
@@ -1154,11 +1152,7 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     );
 
     const baseline = await orchestrator.buildBotMemoryContext(workspace, botA);
-    expect(baseline.memoryFiles).toEqual([
-      'MEMORY.md',
-      'semantic/preferences.md',
-      'topic-a.md',
-    ]);
+    expect(baseline.memoryFiles).toEqual(['MEMORY.md', 'semantic/preferences.md', 'topic-a.md']);
     expect(baseline.memoryFiles.some((f) => f.includes('archive'))).toBe(false);
     expect(baseline.memoryFiles.some((f) => f.startsWith('handoff-'))).toBe(false);
     expect(baseline.memoryBudgetPressure).toBeNull();

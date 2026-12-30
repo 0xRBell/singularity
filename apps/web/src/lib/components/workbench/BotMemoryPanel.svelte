@@ -488,7 +488,9 @@
           bots/{bot.slug}/memory/
         </p>
         <p class="mt-1 text-[11.5px] leading-relaxed text-base-content/55">
-          Semantic notes keep durable facts and preferences. Procedural notes keep how-tos and pitfalls. Episodic notes keep dated decisions and lessons. Working chat context stays in the Session, not in these files.
+          Semantic notes keep durable facts and preferences. Procedural notes keep how-tos and
+          pitfalls. Episodic notes keep dated decisions and lessons. Working chat context stays in
+          the Session, not in these files.
         </p>
       </div>
       <Button
@@ -767,8 +769,8 @@
         </div>
         <p class="mt-0.5 text-[11.5px] text-base-content/55">
           Sandboxed pass over <span class="font-mono-tabular">memory/</span> that classifies Semantic,
-          Procedural, and Episodic notes, decays old episodes, archives chat-summary residue, and
-          flags contradictions.
+          Procedural, and Episodic notes, decays old episodes, archives chat-summary residue, and flags
+          contradictions.
         </p>
       </div>
       <Button

@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  classifyBotMemoryPath,
-  groupActiveBotMemoryFiles,
-  typedMemoryPath,
-} from './bot-memory';
+import { classifyBotMemoryPath, groupActiveBotMemoryFiles, typedMemoryPath } from './bot-memory';
 
 describe('classifyBotMemoryPath', () => {
   it('classifies Hot, typed, archive, handoff, and legacy paths', () => {
@@ -38,9 +34,7 @@ describe('groupActiveBotMemoryFiles', () => {
 describe('typedMemoryPath', () => {
   it('prefixes typed notes and leaves unclassified names unchanged', () => {
     expect(typedMemoryPath('semantic', 'preferences')).toBe('semantic/preferences.md');
-    expect(typedMemoryPath('procedural', 'procedural/release.md')).toBe(
-      'procedural/release.md',
-    );
+    expect(typedMemoryPath('procedural', 'procedural/release.md')).toBe('procedural/release.md');
     expect(typedMemoryPath('unclassified', 'topics/dns.md')).toBe('topics/dns.md');
   });
 });

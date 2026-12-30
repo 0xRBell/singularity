@@ -167,9 +167,7 @@ describe('Deterministic Session Handoff Context Pack', () => {
     expect(pack!.promptPrefix).toContain(
       'Durable Semantic, Procedural, and Episodic notes live in memory/',
     );
-    expect(pack!.promptPrefix).toContain(
-      'do not treat this transcript tail as long-term memory',
-    );
+    expect(pack!.promptPrefix).toContain('do not treat this transcript tail as long-term memory');
   });
 
   it('respects maxChars bound while preserving the newest messages', () => {
