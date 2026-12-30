@@ -43,6 +43,11 @@
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
+  import {
+    botPresenceAvatarProps,
+    computePendingApprovalCountsForRail,
+    resolveBotPresence,
+  } from '$lib/workbench-state';
   import { deriveConversationWorkingStatus } from '$lib/working-status';
   import ChecklistStrip from './ChecklistStrip.svelte';
   import Composer from './Composer.svelte';
@@ -132,6 +137,25 @@
   let botStatus = $derived(
     activeBot ? (conversationsStore.botStatuses[activeBot.id] ?? 'idle') : 'idle',
   );
+  let railPendingApprovalCounts = $derived(
+    computePendingApprovalCountsForRail({
+      approvals: approvalsStore.pendingApprovals,
+      approvalsHydrated: approvalsStore.hydrated,
+      codeSessions: codeSessionsStore.sessions,
+      channels: conversationsStore.channels,
+    }),
+  );
+  let botPresence = $derived(
+    activeBot
+      ? resolveBotPresence({
+          botId: activeBot.id,
+          runtimeStatus: conversationsStore.botStatuses[activeBot.id],
+          pendingApprovalCount: railPendingApprovalCounts.byBot[activeBot.id] ?? 0,
+          sessions: codeSessionsStore.sessions,
+        })
+      : 'idle',
+  );
+  let botAvatar = $derived(botPresenceAvatarProps(botPresence));
 
   let hasModelOverride = $derived(
     !!conversation &&
@@ -863,7 +887,8 @@
                 avatar={activeBot.avatar}
                 name={activeBot.name}
                 seed={activeBot.id}
-                status={botStatus}
+                status={botAvatar.status}
+                working={botAvatar.working}
                 size="xs"
               />
               <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
@@ -981,7 +1006,8 @@
               avatar={activeBot.avatar}
               name={activeBot.name}
               seed={activeBot.id}
-              status={botStatus}
+              status={botAvatar.status}
+              working={botAvatar.working}
               size="xs"
             />
             <span class="font-medium text-base-content/80">{activeBot.name}</span>

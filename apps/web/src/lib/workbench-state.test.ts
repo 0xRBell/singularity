@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyStarterInstructions,
+  botHasRunningOwnedAgent,
+  botPresenceAvatarProps,
   buildReturnContextForConversation,
   buildReturnContextForHarnesses,
   closeTabInList,
@@ -13,6 +15,7 @@ import {
   openTabInList,
   pruneCodeSessionTabsMap,
   resolveBotDisplayStatus,
+  resolveBotPresence,
   resolveChannelDisplayStatus,
   resolveStandaloneTreeRootId,
   saveTeamCollapsed,
@@ -195,6 +198,312 @@ describe('unified Left Rail Bots & Channels collapse state and collapsed indicat
       activeCount: 0,
       waitingApprovalCount: 2,
       label: '2 waiting',
+    });
+  });
+});
+
+describe('resolveBotPresence', () => {
+  const makeSession = (
+    overrides: Partial<{
+      id: string;
+      status: 'active' | 'archived';
+      parentCodeSessionId: string | null;
+      linkedBotId: string | null;
+      linkedConversationId: string | null;
+      pendingApprovalCount: number;
+      runtimeState: 'idle' | 'running' | 'waiting_approval';
+    }> & { id: string },
+  ) => ({
+    status: 'active' as const,
+    parentCodeSessionId: null,
+    linkedBotId: null,
+    linkedConversationId: null,
+    pendingApprovalCount: 0,
+    runtimeState: 'idle' as const,
+    ...overrides,
+  });
+
+  it('returns agents_working for an owned running root Agent', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'dm_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(botHasRunningOwnedAgent('bot_em', sessions)).toBe(true);
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('agents_working');
+    expect(botPresenceAvatarProps('agents_working')).toEqual({ status: 'idle', working: true });
+  });
+
+  it('returns agents_working when an owned nested child is running and the root is idle', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        runtimeState: 'idle',
+      }),
+      makeSession({
+        id: 'cs_child',
+        parentCodeSessionId: 'cs_root',
+        runtimeState: 'running',
+      }),
+      makeSession({
+        id: 'cs_grandchild',
+        parentCodeSessionId: 'cs_child',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('agents_working');
+  });
+
+  it('stays idle when owned Agents exist but are idle between turns', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        runtimeState: 'idle',
+      }),
+      makeSession({
+        id: 'cs_child',
+        parentCodeSessionId: 'cs_root',
+        runtimeState: 'idle',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('idle');
+    expect(botPresenceAvatarProps('idle')).toEqual({ status: 'idle', working: false });
+  });
+
+  it('counts an unlinked-from-conversation Agent that still has linkedBotId', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_unlinked',
+        linkedBotId: 'bot_em',
+        linkedConversationId: null,
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('agents_working');
+  });
+
+  it('does not animate a Bot for conversation-only Agents with linkedBotId null', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_channel',
+        linkedBotId: null,
+        linkedConversationId: 'chan_eng',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(botHasRunningOwnedAgent('bot_em', sessions)).toBe(false);
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('idle');
+  });
+
+  it('does not animate a Bot when another Bot owns the running Agent', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_qa',
+        linkedBotId: 'bot_qa',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('idle');
+  });
+
+  it('prefers waiting_approval over a running Agent when an Agent Approval is attributed to the Bot', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_waiting',
+        linkedBotId: 'bot_em',
+        runtimeState: 'waiting_approval',
+        pendingApprovalCount: 1,
+      }),
+      makeSession({
+        id: 'cs_running',
+        linkedBotId: 'bot_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        pendingApprovalCount: 1,
+        sessions,
+      }),
+    ).toBe('waiting_approval');
+    expect(botPresenceAvatarProps('waiting_approval')).toEqual({
+      status: 'waiting_approval',
+      working: false,
+    });
+  });
+
+  it('treats an owned Agent waiting_approval runtime as waiting even before rail counts hydrate', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_waiting',
+        linkedBotId: 'bot_em',
+        runtimeState: 'waiting_approval',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        pendingApprovalCount: 0,
+        sessions,
+      }),
+    ).toBe('waiting_approval');
+  });
+
+  it('keeps Bot thinking ahead of agents_working', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'thinking',
+        sessions,
+      }),
+    ).toBe('thinking');
+    expect(botPresenceAvatarProps('thinking')).toEqual({ status: 'thinking', working: false });
+  });
+
+  it('keeps Bot error ahead of agents_working unless an Approval is pending', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'error',
+        sessions,
+      }),
+    ).toBe('error');
+    expect(botPresenceAvatarProps('error')).toEqual({ status: 'error', working: false });
+
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'error',
+        pendingApprovalCount: 1,
+        sessions,
+      }),
+    ).toBe('waiting_approval');
+  });
+
+  it('ignores archived Agents even when they look running', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_archived',
+        status: 'archived',
+        linkedBotId: 'bot_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(botHasRunningOwnedAgent('bot_em', sessions)).toBe(false);
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'idle',
+        sessions,
+      }),
+    ).toBe('idle');
+  });
+
+  it('falls back to Bot-only status when the Code Sessions store is empty', () => {
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: 'thinking',
+        sessions: [],
+      }),
+    ).toBe('thinking');
+    expect(
+      resolveBotPresence({
+        botId: 'bot_em',
+        runtimeStatus: undefined,
+      }),
+    ).toBe('idle');
+  });
+
+  it('counts agents_working Bots in the collapsed team indicator', () => {
+    const sessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        runtimeState: 'running',
+      }),
+    ];
+
+    expect(
+      computeCollapsedTeamIndicator({
+        bots: [{ id: 'bot_em' }, { id: 'bot_qa' }],
+        botStatuses: { bot_em: 'idle', bot_qa: 'idle' },
+        codeSessions: sessions,
+      }),
+    ).toEqual({
+      tone: 'accent',
+      activeCount: 1,
+      waitingApprovalCount: 0,
+      label: '1 active',
     });
   });
 });

@@ -3,6 +3,7 @@ import type {
   Bot,
   BotRuntimeStatus,
   CodeSession,
+  CodeSessionRuntimeState,
   CodeSessionSummary,
   Conversation,
 } from '@singularity/contracts';
@@ -166,6 +167,28 @@ export function resolveBotDisplayStatus(
   return runtimeStatus ?? 'idle';
 }
 
+export type BotPresence = 'error' | 'waiting_approval' | 'thinking' | 'agents_working' | 'idle';
+
+export interface BotPresenceAvatarProps {
+  status: BotRuntimeStatus;
+  working: boolean;
+}
+
+export function botPresenceAvatarProps(presence: BotPresence): BotPresenceAvatarProps {
+  switch (presence) {
+    case 'waiting_approval':
+      return { status: 'waiting_approval', working: false };
+    case 'error':
+      return { status: 'error', working: false };
+    case 'thinking':
+      return { status: 'thinking', working: false };
+    case 'agents_working':
+      return { status: 'idle', working: true };
+    default:
+      return { status: 'idle', working: false };
+  }
+}
+
 export function resolveChannelDisplayStatus(
   activeTurnCount: number,
   pendingApprovalCount = 0,
@@ -195,7 +218,10 @@ export type RailCodeSessionInput = Pick<
   | 'pendingApprovalCount'
 >;
 
-function resolveCodeSessionRailOwnership(
+export type BotPresenceCodeSessionInput = RailCodeSessionInput &
+  Pick<CodeSessionSummary, 'runtimeState'>;
+
+export function resolveCodeSessionRailOwnership(
   session: RailCodeSessionInput,
   sessionsById: ReadonlyMap<string, RailCodeSessionInput>,
 ): { botId: string | null; conversationId: string | null } {
@@ -308,6 +334,56 @@ export function computePendingApprovalCountsForRail(params: {
   return { byBot, byChannel };
 }
 
+function ownedActiveSessionsForBot(
+  botId: string,
+  sessions: readonly BotPresenceCodeSessionInput[],
+): BotPresenceCodeSessionInput[] {
+  const sessionsById: ReadonlyMap<string, RailCodeSessionInput> = new Map(
+    sessions.map((session) => [session.id, session]),
+  );
+  return sessions.filter((session) => {
+    if (session.status !== 'active') return false;
+    return resolveCodeSessionRailOwnership(session, sessionsById).botId === botId;
+  });
+}
+
+function botHasOwnedAgentRuntime(
+  botId: string,
+  sessions: readonly BotPresenceCodeSessionInput[],
+  runtimeState: CodeSessionRuntimeState,
+): boolean {
+  return ownedActiveSessionsForBot(botId, sessions).some(
+    (session) => session.runtimeState === runtimeState,
+  );
+}
+
+export function botHasRunningOwnedAgent(
+  botId: string,
+  sessions: readonly BotPresenceCodeSessionInput[],
+): boolean {
+  return botHasOwnedAgentRuntime(botId, sessions, 'running');
+}
+
+export function resolveBotPresence(params: {
+  botId: string;
+  runtimeStatus?: BotRuntimeStatus;
+  pendingApprovalCount?: number;
+  sessions?: readonly BotPresenceCodeSessionInput[];
+}): BotPresence {
+  const pendingApprovalCount = params.pendingApprovalCount ?? 0;
+  const sessions = params.sessions ?? [];
+  const displayStatus = resolveBotDisplayStatus(params.runtimeStatus, pendingApprovalCount);
+
+  if (displayStatus === 'waiting_approval') return 'waiting_approval';
+  if (botHasOwnedAgentRuntime(params.botId, sessions, 'waiting_approval')) {
+    return 'waiting_approval';
+  }
+  if (displayStatus === 'error') return 'error';
+  if (displayStatus === 'thinking') return 'thinking';
+  if (botHasRunningOwnedAgent(params.botId, sessions)) return 'agents_working';
+  return 'idle';
+}
+
 export function computeCollapsedTeamIndicator(params: {
   bots: readonly Pick<Bot, 'id'>[];
   botStatuses: Readonly<Record<string, BotRuntimeStatus | undefined>>;
@@ -315,18 +391,21 @@ export function computeCollapsedTeamIndicator(params: {
   activeTurnsByConversation?: Readonly<Record<string, readonly unknown[] | undefined>>;
   pendingApprovalCountByBot?: Readonly<Record<string, number | undefined>>;
   pendingApprovalCountByChannel?: Readonly<Record<string, number | undefined>>;
+  codeSessions?: readonly BotPresenceCodeSessionInput[];
 }): CollapsedTeamIndicator {
   let waitingBots = 0;
   let thinkingBots = 0;
 
   for (const bot of params.bots) {
-    const status = resolveBotDisplayStatus(
-      params.botStatuses[bot.id],
-      params.pendingApprovalCountByBot?.[bot.id] ?? 0,
-    );
-    if (status === 'waiting_approval') {
+    const presence = resolveBotPresence({
+      botId: bot.id,
+      runtimeStatus: params.botStatuses[bot.id],
+      pendingApprovalCount: params.pendingApprovalCountByBot?.[bot.id] ?? 0,
+      sessions: params.codeSessions,
+    });
+    if (presence === 'waiting_approval') {
       waitingBots += 1;
-    } else if (status === 'thinking') {
+    } else if (presence === 'thinking' || presence === 'agents_working') {
       thinkingBots += 1;
     }
   }
