@@ -27,6 +27,7 @@ import type {
   WsEventEnvelope,
 } from '@singularity/contracts';
 import {
+  checkPathAccess,
   NoopIsolator,
   type AcpSessionHandle,
   type DetectionResult,
@@ -3478,6 +3479,126 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     expect(repoLessPrompt).toContain('## Agent Environment');
     expect(repoLessPrompt).toContain('repo-less fresh-context Agent');
+
+    ws.close();
+  });
+
+  it('inherits linked Bot filesystem access for repo-less Agents and keeps unlinked repo-less Agents denied', async () => {
+    const capturedSpawns: SpawnSessionParams[] = [];
+    const driver = createMockDriver({
+      id: 'mock-linked-bot-isolation',
+      onSpawn: (params) => capturedSpawns.push(params),
+    });
+
+    const daemon = await bootDaemon({ drivers: [driver] });
+    const prof = await createProfile(
+      daemon,
+      'mock-linked-bot-isolation',
+      'Linked Isolation Driver',
+    );
+    fs.mkdirSync(path.join(workspaceRoot, 'bots', 'neal', 'private'), { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, 'bots', 'neal', 'artifacts'), { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, 'bots', 'peer', 'private'), { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, 'shared'), { recursive: true });
+    fs.mkdirSync(path.join(workspaceRoot, 'services'), { recursive: true });
+
+    const botRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'neal',
+        name: 'Neal',
+        avatar: { kind: 'emoji', value: '🤖' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = (await botRes.json()) as { id: string };
+
+    const peerRes = await fetch(`${daemon.url}/api/v1/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'peer',
+        name: 'Peer',
+        avatar: { kind: 'emoji', value: '🤖' },
+        defaultProviderProfileId: prof.id,
+      }),
+    });
+    expect(peerRes.status).toBe(201);
+
+    const artifactsFile = path.join(
+      workspaceRoot,
+      'bots',
+      'neal',
+      'artifacts',
+      'poteto-method-guide.html',
+    );
+    const ownPrivate = path.join(workspaceRoot, 'bots', 'neal', 'private', 'notes.md');
+    const peerPrivate = path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.md');
+    fs.writeFileSync(artifactsFile, '<html>old</html>\n', 'utf8');
+    fs.writeFileSync(ownPrivate, 'own-private\n', 'utf8');
+    fs.writeFileSync(peerPrivate, 'peer-private\n', 'utf8');
+
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const linked = await daemon.codeSessionOrchestrator.createCodeSession(
+      'ws_default',
+      {
+        providerProfileId: prof.id,
+        prompt: 'Rewrite the method guide',
+        title: 'Rewrite guide',
+        createWorktree: false,
+      },
+      { actorKind: 'bot', actorId: bot.id, linkedBotId: bot.id },
+    );
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === linked.turnId,
+    );
+
+    const linkedSpawn = capturedSpawns.find((params) =>
+      params.cwd.includes(path.join('agent-scratch', linked.codeSession.id)),
+    );
+    expect(linkedSpawn?.isolationPolicy?.botHomeDir).toBe(path.join(workspaceRoot, 'bots', 'neal'));
+    expect(linkedSpawn?.isolationPolicy?.writableWorktreePaths).toContain(
+      path.join(workspaceRoot, 'bots', 'neal'),
+    );
+    expect(checkPathAccess(artifactsFile, 'write', linkedSpawn!.isolationPolicy!).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(ownPrivate, 'read', linkedSpawn!.isolationPolicy!).allowed).toBe(true);
+    expect(checkPathAccess(peerPrivate, 'read', linkedSpawn!.isolationPolicy!).allowed).toBe(false);
+
+    const unlinkedRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        providerProfileId: prof.id,
+        prompt: 'Draft notes in scratch',
+        createWorktree: false,
+      }),
+    });
+    expect(unlinkedRes.status).toBe(201);
+    const unlinked = (await unlinkedRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === unlinked.turnId,
+    );
+    const unlinkedSpawn = capturedSpawns.find((params) =>
+      params.cwd.includes(path.join('agent-scratch', unlinked.codeSession.id)),
+    );
+    expect(unlinkedSpawn?.isolationPolicy?.botHomeDir ?? '').toBe('');
+    expect(checkPathAccess(artifactsFile, 'read', unlinkedSpawn!.isolationPolicy!).allowed).toBe(
+      false,
+    );
+    expect(checkPathAccess(ownPrivate, 'read', unlinkedSpawn!.isolationPolicy!).allowed).toBe(
+      false,
+    );
 
     ws.close();
   });

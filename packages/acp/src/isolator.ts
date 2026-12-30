@@ -34,16 +34,21 @@ export function buildCodeSessionIsolationPolicy(params: {
   sandboxRuntimeWritePaths?: string[];
   providerReadWritePaths?: string[];
   conversationReadPaths?: string[];
+  botHomeDir?: string;
+  botPrivateDir?: string;
+  sharedDir?: string;
+  otherBotHomes?: string[];
+  otherBotPrivateDirs?: string[];
 }): IsolationPolicy {
   return {
     mode: 'code_session',
     workspaceRoot: params.workspaceRoot,
     appInternalRoot: params.appInternalRoot,
-    botHomeDir: '',
-    botPrivateDir: '',
-    otherBotHomes: [],
-    otherBotPrivateDirs: [],
-    sharedDir: '',
+    botHomeDir: params.botHomeDir ?? '',
+    botPrivateDir: params.botPrivateDir ?? '',
+    otherBotHomes: params.otherBotHomes ?? [],
+    otherBotPrivateDirs: params.otherBotPrivateDirs ?? [],
+    sharedDir: params.sharedDir ?? '',
     extraReadWritePaths: [],
     writableWorktreePaths: params.writableWorktreePaths,
     readOnlyWorktreePaths: params.readOnlyWorktreePaths,
@@ -188,6 +193,11 @@ export interface DangerousSandboxRootOptions {
   allowManagedAppInternalSubdirs?: boolean;
   /** Allow <workspaceRoot>/shared (used internally by repo-less Code Sessions). */
   allowWorkspaceSharedDir?: boolean;
+  /**
+   * Allow granted Workspace Bot/service roots (`bots/<slug>`, `services`) used by
+   * Bot-linked Code Sessions. Exact directory roots only — not `bots/` itself.
+   */
+  allowWorkspaceLinkedBotPaths?: boolean;
 }
 
 export type SandboxRootSafetyResult =
@@ -316,9 +326,13 @@ export function checkSandboxRootSafety(
     const sharedDir = path.join(resolvedWorkspace, 'shared');
     const isAllowedShared =
       Boolean(opts?.allowWorkspaceSharedDir) && matchesLiteralPath(resolved, sharedDir);
+    const isAllowedLinkedBotPath =
+      Boolean(opts?.allowWorkspaceLinkedBotPaths) &&
+      isWorkspaceLinkedBotGrantRoot(resolved, resolvedWorkspace);
 
     if (
       !isAllowedShared &&
+      !isAllowedLinkedBotPath &&
       (isSubpath(resolved, resolvedWorkspace) || isSubpath(resolvedWorkspace, resolved))
     ) {
       return {
@@ -382,6 +396,7 @@ function resolveSafeWorktreeSeatbeltPaths(
     workspaceRoot: policy.workspaceRoot,
     allowManagedAppInternalSubdirs: true,
     allowWorkspaceSharedDir: policy.mode === 'code_session',
+    allowWorkspaceLinkedBotPaths: policy.mode === 'code_session',
   };
   for (const raw of rawPaths) {
     if (!raw) continue;
@@ -456,7 +471,8 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   }
 
   // Deny read+write on ~/Singularity/bots, shared, and services (do NOT allow workspaceRoot)
-  if (policy.workspaceRoot) {
+  // unless this Code Session is linked to a Bot and inherits that Bot's Workspace grants.
+  if (policy.workspaceRoot && !hasLinkedBotHome(policy)) {
     const denyWorkspaceTrees = expandCanonicalPaths([
       path.join(policy.workspaceRoot, 'bots'),
       path.join(policy.workspaceRoot, 'shared'),
@@ -530,6 +546,36 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     }
   }
 
+  if (policy.workspaceRoot && hasLinkedBotHome(policy)) {
+    for (const resolved of expandCanonicalPaths([policy.workspaceRoot])) {
+      lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+    const botsDir = path.join(policy.workspaceRoot, 'bots');
+    for (const resolved of expandCanonicalPaths([botsDir])) {
+      lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      lines.push(
+        `(deny file-read* file-write* (regex #"^${escapeSeatbeltRegex(resolved)}/[^/]+/private(/|$)"))`,
+      );
+    }
+    for (const resolved of expandCanonicalPaths(
+      [
+        policy.botHomeDir,
+        policy.botPrivateDir,
+        policy.sharedDir,
+        workspaceServicesDir(policy),
+      ].filter(Boolean),
+    )) {
+      lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+    for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+    for (const resolved of expandCanonicalPaths(policy.otherBotHomes ?? [])) {
+      lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
   // Deny credential/personal host trees and sensitive /etc files.
   // Login Keychains are omitted here and granted at the end of the profile.
   const sensitive = sensitiveHostReadDenyPaths();
@@ -569,6 +615,25 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
 
   for (const resolved of writableRoots) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  if (hasLinkedBotHome(policy)) {
+    const botHomeWritable = (policy.writableWorktreePaths ?? []).some((root) => {
+      if (!root || !policy.botHomeDir) return false;
+      try {
+        return matchesLiteralPath(resolveRealPathSafe(root), policy.botHomeDir);
+      } catch {
+        return matchesLiteralPath(path.resolve(root), policy.botHomeDir);
+      }
+    });
+    if (botHomeWritable && policy.botPrivateDir) {
+      for (const resolved of expandCanonicalPaths([policy.botPrivateDir])) {
+        lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      }
+    }
+    for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
   }
 
   // Defense-in-depth final denies for sensitive credential/personal host trees and system literals
@@ -941,6 +1006,64 @@ function normalizeForComparison(p: string): string {
 function workspaceServicesDir(policy: IsolationPolicy): string {
   if (!policy.workspaceRoot) return '';
   return path.join(policy.workspaceRoot, 'services');
+}
+
+function hasLinkedBotHome(policy: Pick<IsolationPolicy, 'mode' | 'botHomeDir'>): boolean {
+  return policy.mode === 'code_session' && Boolean(policy.botHomeDir);
+}
+
+/**
+ * Exact Workspace grant roots a Bot-linked Code Session may mount:
+ * `<workspace>/services` or `<workspace>/bots/<slug>` (not `bots/` itself).
+ */
+function isWorkspaceLinkedBotGrantRoot(resolvedCandidate: string, workspaceRoot: string): boolean {
+  if (!workspaceRoot) return false;
+  let resolvedWorkspace: string;
+  try {
+    resolvedWorkspace = resolveRealPathSafe(workspaceRoot);
+  } catch {
+    resolvedWorkspace = path.resolve(workspaceRoot);
+  }
+  const servicesDir = path.join(resolvedWorkspace, 'services');
+  if (matchesLiteralPath(resolvedCandidate, servicesDir)) {
+    return true;
+  }
+  const botsDir = path.join(resolvedWorkspace, 'bots');
+  let resolvedBots: string;
+  try {
+    resolvedBots = resolveRealPathSafe(botsDir);
+  } catch {
+    resolvedBots = path.resolve(botsDir);
+  }
+  const normCandidate = normalizeForComparison(resolvedCandidate);
+  const normBots = normalizeForComparison(resolvedBots);
+  const prefix = normBots.endsWith(path.sep) ? normBots : `${normBots}${path.sep}`;
+  if (!normCandidate.startsWith(prefix)) return false;
+  const segments = normCandidate.slice(prefix.length).split(path.sep).filter(Boolean);
+  return segments.length === 1;
+}
+
+function isGrantedWorkspacePath(
+  resolved: string,
+  roots: readonly string[],
+  workspaceRoot: string,
+): boolean {
+  return roots.some((root) => {
+    if (!root) return false;
+    let resolvedRoot: string;
+    try {
+      resolvedRoot = resolveRealPathSafe(root);
+    } catch {
+      resolvedRoot = path.resolve(root);
+    }
+    if (
+      !isWorkspaceLinkedBotGrantRoot(resolvedRoot, workspaceRoot) &&
+      !(workspaceRoot && matchesLiteralPath(resolvedRoot, path.join(workspaceRoot, 'shared')))
+    ) {
+      return false;
+    }
+    return isSubpath(resolved, resolvedRoot);
+  });
 }
 
 export function expandLeadingTilde(targetPath: string): string {
@@ -1361,7 +1484,15 @@ function matchesLiteralPath(resolvedCandidate: string, literalPath: string): boo
 export function isHardDeniedPath(
   candidatePath: string,
   policy?: Partial<
-    Pick<IsolationPolicy, 'mode' | 'workspaceRoot' | 'appInternalRoot' | 'otherBotPrivateDirs'>
+    Pick<
+      IsolationPolicy,
+      | 'mode'
+      | 'workspaceRoot'
+      | 'appInternalRoot'
+      | 'otherBotPrivateDirs'
+      | 'botHomeDir'
+      | 'botPrivateDir'
+    >
   > & {
     denyAllBotPrivateDirs?: boolean;
   },
@@ -1400,11 +1531,28 @@ export function isHardDeniedPath(
         const sharedTree = path.join(policy.workspaceRoot, 'shared');
         const sharedSkillsTree = path.join(sharedTree, 'skills');
         const servicesTree = path.join(policy.workspaceRoot, 'services');
-        if (isSubpath(resolved, botsTree) || isSubpath(resolved, servicesTree)) {
-          return true;
-        }
-        if (isSubpath(resolved, sharedTree) && !isStrictSubpath(resolved, sharedSkillsTree)) {
-          return true;
+        if (policy.botHomeDir) {
+          const ownPrivate = policy.botPrivateDir || path.join(policy.botHomeDir, 'private');
+          if (!isSubpath(resolved, ownPrivate) && isSubpath(resolved, botsTree)) {
+            const resolvedBotsDir = normalizeForComparison(resolveRealPathSafe(botsTree));
+            const prefix = resolvedBotsDir.endsWith(path.sep)
+              ? resolvedBotsDir
+              : `${resolvedBotsDir}${path.sep}`;
+            const normCandidate = normalizeForComparison(resolved);
+            if (normCandidate.startsWith(prefix)) {
+              const segments = normCandidate.slice(prefix.length).split(path.sep);
+              if (segments.length >= 2 && segments[1] === 'private') {
+                return true;
+              }
+            }
+          }
+        } else {
+          if (isSubpath(resolved, botsTree) || isSubpath(resolved, servicesTree)) {
+            return true;
+          }
+          if (isSubpath(resolved, sharedTree) && !isStrictSubpath(resolved, sharedSkillsTree)) {
+            return true;
+          }
         }
       }
       if (policy.denyAllBotPrivateDirs) {
@@ -1505,6 +1653,7 @@ export function checkPathAccess(
       workspaceRoot: policy.workspaceRoot,
       allowManagedAppInternalSubdirs: true,
       allowWorkspaceSharedDir: true,
+      allowWorkspaceLinkedBotPaths: true,
     };
     const writableRoots = (policy.writableWorktreePaths ?? []).filter(
       (root) => Boolean(root) && checkSandboxRootSafety(root, safeRootOpts).safe,
@@ -1529,6 +1678,14 @@ export function checkPathAccess(
         }
       }) &&
       !isHardDeniedPath(resolved, { ...policy, workspaceRoot: '' });
+    const isExplicitLinkedBotGrant =
+      Boolean(policy.workspaceRoot) &&
+      isGrantedWorkspacePath(
+        resolved,
+        [...writableRoots, ...readOnlyRoots],
+        policy.workspaceRoot,
+      ) &&
+      !isHardDeniedPath(resolved, { ...policy, workspaceRoot: '', botHomeDir: '' });
 
     // Check hard-denied paths BEFORE checking inWritable/inReadOnly so misconfigured
     // writableRoots (e.g. ~/.singularity, ~/.ssh, ~, /) can NEVER grant access to
@@ -1537,6 +1694,7 @@ export function checkPathAccess(
     if (
       !isExplicitManagedInternal &&
       !isExplicitRepoLessShared &&
+      !isExplicitLinkedBotGrant &&
       isHardDeniedPath(resolved, policy)
     ) {
       return {
@@ -1585,6 +1743,13 @@ export function checkPathAccess(
           reason: `Read access denied to hard-denied path: ${resolved}`,
         };
       }
+      return { allowed: true, resolvedPath: resolved };
+    }
+    if (
+      hasLinkedBotHome(policy) &&
+      policy.workspaceRoot &&
+      isSubpath(resolved, policy.workspaceRoot)
+    ) {
       return { allowed: true, resolvedPath: resolved };
     }
     return {
