@@ -3240,9 +3240,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     const csId = created.codeSession.id;
     const wtId = created.mounts[0]!.worktree.id;
 
-    // 1. System prompt includes force-push guidance and Workspace Skill path
+    // 1. System prompt includes fetch, pull, force-push guidance and Workspace Skill path
     const spawn = capturedSpawns[0]!;
     const promptText = spawn.systemPrompt?.text ?? '';
+    expect(promptText).toContain('fetch_worktree');
+    expect(promptText).toContain('pull_worktree_branch');
     expect(promptText).toContain('force: true');
     expect(promptText).toContain('forcePush: true');
     expect(promptText).toContain('--force-with-lease');
@@ -3476,6 +3478,293 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     expect(repoLessPrompt).toContain('## Agent Environment');
     expect(repoLessPrompt).toContain('repo-less fresh-context Agent');
+
+    ws.close();
+  });
+
+  it('runs host-side fetch_worktree without noisy approvals and gates pull_worktree_branch by autonomyPolicy with dirty/detached/ref validation', async () => {
+    const fetchCalls: string[][] = [];
+    const pullCalls: string[][] = [];
+    let mockCurrentBranch: string | null = 'singularity/fetch-pull-test';
+    let mockPorcelainStatus = '';
+    let mockHeadSha = '111aaaa';
+
+    const customRunner: ExecFileRunner = async (file, args, options) => {
+      if (file === 'git' && args[0] === 'fetch') {
+        fetchCalls.push([...args]);
+        return { stdout: '', stderr: 'From origin\n * branch main -> FETCH_HEAD' };
+      }
+      if (file === 'git' && args[0] === 'pull') {
+        pullCalls.push([...args]);
+        mockHeadSha = '222bbbb';
+        return { stdout: 'Fast-forward\n', stderr: '' };
+      }
+      if (
+        file === 'git' &&
+        args.includes('symbolic-ref') &&
+        args.includes('--short') &&
+        args[args.length - 1] === 'HEAD' &&
+        args[1]?.includes('worktrees')
+      ) {
+        if (!mockCurrentBranch) {
+          throw new Error('not a symbolic ref');
+        }
+        return { stdout: `${mockCurrentBranch}\n`, stderr: '' };
+      }
+      if (
+        file === 'git' &&
+        args.includes('status') &&
+        args.includes('--porcelain=v1') &&
+        args[1]?.includes('worktrees')
+      ) {
+        return { stdout: mockPorcelainStatus, stderr: '' };
+      }
+      if (
+        file === 'git' &&
+        args.includes('rev-parse') &&
+        args[args.length - 1] === 'HEAD' &&
+        args[1]?.includes('worktrees')
+      ) {
+        return { stdout: `${mockHeadSha}\n`, stderr: '' };
+      }
+      const res = await execFileAsync(file, args, {
+        cwd: options?.cwd,
+        timeout: options?.timeout,
+        encoding: 'utf8',
+      });
+      return { stdout: res.stdout, stderr: res.stderr };
+    };
+
+    const driver = createMockDriver({ id: 'mock-fetch-pull' });
+    const daemon = await bootDaemon({
+      drivers: [driver],
+      gitWorktree: new GitWorktreeService({ execFile: customRunner }),
+    });
+    const prof = await createProfile(daemon, 'mock-fetch-pull', 'Fetch Pull Driver');
+    const repoDir = await initTempGitRepo(tmpDir, 'fetch-pull-repo');
+    const proj = await registerProject(daemon, repoDir, 'Fetch Pull Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    // Create a code_default (Supervised) session and a code_loose (Auto) session
+    const supervisedRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'Sync refs in supervised mode',
+        autonomyPolicy: 'code_default',
+      }),
+    });
+    expect(supervisedRes.status).toBe(201);
+    const supervised = (await supervisedRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === supervised.turnId,
+    );
+
+    const autoRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'Sync refs in auto mode',
+        autonomyPolicy: 'code_loose',
+      }),
+    });
+    expect(autoRes.status).toBe(201);
+    const auto = (await autoRes.json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === auto.turnId,
+    );
+
+    const supCsId = supervised.codeSession.id;
+    const supWtId = supervised.mounts[0]!.worktree.id;
+    const autoCsId = auto.codeSession.id;
+    const autoWtId = auto.mounts[0]!.worktree.id;
+
+    // 1. fetch_worktree runs WITHOUT raising an Approval in BOTH code_default and code_loose
+    const approvalsBeforeFetch = (await storage.repos.approvals.list('ws_default')).length;
+    const supFetch = await daemon.codeSessionOrchestrator.fetchWorktree(
+      'ws_default',
+      supCsId,
+      supWtId,
+      { branch: 'main', prune: true },
+      { actorKind: 'provider' },
+    );
+    expect(supFetch).toMatchObject({
+      remote: 'origin',
+      branch: 'main',
+      pruned: true,
+      fetched: true,
+    });
+    expect(fetchCalls.at(-1)).toEqual(['fetch', '--prune', 'origin', 'main']);
+
+    const autoFetch = await daemon.codeSessionOrchestrator.fetchWorktree(
+      'ws_default',
+      autoCsId,
+      autoWtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(autoFetch).toMatchObject({ remote: 'origin', fetched: true });
+    expect(fetchCalls.at(-1)).toEqual(['fetch', 'origin']);
+    expect((await storage.repos.approvals.list('ws_default')).length).toBe(approvalsBeforeFetch);
+
+    // 2. pull_worktree_branch runs WITHOUT Approval in code_loose (default --ff-only and rebase: true)
+    const autoPullFf = await daemon.codeSessionOrchestrator.pullWorktreeBranch(
+      'ws_default',
+      autoCsId,
+      autoWtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(autoPullFf).toMatchObject({
+      branch: 'singularity/fetch-pull-test',
+      remoteBranch: 'singularity/fetch-pull-test',
+      mode: 'ff-only',
+      pulled: true,
+    });
+    expect(pullCalls.at(-1)).toEqual([
+      'pull',
+      '--ff-only',
+      'origin',
+      'singularity/fetch-pull-test',
+    ]);
+
+    const autoPullRebase = await daemon.codeSessionOrchestrator.pullWorktreeBranch(
+      'ws_default',
+      autoCsId,
+      autoWtId,
+      { branch: 'main', rebase: true },
+      { actorKind: 'provider' },
+    );
+    expect(autoPullRebase).toMatchObject({
+      branch: 'singularity/fetch-pull-test',
+      remoteBranch: 'main',
+      mode: 'rebase',
+      pulled: true,
+    });
+    expect(pullCalls.at(-1)).toEqual(['pull', '--rebase', 'origin', 'main']);
+    expect((await storage.repos.approvals.list('ws_default')).length).toBe(approvalsBeforeFetch);
+
+    // 3. pull_worktree_branch in code_default raises an Approval; approving executes git pull
+    const supPullPromise = daemon.codeSessionOrchestrator.pullWorktreeBranch(
+      'ws_default',
+      supCsId,
+      supWtId,
+      { branch: 'main' },
+      { actorKind: 'provider' },
+    );
+    const pullApprEvt = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'approval.created' &&
+        (e.payload as { approval: { codeSessionId: string; payload: Record<string, unknown> } })
+          .approval.codeSessionId === supCsId &&
+        (e.payload as { approval: { payload: Record<string, unknown> } }).approval.payload
+          .action === 'pull_worktree_branch',
+    );
+    const pullAppr = (
+      pullApprEvt.payload as { approval: { id: string; payload: Record<string, unknown> } }
+    ).approval;
+    expect(pullAppr.payload.command).toBe('git pull --ff-only origin main');
+
+    const approvePullRes = await fetch(`${daemon.url}/api/v1/approvals/${pullAppr.id}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'approve_once' }),
+    });
+    expect(approvePullRes.status).toBe(200);
+    const supPullRes = await supPullPromise;
+    expect(supPullRes).toMatchObject({
+      branch: 'singularity/fetch-pull-test',
+      remoteBranch: 'main',
+      mode: 'ff-only',
+      pulled: true,
+    });
+    expect(pullCalls.at(-1)).toEqual(['pull', '--ff-only', 'origin', 'main']);
+
+    // 4. Denying pull_worktree_branch Approval in code_default rejects with 403 and does NOT run git pull
+    const pullCountBeforeDeny = pullCalls.length;
+    const deniedPull = daemon.codeSessionOrchestrator
+      .pullWorktreeBranch('ws_default', supCsId, supWtId, {}, { actorKind: 'provider' })
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+    const denyApprEvt = await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'approval.created' &&
+        (e.payload as { approval: { id: string } }).approval.id !== pullAppr.id,
+    );
+    const denyApprId = (denyApprEvt.payload as { approval: { id: string } }).approval.id;
+    await fetch(`${daemon.url}/api/v1/approvals/${denyApprId}/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'deny' }),
+    });
+    const deniedErr = await deniedPull;
+    expect(deniedErr).toBeInstanceOf(Error);
+    expect((deniedErr as Error).message).toMatch(/denied by human approval/i);
+    expect(pullCalls.length).toBe(pullCountBeforeDeny);
+
+    // 5. Dirty worktree, detached HEAD, and invalid ref/branch fail fast WITHOUT raising Approval
+    const approvalsBeforeGuards = (await storage.repos.approvals.list('ws_default')).length;
+
+    mockPorcelainStatus = ' M README.md\n';
+    await expect(
+      daemon.codeSessionOrchestrator.pullWorktreeBranch(
+        'ws_default',
+        supCsId,
+        supWtId,
+        {},
+        { actorKind: 'provider' },
+      ),
+    ).rejects.toThrow(/dirty worktree/i);
+    mockPorcelainStatus = '';
+
+    mockCurrentBranch = null;
+    await expect(
+      daemon.codeSessionOrchestrator.pullWorktreeBranch(
+        'ws_default',
+        supCsId,
+        supWtId,
+        {},
+        { actorKind: 'provider' },
+      ),
+    ).rejects.toThrow(/detached/i);
+    mockCurrentBranch = 'singularity/fetch-pull-test';
+
+    for (const badRef of ['main:refs/heads/main', '--upload-pack=evil', '+main']) {
+      await expect(
+        daemon.codeSessionOrchestrator.fetchWorktree(
+          'ws_default',
+          supCsId,
+          supWtId,
+          { branch: badRef },
+          { actorKind: 'provider' },
+        ),
+      ).rejects.toThrow(/invalid branch name/i);
+      await expect(
+        daemon.codeSessionOrchestrator.pullWorktreeBranch(
+          'ws_default',
+          supCsId,
+          supWtId,
+          { branch: badRef },
+          { actorKind: 'provider' },
+        ),
+      ).rejects.toThrow(/invalid branch name/i);
+    }
+
+    expect((await storage.repos.approvals.list('ws_default')).length).toBe(approvalsBeforeGuards);
 
     ws.close();
   });

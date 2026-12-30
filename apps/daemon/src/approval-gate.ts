@@ -658,6 +658,7 @@ const MUTATING_GIT_SUBCOMMANDS = new Set([
   'stash',
   'rm',
   'mv',
+  'pull',
 ]);
 
 const ALWAYS_APPROVAL_NETWORK_BINS = new Set([
@@ -2506,7 +2507,12 @@ function extractAllPayloadPaths(payload: Record<string, unknown>): string[] {
   return Array.from(new Set(paths));
 }
 
-const CODE_GIT_SELF_GATED_TOOLS = new Set<string>(['push_worktree_branch', 'open_pull_request']);
+const CODE_GIT_SELF_GATED_TOOLS = new Set<string>([
+  'fetch_worktree',
+  'pull_worktree_branch',
+  'push_worktree_branch',
+  'open_pull_request',
+]);
 
 export function evaluateCodeSessionPolicy(input: CodeSessionPolicyInput): CodeSessionPolicyResult {
   const codePolicy = buildCodeSessionIsolationPolicy({

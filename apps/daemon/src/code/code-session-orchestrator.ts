@@ -110,10 +110,13 @@ import { CODE_SESSION_MCP_SERVER_NAME, type CodeSessionMcpServer } from './code-
 import { CodeSessionError } from './code-session-error.js';
 import { CodeTreeOrchestrator } from './code-tree-orchestrator.js';
 import {
+  assertValidGitBranchName,
   deriveCodeSessionSlug,
   GitWorktreeError,
   type BranchCommitSummary,
+  type FetchWorktreeResponse,
   type GitWorktreeService,
+  type PullWorktreeBranchResponse,
 } from './git-worktree.js';
 import {
   formatBriefOpeningContext,
@@ -3012,7 +3015,8 @@ export class CodeSessionOrchestrator {
         [
           '## Git & Pull Requests',
           'Normal local git commands (`git status`, `git diff`, `git add`, `git commit`, `git checkout -b`, `git stash`, `git rebase`) work directly inside writable mounted worktrees (`.git/hooks` and `.git/config` remain write-protected).',
-          'Host `~/.ssh` and `~/.config/gh` are intentionally inaccessible inside the sandbox. To push your branch or create/update a pull request, call the `push_worktree_branch` and `open_pull_request` tools instead of probing credentials or cloning into `/tmp`.',
+          'Host `~/.ssh` and `~/.config/gh` are intentionally inaccessible inside the sandbox. For remote git and GitHub operations, call the `fetch_worktree`, `pull_worktree_branch`, `push_worktree_branch`, and `open_pull_request` tools instead of probing credentials or cloning into `/tmp`.',
+          'Use `fetch_worktree` to refresh `origin/*` refs before rebasing onto the latest base branch or resolving PR conflicts, and `pull_worktree_branch` to fast-forward pull (`--ff-only` by default, or `rebase: true` for `--rebase`) on a clean worktree.',
           'After a rebase, pass `force: true` to `push_worktree_branch` (or `pushFirst: true` with `forcePush: true` to `open_pull_request`) to run `git push --force-with-lease` through the host tool instead of probing credentials. Force-push always requires human approval, and pushing to the Project default branch or a detached HEAD remains refused.',
         ].join('\n'),
       );
@@ -5722,6 +5726,155 @@ export class CodeSessionOrchestrator {
     throw new CodeSessionError(400, 'INVALID_STATE', 'Code Session has no mounted worktrees');
   }
 
+  public async fetchWorktree(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+    input?: { branch?: string; prune?: boolean },
+    opts?: { actorKind?: 'human' | 'provider' },
+  ): Promise<FetchWorktreeResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const mount = mounts.find((m) => m.worktreeId === worktreeId);
+    if (!mount) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Worktree ${worktreeId} is not mounted on Code Session ${codeSessionId}`,
+      );
+    }
+    const actorKind = opts?.actorKind ?? 'human';
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
+      throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot fetch a read-only mounted Worktree');
+    }
+
+    const branch = input?.branch !== undefined ? assertValidGitBranchName(input.branch) : undefined;
+
+    return this.options.gitWorktree.fetchWorktree({
+      worktreePath: mount.worktree.path,
+      ...(branch ? { branch } : {}),
+      ...(input?.prune ? { prune: true } : {}),
+    });
+  }
+
+  public async pullWorktreeBranch(
+    workspaceId: string,
+    codeSessionId: string,
+    worktreeId: string,
+    input?: { branch?: string; rebase?: boolean },
+    opts?: { actorKind?: 'human' | 'provider' },
+  ): Promise<PullWorktreeBranchResponse> {
+    const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
+    if (!codeSession || codeSession.workspaceId !== workspaceId) {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+    }
+    const mounts = await this.hydrateMounts(codeSessionId);
+    const mount = mounts.find((m) => m.worktreeId === worktreeId);
+    if (!mount) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Worktree ${worktreeId} is not mounted on Code Session ${codeSessionId}`,
+      );
+    }
+    const actorKind = opts?.actorKind ?? 'human';
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
+      throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot pull into a read-only mounted Worktree');
+    }
+
+    const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
+    const defaultBranch = project?.defaultBranch ?? 'main';
+    const liveBranch = await this.options.gitWorktree.getCurrentBranch(mount.worktree.path);
+    if (!liveBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot pull into a detached HEAD. Checkout a branch first.',
+        400,
+      );
+    }
+    assertValidGitBranchName(liveBranch);
+    const remoteBranch =
+      input?.branch !== undefined ? assertValidGitBranchName(input.branch) : liveBranch;
+
+    await this.options.gitWorktree.assertCleanWorktree(mount.worktree.path);
+
+    const rebase = Boolean(input?.rebase);
+    if (actorKind === 'provider' && codeSession.autonomyPolicy === 'code_default') {
+      const ws =
+        (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+        (await this.options.storage.repos.workspaces.getDefault());
+      const activeTurn = this.activeTurns.get(codeSessionId);
+      const command = rebase
+        ? `git pull --rebase origin ${remoteBranch}`
+        : `git pull --ff-only origin ${remoteBranch}`;
+      const modeLabel = rebase ? '--rebase' : '--ff-only';
+      const title =
+        remoteBranch === liveBranch
+          ? `Pull branch "${liveBranch}" from origin (${modeLabel})`
+          : `Pull branch "${remoteBranch}" from origin into "${liveBranch}" (${modeLabel})`;
+      const decision = await this.options.approvalGate.requestCodeSessionPermission({
+        workspaceId,
+        codeSessionId,
+        messageId: activeTurn?.messageId ?? null,
+        turnId: activeTurn?.turnId,
+        autonomyPolicy: codeSession.autonomyPolicy,
+        category: 'shell',
+        title,
+        payload: {
+          command,
+          action: 'pull_worktree_branch',
+          worktreeId,
+          remoteBranch,
+          ...(rebase ? { rebase: true } : {}),
+        },
+        cwd: mount.worktree.path,
+        defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
+        currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
+        writableWorktreePaths: mounts
+          .filter((m) => m.role === 'writer')
+          .map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts
+          .filter((m) => m.role !== 'writer')
+          .map((m) => m.worktree.path),
+        workspaceRoot: ws?.rootPath ?? '',
+        appInternalRoot: this.appInternalRoot,
+        onWaitStateChange: async (state) => {
+          if (!this.activeTurns.has(codeSessionId)) return;
+          this.runtimeStates.set(codeSessionId, state);
+          const latestSession =
+            (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
+          await this.broadcastUpdated(workspaceId, latestSession);
+        },
+      });
+      if (decision === 'deny') {
+        throw new CodeSessionError(403, 'FORBIDDEN', 'Pull denied by human approval');
+      }
+    }
+
+    const result = await this.options.gitWorktree.pullWorktreeBranch({
+      worktreePath: mount.worktree.path,
+      branch: remoteBranch,
+      ...(rebase ? { rebase: true } : {}),
+    });
+    void this.refreshPrStatusesAndBroadcast(
+      workspaceId,
+      codeSessionId,
+      mounts.map((m) => m.worktree),
+    ).catch(() => undefined);
+    return result;
+  }
+
   public async pushWorktreeBranch(
     workspaceId: string,
     codeSessionId: string,
@@ -5767,9 +5920,7 @@ export class CodeSessionOrchestrator {
         400,
       );
     }
-    if (liveBranch.startsWith('-') || liveBranch.startsWith('+') || /\s/.test(liveBranch)) {
-      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${liveBranch}`, 400);
-    }
+    assertValidGitBranchName(liveBranch);
 
     const force = Boolean(opts?.force);
     if (actorKind === 'provider' && (codeSession.autonomyPolicy === 'code_default' || force)) {
