@@ -348,7 +348,7 @@ const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'launch_code_session',
     description:
-      'Dispatch 1–12 task-scoped Agents with snapshot Briefs and optional Skills. Provide projectId for repository work on an isolated Worktree, or omit projectId to spawn a repo-less fresh-context Agent (for research, analysis, writing, or MCP workflows). Raises one editable code_dispatch Approval for ask/workspace_auto Bots, or launches immediately in Auto for full_auto Bots (bounded by codeSpawnPause).',
+      'Dispatch 1–12 task-scoped Agents with snapshot Briefs and optional Skills so your main thread stays unblocked. Provide projectId for repository work on an isolated Worktree, or omit projectId to spawn a repo-less fresh-context Agent (for standalone coding such as HTML docs, scripts, or prototypes, as well as research, analysis, writing, or MCP workflows). Raises one editable code_dispatch Approval for ask/workspace_auto Bots, or launches immediately in Auto for full_auto Bots (bounded by codeSpawnPause).',
     inputSchema: {
       type: 'object',
       properties: {
