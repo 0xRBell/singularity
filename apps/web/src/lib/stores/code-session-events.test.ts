@@ -77,6 +77,7 @@ function makeSession(overrides: Partial<CodeSession> = {}): CodeSession {
     model: 'claude-sonnet-4',
     effort: 'medium',
     autonomyPolicy: 'code_default',
+    approvalRules: [],
     codeMode: 'unsupported',
     status: 'active',
     briefJson: null,
@@ -830,13 +831,26 @@ describe('applyCodeSessionWsEvent', () => {
 });
 
 describe('shouldShowApproveAlways', () => {
-  it('omits Approve Always on Code Session provider approvals, project_register, code_split, and code_dispatch approvals', () => {
+  it('shows Approve Always on Code Session provider tool approvals', () => {
     expect(shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'shell' })).toBe(
-      false,
+      true,
     );
     expect(
       shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'file_write' }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'mcp_tool' }),
+    ).toBe(true);
+    expect(
+      shouldShowApproveAlways({
+        botId: null,
+        codeSessionId: 'cs_1',
+        category: 'service_lifecycle',
+      }),
+    ).toBe(true);
+  });
+
+  it('omits Approve Always on project_register, code_split, code_dispatch, and code_spawn_continue approvals', () => {
     expect(
       shouldShowApproveAlways({
         botId: 'bot_1',
@@ -855,6 +869,13 @@ describe('shouldShowApproveAlways', () => {
         botId: 'bot_1',
         codeSessionId: null,
         category: 'code_spawn_continue',
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowApproveAlways({
+        botId: null,
+        codeSessionId: 'cs_1',
+        category: 'code_dispatch',
       }),
     ).toBe(false);
   });

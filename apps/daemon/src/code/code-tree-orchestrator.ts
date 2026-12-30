@@ -898,6 +898,7 @@ export class CodeTreeOrchestrator {
       briefJson: JSON.stringify(brief),
       linkedConversationId: null,
       linkedBotId: parent.linkedBotId,
+      approvalRules: [],
       lastTurnInitiator: 'parent',
       unattendedSpawnCount: 0,
       childCount: 0,

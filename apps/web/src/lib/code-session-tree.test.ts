@@ -68,6 +68,7 @@ function makeSummary(overrides: Partial<CodeSessionSummary> = {}): CodeSessionSu
     model: null,
     effort: null,
     autonomyPolicy: 'code_default',
+    approvalRules: [],
     codeMode: 'off',
     status: 'active',
     briefJson: null,

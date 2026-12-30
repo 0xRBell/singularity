@@ -82,7 +82,7 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
           return c.json(
             {
               error:
-                'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
+                'Approve Always is not supported for Dispatch or Project registration approvals',
             },
             400,
           );
@@ -116,7 +116,7 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
           return c.json(
             {
               error:
-                'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
+                'Approve Always is not supported for Dispatch or Project registration approvals',
             },
             400,
           );
@@ -150,7 +150,7 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
           return c.json(
             {
               error:
-                'Approve Always is not supported for Code Session or Project registration approvals',
+                'Approve Always is not supported for Split, Continue Spawning, or Project registration approvals',
             },
             400,
           );

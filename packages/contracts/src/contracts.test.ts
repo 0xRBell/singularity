@@ -848,6 +848,7 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(cs.parentCodeSessionId).toBeNull();
     expect(cs.lifecycle).toBe('collaborative');
     expect(cs.autonomyPolicy).toBe('code_default');
+    expect(cs.approvalRules).toEqual([]);
     expect(cs.codeMode).toBe('unsupported');
     expect(cs.status).toBe('active');
     expect(cs.briefJson).toBeNull();

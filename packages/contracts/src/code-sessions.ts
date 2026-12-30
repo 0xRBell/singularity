@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { ApprovalSchema } from './approvals.js';
 import { ChecklistSchema, type Checklist } from './checklists.js';
-import { ActorKindSchema, CodeAutonomyPolicySchema, type CodeAutonomyPolicy } from './common.js';
+import {
+  ActorKindSchema,
+  CodeAutonomyPolicySchema,
+  PolicyRuleSchema,
+  type CodeAutonomyPolicy,
+} from './common.js';
 import {
   ATTACHMENT_MAX_PER_MESSAGE,
   AttachmentSchema,
@@ -156,6 +161,7 @@ export const CodeSessionSchema = z.object({
   model: z.string().nullable().default(null),
   effort: z.string().nullable().default(null),
   autonomyPolicy: CodeAutonomyPolicySchema.default('code_default'),
+  approvalRules: z.array(PolicyRuleSchema).default([]),
   codeMode: CodeModeSchema.default('unsupported'),
   status: CodeSessionStatusSchema.default('active'),
   briefJson: z.string().nullable().default(null),

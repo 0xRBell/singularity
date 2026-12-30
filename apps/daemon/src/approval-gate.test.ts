@@ -969,7 +969,7 @@ describe('ApprovalGate', () => {
     });
   });
 
-  it('creates Code Session approvals with botId: null, never persists Approve Always rules, cancels by session, and fires onApprovalResolved for standalone approvals', async () => {
+  it('creates Code Session approvals with botId: null, persists session-scoped Approve Always rules, cancels by session, and fires onApprovalResolved for standalone approvals', async () => {
     const now = new Date().toISOString();
     await storage.repos.codeSessions.upsert({
       id: 'cs_1',
@@ -1015,28 +1015,175 @@ describe('ApprovalGate', () => {
     expect(pending[0]!.botId).toBeNull();
     expect(pending[0]!.codeSessionId).toBe('cs_1');
 
-    // Sending approve_always on a Code Session approval must return invalid_decision and leave it pending
-    const invalidAlways = await gate.resolveApproval(
+    const botRulesBefore = (await storage.repos.bots.getById(bot.id))?.autonomyPolicy.rules ?? [];
+
+    // Approve Always on a supervised Code Session tool approval persists a session-scoped rule
+    const resolvedAlways = await gate.resolveApproval(
       pending[0]!.id,
       'approve_always',
       'local-owner',
       undefined,
       'ws_1',
     );
-    expect(invalidAlways.status).toBe('invalid_decision');
-    const stillPending = await storage.repos.approvals.getById(pending[0]!.id);
-    expect(stillPending?.status).toBe('pending');
+    expect(resolvedAlways.status).toBe('ok');
+    expect(await permPromise).toBe('approve_always');
 
-    // Resolving with approve_once succeeds
-    const resolved = await gate.resolveApproval(
-      pending[0]!.id,
+    const sessionAfterAlways = await storage.repos.codeSessions.getById('cs_1');
+    expect(sessionAfterAlways?.approvalRules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          effect: 'allow',
+          category: 'shell_prefix',
+          pattern: 'pnpm',
+        }),
+      ]),
+    );
+    expect((await storage.repos.bots.getById(bot.id))?.autonomyPolicy.rules ?? []).toEqual(
+      botRulesBefore,
+    );
+
+    const repeatShell = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run pnpm typecheck',
+      payload: { command: 'pnpm typecheck' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    expect(repeatShell).toBe('approve_once');
+    expect(gate.pendingCount).toBe(0);
+
+    const unmatchedShell = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run cargo test',
+      payload: { command: 'cargo test' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const unmatchedPending = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_1',
+    });
+    expect(unmatchedPending).toHaveLength(1);
+    const unmatchedResolved = await gate.resolveApproval(
+      unmatchedPending[0]!.id,
       'approve_once',
       'local-owner',
       undefined,
       'ws_1',
     );
-    expect(resolved.status).toBe('ok');
-    expect(await permPromise).toBe('approve_once');
+    expect(unmatchedResolved.status).toBe('ok');
+    expect(await unmatchedShell).toBe('approve_once');
+
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_2',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Feature C',
+      slug: 'feature-c',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const otherSessionShell = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_2',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      title: 'Run pnpm test',
+      payload: { command: 'pnpm test' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const otherPending = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_2',
+    });
+    expect(otherPending).toHaveLength(1);
+    expect(
+      (
+        await gate.resolveApproval(
+          otherPending[0]!.id,
+          'approve_once',
+          'local-owner',
+          undefined,
+          'ws_1',
+        )
+      ).status,
+    ).toBe('ok');
+    expect(await otherSessionShell).toBe('approve_once');
+
+    const mcpPerm = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'mcp_tool',
+      title: 'MCP Tool linear_search',
+      payload: { toolName: 'linear_search' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const mcpPending = await storage.repos.approvals.list('ws_1', {
+      status: 'pending',
+      codeSessionId: 'cs_1',
+    });
+    expect(mcpPending).toHaveLength(1);
+    expect(
+      (
+        await gate.resolveApproval(
+          mcpPending[0]!.id,
+          'approve_always',
+          'local-owner',
+          undefined,
+          'ws_1',
+        )
+      ).status,
+    ).toBe('ok');
+    expect(await mcpPerm).toBe('approve_always');
+    const repeatMcp = await gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_1',
+      autonomyPolicy: 'code_default',
+      category: 'mcp_tool',
+      title: 'MCP Tool linear_search',
+      payload: { toolName: 'linear_search' },
+      cwd: writableWt,
+      defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
+      currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
+      writableWorktreePaths: [writableWt],
+      readOnlyWorktreePaths: [],
+    });
+    expect(repeatMcp).toBe('approve_once');
+    expect(gate.pendingCount).toBe(0);
 
     // Inline Bot consult approval inside a Code Session (botId !== null && codeSessionId !== null)
     // DOES support approve_always and persists the allow rule to that Bot's AutonomyPolicy.
@@ -1100,8 +1247,8 @@ describe('ApprovalGate', () => {
       codeSessionId: 'cs_1',
       autonomyPolicy: 'code_default',
       category: 'shell',
-      title: 'Run pnpm build',
-      payload: { command: 'pnpm build' },
+      title: 'Run cargo build',
+      payload: { command: 'cargo build' },
       cwd: writableWt,
       defaultBranchesByWorktree: new Map([[writableWt, 'main']]),
       currentBranchesByWorktree: new Map([[writableWt, 'singularity/feat-b']]),
@@ -1138,6 +1285,41 @@ describe('ApprovalGate', () => {
     );
     expect(invalidStandaloneAlways.status).toBe('invalid_decision');
     expect((await storage.repos.approvals.getById(standalone.id))?.status).toBe('pending');
+
+    const dispatchApproval = await gate.createStandaloneApproval({
+      workspaceId: 'ws_1',
+      botId: 'bot_1',
+      category: 'code_dispatch',
+      title: 'Dispatch Agents',
+      payload: { children: [] },
+    });
+    const invalidDispatchAlways = await gate.resolveApproval(
+      dispatchApproval.id,
+      'approve_always',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(invalidDispatchAlways.status).toBe('invalid_decision');
+    expect((await storage.repos.approvals.getById(dispatchApproval.id))?.status).toBe('pending');
+
+    const sessionDispatch = await gate.createStandaloneApproval({
+      workspaceId: 'ws_1',
+      botId: null,
+      codeSessionId: 'cs_1',
+      category: 'code_dispatch',
+      title: 'Dispatch Agents',
+      payload: { children: [] },
+    });
+    const invalidSessionDispatchAlways = await gate.resolveApproval(
+      sessionDispatch.id,
+      'approve_always',
+      'local-owner',
+      undefined,
+      'ws_1',
+    );
+    expect(invalidSessionDispatchAlways.status).toBe('invalid_decision');
+    expect((await storage.repos.approvals.getById(sessionDispatch.id))?.status).toBe('pending');
 
     const standaloneRes = await gate.resolveApproval(
       standalone.id,
