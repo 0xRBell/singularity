@@ -35,9 +35,18 @@ export interface ParsedAgentWakeMessage {
 }
 
 export type ResolveAgentTitle = (sessionId: string) => string | null | undefined;
+export type ResolveAgentIdByTitle = (title: string) => string | null | undefined;
 
-const WAKE_HEADER_RE = /^##\s+Queued\s+(?:Code\s+Session|Agent)\s+[Ww]akes[ \t]*(?:\r?\n|$)/;
+const WAKE_HEADER_RE =
+  /^##\s+(?:Queued\s+(?:Code\s+Session|Agent)\s+[Ww]akes|Agent\s+Updates(?:\s+for\s+@[^\s]+)?)[ \t]*(?:\r?\n|$)/;
 const RAW_SESSION_ID_RE = /^cs_[A-Za-z0-9-]+$/;
+const BOT_WAKE_ENTRY_RE = /^-\s+\[(Completed|Failed|Escalation|Update|Message)\]\s+(.+)$/i;
+const BOT_WAKE_META_HINT_RE =
+  /\b(?:id:|branch:|Pull Request|checklist:|commits? ahead|uncommitted|clean working tree)\b/i;
+const BOT_WAKE_FOOTER_RE = /^Review what landed, coordinate next steps or steer if needed\b.*$/i;
+const BOT_WAKE_INTRO_RE = /^The following managed root Agent update\(s\) settled\b.*$/i;
+const STILL_RUNNING_MANAGED_LINE_RE = /^Still running managed roots:\s*(.*)$/im;
+const RUNTIME_STATE_RE = /^(running|idle|waiting_approval)$/i;
 
 // New structured format:
 // ### Fix wake UX — Completed (Agent ID: `cs_abc123`)
@@ -74,11 +83,14 @@ const TRAILING_STILL_RUNNING_NONE_RE = /\n*Still running:\s*none\s*$/i;
 const TRAILING_STILL_RUNNING_BLOCK_RE = /\n*Still running:\s*\n((?:- .+(?:\n|$))+)\s*$/i;
 const TRAILING_STILL_RUNNING_INLINE_RE = /(?:^|\n)Still running:\s*(.+?)\s*$/i;
 
+export function isWakePromptContent(contentMd: string): boolean {
+  return WAKE_HEADER_RE.test(contentMd.trimStart());
+}
+
 export function isAgentWakeMessage(
   msg: Pick<CodeMessage, 'authorKind' | 'authorId' | 'contentMd'>,
 ): boolean {
-  const trimmed = msg.contentMd.trimStart();
-  if (!WAKE_HEADER_RE.test(trimmed)) return false;
+  if (!isWakePromptContent(msg.contentMd)) return false;
   if (msg.authorKind === 'system') return true;
   return msg.authorKind === 'provider' && !msg.authorId;
 }
@@ -160,11 +172,90 @@ function normalizeSummary(raw: string): string {
   return trimmed;
 }
 
+function parseStillRunningItem(
+  raw: string,
+  resolveAgentTitle?: ResolveAgentTitle,
+): AgentWakeStillRunningItem | null {
+  const clean = raw.trim();
+  if (!clean) return null;
+
+  const withIdAndState = /^(.+?)\s+\((cs_[^\s,)]+)\s*,\s*([^)]+)\)\s*$/.exec(clean);
+  if (withIdAndState?.[1] && withIdAndState[2]) {
+    const sessionId = withIdAndState[2].trim();
+    const { title } = resolveTitle(withIdAndState[1], sessionId, resolveAgentTitle);
+    return { sessionId, title };
+  }
+
+  const withParen = /^(.+?)\s+\((?:Agent ID:\s*)?`?([^)`]+)`?\)\s*$/.exec(clean);
+  if (withParen?.[1] && withParen[2]) {
+    const inner = withParen[2].trim();
+    if (RAW_SESSION_ID_RE.test(inner)) {
+      const { title } = resolveTitle(withParen[1], inner, resolveAgentTitle);
+      return { sessionId: inner, title };
+    }
+    if (RUNTIME_STATE_RE.test(inner)) {
+      const { title } = resolveTitle(withParen[1], null, resolveAgentTitle);
+      return { sessionId: null, title };
+    }
+  }
+
+  const isId = RAW_SESSION_ID_RE.test(clean);
+  const sessionId = isId ? clean : null;
+  const { title } = resolveTitle(isId ? null : clean, sessionId, resolveAgentTitle);
+  return { sessionId, title };
+}
+
+function splitStillRunningItems(raw: string): string[] {
+  const items: string[] = [];
+  let current = '';
+  let depth = 0;
+  for (const ch of raw) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      if (current.trim()) items.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) items.push(current.trim());
+  return items;
+}
+
+function parseStillRunningList(
+  rawList: string,
+  resolveAgentTitle?: ResolveAgentTitle,
+): AgentWakeStillRunningItem[] {
+  const raw = rawList.trim();
+  if (!raw || raw.toLowerCase() === 'none') return [];
+
+  const items: AgentWakeStillRunningItem[] = [];
+  for (const part of splitStillRunningItems(raw)) {
+    const parsed = parseStillRunningItem(part, resolveAgentTitle);
+    if (parsed) items.push(parsed);
+  }
+  return items;
+}
+
 function extractStillRunning(
   body: string,
   resolveAgentTitle?: ResolveAgentTitle,
 ): { bodyWithoutStillRunning: string; stillRunning: AgentWakeStillRunningItem[] } {
   const normalized = body.replace(/\r\n/g, '\n');
+
+  const withoutFooter = normalized
+    .split('\n')
+    .filter((line) => !BOT_WAKE_FOOTER_RE.test(line.trim()))
+    .join('\n');
+  const managedMatch = STILL_RUNNING_MANAGED_LINE_RE.exec(withoutFooter);
+  if (managedMatch) {
+    const lineIndex = withoutFooter.search(STILL_RUNNING_MANAGED_LINE_RE);
+    return {
+      bodyWithoutStillRunning: withoutFooter.slice(0, Math.max(0, lineIndex)).trimEnd(),
+      stillRunning: parseStillRunningList(managedMatch[1] ?? '', resolveAgentTitle),
+    };
+  }
 
   if (TRAILING_STILL_RUNNING_NONE_RE.test(normalized)) {
     return {
@@ -201,31 +292,9 @@ function extractStillRunning(
       };
     }
 
-    const items: AgentWakeStillRunningItem[] = [];
-    const itemRe = /([^,]+?)\s*\((?:Agent ID:\s*)?`?(cs_[^\s)`]+)`?\)(?:,\s*|$)/g;
-    let matchedAny = false;
-    let m: RegExpExecArray | null;
-    while ((m = itemRe.exec(rawList)) !== null) {
-      matchedAny = true;
-      const sessionId = m[2]?.trim() || null;
-      const { title } = resolveTitle(m[1] ?? null, sessionId, resolveAgentTitle);
-      items.push({ sessionId, title });
-    }
-
-    if (!matchedAny) {
-      for (const part of rawList.split(',')) {
-        const clean = part.trim();
-        if (!clean) continue;
-        const isId = RAW_SESSION_ID_RE.test(clean);
-        const sessionId = isId ? clean : null;
-        const { title } = resolveTitle(isId ? null : clean, sessionId, resolveAgentTitle);
-        items.push({ sessionId, title });
-      }
-    }
-
     return {
       bodyWithoutStillRunning: normalized.slice(0, inlineMatch.index).trimEnd(),
-      stillRunning: items,
+      stillRunning: parseStillRunningList(rawList, resolveAgentTitle),
     };
   }
 
@@ -482,13 +551,180 @@ function parseLegacyEntries(body: string, resolveAgentTitle?: ResolveAgentTitle)
   });
 }
 
-export function parseAgentWakeMessage(
-  msg: Pick<CodeMessage, 'authorKind' | 'authorId' | 'contentMd'>,
+function splitBotWakeTitleAndMeta(rest: string): { rawTitle: string; meta: string } {
+  const trimmed = rest.trim();
+  const idx = trimmed.indexOf(' (');
+  if (idx <= 0) return { rawTitle: trimmed, meta: '' };
+  const maybeMeta = trimmed
+    .slice(idx + 2)
+    .replace(/\)\s*$/, '')
+    .trim();
+  if (!maybeMeta) return { rawTitle: trimmed, meta: '' };
+  if (
+    BOT_WAKE_META_HINT_RE.test(maybeMeta) ||
+    maybeMeta.startsWith('id:') ||
+    maybeMeta.startsWith('branch:')
+  ) {
+    return { rawTitle: trimmed.slice(0, idx).trim(), meta: maybeMeta };
+  }
+  return { rawTitle: trimmed, meta: '' };
+}
+
+function parseBotWakeMeta(meta: string): {
+  sourceSessionId: string | null;
+  branch: string | null;
+  commitSummary: string | null;
+  diffStat: string | null;
+  checklistProgress: string | null;
+  pullRequests: AgentWakePullRequest[];
+} {
+  let sourceSessionId: string | null = null;
+  let branch: string | null = null;
+  let commitSummary: string | null = null;
+  let diffStat: string | null = null;
+  let checklistProgress: string | null = null;
+  const pullRequests: AgentWakePullRequest[] = [];
+  if (!meta) {
+    return { sourceSessionId, branch, commitSummary, diffStat, checklistProgress, pullRequests };
+  }
+
+  const idMatch = /\bid:\s*`?(cs_[^\s`·)]+)`?/i.exec(meta);
+  if (idMatch?.[1]) sourceSessionId = idMatch[1].trim();
+
+  for (const part of meta.split('·')) {
+    const clean = part.trim();
+    if (!clean) continue;
+    if (/^id:\s*/i.test(clean)) continue;
+    if (/^branch:\s*/i.test(clean)) {
+      branch = stripOuterBackticks(clean.replace(/^branch:\s*/i, '')) || null;
+      continue;
+    }
+    if (/^checklist:\s*/i.test(clean)) {
+      checklistProgress = clean.replace(/^checklist:\s*/i, '').trim() || null;
+      continue;
+    }
+    if (/^Pull Request\b/i.test(clean)) {
+      const parsedPr = parsePullRequestMeta(clean, clean);
+      if (parsedPr) pullRequests.push(parsedPr);
+      continue;
+    }
+    if (/uncommitted file/i.test(clean) || /clean working tree/i.test(clean)) {
+      diffStat = clean;
+      continue;
+    }
+    if (/commits? ahead/i.test(clean) || /^0 commits ahead/i.test(clean)) {
+      commitSummary = clean;
+    }
+  }
+
+  return { sourceSessionId, branch, commitSummary, diffStat, checklistProgress, pullRequests };
+}
+
+function normalizeBotWakeKind(raw: string): AgentWakeEntryKind {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'failed') return 'failed';
+  if (lower === 'escalation' || lower === 'update' || lower === 'message') return 'message';
+  return 'completed';
+}
+
+function parseBotWakeEntries(
+  body: string,
+  resolveAgentTitle?: ResolveAgentTitle,
+): AgentWakeEntry[] {
+  const lines = body.split('\n');
+  const chunks: Array<{
+    kind: AgentWakeEntryKind;
+    sourceSessionId: string | null;
+    rawTitle: string;
+    branch: string | null;
+    commitSummary: string | null;
+    diffStat: string | null;
+    checklistProgress: string | null;
+    pullRequests: AgentWakePullRequest[];
+    lines: string[];
+  }> = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || BOT_WAKE_INTRO_RE.test(trimmed) || BOT_WAKE_FOOTER_RE.test(trimmed)) {
+      if (chunks.length > 0 && !trimmed) chunks[chunks.length - 1]!.lines.push(line);
+      continue;
+    }
+    const matched = BOT_WAKE_ENTRY_RE.exec(trimmed);
+    if (matched?.[1] && matched[2]) {
+      const { rawTitle, meta } = splitBotWakeTitleAndMeta(matched[2]);
+      const parsedMeta = parseBotWakeMeta(meta);
+      chunks.push({
+        kind: normalizeBotWakeKind(matched[1]),
+        sourceSessionId: parsedMeta.sourceSessionId,
+        rawTitle,
+        branch: parsedMeta.branch,
+        commitSummary: parsedMeta.commitSummary,
+        diffStat: parsedMeta.diffStat,
+        checklistProgress: parsedMeta.checklistProgress,
+        pullRequests: parsedMeta.pullRequests,
+        lines: [],
+      });
+      continue;
+    }
+    if (chunks.length > 0) {
+      chunks[chunks.length - 1]!.lines.push(line);
+    }
+  }
+
+  if (chunks.length === 0) return [];
+
+  return chunks.map((chunk) => {
+    const pullRequests = [...chunk.pullRequests];
+    const summaryLines: string[] = [];
+    for (const line of chunk.lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const childPrMatch = /^Child Pull Requests:\s*(.+)$/i.exec(trimmed);
+      if (childPrMatch?.[1]) {
+        for (const part of childPrMatch[1].split(',')) {
+          const parsedPr = parsePullRequestMeta(part, part);
+          if (parsedPr) pullRequests.push(parsedPr);
+        }
+        continue;
+      }
+      const summaryMatch = /^(?:Summary|Message|Error):\s*(.*)$/i.exec(trimmed);
+      if (summaryMatch) {
+        if (summaryMatch[1]?.trim()) summaryLines.push(summaryMatch[1].trim());
+        continue;
+      }
+      summaryLines.push(trimmed);
+    }
+
+    const { title, isFallbackId } = resolveTitle(
+      chunk.rawTitle,
+      chunk.sourceSessionId,
+      resolveAgentTitle,
+    );
+
+    return {
+      kind: chunk.kind,
+      sourceSessionId: chunk.sourceSessionId,
+      title,
+      isFallbackId,
+      branch: chunk.branch,
+      commitSummary: chunk.commitSummary,
+      diffStat: chunk.diffStat,
+      checklistProgress: chunk.checklistProgress,
+      pullRequest: pullRequests[0] ?? null,
+      pullRequests,
+      summary: normalizeSummary(summaryLines.join('\n')),
+    };
+  });
+}
+
+export function parseWakePromptContent(
+  contentMd: string,
   resolveAgentTitle?: ResolveAgentTitle,
 ): ParsedAgentWakeMessage | null {
-  if (!isAgentWakeMessage(msg)) return null;
+  if (!isWakePromptContent(contentMd)) return null;
 
-  const trimmed = msg.contentMd.trimStart();
+  const trimmed = contentMd.trimStart();
   const afterHeader = trimmed.replace(WAKE_HEADER_RE, '').trim();
   const { bodyWithoutStillRunning, stillRunning } = extractStillRunning(
     afterHeader,
@@ -497,13 +733,76 @@ export function parseAgentWakeMessage(
 
   let entries = parseStructuredEntries(bodyWithoutStillRunning, resolveAgentTitle);
   if (entries.length === 0) {
+    entries = parseBotWakeEntries(bodyWithoutStillRunning, resolveAgentTitle);
+  }
+  if (entries.length === 0) {
     entries = parseLegacyEntries(bodyWithoutStillRunning, resolveAgentTitle);
   }
+
+  const fallbackBody = bodyWithoutStillRunning
+    .split('\n')
+    .filter((line) => {
+      const trimmedLine = line.trim();
+      return (
+        trimmedLine.length > 0 &&
+        !BOT_WAKE_INTRO_RE.test(trimmedLine) &&
+        !BOT_WAKE_FOOTER_RE.test(trimmedLine)
+      );
+    })
+    .join('\n')
+    .trim();
 
   return {
     entries,
     stillRunning,
-    rawFallback: entries.length === 0 ? bodyWithoutStillRunning.trim() || null : null,
+    rawFallback: entries.length === 0 ? fallbackBody || null : null,
+  };
+}
+
+export function parseAgentWakeMessage(
+  msg: Pick<CodeMessage, 'authorKind' | 'authorId' | 'contentMd'>,
+  resolveAgentTitle?: ResolveAgentTitle,
+): ParsedAgentWakeMessage | null {
+  if (!isAgentWakeMessage(msg)) return null;
+  return parseWakePromptContent(msg.contentMd, resolveAgentTitle);
+}
+
+export function uniqueSessionIdForTitle(
+  sessions: ReadonlyArray<{ id: string; title: string }>,
+  title: string,
+): string | null {
+  const needle = title.replace(/\s+/g, ' ').trim();
+  if (!needle) return null;
+  const matches = sessions.filter(
+    (session) => session.title.replace(/\s+/g, ' ').trim() === needle,
+  );
+  return matches.length === 1 ? (matches[0]?.id ?? null) : null;
+}
+
+export function resolveWakeSessionIds(
+  parsed: ParsedAgentWakeMessage,
+  resolveIdByTitle?: ResolveAgentIdByTitle,
+  resolveAgentTitle?: ResolveAgentTitle,
+): ParsedAgentWakeMessage {
+  if (!resolveIdByTitle) return parsed;
+
+  const hydrateId = (sessionId: string | null, title: string): string | null => {
+    if (sessionId) return sessionId;
+    return resolveIdByTitle(title)?.trim() || null;
+  };
+
+  return {
+    ...parsed,
+    entries: parsed.entries.map((entry) => {
+      const sourceSessionId = hydrateId(entry.sourceSessionId, entry.title);
+      const { title, isFallbackId } = resolveTitle(entry.title, sourceSessionId, resolveAgentTitle);
+      return { ...entry, sourceSessionId, title, isFallbackId };
+    }),
+    stillRunning: parsed.stillRunning.map((item) => {
+      const sessionId = hydrateId(item.sessionId, item.title);
+      const { title } = resolveTitle(item.title, sessionId, resolveAgentTitle);
+      return { sessionId, title };
+    }),
   };
 }
 

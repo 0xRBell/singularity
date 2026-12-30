@@ -606,6 +606,11 @@ export class BotSdlcOrchestrator {
       }
 
       const promptText = await this.formatBatchedWakePrompt(workspaceId, bot, wakes);
+      if (this.options.conversationHost.appendSystemNote) {
+        await this.options.conversationHost
+          .appendSystemNote(workspaceId, conversationId, promptText)
+          .catch(() => undefined);
+      }
       await this.options.conversationHost.triggerBotWakeTurn({
         workspaceId,
         bot,
@@ -1132,7 +1137,7 @@ export class BotSdlcOrchestrator {
           : wake.kind === 'failed'
             ? 'Failed'
             : 'Completed';
-      const metaParts: string[] = [`id: ${wake.sourceCodeSessionId}`];
+      const metaParts: string[] = [];
       if (payload.branch) metaParts.push(`branch: ${payload.branch}`);
       if (payload.commitSummary) metaParts.push(payload.commitSummary);
       if (payload.diffStat) metaParts.push(payload.diffStat);
@@ -1147,7 +1152,11 @@ export class BotSdlcOrchestrator {
           `checklist: ${cp.completed}/${cp.total}${cp.currentStepTitle ? ` (${cp.currentStepTitle})` : ''}`,
         );
       }
-      lines.push(`- [${label}] ${payload.title} (${metaParts.join(' · ')})`);
+      lines.push(
+        metaParts.length > 0
+          ? `- [${label}] ${payload.title} (${metaParts.join(' · ')})`
+          : `- [${label}] ${payload.title}`,
+      );
       if (payload.childPrs && payload.childPrs.length > 0) {
         lines.push(
           `  Child Pull Requests: ${payload.childPrs.map((pr) => `#${pr.number} (${pr.glance}) ${pr.url}`).join(', ')}`,
@@ -1173,7 +1182,7 @@ export class BotSdlcOrchestrator {
     );
     lines.push(
       stillRunning.length > 0
-        ? `Still running managed roots: ${stillRunning.map((s) => `${s.title} (${s.id}, ${this.options.codeSessionOrchestrator.getRuntimeState(s.id)})`).join(', ')}`
+        ? `Still running managed roots: ${stillRunning.map((s) => `${s.title} (${this.options.codeSessionOrchestrator.getRuntimeState(s.id)})`).join(', ')}`
         : 'Still running managed roots: none',
     );
     lines.push(

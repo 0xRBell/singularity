@@ -18,6 +18,12 @@
   } from '@lucide/svelte';
   import { formatSessionRotationDivider } from '$lib/turn-timeline';
   import { buildReturnContextForConversation } from '$lib/workbench-state';
+  import {
+    isWakePromptContent,
+    parseWakePromptContent,
+    resolveWakeSessionIds,
+    uniqueSessionIdForTitle,
+  } from '$lib/code-session-wakes';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -29,6 +35,7 @@
   import ModelIcon from '$lib/components/ui/ModelIcon.svelte';
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import { deriveTurnWorkingStatus } from '$lib/working-status';
+  import AgentWakeCard from '$lib/components/code/AgentWakeCard.svelte';
   import DelegationCard from './DelegationCard.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
@@ -72,6 +79,19 @@
   );
 
   let isHuman = $derived(message.actor.kind === 'human');
+  let parsedWake = $derived.by(() => {
+    if (!isWakePromptContent(message.contentMd)) return null;
+    const parsed = parseWakePromptContent(
+      message.contentMd,
+      (id) => codeSessionsStore.getSession(id)?.title,
+    );
+    if (!parsed) return null;
+    return resolveWakeSessionIds(
+      parsed,
+      (title) => uniqueSessionIdForTitle(codeSessionsStore.sessions, title),
+      (id) => codeSessionsStore.getSession(id)?.title,
+    );
+  });
   let pendingApprovals = $derived(approvals.filter((a) => a.status === 'pending'));
   let isDelegatedTask = $derived(Boolean(message.parentDelegationId) && !message.turnId);
   let isDelegatedReply = $derived(Boolean(message.parentDelegationId) && Boolean(message.turnId));
@@ -272,6 +292,12 @@
 
   {#if isRotationNoticeOnly}
     <!-- Pure session rotation divider message; no Bot avatar/body needed -->
+  {:else if parsedWake}
+    <AgentWakeCard
+      wake={parsedWake}
+      createdAt={message.createdAt}
+      onOpenAgent={(id) => void openReferencedCodeSession(id)}
+    />
   {:else if isHuman}
     <div class="flex flex-col items-end">
       {#if codeSessionRefBlocks.length > 0}

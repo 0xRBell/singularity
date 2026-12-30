@@ -112,7 +112,8 @@
               <button
                 type="button"
                 onclick={() => entry.sourceSessionId && onOpenAgent(entry.sourceSessionId)}
-                title={entry.sourceSessionId}
+                title={entry.title}
+                data-session-id={entry.sourceSessionId}
                 data-testid="agent-wake-title-chip"
                 class="inline-flex max-w-full items-center gap-1 rounded-full border border-base-content/10 bg-base-100/80 px-2.5 py-0.5 text-[12px] font-medium text-base-content transition-colors hover:border-primary/35 hover:bg-primary/8 hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
               >
@@ -124,6 +125,8 @@
             {:else}
               <span
                 class="inline-flex max-w-full items-center rounded-full border border-base-content/8 bg-base-100/70 px-2.5 py-0.5 text-[12px] font-medium text-base-content/85"
+                title={entry.title}
+                data-session-id={entry.sourceSessionId ?? undefined}
               >
                 <span class="truncate {entry.isFallbackId ? 'font-mono-tabular text-[11px]' : ''}">
                   {entry.title}
@@ -228,7 +231,8 @@
           <button
             type="button"
             onclick={() => item.sessionId && onOpenAgent(item.sessionId)}
-            title={item.sessionId}
+            title={item.title}
+            data-session-id={item.sessionId}
             class="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-base-content/8 bg-base-100/70 px-2 py-0.5 text-[11px] font-medium text-base-content/75 transition-colors hover:border-primary/35 hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           >
             <span class="truncate">{item.title}</span>
@@ -236,6 +240,8 @@
         {:else}
           <span
             class="inline-flex max-w-[200px] items-center rounded-full border border-base-content/8 bg-base-100/60 px-2 py-0.5 text-[11px] text-base-content/70"
+            title={item.title}
+            data-session-id={item.sessionId ?? undefined}
           >
             <span class="truncate">{item.title}</span>
           </span>
