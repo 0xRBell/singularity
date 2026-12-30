@@ -5,6 +5,7 @@ import {
   buildReturnContextForHarnesses,
   closeTabInList,
   computeCollapsedTeamIndicator,
+  computePendingApprovalCountsForRail,
   ENGINEERING_MANAGER_STARTER_INSTRUCTIONS,
   findRootCodeSessionId,
   isStandaloneTreeContextKey,
@@ -194,6 +195,309 @@ describe('unified Left Rail Bots & Channels collapse state and collapsed indicat
       activeCount: 0,
       waitingApprovalCount: 2,
       label: '2 waiting',
+    });
+  });
+});
+
+describe('computePendingApprovalCountsForRail', () => {
+  const makeApproval = (
+    overrides: Partial<{
+      id: string;
+      status: 'pending' | 'approved' | 'denied' | 'expired';
+      botId: string | null;
+      conversationId: string | null;
+      codeSessionId: string | null;
+    }> & { id: string },
+  ) => ({
+    status: 'pending' as const,
+    botId: null,
+    conversationId: null,
+    codeSessionId: null,
+    ...overrides,
+  });
+
+  const makeSession = (
+    overrides: Partial<{
+      id: string;
+      status: 'active' | 'archived';
+      parentCodeSessionId: string | null;
+      linkedBotId: string | null;
+      linkedConversationId: string | null;
+      pendingApprovalCount: number;
+    }> & { id: string },
+  ) => ({
+    status: 'active' as const,
+    parentCodeSessionId: null,
+    linkedBotId: null,
+    linkedConversationId: null,
+    pendingApprovalCount: 0,
+    ...overrides,
+  });
+
+  it('counts direct Bot and Channel approvals and ignores non-channel conversations in byChannel', () => {
+    const result = computePendingApprovalCountsForRail({
+      approvals: [
+        makeApproval({ id: 'ap_dm', botId: 'bot_em', conversationId: 'dm_em' }),
+        makeApproval({ id: 'ap_chan', botId: 'bot_em', conversationId: 'chan_eng' }),
+        makeApproval({ id: 'ap_chan_only', botId: null, conversationId: 'chan_ops' }),
+      ],
+      approvalsHydrated: true,
+      codeSessions: [],
+      channels: [{ id: 'chan_eng' }, { id: 'chan_ops' }],
+    });
+
+    expect(result).toEqual({
+      byBot: { bot_em: 2 },
+      byChannel: { chan_eng: 1, chan_ops: 1 },
+    });
+  });
+
+  it('rolls up linked Code Session approvals (botId: null, conversationId: null) to owning Bot and Channel', () => {
+    const codeSessions = [
+      makeSession({
+        id: 'cs_dm_root',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'dm_em',
+      }),
+      makeSession({
+        id: 'cs_chan_root',
+        linkedBotId: 'bot_qa',
+        linkedConversationId: 'chan_eng',
+      }),
+      makeSession({
+        id: 'cs_standalone',
+        linkedBotId: null,
+        linkedConversationId: null,
+      }),
+    ];
+
+    const result = computePendingApprovalCountsForRail({
+      approvals: [
+        makeApproval({ id: 'ap_1', codeSessionId: 'cs_dm_root' }),
+        makeApproval({ id: 'ap_2', codeSessionId: 'cs_chan_root' }),
+        makeApproval({ id: 'ap_3', codeSessionId: 'cs_chan_root' }),
+        makeApproval({ id: 'ap_solo', codeSessionId: 'cs_standalone' }),
+        makeApproval({ id: 'ap_missing', codeSessionId: 'cs_unknown' }),
+      ],
+      approvalsHydrated: true,
+      codeSessions,
+      channels: [{ id: 'chan_eng' }],
+    });
+
+    expect(result).toEqual({
+      byBot: { bot_em: 1, bot_qa: 2 },
+      byChannel: { chan_eng: 2 },
+    });
+
+    // Collapsed Bots & Channels indicator reflects rolled-up Code Session approvals
+    expect(
+      computeCollapsedTeamIndicator({
+        bots: [{ id: 'bot_em' }, { id: 'bot_qa' }],
+        botStatuses: { bot_em: 'idle', bot_qa: 'idle' },
+        channelIds: ['chan_eng'],
+        pendingApprovalCountByBot: result.byBot,
+        pendingApprovalCountByChannel: result.byChannel,
+      }),
+    ).toEqual({
+      tone: 'warn',
+      activeCount: 0,
+      waitingApprovalCount: 2,
+      label: '2 waiting',
+    });
+  });
+
+  it('walks parentCodeSessionId for nested child and grandchild Agents and guards against cycles', () => {
+    const codeSessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'chan_eng',
+      }),
+      makeSession({
+        id: 'cs_child',
+        parentCodeSessionId: 'cs_root',
+      }),
+      makeSession({
+        id: 'cs_grandchild',
+        parentCodeSessionId: 'cs_child',
+      }),
+      // Self-cycle
+      makeSession({
+        id: 'cs_self_cycle',
+        parentCodeSessionId: 'cs_self_cycle',
+      }),
+      // Multi-node cycle
+      makeSession({
+        id: 'cs_cycle_a',
+        parentCodeSessionId: 'cs_cycle_b',
+      }),
+      makeSession({
+        id: 'cs_cycle_b',
+        parentCodeSessionId: 'cs_cycle_a',
+        linkedBotId: 'bot_qa',
+      }),
+      // Active child whose root ancestor was archived still resolves its owning Bot/Channel
+      makeSession({
+        id: 'cs_arch_root',
+        status: 'archived',
+        linkedBotId: 'bot_ops',
+        linkedConversationId: 'chan_ops',
+      }),
+      makeSession({
+        id: 'cs_active_orphan_child',
+        status: 'active',
+        parentCodeSessionId: 'cs_arch_root',
+      }),
+    ];
+
+    const result = computePendingApprovalCountsForRail({
+      approvals: [
+        makeApproval({ id: 'ap_root', codeSessionId: 'cs_root' }),
+        makeApproval({ id: 'ap_child', codeSessionId: 'cs_child' }),
+        makeApproval({ id: 'ap_grand', codeSessionId: 'cs_grandchild' }),
+        makeApproval({ id: 'ap_self', codeSessionId: 'cs_self_cycle' }),
+        makeApproval({ id: 'ap_cycle', codeSessionId: 'cs_cycle_a' }),
+        makeApproval({ id: 'ap_active_child', codeSessionId: 'cs_active_orphan_child' }),
+      ],
+      approvalsHydrated: true,
+      codeSessions,
+      channels: [{ id: 'chan_eng' }, { id: 'chan_ops' }],
+    });
+
+    expect(result).toEqual({
+      byBot: { bot_em: 3, bot_qa: 1, bot_ops: 1 },
+      byChannel: { chan_eng: 3, chan_ops: 1 },
+    });
+  });
+
+  it('ignores archived Code Sessions and non-pending approvals and avoids double-counting', () => {
+    const codeSessions = [
+      makeSession({
+        id: 'cs_active',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'chan_eng',
+      }),
+      makeSession({
+        id: 'cs_archived',
+        status: 'archived',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'chan_eng',
+        pendingApprovalCount: 4,
+      }),
+    ];
+
+    const result = computePendingApprovalCountsForRail({
+      approvals: [
+        // Direct botId + conversationId + codeSessionId all point to the same Bot/Channel -> count once
+        makeApproval({
+          id: 'ap_same',
+          botId: 'bot_em',
+          conversationId: 'chan_eng',
+          codeSessionId: 'cs_active',
+        }),
+        // Duplicate entry with same approval id -> still counted once
+        makeApproval({
+          id: 'ap_same',
+          botId: 'bot_em',
+          conversationId: 'chan_eng',
+          codeSessionId: 'cs_active',
+        }),
+        // Direct Bot approval + distinct Code Session approval sum cleanly
+        makeApproval({ id: 'ap_direct_bot', botId: 'bot_em' }),
+        // Archived session approval is ignored
+        makeApproval({ id: 'ap_archived_cs', codeSessionId: 'cs_archived' }),
+        // Non-pending approvals are ignored
+        makeApproval({ id: 'ap_approved', status: 'approved', codeSessionId: 'cs_active' }),
+        makeApproval({ id: 'ap_denied', status: 'denied', botId: 'bot_em' }),
+        makeApproval({ id: 'ap_expired', status: 'expired', conversationId: 'chan_eng' }),
+      ],
+      approvalsHydrated: true,
+      codeSessions,
+      channels: [{ id: 'chan_eng' }],
+    });
+
+    expect(result).toEqual({
+      byBot: { bot_em: 2 },
+      byChannel: { chan_eng: 1 },
+    });
+  });
+
+  it('falls back to Code Session pendingApprovalCount before hydration without double-counting once hydrated', () => {
+    const codeSessions = [
+      makeSession({
+        id: 'cs_root',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'chan_eng',
+        pendingApprovalCount: 2,
+      }),
+      makeSession({
+        id: 'cs_child',
+        parentCodeSessionId: 'cs_root',
+        pendingApprovalCount: 1,
+      }),
+      makeSession({
+        id: 'cs_archived',
+        status: 'archived',
+        linkedBotId: 'bot_em',
+        linkedConversationId: 'chan_eng',
+        pendingApprovalCount: 5,
+      }),
+    ];
+
+    // Before hydration with no approvals loaded yet -> falls back to active session counts
+    expect(
+      computePendingApprovalCountsForRail({
+        approvals: [],
+        approvalsHydrated: false,
+        codeSessions,
+        channels: [{ id: 'chan_eng' }],
+      }),
+    ).toEqual({
+      byBot: { bot_em: 3 },
+      byChannel: { chan_eng: 3 },
+    });
+
+    // Before hydration with one live WS approval already present for cs_root -> fills only remaining delta
+    expect(
+      computePendingApprovalCountsForRail({
+        approvals: [makeApproval({ id: 'ap_ws_1', codeSessionId: 'cs_root' })],
+        approvalsHydrated: false,
+        codeSessions,
+        channels: [{ id: 'chan_eng' }],
+      }),
+    ).toEqual({
+      byBot: { bot_em: 3 },
+      byChannel: { chan_eng: 3 },
+    });
+
+    // Once hydrated -> uses live approvals only, never double-counting session.pendingApprovalCount
+    expect(
+      computePendingApprovalCountsForRail({
+        approvals: [
+          makeApproval({ id: 'ap_1', codeSessionId: 'cs_root' }),
+          makeApproval({ id: 'ap_2', codeSessionId: 'cs_root' }),
+          makeApproval({ id: 'ap_3', codeSessionId: 'cs_child' }),
+        ],
+        approvalsHydrated: true,
+        codeSessions,
+        channels: [{ id: 'chan_eng' }],
+      }),
+    ).toEqual({
+      byBot: { bot_em: 3 },
+      byChannel: { chan_eng: 3 },
+    });
+
+    // Once hydrated and approvals resolved -> stale summary pendingApprovalCount does not linger
+    expect(
+      computePendingApprovalCountsForRail({
+        approvals: [],
+        approvalsHydrated: true,
+        codeSessions,
+        channels: [{ id: 'chan_eng' }],
+      }),
+    ).toEqual({
+      byBot: {},
+      byChannel: {},
     });
   });
 });
