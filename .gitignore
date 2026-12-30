@@ -31,3 +31,4 @@ evals/.last-run.md
 Thumbs.db
 .vscode/
 .idea/
+.cursor/
