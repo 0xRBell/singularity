@@ -19,6 +19,17 @@ import {
   type MainView,
   type ReturnContext,
 } from '../workbench-state';
+import {
+  activateThreadInSet,
+  closeThreadInSet,
+  emptyThreadWorkingSet,
+  findParentIdForThread,
+  openThreadInSet,
+  pruneThreadWorkingSets,
+  writeThreadWorkingSet,
+  type ThreadWorkingSet,
+} from '../thread-working-set';
+import { conversationsStore } from './conversations.svelte';
 
 export type { ReturnContext };
 export type DaemonConnectionState = 'connecting' | 'locked' | 'online' | 'offline';
@@ -84,6 +95,11 @@ class UiStore {
   selectedRoutineId = $state<string | null>(null);
   selectedServiceId = $state<string | null>(null);
   activeThreadId = $state<string | null>(null);
+  threadWorkingSetByParentId = $state<Record<string, ThreadWorkingSet>>({});
+  threadActivityById = $state<Record<string, { unseen: boolean }>>({});
+  threadTabCapNotice = $state(false);
+  threadPickerNonce = $state(0);
+  private threadPickerNonceSeen = 0;
   highlightedMessageId = $state<string | null>(null);
   commandPaletteOpen = $state(false);
   providerOverrideByConversation = $state<Record<string, string>>({});
@@ -341,6 +357,8 @@ class UiStore {
     this.activeView = 'chat';
     this.returnContext = null;
     this.returnInspectorState = null;
+    this.clearThreadTabChrome();
+    this.syncActiveThreadId();
   }
 
   selectChannel(conversationId: string): void {
@@ -360,6 +378,8 @@ class UiStore {
     this.activeView = 'chat';
     this.returnContext = null;
     this.returnInspectorState = null;
+    this.clearThreadTabChrome();
+    this.syncActiveThreadId();
   }
 
   getOpenCodeSessionTabs(contextKey: string | null | undefined): string[] {
@@ -594,7 +614,9 @@ class UiStore {
       this.selectedConversationId = ctx.conversationId ?? null;
       this.activeView = 'chat';
       if (ctx.threadId) {
-        this.activeThreadId = ctx.threadId;
+        this.openThread(ctx.threadId, ctx.conversationId ?? null);
+      } else {
+        this.syncActiveThreadId();
       }
     } else if (ctx.kind === 'harnesses') {
       this.selectedCodeSessionId = null;
@@ -609,11 +631,36 @@ class UiStore {
       this.inspectorTab = savedInspector.tab;
     }
 
+    this.syncActiveThreadId();
     return ctx;
   }
 
   clearDeletedConversations(ids: ReadonlySet<string>): void {
-    if (this.activeThreadId && ids.has(this.activeThreadId)) this.closeThread();
+    const validParents = new Set(
+      conversationsStore.conversations
+        .filter((c) => c.kind !== 'thread' && !c.archivedAt && !ids.has(c.id))
+        .map((c) => c.id),
+    );
+    const validThreads = new Set(
+      conversationsStore.conversations
+        .filter((c) => c.kind === 'thread' && !c.archivedAt && !ids.has(c.id))
+        .map((c) => c.id),
+    );
+    this.threadWorkingSetByParentId = pruneThreadWorkingSets(
+      this.threadWorkingSetByParentId,
+      validThreads,
+      validParents,
+    );
+    const nextActivity = { ...this.threadActivityById };
+    let activityChanged = false;
+    for (const id of ids) {
+      if (id in nextActivity) {
+        delete nextActivity[id];
+        activityChanged = true;
+      }
+    }
+    if (activityChanged) this.threadActivityById = nextActivity;
+    this.syncActiveThreadId();
     if (this.selectedConversationId && ids.has(this.selectedConversationId)) {
       this.selectedConversationId = null;
       this.highlightedMessageId = null;
@@ -658,21 +705,164 @@ class UiStore {
     }
   }
 
-  openThread(threadId: string): void {
-    this.activeThreadId = threadId;
+  getOpenThreadIds(
+    parentConversationId: string | null | undefined = this.selectedConversationId,
+  ): string[] {
+    if (!parentConversationId) return [];
+    return this.threadWorkingSetByParentId[parentConversationId]?.openThreadIds ?? [];
+  }
+
+  getThreadWorkingSet(
+    parentConversationId: string | null | undefined = this.selectedConversationId,
+  ): ThreadWorkingSet {
+    if (!parentConversationId) return emptyThreadWorkingSet();
+    return this.threadWorkingSetByParentId[parentConversationId] ?? emptyThreadWorkingSet();
+  }
+
+  isThreadUnseen(threadId: string): boolean {
+    return Boolean(this.threadActivityById[threadId]?.unseen);
+  }
+
+  markThreadUnseen(threadId: string): void {
+    if (!threadId) return;
+    if (this.threadActivityById[threadId]?.unseen) return;
+    this.threadActivityById = {
+      ...this.threadActivityById,
+      [threadId]: { unseen: true },
+    };
+  }
+
+  clearThreadUnseen(threadId: string): void {
+    if (!threadId || !(threadId in this.threadActivityById)) return;
+    const next = { ...this.threadActivityById };
+    delete next[threadId];
+    this.threadActivityById = next;
+  }
+
+  noteThreadMessage(threadId: string): void {
+    if (!threadId) return;
+    const parentId = findParentIdForThread(this.threadWorkingSetByParentId, threadId);
+    if (!parentId) return;
+    const viewingActive =
+      this.inspectorOpen &&
+      this.inspectorTab === 'thread' &&
+      this.selectedConversationId === parentId &&
+      this.activeThreadId === threadId &&
+      this.activeView === 'chat';
+    if (!viewingActive) this.markThreadUnseen(threadId);
+  }
+
+  openThread(
+    threadId: string,
+    parentConversationId?: string | null,
+  ): { opened: boolean; reason?: 'cap' | 'parent_mismatch' | 'missing_parent' } {
+    if (!threadId) {
+      return { opened: false, reason: 'missing_parent' };
+    }
+    const thread = conversationsStore.findById(threadId);
+    if (!thread || thread.kind !== 'thread' || !thread.parentConversationId) {
+      return { opened: false, reason: thread ? 'parent_mismatch' : 'missing_parent' };
+    }
+    const parentId = parentConversationId ?? thread.parentConversationId;
+    if (!parentId) {
+      return { opened: false, reason: 'missing_parent' };
+    }
+    if (
+      thread.parentConversationId !== parentId ||
+      !this.selectedConversationId ||
+      this.selectedConversationId !== parentId
+    ) {
+      return { opened: false, reason: 'parent_mismatch' };
+    }
+
+    const current = this.getThreadWorkingSet(parentId);
+    const result = openThreadInSet(current, threadId);
     this.inspectorOpen = true;
     this.inspectorTab = 'thread';
     this.inspectorDismissedForVisit = false;
+    if (!result.opened && result.reason === 'cap') {
+      this.threadTabCapNotice = true;
+      this.threadPickerNonce += 1;
+      this.syncActiveThreadId();
+      return { opened: false, reason: 'cap' };
+    }
+
+    this.threadWorkingSetByParentId = writeThreadWorkingSet(
+      this.threadWorkingSetByParentId,
+      parentId,
+      result.next,
+    );
+    this.threadTabCapNotice = false;
+    this.clearThreadUnseen(threadId);
+    this.syncSessionsScopeToThread(threadId);
+    this.syncActiveThreadId();
+    return { opened: true };
   }
 
-  closeThread(): void {
-    this.activeThreadId = null;
-    if (this.sessionsScopeConversationId) {
-      this.sessionsScopeConversationId = null;
+  activateThreadTab(threadId: string): void {
+    const parentId =
+      findParentIdForThread(this.threadWorkingSetByParentId, threadId) ??
+      this.selectedConversationId;
+    if (!parentId) return;
+    const current = this.getThreadWorkingSet(parentId);
+    const next = activateThreadInSet(current, threadId);
+    this.threadWorkingSetByParentId = writeThreadWorkingSet(
+      this.threadWorkingSetByParentId,
+      parentId,
+      next,
+    );
+    this.inspectorOpen = true;
+    this.inspectorTab = 'thread';
+    this.inspectorDismissedForVisit = false;
+    this.clearThreadUnseen(threadId);
+    this.syncSessionsScopeToThread(threadId);
+    this.syncActiveThreadId();
+  }
+
+  focusThreadsInspector(): void {
+    this.inspectorOpen = true;
+    this.inspectorTab = 'thread';
+    this.inspectorDismissedForVisit = false;
+    this.sessionsScopeConversationId = null;
+    if (this.activeThreadId) this.clearThreadUnseen(this.activeThreadId);
+  }
+
+  consumeThreadPickerRequest(): boolean {
+    if (this.threadPickerNonce === this.threadPickerNonceSeen) return false;
+    this.threadPickerNonceSeen = this.threadPickerNonce;
+    return this.threadPickerNonce > 0;
+  }
+
+  private clearThreadTabChrome(): void {
+    this.threadTabCapNotice = false;
+    this.threadPickerNonceSeen = this.threadPickerNonce;
+  }
+
+  closeThread(threadId?: string): void {
+    const targetId = threadId ?? this.activeThreadId;
+    if (!targetId) {
+      this.syncActiveThreadId();
+      return;
     }
-    if (this.inspectorTab === 'thread') {
-      this.inspectorTab = 'details';
+    const parentId =
+      findParentIdForThread(this.threadWorkingSetByParentId, targetId) ??
+      this.selectedConversationId;
+    if (!parentId) {
+      this.syncActiveThreadId();
+      return;
     }
+    const next = closeThreadInSet(this.getThreadWorkingSet(parentId), targetId);
+    this.threadWorkingSetByParentId = writeThreadWorkingSet(
+      this.threadWorkingSetByParentId,
+      parentId,
+      next,
+    );
+    this.clearThreadUnseen(targetId);
+    this.threadTabCapNotice = false;
+    if (this.sessionsScopeConversationId === targetId) {
+      this.sessionsScopeConversationId = next.activeThreadId;
+    }
+    this.syncActiveThreadId();
   }
 
   openFilesInspector(): void {
@@ -704,6 +894,24 @@ class UiStore {
     this.inspectorTab = tab;
     this.inspectorOpen = true;
     this.inspectorDismissedForVisit = false;
+    if (tab === 'thread' && this.activeThreadId) {
+      this.clearThreadUnseen(this.activeThreadId);
+    }
+  }
+
+  private syncActiveThreadId(): void {
+    const parentId = this.selectedConversationId;
+    this.activeThreadId = parentId
+      ? (this.threadWorkingSetByParentId[parentId]?.activeThreadId ?? null)
+      : null;
+  }
+
+  private syncSessionsScopeToThread(threadId: string): void {
+    if (!this.sessionsScopeConversationId) return;
+    const scoped = conversationsStore.findById(this.sessionsScopeConversationId);
+    if (scoped?.kind === 'thread') {
+      this.sessionsScopeConversationId = threadId;
+    }
   }
 
   closeInspector(): void {

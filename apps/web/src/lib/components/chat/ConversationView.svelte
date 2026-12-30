@@ -560,7 +560,7 @@
     if (!conversation) return;
     try {
       const thread = await conversationsStore.openOrCreateThread(conversation, msg);
-      uiStore.openThread(thread.id);
+      uiStore.openThread(thread.id, conversation.id);
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to open Thread';
     }
