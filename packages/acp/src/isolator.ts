@@ -565,7 +565,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
         workspaceServicesDir(policy),
       ].filter(Boolean),
     )) {
-      lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     }
     for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
       lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
@@ -618,15 +618,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   }
 
   if (hasLinkedBotHome(policy)) {
-    const botHomeWritable = (policy.writableWorktreePaths ?? []).some((root) => {
-      if (!root || !policy.botHomeDir) return false;
-      try {
-        return matchesLiteralPath(resolveRealPathSafe(root), policy.botHomeDir);
-      } catch {
-        return matchesLiteralPath(path.resolve(root), policy.botHomeDir);
-      }
-    });
-    if (botHomeWritable && policy.botPrivateDir) {
+    if (policy.botPrivateDir) {
       for (const resolved of expandCanonicalPaths([policy.botPrivateDir])) {
         lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
       }
@@ -1010,6 +1002,13 @@ function workspaceServicesDir(policy: IsolationPolicy): string {
 
 function hasLinkedBotHome(policy: Pick<IsolationPolicy, 'mode' | 'botHomeDir'>): boolean {
   return policy.mode === 'code_session' && Boolean(policy.botHomeDir);
+}
+
+function isLinkedBotWritablePath(resolved: string, policy: IsolationPolicy): boolean {
+  if (!hasLinkedBotHome(policy)) return false;
+  return [policy.botHomeDir, policy.botPrivateDir, policy.sharedDir, workspaceServicesDir(policy)]
+    .filter(Boolean)
+    .some((root) => isSubpath(resolved, root));
 }
 
 /**
@@ -1717,6 +1716,9 @@ export function checkPathAccess(
           resolvedPath: resolved,
           reason: `Write access denied to read-only mounted worktree: ${resolved}`,
         };
+      }
+      if (isLinkedBotWritablePath(resolved, policy) && !isHardDeniedPath(resolved, policy)) {
+        return { allowed: true, resolvedPath: resolved };
       }
       if (inReadOnlyExtra) {
         return {

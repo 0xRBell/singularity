@@ -1620,6 +1620,117 @@ describe('ExecutionIsolator & Path ACL', () => {
     }
   });
 
+  it('lets a Bot-linked project Agent mkdir and write under shared, Bot home, and services when those trees are not writable worktrees', () => {
+    const { policy } = makeTempWorkspace();
+    const managedWorktree = path.join(
+      policy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-linked-shared',
+    );
+    const ownNotes = path.join(policy.botHomeDir, 'notes.md');
+    const ownPrivate = path.join(policy.botPrivateDir, 'notes.md');
+    const peerPrivate = path.join(policy.otherBotPrivateDirs[0]!, 'secret.txt');
+    const servicesFile = path.join(policy.workspaceRoot, 'services', 'yoto', 'state.json');
+    const tokenPath = path.join(policy.appInternalRoot, 'daemon.token');
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    fs.mkdirSync(path.dirname(servicesFile), { recursive: true });
+    fs.writeFileSync(ownNotes, 'own-home\n', 'utf8');
+    fs.writeFileSync(ownPrivate, 'own-private\n', 'utf8');
+    fs.writeFileSync(peerPrivate, 'peer-private\n', 'utf8');
+    fs.writeFileSync(tokenPath, 'daemon-secret\n', 'utf8');
+
+    const linkedPolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: policy.workspaceRoot,
+      appInternalRoot: policy.appInternalRoot,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: policy.otherBotHomes,
+      botHomeDir: policy.botHomeDir,
+      botPrivateDir: policy.botPrivateDir,
+      sharedDir: policy.sharedDir,
+      otherBotHomes: policy.otherBotHomes,
+      otherBotPrivateDirs: policy.otherBotPrivateDirs,
+    });
+
+    expect(linkedPolicy.writableWorktreePaths).toEqual([managedWorktree]);
+    expect(
+      checkPathAccess(path.join(policy.sharedDir, 'handoffs', 'note.md'), 'write', linkedPolicy)
+        .allowed,
+    ).toBe(true);
+    expect(checkPathAccess(ownNotes, 'write', linkedPolicy).allowed).toBe(true);
+    expect(checkPathAccess(ownPrivate, 'write', linkedPolicy).allowed).toBe(true);
+    expect(checkPathAccess(servicesFile, 'write', linkedPolicy).allowed).toBe(true);
+    expect(
+      checkPathAccess(path.join(policy.workspaceRoot, 'AGENTS.md'), 'write', linkedPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(policy.otherBotHomes[0]!, 'notes.md'), 'write', linkedPolicy)
+        .allowed,
+    ).toBe(false);
+    expect(checkPathAccess(peerPrivate, 'read', linkedPolicy).allowed).toBe(false);
+    expect(checkPathAccess(peerPrivate, 'write', linkedPolicy).allowed).toBe(false);
+    expect(checkPathAccess(tokenPath, 'read', linkedPolicy).allowed).toBe(false);
+
+    const profileText = buildSeatbeltProfile(linkedPolicy);
+    const realShared = fs.realpathSync(policy.sharedDir);
+    const realBotHome = fs.realpathSync(policy.botHomeDir);
+    const realPrivate = fs.realpathSync(policy.botPrivateDir);
+    const realServices = fs.realpathSync(path.join(policy.workspaceRoot, 'services'));
+    expect(profileText).toContain(`(allow file-read* file-write* (subpath "${realShared}"))`);
+    expect(profileText).toContain(`(allow file-read* file-write* (subpath "${realBotHome}"))`);
+    expect(profileText).toContain(`(allow file-read* file-write* (subpath "${realPrivate}"))`);
+    expect(profileText).toContain(`(allow file-read* file-write* (subpath "${realServices}"))`);
+
+    if (process.platform === 'darwin') {
+      const isolator = new MacOsSeatbeltIsolator();
+      const sharedFile = path.join(realShared, 'subdir', 'file');
+      const realWorktreeFile = path.join(fs.realpathSync(managedWorktree), 'ok.txt');
+      const realOwnNotes = fs.realpathSync(ownNotes);
+      const realOwnPrivate = fs.realpathSync(ownPrivate);
+      const realServicesFile = path.join(realServices, 'yoto', 'state.json');
+      const realPeerPrivate = fs.realpathSync(peerPrivate);
+      const realToken = fs.realpathSync(tokenPath);
+
+      const okProbe = isolator.wrapSpawn(
+        '/bin/sh',
+        [
+          '-c',
+          [
+            `mkdir -p "${path.dirname(sharedFile)}"`,
+            `printf 'shared-ok' > "${sharedFile}"`,
+            `printf 'worktree-ok' > "${realWorktreeFile}"`,
+            `printf 'home-ok' > "${realOwnNotes}"`,
+            `printf 'private-ok' > "${realOwnPrivate}"`,
+            `printf 'services-ok' > "${realServicesFile}"`,
+            `cat "${sharedFile}"`,
+          ].join(' && '),
+        ],
+        linkedPolicy,
+      );
+      try {
+        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe('shared-ok');
+      } finally {
+        okProbe.cleanup?.();
+      }
+      expect(fs.readFileSync(sharedFile, 'utf8')).toBe('shared-ok');
+      expect(fs.readFileSync(realWorktreeFile, 'utf8')).toBe('worktree-ok');
+      expect(fs.readFileSync(realOwnNotes, 'utf8')).toBe('home-ok');
+      expect(fs.readFileSync(realOwnPrivate, 'utf8')).toBe('private-ok');
+      expect(fs.readFileSync(realServicesFile, 'utf8')).toBe('services-ok');
+
+      for (const cmd of [`cat "${realPeerPrivate}"`, `cat "${realToken}"`]) {
+        const denyProbe = isolator.wrapSpawn('/bin/sh', ['-c', cmd], linkedPolicy);
+        try {
+          expect(() =>
+            execFileSync(denyProbe.command, denyProbe.args, { stdio: 'pipe' }),
+          ).toThrow();
+        } finally {
+          denyProbe.cleanup?.();
+        }
+      }
+    }
+  });
+
   it('validateProviderDirPath accepts valid provider dirs and rejects dangerous or protected paths', () => {
     const { root, policy } = makeTempWorkspace();
     const customDir = path.join(root, 'custom-provider');
