@@ -313,9 +313,7 @@ export function pickDefaultHorizonVariant(
   for (const variant of HORIZON_AVATAR_VARIANTS) {
     if (!used.has(variant)) return variant;
   }
-  return (
-    HORIZON_AVATAR_VARIANTS[existingBots.length % HORIZON_AVATAR_VARIANTS.length] ?? 'classic'
-  );
+  return HORIZON_AVATAR_VARIANTS[existingBots.length % HORIZON_AVATAR_VARIANTS.length] ?? 'classic';
 }
 
 export function getHorizonVariant(id: HorizonAvatarVariant): HorizonVariantDefinition {
@@ -386,9 +384,7 @@ export async function normalizeImageToAvatarDataUrl(
   ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSize, targetSize);
 
   const webp = canvas.toDataURL('image/webp', 0.88);
-  const result = webp.startsWith('data:image/webp;base64,')
-    ? webp
-    : canvas.toDataURL('image/png');
+  const result = webp.startsWith('data:image/webp;base64,') ? webp : canvas.toDataURL('image/png');
 
   if (!isSafeImageAvatarUrl(result)) {
     throw new Error('Processed avatar image exceeds size limit');

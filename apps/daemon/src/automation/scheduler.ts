@@ -231,11 +231,7 @@ export class RoutineScheduler {
     });
   }
 
-  private armIntervalNext(
-    entry: ScheduledEntry,
-    intervalMs: number,
-    targetMs: number,
-  ): void {
+  private armIntervalNext(entry: ScheduledEntry, intervalMs: number, targetMs: number): void {
     this.scheduleAt(entry, targetMs, async () => {
       if (this.closed || !this.entries.has(entry.routine.id)) return;
       const latest =
@@ -262,11 +258,7 @@ export class RoutineScheduler {
     });
   }
 
-  private scheduleAt(
-    entry: ScheduledEntry,
-    targetMs: number,
-    onDue: () => Promise<void>,
-  ): void {
+  private scheduleAt(entry: ScheduledEntry, targetMs: number, onDue: () => Promise<void>): void {
     if (this.closed) return;
     const delayMs = Math.max(10, targetMs - this.nowFn().getTime());
     if (delayMs > MAX_TIMEOUT_MS) {
@@ -340,7 +332,7 @@ export class RoutineScheduler {
             : path.join(resolvedWatchPath, name);
 
         void (async () => {
-          let exists = false;
+          let exists: boolean;
           try {
             await fs.access(fullTarget);
             exists = true;

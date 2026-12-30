@@ -37,7 +37,10 @@ export const RoutineTriggerSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('webhook'),
-    slug: z.string().min(1).regex(/^[a-z0-9][a-z0-9_-]*$/),
+    slug: z
+      .string()
+      .min(1)
+      .regex(/^[a-z0-9][a-z0-9_-]*$/),
     authMode: z.enum(['hmac-sha256', 'bearer']).default('hmac-sha256'),
     secretRef: z.string().min(1),
     providerPreset: WebhookProviderPresetSchema.default('singularity'),
@@ -161,12 +164,7 @@ export type ServiceSlug = z.infer<typeof ServiceSlugSchema>;
 export const ServiceRuntimeSchema = z.enum(['node', 'python', 'shell', 'binary']);
 export type ServiceRuntime = z.infer<typeof ServiceRuntimeSchema>;
 
-export const ServiceRuntimeStatusSchema = z.enum([
-  'stopped',
-  'starting',
-  'running',
-  'crashed',
-]);
+export const ServiceRuntimeStatusSchema = z.enum(['stopped', 'starting', 'running', 'crashed']);
 export type ServiceRuntimeStatus = z.infer<typeof ServiceRuntimeStatusSchema>;
 
 export const ServiceHealthCheckSchema = z.object({
@@ -290,10 +288,9 @@ export const CreateServiceInputSchema = z
     slug: ServiceSlugSchema.optional(),
     manifestPath: z.string().min(1).optional(),
   })
-  .refine(
-    (v) => v.manifest !== undefined || v.slug !== undefined || v.manifestPath !== undefined,
-    { message: 'Provide manifest, slug, or manifestPath' },
-  );
+  .refine((v) => v.manifest !== undefined || v.slug !== undefined || v.manifestPath !== undefined, {
+    message: 'Provide manifest, slug, or manifestPath',
+  });
 export type CreateServiceInput = z.infer<typeof CreateServiceInputSchema>;
 
 export const UpdateServiceInputSchema = z.object({

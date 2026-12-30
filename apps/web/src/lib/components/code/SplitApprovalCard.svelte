@@ -60,9 +60,7 @@
   function resolveProfileForChild(child: SpawnChildSpec): ProviderProfile | null {
     const profileId =
       child.providerProfileId ||
-      (isDispatch
-        ? bot?.defaultCodeProviderProfileId || bot?.defaultProviderProfileId
-        : null) ||
+      (isDispatch ? bot?.defaultCodeProviderProfileId || bot?.defaultProviderProfileId : null) ||
       null;
     if (!profileId) return null;
     return workspaceStore.profiles.find((p) => p.id === profileId) ?? null;
@@ -88,10 +86,7 @@
     children = children.map((child, i) => (i === index ? { ...child, ...patch } : child));
   }
 
-  function updateBrief(
-    index: number,
-    patch: Partial<SpawnChildSpec['brief']>,
-  ): void {
+  function updateBrief(index: number, patch: Partial<SpawnChildSpec['brief']>): void {
     children = children.map((child, i) =>
       i === index ? { ...child, brief: { ...child.brief, ...patch } } : child,
     );
@@ -125,7 +120,7 @@
         err instanceof Error
           ? err.message
           : isDispatch
-            ? 'Failed to dispatch Code Sessions'
+            ? 'Failed to dispatch Agents'
             : 'Failed to launch split';
     }
   }
@@ -170,7 +165,9 @@
       </div>
 
       <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-base-content/65">
+        <div
+          class="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-base-content/65"
+        >
           <span>
             {isPending ? 'Approval Required' : 'Approval'} ·
             {isDispatch ? 'Dispatch Agents' : 'Split Agent'}
@@ -312,8 +309,7 @@
             <select
               value={child.model ?? ''}
               disabled={!isPending}
-              onchange={(e) =>
-                updateChild(index, { model: e.currentTarget.value || undefined })}
+              onchange={(e) => updateChild(index, { model: e.currentTarget.value || undefined })}
               class="select select-xs h-7 rounded-lg bg-base-200 text-[11px]"
               aria-label="Model override"
             >
@@ -341,8 +337,7 @@
             <select
               value={child.effort ?? ''}
               disabled={!isPending}
-              onchange={(e) =>
-                updateChild(index, { effort: e.currentTarget.value || undefined })}
+              onchange={(e) => updateChild(index, { effort: e.currentTarget.value || undefined })}
               class="select select-xs h-7 rounded-lg bg-base-200 text-[11px]"
               aria-label="Effort override"
             >
@@ -377,8 +372,7 @@
               rows="2"
               placeholder="Brief goal"
               class="textarea textarea-xs mt-0.5 w-full rounded-lg bg-base-200 text-[12px]"
-              aria-label="Brief goal"
-            ></textarea>
+              aria-label="Brief goal"></textarea>
           </div>
 
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -394,8 +388,7 @@
                 rows="2"
                 placeholder="src/..."
                 class="textarea textarea-xs font-mono-tabular mt-0.5 w-full rounded-lg bg-base-200 text-[11px]"
-                aria-label="Owns"
-              ></textarea>
+                aria-label="Owns"></textarea>
             </div>
             <div>
               <span class="block text-[10px] font-medium text-base-content/45">Constraints</span>
@@ -407,8 +400,7 @@
                 rows="2"
                 placeholder="Invariants or fences"
                 class="textarea textarea-xs mt-0.5 w-full rounded-lg bg-base-200 text-[11px]"
-                aria-label="Constraints"
-              ></textarea>
+                aria-label="Constraints"></textarea>
             </div>
           </div>
 
@@ -438,8 +430,7 @@
               rows="2"
               placeholder="Settled decisions across sessions"
               class="textarea textarea-xs mt-0.5 w-full rounded-lg bg-base-200 text-[11px]"
-              aria-label="Shared decisions"
-            ></textarea>
+              aria-label="Shared decisions"></textarea>
           </div>
 
           {#if pluginsStore.activeSkills.length > 0 || unavailableSkills.length > 0}

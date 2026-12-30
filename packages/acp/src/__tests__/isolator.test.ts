@@ -105,12 +105,8 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(profileText).toContain(
       `(allow file-write* (subpath "${fs.realpathSync(policy.extraReadWritePaths[0]!)}"))`,
     );
-    expect(profileText).toContain(
-      `(deny file-read* file-write* (subpath "${realInternal}"))`,
-    );
-    expect(profileText).toContain(
-      `(deny file-read* file-write* (subpath "${realBetaPrivate}"))`,
-    );
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realInternal}"))`);
+    expect(profileText).toContain(`(deny file-read* file-write* (subpath "${realBetaPrivate}"))`);
     expect(profileText).toContain(`(deny file-write* (subpath "${realBetaHome}"))`);
     expect(profileText).not.toContain(
       `(deny file-read* (subpath "${fs.realpathSync(os.homedir())}"))`,
@@ -153,12 +149,12 @@ describe('ExecutionIsolator & Path ACL', () => {
     const { root, policy } = makeTempWorkspace();
 
     // Own home & shared: RW allowed
-    expect(
-      checkPathAccess(path.join(policy.botHomeDir, 'notes.md'), 'write', policy).allowed,
-    ).toBe(true);
-    expect(
-      checkPathAccess(path.join(policy.sharedDir, 'plan.md'), 'write', policy).allowed,
-    ).toBe(true);
+    expect(checkPathAccess(path.join(policy.botHomeDir, 'notes.md'), 'write', policy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(policy.sharedDir, 'plan.md'), 'write', policy).allowed).toBe(
+      true,
+    );
     expect(
       checkPathAccess(
         path.join(policy.workspaceRoot, 'services', 'workspace-pulse', 'service.json'),
@@ -194,17 +190,12 @@ describe('ExecutionIsolator & Path ACL', () => {
         .allowed,
     ).toBe(false);
     expect(
-      checkPathAccess(path.join(policy.appInternalRoot, 'daemon.token'), 'read', policy)
-        .allowed,
+      checkPathAccess(path.join(policy.appInternalRoot, 'daemon.token'), 'read', policy).allowed,
     ).toBe(false);
 
     // Outside Workspace and granted paths: both read and write denied
-    expect(checkPathAccess(path.join(root, 'outside.txt'), 'write', policy).allowed).toBe(
-      false,
-    );
-    expect(checkPathAccess(path.join(root, 'outside.txt'), 'read', policy).allowed).toBe(
-      false,
-    );
+    expect(checkPathAccess(path.join(root, 'outside.txt'), 'write', policy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(root, 'outside.txt'), 'read', policy).allowed).toBe(false);
     expect(checkPathAccess('/etc/passwd', 'read', policy).allowed).toBe(false);
 
     // Case-insensitive PRIVATE segment on macOS/Windows cannot bypass peer private deny
@@ -225,10 +216,7 @@ describe('ExecutionIsolator & Path ACL', () => {
 
     // Dangling symlink pointing into peer bot private dir: read & write denied
     const danglingPrivLink = path.join(policy.botHomeDir, 'dangling-priv');
-    fs.symlinkSync(
-      path.join(policy.otherBotPrivateDirs[0]!, 'new-secret.txt'),
-      danglingPrivLink,
-    );
+    fs.symlinkSync(path.join(policy.otherBotPrivateDirs[0]!, 'new-secret.txt'), danglingPrivLink);
     expect(checkPathAccess(danglingPrivLink, 'write', policy).allowed).toBe(false);
     expect(checkPathAccess(danglingPrivLink, 'read', policy).allowed).toBe(false);
 
@@ -269,9 +257,7 @@ describe('ExecutionIsolator & Path ACL', () => {
   it('detectSeatbeltDenial identifies sandbox denial hints in stderr', () => {
     expect(detectSeatbeltDenial(['normal log line'])).toBeUndefined();
     expect(
-      detectSeatbeltDenial([
-        "sandbox-exec: execvp() of 'agy' failed: No such file or directory",
-      ]),
+      detectSeatbeltDenial(["sandbox-exec: execvp() of 'agy' failed: No such file or directory"]),
     ).toBeUndefined();
     const hint = detectSeatbeltDenial([
       'starting',
@@ -291,17 +277,15 @@ describe('ExecutionIsolator & Path ACL', () => {
     };
 
     const profileText = buildSeatbeltProfile(policyWithRuntime);
-    expect(profileText).toContain(
-      `(allow file-write* (subpath "${fs.realpathSync(runtimeDir)}"))`,
-    );
+    expect(profileText).toContain(`(allow file-write* (subpath "${fs.realpathSync(runtimeDir)}"))`);
 
     // Workspace ACL enforced on ACP fs/read & fs/write must still deny driver runtime dirs
-    expect(checkPathAccess(path.join(runtimeDir, 'auth.json'), 'write', policyWithRuntime).allowed).toBe(
-      false,
-    );
-    expect(checkPathAccess(path.join(runtimeDir, 'auth.json'), 'read', policyWithRuntime).allowed).toBe(
-      false,
-    );
+    expect(
+      checkPathAccess(path.join(runtimeDir, 'auth.json'), 'write', policyWithRuntime).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(runtimeDir, 'auth.json'), 'read', policyWithRuntime).allowed,
+    ).toBe(false);
   });
 
   it('readGuardedTextFile / writeGuardedTextFile enforce IsolationPolicy and slice lines', async () => {
@@ -347,12 +331,7 @@ describe('ExecutionIsolator & Path ACL', () => {
 
   it('buildCodeSessionIsolationPolicy emits last-match-wins Seatbelt rules allowing managed worktrees after appInternalRoot deny', () => {
     const { root, policy: botPolicy } = makeTempWorkspace();
-    const managedWritable = path.join(
-      botPolicy.appInternalRoot,
-      'worktrees',
-      'proj_1',
-      'fix-bug',
-    );
+    const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'fix-bug');
     const mountedReadOnly = path.join(root, 'readonly-repo');
     fs.mkdirSync(managedWritable, { recursive: true });
     fs.mkdirSync(mountedReadOnly, { recursive: true });
@@ -417,12 +396,7 @@ describe('ExecutionIsolator & Path ACL', () => {
 
   it('checkPathAccess enforces Code Session worktree boundaries including managed worktrees under appInternalRoot', () => {
     const { root, policy: botPolicy } = makeTempWorkspace();
-    const managedWritable = path.join(
-      botPolicy.appInternalRoot,
-      'worktrees',
-      'proj_1',
-      'feat-x',
-    );
+    const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'feat-x');
     const mountedReadOnly = path.join(root, 'docs-repo');
     fs.mkdirSync(managedWritable, { recursive: true });
     fs.mkdirSync(mountedReadOnly, { recursive: true });
@@ -680,7 +654,10 @@ describe('ExecutionIsolator & Path ACL', () => {
           codePolicy,
         );
         try {
-          expect(() => execFileSync(probe.command, probe.args, { stdio: 'pipe' }), target).toThrow();
+          expect(
+            () => execFileSync(probe.command, probe.args, { stdio: 'pipe' }),
+            target,
+          ).toThrow();
         } finally {
           probe.cleanup?.();
         }
@@ -704,8 +681,12 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(isHardDeniedPath(path.join(home, '.gnupg', 'secring.gpg'), policy)).toBe(true);
     expect(isHardDeniedPath(path.join(home, '.aws', 'credentials'), policy)).toBe(true);
     expect(isHardDeniedPath(path.join(home, '.kube', 'config'), policy)).toBe(true);
-    expect(isHardDeniedPath(path.join(home, 'Library', 'Keychains', 'login.keychain-db'), policy)).toBe(true);
-    expect(isHardDeniedPath(path.join(home, 'Library', 'Cookies', 'Cookies.binarycookies'), policy)).toBe(true);
+    expect(
+      isHardDeniedPath(path.join(home, 'Library', 'Keychains', 'login.keychain-db'), policy),
+    ).toBe(true);
+    expect(
+      isHardDeniedPath(path.join(home, 'Library', 'Cookies', 'Cookies.binarycookies'), policy),
+    ).toBe(true);
     expect(isHardDeniedPath(path.join(home, 'Documents', 'tax.pdf'), policy)).toBe(true);
     expect(isHardDeniedPath(path.join(home, 'Desktop', 'note.txt'), policy)).toBe(true);
     expect(isHardDeniedPath(path.join(home, 'Downloads', 'archive.zip'), policy)).toBe(true);
@@ -718,11 +699,15 @@ describe('ExecutionIsolator & Path ACL', () => {
 
     // appInternalRoot (~/.singularity/) and peer Bot private/
     expect(isHardDeniedPath(path.join(policy.appInternalRoot, 'daemon.token'), policy)).toBe(true);
-    expect(isHardDeniedPath(path.join(home, '.singularity', 'singularity.db'), {
-      ...policy,
-      appInternalRoot: path.join(home, '.singularity'),
-    })).toBe(true);
-    expect(isHardDeniedPath(path.join(policy.otherBotPrivateDirs[0]!, 'secret.txt'), policy)).toBe(true);
+    expect(
+      isHardDeniedPath(path.join(home, '.singularity', 'singularity.db'), {
+        ...policy,
+        appInternalRoot: path.join(home, '.singularity'),
+      }),
+    ).toBe(true);
+    expect(isHardDeniedPath(path.join(policy.otherBotPrivateDirs[0]!, 'secret.txt'), policy)).toBe(
+      true,
+    );
     // Own Bot private/ is NOT hard-denied in bot mode
     expect(isHardDeniedPath(path.join(policy.botPrivateDir, 'own.txt'), policy)).toBe(false);
     // With denyAllBotPrivateDirs, any Bot private/ under workspaceRoot is denied
@@ -748,7 +733,9 @@ describe('ExecutionIsolator & Path ACL', () => {
     });
     expect(isHardDeniedPath(path.join(policy.botHomeDir, 'notes.md'), codePolicy)).toBe(true);
     expect(isHardDeniedPath(path.join(policy.sharedDir, 'plan.md'), codePolicy)).toBe(true);
-    expect(isHardDeniedPath(path.join(policy.workspaceRoot, 'services', 'svc'), codePolicy)).toBe(true);
+    expect(isHardDeniedPath(path.join(policy.workspaceRoot, 'services', 'svc'), codePolicy)).toBe(
+      true,
+    );
 
     // ~/.agents/skills/foo is allowed
     expect(isHardDeniedPath(path.join(home, '.agents', 'skills', 'foo'), policy)).toBe(false);
@@ -807,20 +794,35 @@ describe('ExecutionIsolator & Path ACL', () => {
     };
 
     // Bot mode: valid readOnlyExtraPaths is readable, NEVER writable
-    expect(
-      checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'read', botPolicy).allowed,
-    ).toBe(true);
-    expect(
-      checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'write', botPolicy).allowed,
-    ).toBe(false);
+    expect(checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'read', botPolicy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'write', botPolicy).allowed).toBe(
+      false,
+    );
 
     // Bot mode: hard-denied entries remain denied even inside readOnlyExtraPaths
     expect(checkPathAccess(path.join(sshDir, 'id_rsa'), 'read', botPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', botPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', botPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', botPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', botPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'), 'read', botPolicy).allowed).toBe(false);
+    expect(
+      checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', botPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', botPolicy).allowed,
+    ).toBe(false);
+    expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', botPolicy).allowed).toBe(
+      false,
+    );
+    expect(
+      checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', botPolicy)
+        .allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(
+        path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'),
+        'read',
+        botPolicy,
+      ).allowed,
+    ).toBe(false);
     expect(checkPathAccess('/etc/passwd', 'read', botPolicy).allowed).toBe(false);
 
     // Bot mode Seatbelt profile: readOnlyExtraPaths allow-read + deny-write emitted BEFORE hard denies
@@ -831,13 +833,19 @@ describe('ExecutionIsolator & Path ACL', () => {
 
     const botSkillsWriteDeny = botProfile.indexOf(`(deny file-write* (subpath "${realSkills}"))`);
     const botSkillsReadAllow = botProfile.indexOf(`(allow file-read* (subpath "${realSkills}"))`);
-    const botInternalDeny = botProfile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
-    const botPeerPrivDeny = botProfile.indexOf(`(deny file-read* file-write* (subpath "${realBetaPrivate}"))`);
+    const botInternalDeny = botProfile.indexOf(
+      `(deny file-read* file-write* (subpath "${realInternal}"))`,
+    );
+    const botPeerPrivDeny = botProfile.indexOf(
+      `(deny file-read* file-write* (subpath "${realBetaPrivate}"))`,
+    );
     const botSshDeny = botProfile.indexOf(`(deny file-read* (subpath "${path.resolve(sshDir)}"))`);
     const botKeychainsAllow = botProfile.indexOf(
       `(allow file-read* file-write* (subpath "${path.resolve(keychainsDir)}"))`,
     );
-    const botDocsDeny = botProfile.indexOf(`(deny file-read* (subpath "${path.resolve(documentsDir)}"))`);
+    const botDocsDeny = botProfile.indexOf(
+      `(deny file-read* (subpath "${path.resolve(documentsDir)}"))`,
+    );
     const botPasswdDeny = botProfile.indexOf('(deny file-read* (literal "/etc/passwd"))');
 
     expect(botSkillsWriteDeny).toBeGreaterThan(-1);
@@ -853,9 +861,9 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(botProfile.lastIndexOf(`(allow file-read* (subpath "${realSkills}"))`)).toBe(
       botSkillsReadAllow,
     );
-    expect(botProfile.lastIndexOf(`(allow file-read* (subpath "${path.resolve(sshDir)}"))`)).toBeLessThan(
-      botSshDeny,
-    );
+    expect(
+      botProfile.lastIndexOf(`(allow file-read* (subpath "${path.resolve(sshDir)}"))`),
+    ).toBeLessThan(botSshDeny);
 
     // Code Session mode: buildCodeSessionIsolationPolicy propagates readOnlyExtraPaths
     const codePolicy = buildCodeSessionIsolationPolicy({
@@ -878,20 +886,31 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(emptyCodePolicy.readOnlyExtraPaths).toBeUndefined();
 
     // Code Session mode: valid readOnlyExtraPaths readable, NEVER writable
-    expect(
-      checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'read', codePolicy).allowed,
-    ).toBe(true);
-    expect(
-      checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'write', codePolicy).allowed,
-    ).toBe(false);
+    expect(checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'read', codePolicy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(userSkillsDir, 'SKILL.md'), 'write', codePolicy).allowed).toBe(
+      false,
+    );
 
     // Code Session mode: hard denies (including workspace bots/) win over readOnlyExtraPaths
     expect(checkPathAccess(path.join(sshDir, 'id_rsa'), 'read', codePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', codePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', codePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', codePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', codePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', codePolicy).allowed).toBe(false);
+    expect(
+      checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'read', codePolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(keychainsDir, 'login.keychain-db'), 'write', codePolicy).allowed,
+    ).toBe(false);
+    expect(checkPathAccess(path.join(documentsDir, 'secret.txt'), 'read', codePolicy).allowed).toBe(
+      false,
+    );
+    expect(
+      checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', codePolicy)
+        .allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', codePolicy).allowed,
+    ).toBe(false);
     expect(checkPathAccess('/etc/passwd', 'read', codePolicy).allowed).toBe(false);
 
     // Code Session Seatbelt profile ordering
@@ -901,8 +920,12 @@ describe('ExecutionIsolator & Path ACL', () => {
     const codeBotsDeny = codeProfile.indexOf(
       `(deny file-read* file-write* (subpath "${fs.realpathSync(path.join(baseBotPolicy.workspaceRoot, 'bots'))}"))`,
     );
-    const codeInternalDeny = codeProfile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
-    const codeSshDeny = codeProfile.indexOf(`(deny file-read* (subpath "${path.resolve(sshDir)}"))`);
+    const codeInternalDeny = codeProfile.indexOf(
+      `(deny file-read* file-write* (subpath "${realInternal}"))`,
+    );
+    const codeSshDeny = codeProfile.indexOf(
+      `(deny file-read* (subpath "${path.resolve(sshDir)}"))`,
+    );
     const codePasswdDeny = codeProfile.indexOf('(deny file-read* (literal "/etc/passwd"))');
 
     expect(codeSkillsWriteDeny).toBeGreaterThan(-1);
@@ -911,13 +934,15 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(codeSkillsReadAllow).toBeLessThan(codeInternalDeny);
     expect(codeSkillsReadAllow).toBeLessThan(codeSshDeny);
     expect(codeSkillsReadAllow).toBeLessThan(codePasswdDeny);
-    expect(codeProfile).not.toContain(`(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`);
+    expect(codeProfile).not.toContain(
+      `(deny file-read* (subpath "${path.resolve(keychainsDir)}"))`,
+    );
     expect(codeProfile).toContain(
       `(allow file-read* file-write* (subpath "${path.resolve(keychainsDir)}"))`,
     );
-    expect(codeProfile.lastIndexOf(`(allow file-read* (subpath "${path.resolve(sshDir)}"))`)).toBeLessThan(
-      codeSshDeny,
-    );
+    expect(
+      codeProfile.lastIndexOf(`(allow file-read* (subpath "${path.resolve(sshDir)}"))`),
+    ).toBeLessThan(codeSshDeny);
     // In Seatbelt, readOnlyExtraPaths write-deny must appear AFTER /tmp and /var/folders allow-write
     const codeTmpAllow = codeProfile.indexOf('(allow file-write* (subpath "/var/folders"))');
     expect(codeSkillsWriteDeny).toBeGreaterThan(codeTmpAllow);
@@ -941,7 +966,9 @@ describe('ExecutionIsolator & Path ACL', () => {
         codePolicy,
       );
       try {
-        expect(() => execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' })).toThrow();
+        expect(() =>
+          execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' }),
+        ).toThrow();
       } finally {
         writeProbe.cleanup?.();
       }
@@ -1020,9 +1047,13 @@ describe('ExecutionIsolator & Path ACL', () => {
       }
     } finally {
       try {
-        execFileSync('/usr/bin/security', ['delete-generic-password', '-a', account, '-s', service], {
-          stdio: 'pipe',
-        });
+        execFileSync(
+          '/usr/bin/security',
+          ['delete-generic-password', '-a', account, '-s', service],
+          {
+            stdio: 'pipe',
+          },
+        );
       } catch {
         // The sandboxed delete should already have removed the throwaway item.
       }
@@ -1094,7 +1125,9 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(isHardDeniedPath(sharedSibling, codePolicy)).toBe(true);
     expect(isHardDeniedPath(symlinkToSharedPlan, codePolicy)).toBe(true);
     expect(isHardDeniedPath(symlinkToBot, codePolicy)).toBe(true);
-    expect(isHardDeniedPath(path.join(baseBotPolicy.botHomeDir, 'notes.md'), codePolicy)).toBe(true);
+    expect(isHardDeniedPath(path.join(baseBotPolicy.botHomeDir, 'notes.md'), codePolicy)).toBe(
+      true,
+    );
     expect(isHardDeniedPath(serviceFile, codePolicy)).toBe(true);
 
     // checkPathAccess with ONLY enabled skill dirs in readOnlyExtraPaths
@@ -1110,17 +1143,26 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(checkPathAccess(enabledSkillMd, 'read', cleanCodePolicy).allowed).toBe(true);
     expect(checkPathAccess(enabledSkillRef, 'read', cleanCodePolicy).allowed).toBe(true);
     expect(checkPathAccess(enabledSkillDir, 'read', cleanCodePolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'read', cleanCodePolicy).allowed).toBe(true);
+    expect(
+      checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'read', cleanCodePolicy).allowed,
+    ).toBe(true);
     expect(checkPathAccess(enabledSkillMd, 'write', cleanCodePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(enabledSkillDir, 'new.md'), 'write', cleanCodePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'write', cleanCodePolicy).allowed).toBe(false);
+    expect(
+      checkPathAccess(path.join(enabledSkillDir, 'new.md'), 'write', cleanCodePolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(linkedSkillDir, 'SKILL.md'), 'write', cleanCodePolicy).allowed,
+    ).toBe(false);
 
     // Disabled workspace skill, shared sibling, escaping symlinks, bots, services stay denied
     expect(checkPathAccess(disabledSkillMd, 'read', cleanCodePolicy).allowed).toBe(false);
     expect(checkPathAccess(sharedSibling, 'read', cleanCodePolicy).allowed).toBe(false);
     expect(checkPathAccess(symlinkToSharedPlan, 'read', cleanCodePolicy).allowed).toBe(false);
     expect(checkPathAccess(symlinkToBot, 'read', cleanCodePolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', cleanCodePolicy).allowed).toBe(false);
+    expect(
+      checkPathAccess(path.join(baseBotPolicy.botHomeDir, 'notes.md'), 'read', cleanCodePolicy)
+        .allowed,
+    ).toBe(false);
     expect(checkPathAccess(serviceFile, 'read', cleanCodePolicy).allowed).toBe(false);
 
     // Seatbelt profile ordering: enabled workspace skill re-allow appears AFTER shared deny and BEFORE ~/.ssh & appInternalRoot denies
@@ -1128,11 +1170,17 @@ describe('ExecutionIsolator & Path ACL', () => {
     const realShared = fs.realpathSync(baseBotPolicy.sharedDir);
     const realSkillDir = fs.realpathSync(enabledSkillDir);
     const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
-    const sharedDenyIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realShared}"))`);
+    const sharedDenyIdx = profile.indexOf(
+      `(deny file-read* file-write* (subpath "${realShared}"))`,
+    );
     const skillAllowIdx = profile.lastIndexOf(`(allow file-read* (subpath "${realSkillDir}"))`);
     const skillWriteDenyIdx = profile.lastIndexOf(`(deny file-write* (subpath "${realSkillDir}"))`);
-    const internalDenyIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
-    const sshDenyIdx = profile.indexOf(`(deny file-read* (subpath "${path.resolve(path.join(os.homedir(), '.ssh'))}"))`);
+    const internalDenyIdx = profile.indexOf(
+      `(deny file-read* file-write* (subpath "${realInternal}"))`,
+    );
+    const sshDenyIdx = profile.indexOf(
+      `(deny file-read* (subpath "${path.resolve(path.join(os.homedir(), '.ssh'))}"))`,
+    );
 
     expect(sharedDenyIdx).toBeGreaterThan(-1);
     expect(skillAllowIdx).toBeGreaterThan(sharedDenyIdx);
@@ -1140,11 +1188,15 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(skillAllowIdx).toBeLessThan(sshDenyIdx);
     expect(skillAllowIdx).toBeLessThan(internalDenyIdx);
     expect(profile).toContain(`(allow file-read-metadata (literal "${realShared}"))`);
-    expect(profile).toContain(`(allow file-read-metadata (literal "${path.join(realShared, 'skills')}"))`);
+    expect(profile).toContain(
+      `(allow file-read-metadata (literal "${path.join(realShared, 'skills')}"))`,
+    );
 
     // Poisoned policy does NOT emit subpath allow for shared/ or shared/skills/ or bots/ or services/
     const poisonedProfile = buildSeatbeltProfile(codePolicy);
-    expect(poisonedProfile.lastIndexOf(`(allow file-read* (subpath "${realShared}"))`)).toBeLessThan(
+    expect(
+      poisonedProfile.lastIndexOf(`(allow file-read* (subpath "${realShared}"))`),
+    ).toBeLessThan(
       poisonedProfile.indexOf(`(deny file-read* file-write* (subpath "${realShared}"))`),
     );
 
@@ -1155,7 +1207,10 @@ describe('ExecutionIsolator & Path ACL', () => {
       // 1. realpath + cat + ls succeed on enabled Workspace Skill dir/files
       const readProbe = isolator.wrapSpawn(
         '/bin/sh',
-        ['-c', `cat "${enabledSkillMd}" && cat "${enabledSkillRef}" && ls "${enabledSkillDir}" > /dev/null`],
+        [
+          '-c',
+          `cat "${enabledSkillMd}" && cat "${enabledSkillRef}" && ls "${enabledSkillDir}" > /dev/null`,
+        ],
         cleanCodePolicy,
       );
       try {
@@ -1168,11 +1223,16 @@ describe('ExecutionIsolator & Path ACL', () => {
       // 2. Node fs.realpathSync succeeds on enabled Workspace Skill file (was EPERM before)
       const realpathProbe = isolator.wrapSpawn(
         process.execPath,
-        ['-e', `const fs = require('node:fs'); console.log(fs.realpathSync(${JSON.stringify(enabledSkillMd)}));`],
+        [
+          '-e',
+          `const fs = require('node:fs'); console.log(fs.realpathSync(${JSON.stringify(enabledSkillMd)}));`,
+        ],
         cleanCodePolicy,
       );
       try {
-        const out = execFileSync(realpathProbe.command, realpathProbe.args, { encoding: 'utf8' }).trim();
+        const out = execFileSync(realpathProbe.command, realpathProbe.args, {
+          encoding: 'utf8',
+        }).trim();
         expect(out).toBe(fs.realpathSync(enabledSkillMd));
       } finally {
         realpathProbe.cleanup?.();
@@ -1348,7 +1408,9 @@ describe('ExecutionIsolator & Path ACL', () => {
 
       const secretProbe = isolator.wrapSpawn('/bin/cat', [realToken], botPolicy);
       try {
-        expect(() => execFileSync(secretProbe.command, secretProbe.args, { stdio: 'pipe' })).toThrow();
+        expect(() =>
+          execFileSync(secretProbe.command, secretProbe.args, { stdio: 'pipe' }),
+        ).toThrow();
       } finally {
         secretProbe.cleanup?.();
       }
@@ -1359,7 +1421,9 @@ describe('ExecutionIsolator & Path ACL', () => {
         botPolicy,
       );
       try {
-        expect(() => execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' })).toThrow();
+        expect(() =>
+          execFileSync(writeProbe.command, writeProbe.args, { stdio: 'pipe' }),
+        ).toThrow();
       } finally {
         writeProbe.cleanup?.();
       }
@@ -1386,10 +1450,18 @@ describe('ExecutionIsolator & Path ACL', () => {
       readOnlyWorktreePaths: [projectDir],
     });
 
-    expect(checkPathAccess(path.join(scratchDir, 'notes.md'), 'write', agentPolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(sharedDir, 'report.md'), 'write', agentPolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'read', agentPolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'write', agentPolicy).allowed).toBe(false);
+    expect(checkPathAccess(path.join(scratchDir, 'notes.md'), 'write', agentPolicy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(sharedDir, 'report.md'), 'write', agentPolicy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'read', agentPolicy).allowed).toBe(
+      true,
+    );
+    expect(checkPathAccess(path.join(projectDir, 'README.md'), 'write', agentPolicy).allowed).toBe(
+      false,
+    );
     expect(checkPathAccess(botPrivateSecret, 'read', agentPolicy).allowed).toBe(false);
     expect(checkPathAccess(tokenPath, 'read', agentPolicy).allowed).toBe(false);
 
@@ -1410,7 +1482,9 @@ describe('ExecutionIsolator & Path ACL', () => {
         agentPolicy,
       );
       try {
-        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe('repo-readme\n');
+        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe(
+          'repo-readme\n',
+        );
       } finally {
         okProbe.cleanup?.();
       }
@@ -1422,7 +1496,9 @@ describe('ExecutionIsolator & Path ACL', () => {
       ]) {
         const denyProbe = isolator.wrapSpawn('/bin/sh', ['-c', cmd], agentPolicy);
         try {
-          expect(() => execFileSync(denyProbe.command, denyProbe.args, { stdio: 'pipe' })).toThrow();
+          expect(() =>
+            execFileSync(denyProbe.command, denyProbe.args, { stdio: 'pipe' }),
+          ).toThrow();
         } finally {
           denyProbe.cleanup?.();
         }
@@ -1558,9 +1634,20 @@ describe('ExecutionIsolator & Path ACL', () => {
       expect(checkPathAccess(readOnlyFile, 'write', policy).allowed).toBe(false);
       expect(checkPathAccess(readOnlyFile, 'read', policy).allowed).toBe(true);
       expect(checkPathAccess(userAgentsSkill, 'write', policy).allowed).toBe(false);
-      expect(checkPathAccess(path.join(os.homedir(), '.ssh', 'id_rsa'), 'read', policy).allowed).toBe(false);
-      expect(checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', policy).allowed).toBe(false);
-      expect(checkPathAccess(path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'), 'read', policy).allowed).toBe(false);
+      expect(
+        checkPathAccess(path.join(os.homedir(), '.ssh', 'id_rsa'), 'read', policy).allowed,
+      ).toBe(false);
+      expect(
+        checkPathAccess(path.join(baseBotPolicy.appInternalRoot, 'daemon.token'), 'read', policy)
+          .allowed,
+      ).toBe(false);
+      expect(
+        checkPathAccess(
+          path.join(baseBotPolicy.otherBotPrivateDirs[0]!, 'secret.txt'),
+          'read',
+          policy,
+        ).allowed,
+      ).toBe(false);
       expect(checkPathAccess(sshEscape, 'read', policy).allowed).toBe(false);
       expect(checkPathAccess(dbEscape, 'read', policy).allowed).toBe(false);
 
@@ -1569,8 +1656,12 @@ describe('ExecutionIsolator & Path ACL', () => {
       const realProvider = fs.realpathSync(providerDir);
       const realInternal = fs.realpathSync(baseBotPolicy.appInternalRoot);
       const realSsh = path.resolve(os.homedir(), '.ssh');
-      const allowProviderIdx = profile.indexOf(`(allow file-read* file-write* (subpath "${realProvider}"))`);
-      const denyInternalIdx = profile.indexOf(`(deny file-read* file-write* (subpath "${realInternal}"))`);
+      const allowProviderIdx = profile.indexOf(
+        `(allow file-read* file-write* (subpath "${realProvider}"))`,
+      );
+      const denyInternalIdx = profile.indexOf(
+        `(deny file-read* file-write* (subpath "${realInternal}"))`,
+      );
       const denySshIdx = profile.indexOf(`(deny file-read* (subpath "${realSsh}"))`);
       expect(allowProviderIdx).toBeGreaterThan(-1);
       expect(allowProviderIdx).toBeLessThan(denyInternalIdx);
@@ -1587,8 +1678,12 @@ describe('ExecutionIsolator & Path ACL', () => {
       readOnlyWorktreePaths: [],
       providerReadWritePaths: ['~/.gemini'],
     });
-    expect(checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'write', tildePolicy).allowed).toBe(true);
-    expect(checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'read', tildePolicy).allowed).toBe(true);
+    expect(
+      checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'write', tildePolicy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess('~/.gemini/antigravity-cli/brain/test.md', 'read', tildePolicy).allowed,
+    ).toBe(true);
     expect(checkPathAccess('~/.ssh/id_rsa', 'read', tildePolicy).allowed).toBe(false);
 
     // Guarded write + read works inside providerDir
@@ -1615,7 +1710,9 @@ describe('ExecutionIsolator & Path ACL', () => {
         codePolicy,
       );
       try {
-        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe('seatbelt-ok');
+        expect(execFileSync(okProbe.command, okProbe.args, { encoding: 'utf8' })).toBe(
+          'seatbelt-ok',
+        );
       } finally {
         okProbe.cleanup?.();
       }
@@ -1626,7 +1723,9 @@ describe('ExecutionIsolator & Path ACL', () => {
         codePolicy,
       );
       try {
-        expect(() => execFileSync(denySshProbe.command, denySshProbe.args, { stdio: 'pipe' })).toThrow();
+        expect(() =>
+          execFileSync(denySshProbe.command, denySshProbe.args, { stdio: 'pipe' }),
+        ).toThrow();
       } finally {
         denySshProbe.cleanup?.();
       }

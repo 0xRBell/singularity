@@ -143,7 +143,9 @@ describe('GitWorktreeService & /projects routes', () => {
       status: 400,
     });
 
-    await expect(service.normalizeRepoRoot(path.join(tempRoot, 'does-not-exist'))).rejects.toMatchObject({
+    await expect(
+      service.normalizeRepoRoot(path.join(tempRoot, 'does-not-exist')),
+    ).rejects.toMatchObject({
       code: 'PATH_NOT_FOUND',
       status: 400,
     });

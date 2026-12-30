@@ -11,7 +11,11 @@ function rewriteDevOriginHeader(proxyReq: {
   setHeader(name: string, value: string): void;
 }): void {
   const rawOrigin = proxyReq.getHeader('origin');
-  const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : typeof rawOrigin === 'string' ? rawOrigin : null;
+  const origin = Array.isArray(rawOrigin)
+    ? rawOrigin[0]
+    : typeof rawOrigin === 'string'
+      ? rawOrigin
+      : null;
   if (origin && allowedDevOrigins.has(origin.trim().replace(/\/+$/, ''))) {
     proxyReq.setHeader('origin', daemonTarget);
   }

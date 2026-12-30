@@ -174,9 +174,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     });
 
     expect(InitializeWorkspaceInputSchema.safeParse({ rootPath: '   ' }).success).toBe(false);
-    expect(
-      InitializeWorkspaceInputSchema.safeParse({ rootPath: '/tmp/bad\0path' }).success,
-    ).toBe(false);
+    expect(InitializeWorkspaceInputSchema.safeParse({ rootPath: '/tmp/bad\0path' }).success).toBe(
+      false,
+    );
   });
 
   it('validates DaemonConfig defaults matching ~/.singularity/config.json', () => {
@@ -294,9 +294,10 @@ describe('@singularity/contracts Phase 1 schemas', () => {
   });
 
   it('validates Conversation, Message, MessageBlock union, and rejects blank messages', () => {
-    expect(
-      CreateConversationInputSchema.parse({ kind: 'direct_chat', botId: 'bot_1' }),
-    ).toEqual({ kind: 'direct_chat', botId: 'bot_1' });
+    expect(CreateConversationInputSchema.parse({ kind: 'direct_chat', botId: 'bot_1' })).toEqual({
+      kind: 'direct_chat',
+      botId: 'bot_1',
+    });
 
     expect(SendMessageInputSchema.safeParse({ contentMd: '   \n\t  ' }).success).toBe(false);
     expect(SendMessageInputSchema.parse({ contentMd: 'Hello!' })).toEqual({
@@ -802,12 +803,15 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       ...project,
       worktrees: [worktree],
     });
-    expect(ListProjectsResponseSchema.parse({ projects: [projectWithWts] }).projects).toHaveLength(1);
+    expect(ListProjectsResponseSchema.parse({ projects: [projectWithWts] }).projects).toHaveLength(
+      1,
+    );
     expect(ListWorktreesResponseSchema.parse({ worktrees: [worktree] }).worktrees).toHaveLength(1);
 
-    expect(
-      RegisterProjectInputSchema.parse({ path: '  /repos/app  ', name: '  app  ' }),
-    ).toEqual({ path: '/repos/app', name: 'app' });
+    expect(RegisterProjectInputSchema.parse({ path: '  /repos/app  ', name: '  app  ' })).toEqual({
+      path: '/repos/app',
+      name: 'app',
+    });
     expect(RegisterProjectInputSchema.safeParse({ path: '/bad\0path' }).success).toBe(false);
     expect(RegisterProjectInputSchema.safeParse({ path: '   ' }).success).toBe(false);
 
@@ -936,9 +940,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(
       UpdateCodeSessionInputSchema.parse({ linkedConversationId: null }).linkedConversationId,
     ).toBeNull();
-    expect(
-      UpdateCodeSessionInputSchema.safeParse({ linkedConversationId: 'conv_1' }).success,
-    ).toBe(false);
+    expect(UpdateCodeSessionInputSchema.safeParse({ linkedConversationId: 'conv_1' }).success).toBe(
+      false,
+    );
 
     expect(summary.lastTurnStatus).toBeNull();
     for (const st of ['completed', 'interrupted', 'failed'] as const) {
@@ -987,9 +991,10 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       SendCodeMessageInputSchema.parse({ contentMd: '  Continue  ', writeWorktreeIds: ['wt_1'] }),
     ).toEqual({ contentMd: 'Continue', writeWorktreeIds: ['wt_1'] });
     expect(SendCodeMessageInputSchema.safeParse({ contentMd: '   ' }).success).toBe(false);
-    expect(
-      SendCodeMessageInputSchema.parse({ contentMd: '', attachmentIds: ['att_1'] }),
-    ).toEqual({ contentMd: '', attachmentIds: ['att_1'] });
+    expect(SendCodeMessageInputSchema.parse({ contentMd: '', attachmentIds: ['att_1'] })).toEqual({
+      contentMd: '',
+      attachmentIds: ['att_1'],
+    });
     expect(
       CreateCodeSessionInputSchema.parse({
         prompt: '',
@@ -1098,10 +1103,21 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       services: [],
       files: [],
       projects: [
-        { id: 'proj_1', name: 'singularity', rootPath: '/repos/singularity', defaultBranch: 'main' },
+        {
+          id: 'proj_1',
+          name: 'singularity',
+          rootPath: '/repos/singularity',
+          defaultBranch: 'main',
+        },
       ],
       codeSessions: [
-        { id: 'cs_1', title: 'Fix auth', slug: 'fix-auth', status: 'active', projectIds: ['proj_1'] },
+        {
+          id: 'cs_1',
+          title: 'Fix auth',
+          slug: 'fix-auth',
+          status: 'active',
+          projectIds: ['proj_1'],
+        },
       ],
     });
     expect(searchWithCode.projects).toHaveLength(1);
@@ -1488,7 +1504,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(WorkspaceSettingsSchema.parse({}).codeSpawnPause).toBe(8);
     expect(ApprovalCategorySchema.parse('code_split')).toBe('code_split');
     expect(ApprovalCategorySchema.parse('code_spawn_continue')).toBe('code_spawn_continue');
-    expect(WsEventTypeSchema.parse('code_session.child_spawned')).toBe('code_session.child_spawned');
+    expect(WsEventTypeSchema.parse('code_session.child_spawned')).toBe(
+      'code_session.child_spawned',
+    );
     expect(WsEventTypeSchema.parse('code_session.counterpart_message')).toBe(
       'code_session.counterpart_message',
     );
@@ -1582,14 +1600,20 @@ describe('@singularity/contracts Phase 1 schemas', () => {
 
     expect(selectParentPrimaryPullRequest([], null, null, [])).toBeNull();
     expect(
-      selectParentPrimaryPullRequest([parentOpen], { host: 'github.com', owner: 'acme', repo: 'app', number: 1 }, null, [
-        descendantConflict,
-      ])?.number,
+      selectParentPrimaryPullRequest(
+        [parentOpen],
+        { host: 'github.com', owner: 'acme', repo: 'app', number: 1 },
+        null,
+        [descendantConflict],
+      )?.number,
     ).toBe(1);
-    expect(selectParentPrimaryPullRequest([parentOpen], null, null, [descendantConflict])?.number).toBe(1);
-    expect(selectParentPrimaryPullRequest([], null, null, [descendantFailing, descendantConflict])?.number).toBe(
-      2,
-    );
+    expect(
+      selectParentPrimaryPullRequest([parentOpen], null, null, [descendantConflict])?.number,
+    ).toBe(1);
+    expect(
+      selectParentPrimaryPullRequest([], null, null, [descendantFailing, descendantConflict])
+        ?.number,
+    ).toBe(2);
   });
 
   it('validates unified workbench & Bot-managed autonomous SDLC contracts (M1)', () => {
@@ -1598,9 +1622,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(WorkspaceSettingsSchema.parse({}).botAutonomousCycleLimit).toBe(6);
     expect(WorkspaceSettingsSchema.safeParse({ botAutonomousCycleLimit: 0 }).success).toBe(false);
     expect(WorkspaceSettingsSchema.safeParse({ botAutonomousCycleLimit: 51 }).success).toBe(false);
-    expect(WorkspaceSettingsSchema.parse({ botAutonomousCycleLimit: 12 }).botAutonomousCycleLimit).toBe(
-      12,
-    );
+    expect(
+      WorkspaceSettingsSchema.parse({ botAutonomousCycleLimit: 12 }).botAutonomousCycleLimit,
+    ).toBe(12);
     expect(WorkspaceSettingsSchema.parse({}).autoVacuumMergedPullRequests).toBe(true);
     expect(WorkspaceSettingsSchema.parse({}).agentIdleVacuumHours).toBe(24);
     expect(WorkspaceSettingsSchema.safeParse({ agentIdleVacuumHours: -1 }).success).toBe(false);
@@ -2002,12 +2026,10 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       ok: true,
       expiresAt: now,
     });
-    expect(
-      AuthSessionResultSchema.safeParse({ ok: false, expiresAt: now }).success,
-    ).toBe(false);
-    expect(
-      AuthSessionResultSchema.safeParse({ ok: true, expiresAt: 'not-a-date' }).success,
-    ).toBe(false);
+    expect(AuthSessionResultSchema.safeParse({ ok: false, expiresAt: now }).success).toBe(false);
+    expect(AuthSessionResultSchema.safeParse({ ok: true, expiresAt: 'not-a-date' }).success).toBe(
+      false,
+    );
 
     const status = AuthStatusResponseSchema.parse({
       authenticated: true,
@@ -2051,8 +2073,8 @@ describe('@singularity/contracts Phase 1 schemas', () => {
       createdAt: now,
       updatedAt: now,
     });
-    expect(
-      WorkspaceSettingsUpdatedPayloadSchema.parse({ workspace }).workspace.id,
-    ).toBe('ws_default');
+    expect(WorkspaceSettingsUpdatedPayloadSchema.parse({ workspace }).workspace.id).toBe(
+      'ws_default',
+    );
   });
 });

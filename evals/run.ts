@@ -77,7 +77,8 @@ export async function runScorecard(): Promise<ScorecardReport> {
   }
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
   runScorecard()
@@ -89,7 +90,7 @@ if (isDirectRun) {
       process.exitCode = report.tasks.every((task) => task.success) ? 0 : 1;
     })
     .catch((error: unknown) => {
-      console.error(error instanceof Error ? error.stack ?? error.message : error);
+      console.error(error instanceof Error ? (error.stack ?? error.message) : error);
       process.exitCode = 1;
     });
 }

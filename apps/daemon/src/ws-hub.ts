@@ -133,10 +133,7 @@ export class WsHub {
         const parsed = WsClientFrameSchema.safeParse(JSON.parse(raw.toString('utf8')));
         if (!parsed.success) return;
         if (parsed.data.type === 'ping') {
-          this.safeSend(
-            client,
-            JSON.stringify({ type: 'pong', ts: new Date().toISOString() }),
-          );
+          this.safeSend(client, JSON.stringify({ type: 'pong', ts: new Date().toISOString() }));
           return;
         }
         if (parsed.data.type === 'subscribe_service_logs') {

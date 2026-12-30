@@ -152,9 +152,7 @@ function waitForWsEvent(
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
         reject(
-          new Error(
-            `Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`,
-          ),
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
         );
       }
     }, 15);
@@ -321,8 +319,7 @@ describe('Milestone 2 — Daemon Interleaving, Finalization & Resume', () => {
     await waitForWsEvent(
       wsConn!.events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId?: string }).turnId === sendRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId?: string }).turnId === sendRes.turnId,
     );
 
     const persisted = await storage.repos.messages.getById(sendRes.assistantMessage.id);
@@ -401,7 +398,13 @@ describe('Milestone 2 — Daemon Interleaving, Finalization & Resume', () => {
     expect(payload.message?.status).toBe('interrupted');
     expect(payload.message?.blocks).toEqual([
       { kind: 'text', text: 'Starting work.' },
-      { kind: 'tool_call', callId: 'call_done', name: 'read_file', status: 'completed', output: 'ok' },
+      {
+        kind: 'tool_call',
+        callId: 'call_done',
+        name: 'read_file',
+        status: 'completed',
+        output: 'ok',
+      },
       { kind: 'tool_call', callId: 'call_inflight', name: 'run_shell', status: 'cancelled' },
     ]);
 
@@ -445,8 +448,7 @@ describe('Milestone 2 — Daemon Interleaving, Finalization & Resume', () => {
     const failedEv = await waitForWsEvent(
       wsConn!.events,
       (e) =>
-        e.type === 'turn.failed' &&
-        (e.payload as { turnId?: string }).turnId === sendRes.turnId,
+        e.type === 'turn.failed' && (e.payload as { turnId?: string }).turnId === sendRes.turnId,
     );
     const failedPayload = failedEv.payload as { error: string; message?: Message };
     expect(failedPayload.error).not.toContain('sk-super-secret-value-999');
@@ -670,8 +672,7 @@ describe('Milestone 2 — Daemon Interleaving, Finalization & Resume', () => {
     await waitForWsEvent(
       wsConn!.events,
       (e) =>
-        e.type === 'turn.failed' &&
-        (e.payload as { turnId?: string }).turnId === sendRes.turnId,
+        e.type === 'turn.failed' && (e.payload as { turnId?: string }).turnId === sendRes.turnId,
     );
 
     const retryRes = await api<{ assistantMessage: Message; turnId: string }>(
@@ -779,14 +780,10 @@ describe('Milestone 2 — Daemon Interleaving, Finalization & Resume', () => {
     await waitForWsEvent(
       wsConn!.events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId?: string }).turnId === sendRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId?: string }).turnId === sendRes.turnId,
     );
 
-    const reviewerDm = await storage.repos.conversations.findDirectChat(
-      workspace.id,
-      reviewer.id,
-    );
+    const reviewerDm = await storage.repos.conversations.findDirectChat(workspace.id, reviewer.id);
     expect(reviewerDm).not.toBeNull();
 
     const reviewerMsgs = await storage.repos.messages.listByConversation(reviewerDm!.id);

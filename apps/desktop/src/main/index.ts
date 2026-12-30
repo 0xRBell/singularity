@@ -37,8 +37,7 @@ let isQuitting = false;
 let healthPollTimer: ReturnType<typeof setInterval> | null = null;
 
 function readLocalDaemonToken(): string | null {
-  const internalRoot =
-    process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
+  const internalRoot = process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
   const tokenPath = path.join(internalRoot, 'daemon.token');
 
   try {
@@ -115,10 +114,7 @@ async function seedCookieForWindow(
   });
 }
 
-async function loadOfflinePage(
-  win: BrowserWindow,
-  errorMessage?: string | null,
-): Promise<void> {
+async function loadOfflinePage(win: BrowserWindow, errorMessage?: string | null): Promise<void> {
   if (win.isDestroyed()) return;
   windowShowingOffline = true;
   workbenchLoaded = false;
@@ -151,8 +147,7 @@ async function loadWorkbenchInWindow(
     await win.loadURL(getTargetWorkbenchUrl(port));
     return { ok: true };
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to load Singularity workbench.';
+    const message = err instanceof Error ? err.message : 'Failed to load Singularity workbench.';
     await loadOfflinePage(win, message);
     return { ok: false, error: message };
   }
@@ -442,9 +437,7 @@ app.whenReady().then(async () => {
     }
     tray?.update({ daemonOnline: false, daemonMode: 'starting' });
     const alreadyHealthy = await daemonManager.checkHealth();
-    const status = alreadyHealthy
-      ? daemonManager.getStatus()
-      : await daemonManager.restart();
+    const status = alreadyHealthy ? daemonManager.getStatus() : await daemonManager.restart();
     tray?.update({ daemonOnline: status.online, daemonMode: status.mode });
     if (status.online) {
       void daemonSync?.refreshNow();
@@ -527,8 +520,7 @@ app.whenReady().then(async () => {
       }
       const token = readLocalDaemonToken();
       if (!token) return false;
-      const safeName =
-        path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
+      const safeName = path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
       const res = await fetch(
         `${getDaemonBaseUrl()}/api/v1/attachments/${encodeURIComponent(attachmentId)}`,
         {
@@ -536,10 +528,7 @@ app.whenReady().then(async () => {
         },
       );
       if (!res.ok) return false;
-      const tempPath = path.join(
-        os.tmpdir(),
-        `singularity-attachment-${attachmentId}-${safeName}`,
-      );
+      const tempPath = path.join(os.tmpdir(), `singularity-attachment-${attachmentId}-${safeName}`);
       fs.writeFileSync(tempPath, Buffer.from(await res.arrayBuffer()));
       const opened = await shell.openPath(tempPath);
       return opened === '';

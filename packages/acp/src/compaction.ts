@@ -143,12 +143,7 @@ export function parseCompactionSignal(params: unknown): CompactionSignal | null 
     kind === 'compaction_update' ? (statusPhase ?? kindPhase) : (kindPhase ?? statusPhase);
   if (!phase) return null;
 
-  const summary = firstString(update, [
-    'summary_preview',
-    'summaryPreview',
-    'summary',
-    'text',
-  ]);
+  const summary = firstString(update, ['summary_preview', 'summaryPreview', 'summary', 'text']);
   const error = firstString(update, ['error', 'message', 'reason']);
   return {
     phase,

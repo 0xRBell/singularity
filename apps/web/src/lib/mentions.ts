@@ -36,10 +36,7 @@ export type MentionTextSegment = MentionPlainSegment | MentionBotSegment;
  * Detects an active `@query` mention token immediately before `cursorPos`
  * when preceded by start-of-string or whitespace/punctuation (never email prefixes).
  */
-export function findMentionTrigger(
-  text: string,
-  cursorPos: number,
-): MentionTriggerMatch | null {
+export function findMentionTrigger(text: string, cursorPos: number): MentionTriggerMatch | null {
   const clamped = Math.max(0, Math.min(cursorPos, text.length));
   const before = text.slice(0, clamped);
   const match = before.match(/(?:^|[\s([{"'])@([a-zA-Z0-9_-]*)$/);

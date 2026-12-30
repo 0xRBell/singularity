@@ -161,8 +161,7 @@ export function flattenCodeSessionRail(
     const expanded = kids.length > 0 && opts.expandedIds.has(session.id);
     const parent =
       session.parentCodeSessionId != null ? byId.get(session.parentCodeSessionId) : undefined;
-    const parentBadge =
-      !opts.archived && parent?.status === 'archived' ? parent.title : null;
+    const parentBadge = !opts.archived && parent?.status === 'archived' ? parent.title : null;
     rows.push({
       session,
       depth,
@@ -175,7 +174,9 @@ export function flattenCodeSessionRail(
     }
   };
 
-  for (const session of inProject.filter(isTopLevel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+  for (const session of inProject
+    .filter(isTopLevel)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
     walk(session, 0);
   }
   return rows;
@@ -318,7 +319,8 @@ export function editedSplitPayload(children: readonly SpawnChildSpec[]): {
       const baseBranch = child.baseBranch?.trim();
       const branch = child.branch?.trim();
       const providerProfileId = child.providerProfileId?.trim();
-      const model = child.model != null && child.model.trim() !== '' ? child.model.trim() : undefined;
+      const model =
+        child.model != null && child.model.trim() !== '' ? child.model.trim() : undefined;
       const effort =
         child.effort != null && child.effort.trim() !== '' ? child.effort.trim() : undefined;
       const skills =

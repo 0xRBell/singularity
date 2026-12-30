@@ -1,7 +1,7 @@
 # Shift-Left Mechanical Gates (`pnpm gate`)
 
 **One-liner:** Root tooling (`eslint.config.mjs`, `.prettierrc.json`, `knip.json`, `lefthook.yml`) owns fast static lint, formatting, and dead-code enforcement; `tests/architecture/` owns executable Vitest architectural fitness checks encoding `AGENTS.md` and ADRs; `scripts/gates/` owns harness-agnostic pre-edit, post-edit, spec-readiness, and stop gates wired identically into Claude Code, Antigravity, git hooks, and CI.
-**Status:** Ready
+**Status:** Implemented
 **Depends on:** PR `#58` (`feat(daemon,web,desktop): serve standalone web UI from daemon and shrink Electron to thin shell`, migrating renderer UI to `apps/web` / `@singularity/web`).
 **References:** [`AGENTS.md`](../AGENTS.md), [`GLOSSARY.md`](../GLOSSARY.md), [`ADR-0001`](../docs/adr/0001-decoupled-local-daemon.md), [`ADR-0003`](../docs/adr/0003-swappable-storage-and-filesystem-boundary.md), [`ADR-0021`](../docs/adr/0021-daemon-served-web-ui-and-cookie-session-auth.md), [`ADR-0023`](../docs/adr/0023-mechanical-shift-left-gates.md).
 
@@ -25,7 +25,8 @@
 3. **Svelte 5 runes mechanical enforcement:** ESLint (`eslint-plugin-svelte` + `typescript-eslint`) fails on Svelte 4 legacy syntax (`export let`, `$:`, `<slot>`, `createEventDispatcher`) across all `.svelte` files in `apps/web` and `apps/desktop`.
 4. **Executable architectural fitness (`pnpm gate:arch`, Vitest, target `<2s`):** Fails automatically on any of the following violations:
    - **SQLite isolation (ADR-0003):** Any import or `require` of `better-sqlite3` outside `packages/storage/**`.
-   - **Headless daemon isolation (ADR-0001):** Any import or `require` of `electron` inside `apps/daemon/**`, `apps/cli/**`, or `packages/**`.
+   - **Headless daemon & standalone web isolation (ADR-0001, ADR-0021):** Any import or `require` of `electron` inside `apps/daemon/**`, `apps/web/**`, `apps/cli/**`, or `packages/**`.
+   - **Desktop bridge isolation (ADR-0021):** Any direct reference to `window.singularity` in `apps/web/src/**` outside `apps/web/src/lib/desktop-bridge.ts` (and its tests).
    - **Contracts zero internal deps:** Any import of `@singularity/*` inside `packages/contracts/**`.
    - **Acyclic dependency graph:** Any cycle in workspace package dependencies (`package.json`) or static runtime TypeScript module import graphs across `packages/*/src` and `apps/*/src` (parsed via the TypeScript compiler API, ignoring `import type` / `export type` references).
    - **Secret hygiene:** No HTTP route handler in `apps/daemon/src/routes/**` serializes raw `daemon.token` file contents or raw `secretStore.get(...)` return values in responses; no ACP subprocess spawner in `packages/acp/src/**` spreads unfiltered `process.env` into agent child processes without passing through the explicit env sanitizer.
@@ -59,7 +60,7 @@
 | --- | --- | --- |
 | `lint` | `eslint --cache --cache-location .cache/eslint .` | Unified TS + Svelte 5 lint (`<3s` warm) |
 | `lint:fix` | `eslint --cache --cache-location .cache/eslint --fix .` | Auto-fix safe lint issues |
-| `format` | `prettier --write .` | Format TS, JS, Svelte, JSON, MD |
+| `format` | `prettier --write .` | Format TS, JS, Svelte, JSON, CSS, HTML, YAML (`.md` excluded via `.prettierignore`) |
 | `format:check` | `prettier --check .` | Verify formatting with zero mutations |
 | `gate:arch` | `vitest run --config tests/architecture/vitest.config.ts` | Executable architectural fitness tests (`<2s`) |
 | `gate:spec` | `node scripts/gates/spec-check.mjs` | Validate active specs in `designs/*.md` (`<200ms`) |

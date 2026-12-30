@@ -94,7 +94,9 @@
   {/if}
 
   {#if filesStore.selectedPath}
-    <div class="flex min-h-0 flex-1 flex-col rounded-xl border border-base-content/7 bg-base-100/80">
+    <div
+      class="flex min-h-0 flex-1 flex-col rounded-xl border border-base-content/7 bg-base-100/80"
+    >
       <div class="flex items-center justify-between gap-2 border-b border-base-content/6 px-3 py-2">
         <button
           type="button"
@@ -147,7 +149,9 @@
         </div>
       </div>
 
-      <div class="flex items-center justify-between gap-2 border-b border-base-content/6 px-3 py-1.5">
+      <div
+        class="flex items-center justify-between gap-2 border-b border-base-content/6 px-3 py-1.5"
+      >
         <span class="font-mono-tabular truncate text-[11px] text-base-content/75">
           {filesStore.selectedPath}
         </span>
@@ -181,8 +185,8 @@
           ></textarea>
         {:else}
           <pre
-            class="font-mono-tabular min-h-0 flex-1 overflow-auto p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-words text-base-content/85 select-text"
-          >{filesStore.activeFile.content || '(empty file)'}</pre>
+            class="font-mono-tabular min-h-0 flex-1 overflow-auto p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-words text-base-content/85 select-text">{filesStore
+              .activeFile.content || '(empty file)'}</pre>
           {#if filesStore.activeFile.truncated}
             <div class="border-t border-base-content/6 px-3 py-1.5 text-[10px] text-warning">
               Preview truncated at 512 KB (read-only).
@@ -192,7 +196,9 @@
       {/if}
     </div>
   {:else}
-    <div class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-base-content/7 bg-base-100/75 p-2">
+    <div
+      class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-base-content/7 bg-base-100/75 p-2"
+    >
       {#if filesStore.loadingTree && filesStore.entries.length === 0}
         <div class="flex items-center justify-center py-8 text-[12px] text-base-content/50">
           <span class="loading loading-spinner loading-xs mr-2 text-primary"></span>
@@ -216,8 +222,8 @@
 
     <p class="mt-2 px-1 text-[10px] leading-relaxed text-base-content/45">
       <Lock class="mr-1 inline h-2.5 w-2.5 text-warning" />
-      <span class="font-mono-tabular">private/</span> directories are visible to you and the owning
-      Bot only; peer Bots are blocked.
+      <span class="font-mono-tabular">private/</span> directories are visible to you and the owning Bot
+      only; peer Bots are blocked.
     </p>
   {/if}
 </div>

@@ -88,13 +88,10 @@
 
 <div class="flex flex-col gap-2.5">
   <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="inline-flex items-center gap-1 rounded-xl bg-base-100 p-1 ring-1 ring-base-content/6">
-      {#each [
-        { id: 'all', label: 'All' },
-        { id: 'stdout', label: 'stdout' },
-        { id: 'stderr', label: 'stderr' },
-        { id: 'system', label: 'system' },
-      ] as tab (tab.id)}
+    <div
+      class="inline-flex items-center gap-1 rounded-xl bg-base-100 p-1 ring-1 ring-base-content/6"
+    >
+      {#each [{ id: 'all', label: 'All' }, { id: 'stdout', label: 'stdout' }, { id: 'stderr', label: 'stderr' }, { id: 'system', label: 'system' }] as tab (tab.id)}
         <button
           type="button"
           onclick={() => (streamFilter = tab.id as 'all' | ServiceLogStream)}
@@ -120,7 +117,11 @@
       </label>
 
       <label class="flex cursor-pointer items-center gap-1.5 text-[11px] text-base-content/65">
-        <input type="checkbox" class="checkbox checkbox-xs checkbox-primary" bind:checked={autoScroll} />
+        <input
+          type="checkbox"
+          class="checkbox checkbox-xs checkbox-primary"
+          bind:checked={autoScroll}
+        />
         <span>Auto-scroll</span>
       </label>
 
@@ -184,7 +185,9 @@
               {formatLogTime(entry.ts)}
             </span>
             <span
-              class="w-9 shrink-0 text-[10px] font-semibold uppercase {streamBadgeClass(entry.stream)}"
+              class="w-9 shrink-0 text-[10px] font-semibold uppercase {streamBadgeClass(
+                entry.stream,
+              )}"
             >
               {entry.stream === 'stdout' ? 'OUT' : entry.stream === 'stderr' ? 'ERR' : 'SYS'}
             </span>

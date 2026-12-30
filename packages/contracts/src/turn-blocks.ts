@@ -5,10 +5,7 @@ import type { MessageBlock } from './conversations.js';
  * Merges into the trailing `'text'` block when consecutive, or starts a new
  * `'text'` block whenever a non-text activity block intervened.
  */
-export function appendTextBlock(
-  blocks: readonly MessageBlock[],
-  delta: string,
-): MessageBlock[] {
+export function appendTextBlock(blocks: readonly MessageBlock[], delta: string): MessageBlock[] {
   if (!delta) return [...blocks];
   const last = blocks[blocks.length - 1];
   if (last && last.kind === 'text') {
@@ -99,9 +96,7 @@ export function upsertCompactionBlock(
 /**
  * Removes trailing `{ kind: 'error' }` blocks (used when resuming a failed turn).
  */
-export function stripTrailingErrorBlocks(
-  blocks: readonly MessageBlock[],
-): MessageBlock[] {
+export function stripTrailingErrorBlocks(blocks: readonly MessageBlock[]): MessageBlock[] {
   let end = blocks.length;
   while (end > 0 && blocks[end - 1]?.kind === 'error') {
     end -= 1;

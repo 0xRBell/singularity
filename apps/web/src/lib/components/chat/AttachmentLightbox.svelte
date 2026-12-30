@@ -31,7 +31,9 @@
     onclick={onClose}
   ></button>
   <div class="relative z-10 flex max-h-full max-w-5xl flex-col gap-3">
-    <div class="flex items-center justify-between gap-3 rounded-xl border border-base-content/10 bg-base-100 px-3 py-2">
+    <div
+      class="flex items-center justify-between gap-3 rounded-xl border border-base-content/10 bg-base-100 px-3 py-2"
+    >
       <span class="truncate text-[13px] text-base-content">{filename}</span>
       <div class="flex items-center gap-2">
         <a

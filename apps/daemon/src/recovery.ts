@@ -51,14 +51,11 @@ export async function runBootCrashRecovery(
     (approval) => approval.category === 'code_dispatch',
   );
 
-  const interruptedMessages =
-    await storage.repos.messages.markInFlightInterrupted(workspaceId);
+  const interruptedMessages = await storage.repos.messages.markInFlightInterrupted(workspaceId);
   const interruptedCodeMessages =
     await storage.repos.codeMessages.markInFlightInterrupted(workspaceId);
-  const releasedWriterLocks =
-    await storage.repos.codeSessions.releaseAllWriterLocks(workspaceId);
-  const parkedCodeSessions =
-    await storage.repos.sessions.markCodeSessionsParked(workspaceId);
+  const releasedWriterLocks = await storage.repos.codeSessions.releaseAllWriterLocks(workspaceId);
+  const parkedCodeSessions = await storage.repos.sessions.markCodeSessionsParked(workspaceId);
   const parkedRemainingSessions = await storage.repos.sessions.markAllParked(workspaceId);
   const parkedSessions = parkedCodeSessions + parkedRemainingSessions;
   const interruptedRoutineRuns =
@@ -83,15 +80,13 @@ export async function runBootCrashRecovery(
     }
   }
 
-  const resetServices =
-    await storage.repos.services.resetRuntimeStatusesOnBoot(workspaceId);
+  const resetServices = await storage.repos.services.resetRuntimeStatusesOnBoot(workspaceId);
   const nowIso = new Date().toISOString();
   const recoveredConversationChecklists =
     await storage.repos.conversations.finalizeInFlightChecklists(workspaceId, nowIso);
   const recoveredCodeSessionChecklists =
     await storage.repos.codeSessions.finalizeInFlightChecklists(workspaceId, nowIso);
-  const recoveredChecklists =
-    recoveredConversationChecklists + recoveredCodeSessionChecklists;
+  const recoveredChecklists = recoveredConversationChecklists + recoveredCodeSessionChecklists;
 
   const summary: BootCrashRecoverySummary = {
     workspaceId,

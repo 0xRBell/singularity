@@ -15,11 +15,7 @@ import {
 } from './code-session-tree';
 
 export type ChatCodeSessionAttentionState =
-  | 'waiting_approval'
-  | 'running'
-  | 'failed'
-  | 'interrupted'
-  | 'idle';
+  'waiting_approval' | 'running' | 'failed' | 'interrupted' | 'idle';
 
 export type ChatCodeSessionsChipTone = 'warn' | 'accent' | 'err' | 'neutral';
 
@@ -150,9 +146,7 @@ export function computePendingApprovalCount(
   const livePending = approvals.filter(
     (a) => a.codeSessionId === session.id && a.status === 'pending',
   ).length;
-  return approvalsHydrated
-    ? livePending
-    : Math.max(livePending, session.pendingApprovalCount);
+  return approvalsHydrated ? livePending : Math.max(livePending, session.pendingApprovalCount);
 }
 
 export function getChatCodeSessionAttentionState(
@@ -175,9 +169,7 @@ export function getChatCodeSessionAttentionState(
   return 'idle';
 }
 
-function getDefaultMount(
-  mounts: readonly CodeSessionMountDetail[],
-): CodeSessionMountDetail | null {
+function getDefaultMount(mounts: readonly CodeSessionMountDetail[]): CodeSessionMountDetail | null {
   if (mounts.length === 0) return null;
   return mounts.find((m) => m.worktree.origin === 'managed') ?? mounts[0] ?? null;
 }
@@ -216,9 +208,7 @@ export function formatChatCodeSessionsChipLabel(counts: {
   const segments: string[] = [];
 
   if (waitingApprovalsTotal > 0) {
-    segments.push(
-      `${waitingApprovalsTotal} approval${waitingApprovalsTotal === 1 ? '' : 's'}`,
-    );
+    segments.push(`${waitingApprovalsTotal} approval${waitingApprovalsTotal === 1 ? '' : 's'}`);
   }
   if (runningCount > 0) {
     segments.push(`${runningCount} running`);
@@ -250,11 +240,7 @@ function buildChildRows(
   const out: ChatCodeSessionChildViewModel[] = [];
   const walk = (parentId: string, depth: number) => {
     for (const child of childrenOf(sessions, parentId, 'active')) {
-      const pendingApprovalCount = computePendingApprovalCount(
-        child,
-        approvals,
-        approvalsHydrated,
-      );
+      const pendingApprovalCount = computePendingApprovalCount(child, approvals, approvalsHydrated);
       const attentionState = getChatCodeSessionAttentionState(child, pendingApprovalCount);
       const defaultMount = getDefaultMount(child.mounts);
       out.push({
@@ -304,8 +290,7 @@ function buildRow(
     options.approvalsHydrated,
   );
   const childrenExpandedByDefault = childRows.some(
-    (child) =>
-      child.attentionState === 'running' || child.attentionState === 'waiting_approval',
+    (child) => child.attentionState === 'running' || child.attentionState === 'waiting_approval',
   );
   const primaryPullRequest =
     allSessions.length > 0
@@ -331,9 +316,7 @@ function buildRow(
       directChatBotId: options.directChatBotId,
     }),
     statusLabel:
-      session.status === 'archived'
-        ? 'Archived'
-        : ATTENTION_STATUS_LABELS[attentionState],
+      session.status === 'archived' ? 'Archived' : ATTENTION_STATUS_LABELS[attentionState],
     descendantCount: descendants.count,
     descendantRunningCount: descendants.running,
     checklistProgress: summarizeChecklistProgress(session.checklist),
@@ -352,8 +335,7 @@ function matchesConversationScope(
   if (options.conversationKind === 'direct_chat' && options.directChatBotId) {
     return (
       session.linkedBotId === options.directChatBotId ||
-      (Boolean(options.conversationId) &&
-        session.linkedConversationId === options.conversationId)
+      (Boolean(options.conversationId) && session.linkedConversationId === options.conversationId)
     );
   }
   return Boolean(options.conversationId) && session.linkedConversationId === options.conversationId;
@@ -381,8 +363,7 @@ function buildProjectionFromRoots(params: {
       }),
     )
     .sort((a, b) => {
-      const rankDiff =
-        ATTENTION_RANK[a.attentionState] - ATTENTION_RANK[b.attentionState];
+      const rankDiff = ATTENTION_RANK[a.attentionState] - ATTENTION_RANK[b.attentionState];
       if (rankDiff !== 0) return rankDiff;
       const updatedDiff = b.session.updatedAt.localeCompare(a.session.updatedAt);
       if (updatedDiff !== 0) return updatedDiff;
@@ -417,15 +398,12 @@ function buildProjectionFromRoots(params: {
   const fromChannelsRows = params.splitByOrigin
     ? activeRows.filter(
         (row) =>
-          !params.conversationId ||
-          row.session.linkedConversationId !== params.conversationId,
+          !params.conversationId || row.session.linkedConversationId !== params.conversationId,
       )
     : [];
 
   const hasOriginGroups =
-    Boolean(params.splitByOrigin) &&
-    thisChatRows.length > 0 &&
-    fromChannelsRows.length > 0;
+    Boolean(params.splitByOrigin) && thisChatRows.length > 0 && fromChannelsRows.length > 0;
 
   const attentionGroup = activeRows.filter((r) => r.attentionState !== 'idle');
   const idleGroup = activeRows.filter((r) => r.attentionState === 'idle');

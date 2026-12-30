@@ -526,10 +526,7 @@ export class DaemonClient {
     );
   }
 
-  putBotMemoryFile(
-    botId: string,
-    input: PutBotMemoryFileInput,
-  ): Promise<PutBotMemoryFileResponse> {
+  putBotMemoryFile(botId: string, input: PutBotMemoryFileInput): Promise<PutBotMemoryFileResponse> {
     return this.request<PutBotMemoryFileResponse>(
       `/bots/${encodeURIComponent(botId)}/memory/file`,
       {
@@ -1063,9 +1060,7 @@ export class DaemonClient {
     }
     const qs = params.toString();
     const raw = await this.request<
-      | RulesDocument
-      | { rules: RulesDocument }
-      | { workspace: RulesDocument; bot?: RulesDocument }
+      RulesDocument | { rules: RulesDocument } | { workspace: RulesDocument; bot?: RulesDocument }
     >(`/rules${qs ? `?${qs}` : ''}`);
     if ('rules' in raw) {
       return {
@@ -1294,9 +1289,7 @@ export class DaemonClient {
   }
 
   async listProjectWorktrees(projectId: string): Promise<Worktree[]> {
-    const raw = await this.request<unknown>(
-      `/projects/${encodeURIComponent(projectId)}/worktrees`,
-    );
+    const raw = await this.request<unknown>(`/projects/${encodeURIComponent(projectId)}/worktrees`);
     return normalizeList<Worktree>(raw, 'worktrees');
   }
 
@@ -1344,13 +1337,14 @@ export class DaemonClient {
     parentId: string,
     input: SpawnChildSpec,
   ): Promise<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }> {
-    return this.request<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }>(
-      `/code-sessions/${encodeURIComponent(parentId)}/children`,
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
-    );
+    return this.request<{
+      child: CodeSession;
+      mounts: CodeSessionMountDetail[];
+      turnId: string | null;
+    }>(`/code-sessions/${encodeURIComponent(parentId)}/children`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   }
 
   stopCodeSessionChildren(id: string): Promise<{ stoppedSessionIds: string[] }> {
@@ -1360,10 +1354,7 @@ export class DaemonClient {
     );
   }
 
-  updateCodeSession(
-    id: string,
-    patch: UpdateCodeSessionInput,
-  ): Promise<UpdateCodeSessionResponse> {
+  updateCodeSession(id: string, patch: UpdateCodeSessionInput): Promise<UpdateCodeSessionResponse> {
     return this.request<UpdateCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -1384,10 +1375,7 @@ export class DaemonClient {
     );
   }
 
-  sendCodeMessage(
-    id: string,
-    input: SendCodeMessageInput,
-  ): Promise<SendCodeMessageResponse> {
+  sendCodeMessage(id: string, input: SendCodeMessageInput): Promise<SendCodeMessageResponse> {
     return this.request<SendCodeMessageResponse>(
       `/code-sessions/${encodeURIComponent(id)}/messages`,
       {
@@ -1398,10 +1386,9 @@ export class DaemonClient {
   }
 
   stopCodeSession(id: string): Promise<StopCodeSessionResponse> {
-    return this.request<StopCodeSessionResponse>(
-      `/code-sessions/${encodeURIComponent(id)}/stop`,
-      { method: 'POST' },
-    );
+    return this.request<StopCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    });
   }
 
   dismissCodeSessionChecklist(
@@ -1426,10 +1413,7 @@ export class DaemonClient {
     );
   }
 
-  removeCodeSessionMount(
-    id: string,
-    worktreeId: string,
-  ): Promise<RemoveCodeSessionMountResponse> {
+  removeCodeSessionMount(id: string, worktreeId: string): Promise<RemoveCodeSessionMountResponse> {
     return this.request<RemoveCodeSessionMountResponse>(
       `/code-sessions/${encodeURIComponent(id)}/mounts/${encodeURIComponent(worktreeId)}`,
       { method: 'DELETE' },
@@ -1479,10 +1463,7 @@ export class DaemonClient {
     );
   }
 
-  getWorktreeDiff(
-    codeSessionId: string,
-    worktreeId: string,
-  ): Promise<WorktreeDiffResponse> {
+  getWorktreeDiff(codeSessionId: string, worktreeId: string): Promise<WorktreeDiffResponse> {
     return this.request<WorktreeDiffResponse>(
       `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/diff`,
     );
@@ -1678,8 +1659,7 @@ export class DaemonClient {
       }
 
       if (parsed.type === 'resync_required') {
-        const latestSeq =
-          typeof parsed.latestSeq === 'number' ? parsed.latestSeq : undefined;
+        const latestSeq = typeof parsed.latestSeq === 'number' ? parsed.latestSeq : undefined;
         if (latestSeq !== undefined) {
           this.lastSeq = latestSeq;
         }

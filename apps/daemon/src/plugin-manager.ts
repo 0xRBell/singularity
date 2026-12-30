@@ -26,7 +26,6 @@ import {
   type UpdateMcpServerInput,
   type UpdateRulesDocumentInput,
   type UserLayerExecutableItem,
-  type UserLayerItemRecord,
   type UserLayerSummary,
   type UserLayerUpdatedPayload,
 } from '@singularity/contracts';
@@ -194,9 +193,7 @@ export class PluginManager {
   }
 
   private emitUserLayerUpdated(workspaceId: string, scanned: ScannedUserLayer): void {
-    this.options.onUserLayerUpdated?.(
-      this.buildUserLayerUpdatedPayload(workspaceId, scanned),
-    );
+    this.options.onUserLayerUpdated?.(this.buildUserLayerUpdatedPayload(workspaceId, scanned));
   }
 
   private async performUserLayerScan(
@@ -229,8 +226,7 @@ export class PluginManager {
     });
 
     const prevFingerprint = this.userLayerFingerprints.get(workspaceId);
-    const changed =
-      prevFingerprint !== undefined && prevFingerprint !== scanned.fingerprint;
+    const changed = prevFingerprint !== undefined && prevFingerprint !== scanned.fingerprint;
 
     this.userLayerCache.set(workspaceId, scanned);
     this.userLayerFingerprints.set(workspaceId, scanned.fingerprint);
@@ -349,10 +345,7 @@ export class PluginManager {
     return scanned.summary;
   }
 
-  public async rescanUserLayer(
-    workspaceId: string,
-    actor: ActorRef,
-  ): Promise<UserLayerSummary> {
+  public async rescanUserLayer(workspaceId: string, actor: ActorRef): Promise<UserLayerSummary> {
     const { scanned, changed } = await this.performUserLayerScan(workspaceId);
     await this.syncUserLayerWatcher(workspaceId);
     await this.applyHooks(workspaceId, scanned);
@@ -773,11 +766,7 @@ export class PluginManager {
     return { plugin: saved, review };
   }
 
-  public async uninstallPlugin(
-    workspaceId: string,
-    id: string,
-    actor: ActorRef,
-  ): Promise<boolean> {
+  public async uninstallPlugin(workspaceId: string, id: string, actor: ActorRef): Promise<boolean> {
     const existing = await this.options.storage.repos.plugins.getPluginById(id);
     if (!existing || existing.workspaceId !== workspaceId) {
       return false;
@@ -805,10 +794,7 @@ export class PluginManager {
     return true;
   }
 
-  private async syncPluginMcpServers(
-    workspaceId: string,
-    plugin: PluginRecord,
-  ): Promise<void> {
+  private async syncPluginMcpServers(workspaceId: string, plugin: PluginRecord): Promise<void> {
     const existingServers = (
       await this.options.storage.repos.plugins.listMcpServers(workspaceId)
     ).filter((s) => s.pluginId === plugin.pluginId);
@@ -1067,9 +1053,7 @@ export class PluginManager {
     ]);
     return discoverSkills({
       workspaceRoot: ws.rootPath,
-      bot: bot
-        ? { id: bot.id, slug: bot.slug, skillOverrides: bot.skillOverrides }
-        : undefined,
+      bot: bot ? { id: bot.id, slug: bot.slug, skillOverrides: bot.skillOverrides } : undefined,
       plugins,
       userSkills: scanned.summary.enabled ? scanned.directSkills : [],
       userPluginSkills: scanned.summary.enabled ? scanned.pluginSkills : [],
@@ -1178,10 +1162,7 @@ export class PluginManager {
     const usagesByRef = new Map<string, SecretUsage[]>();
     const addUsage = (ref: string, usage?: SecretUsage) => {
       const list = usagesByRef.get(ref) ?? [];
-      if (
-        usage &&
-        !list.some((u) => u.kind === usage.kind && u.id === usage.id)
-      ) {
+      if (usage && !list.some((u) => u.kind === usage.kind && u.id === usage.id)) {
         list.push(usage);
       }
       usagesByRef.set(ref, list);
@@ -1223,9 +1204,7 @@ export class PluginManager {
       sortedRefs.map(async (ref) => {
         const hasValue = await secretStore.has(ref);
         const updatedAt =
-          hasValue && secretStore.getUpdatedAt
-            ? await secretStore.getUpdatedAt(ref)
-            : null;
+          hasValue && secretStore.getUpdatedAt ? await secretStore.getUpdatedAt(ref) : null;
         return {
           ref,
           hasValue,
@@ -1267,11 +1246,7 @@ export class PluginManager {
     );
   }
 
-  public async deleteSecret(
-    workspaceId: string,
-    rawRef: string,
-    actor: ActorRef,
-  ): Promise<void> {
+  public async deleteSecret(workspaceId: string, rawRef: string, actor: ActorRef): Promise<void> {
     const ref = assertValidSecretRef(rawRef);
     const secretStore = this.getSecretStore(workspaceId);
     await secretStore.delete(ref);

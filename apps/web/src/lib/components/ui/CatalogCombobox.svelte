@@ -104,14 +104,10 @@
   let activeQuery = $derived(isTyping ? query : '');
   let normalizedQuery = $derived(activeQuery.trim().toLowerCase());
 
-  let filteredOptions = $derived(
-    unsupported ? [] : filterCatalogOptions(options, activeQuery),
-  );
+  let filteredOptions = $derived(unsupported ? [] : filterCatalogOptions(options, activeQuery));
 
   let customCandidate = $derived(
-    !unsupported && isTyping
-      ? resolveCustomOptionValue(options, activeQuery, allowCustom)
-      : null,
+    !unsupported && isTyping ? resolveCustomOptionValue(options, activeQuery, allowCustom) : null,
   );
 
   let navItems = $derived.by((): NavItem[] => {
@@ -163,9 +159,7 @@
   });
 
   let activeItem = $derived(navItems[activeIndex] ?? null);
-  let activeOptionId = $derived(
-    open && activeItem ? `${id}-opt-${activeIndex}` : undefined,
-  );
+  let activeOptionId = $derived(open && activeItem ? `${id}-opt-${activeIndex}` : undefined);
 
   $effect(() => {
     const len = navItems.length;
@@ -433,9 +427,7 @@
       aria-label={open ? 'Close options' : 'Open options'}
       class="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-300/70 hover:text-base-content"
     >
-      <ChevronDown
-        class="h-3 w-3 transition-transform duration-150 {open ? 'rotate-180' : ''}"
-      />
+      <ChevronDown class="h-3 w-3 transition-transform duration-150 {open ? 'rotate-180' : ''}" />
     </button>
   </div>
 

@@ -26,9 +26,7 @@ describe('avatars helper', () => {
   it('cycles unused Horizon variants when picking defaults for new Bots', () => {
     expect(pickDefaultHorizonVariant([])).toBe('classic');
     expect(
-      pickDefaultHorizonVariant([
-        { id: 'b1', avatar: { kind: 'horizon', value: 'classic' } },
-      ]),
+      pickDefaultHorizonVariant([{ id: 'b1', avatar: { kind: 'horizon', value: 'classic' } }]),
     ).toBe('cobalt');
     expect(
       pickDefaultHorizonVariant([
@@ -69,9 +67,9 @@ describe('avatars helper', () => {
       color: 'violet',
       variantId: 'nebula',
     });
-    expect(
-      resolveHorizonVariantId({ kind: 'horizon', value: 'starry:cobalt' }, 'ignored'),
-    ).toBe('cobalt');
+    expect(resolveHorizonVariantId({ kind: 'horizon', value: 'starry:cobalt' }, 'ignored')).toBe(
+      'cobalt',
+    );
     expect(
       resolveHorizonVariantId({ kind: 'horizon', value: 'cube:thinking:rose' }, 'ignored'),
     ).toBe('rose');

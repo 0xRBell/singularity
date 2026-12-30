@@ -44,8 +44,7 @@ describe('Code-block-safe @botname mention parser', () => {
   });
 
   it('ignores mentions inside single- and multi-backtick inline code spans', () => {
-    const md =
-      'Use `@ignored_one` or ``some `@ignored_two` code`` then ask @real_bot and `@all`.';
+    const md = 'Use `@ignored_one` or ``some `@ignored_two` code`` then ask @real_bot and `@all`.';
     expect(parseBotMentions(md)).toEqual({
       mentions: ['real_bot'],
       hasAll: false,

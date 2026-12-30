@@ -701,7 +701,9 @@ describe('SqliteStorageProvider', () => {
       updatedAt: now,
     });
 
-    expect((await storage.repos.plugins.getMcpServerById('mcp_standalone_1'))?.lastHealth?.toolCount).toBe(3);
+    expect(
+      (await storage.repos.plugins.getMcpServerById('mcp_standalone_1'))?.lastHealth?.toolCount,
+    ).toBe(3);
 
     await storage.repos.plugins.deleteMcpServersByPluginId('ws_1', 'acme.github');
     const remaining = await storage.repos.plugins.listMcpServers('ws_1');
@@ -1059,7 +1061,9 @@ describe('SqliteStorageProvider', () => {
       for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 5)) {
         rawDb.exec(m.sql);
         rawDb
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(m.version, m.name, now);
       }
 
@@ -1102,7 +1106,9 @@ describe('SqliteStorageProvider', () => {
       const versions = rawDb
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      expect(versions.map((v) => v.version)).toEqual([
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+      ]);
 
       const sess = rawDb
         .prepare('SELECT id, bot_id, acp_session_id FROM sessions WHERE id = ?')
@@ -1127,7 +1133,9 @@ describe('SqliteStorageProvider', () => {
       // Verify partial unique indexes exist
       const idxNames = (
         rawDb
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('uq_sessions_code_session', 'uq_code_session_mounts_single_writer', 'idx_approvals_code_session', 'idx_approvals_conversation', 'idx_code_messages_session_created', 'idx_code_sessions_workspace_status')")
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('uq_sessions_code_session', 'uq_code_session_mounts_single_writer', 'idx_approvals_code_session', 'idx_approvals_conversation', 'idx_code_messages_session_created', 'idx_code_sessions_workspace_status')",
+          )
           .all() as { name: string }[]
       ).map((r) => r.name);
       expect(idxNames.sort()).toEqual([
@@ -1249,10 +1257,12 @@ describe('SqliteStorageProvider', () => {
       createdAt: now,
     });
     await storage.repos.projects.upsert({ ...proj, primaryWorktreeId: wt1.id });
-    expect((await storage.repos.projects.getByRootPath('ws_1', '/repos/singularity'))?.primaryWorktreeId).toBe(
+    expect(
+      (await storage.repos.projects.getByRootPath('ws_1', '/repos/singularity'))?.primaryWorktreeId,
+    ).toBe('wt_1');
+    expect((await storage.repos.worktrees.getByPath('ws_1', '/repos/singularity'))?.id).toBe(
       'wt_1',
     );
-    expect((await storage.repos.worktrees.getByPath('ws_1', '/repos/singularity'))?.id).toBe('wt_1');
     expect(await storage.repos.worktrees.listByProject('proj_1')).toHaveLength(1);
     expect(await storage.repos.worktrees.listByWorkspace('ws_1')).toHaveLength(1);
 
@@ -1327,14 +1337,18 @@ describe('SqliteStorageProvider', () => {
     // Filter list by status, projectId, and linkedBotId
     expect(await storage.repos.codeSessions.list('ws_1', { status: 'active' })).toHaveLength(1);
     expect(await storage.repos.codeSessions.list('ws_1', { status: 'archived' })).toHaveLength(1);
-    expect(await storage.repos.codeSessions.list('ws_1', { status: 'all', projectId: 'proj_1' })).toHaveLength(2);
+    expect(
+      await storage.repos.codeSessions.list('ws_1', { status: 'all', projectId: 'proj_1' }),
+    ).toHaveLength(2);
     expect(await storage.repos.codeSessions.list('ws_1', { linkedBotId: 'bot_1' })).toHaveLength(1);
 
     // claimWriterLocks acquires atomically and blocks a second writer with structured conflict
     const claim1 = await storage.repos.codeSessions.claimWriterLocks(cs1.id, [wt1.id]);
     expect(claim1).toEqual({ ok: true });
     // Re-claiming own lock succeeds
-    expect(await storage.repos.codeSessions.claimWriterLocks(cs1.id, [wt1.id])).toEqual({ ok: true });
+    expect(await storage.repos.codeSessions.claimWriterLocks(cs1.id, [wt1.id])).toEqual({
+      ok: true,
+    });
 
     const claim2 = await storage.repos.codeSessions.claimWriterLocks(cs2.id, [wt1.id]);
     expect(claim2).toEqual({
@@ -1359,7 +1373,9 @@ describe('SqliteStorageProvider', () => {
 
     // releaseWriterLocks releases cs1 back to reader so cs2 can acquire
     expect(await storage.repos.codeSessions.releaseWriterLocks(cs1.id)).toBe(1);
-    expect(await storage.repos.codeSessions.claimWriterLocks(cs2.id, [wt1.id])).toEqual({ ok: true });
+    expect(await storage.repos.codeSessions.claimWriterLocks(cs2.id, [wt1.id])).toEqual({
+      ok: true,
+    });
 
     // releaseAllWriterLocks resets workspace writers (crash recovery)
     expect(await storage.repos.codeSessions.releaseAllWriterLocks('ws_1')).toBe(1);
@@ -1601,7 +1617,9 @@ describe('SqliteStorageProvider', () => {
       for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 7)) {
         raw.exec(m.sql);
         raw
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(m.version, m.name, now);
       }
 
@@ -1853,7 +1871,13 @@ describe('SqliteStorageProvider', () => {
             { title: 'Report results', status: 'pending' },
           ],
         },
-        { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
+        {
+          kind: 'tool_call',
+          callId: 'tc_done',
+          name: 'read_file',
+          status: 'completed',
+          output: 'ok',
+        },
         { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'running' },
         {
           kind: 'delegation',
@@ -1955,7 +1979,13 @@ describe('SqliteStorageProvider', () => {
           { title: 'Report results', status: 'pending' },
         ],
       },
-      { kind: 'tool_call', callId: 'tc_done', name: 'read_file', status: 'completed', output: 'ok' },
+      {
+        kind: 'tool_call',
+        callId: 'tc_done',
+        name: 'read_file',
+        status: 'completed',
+        output: 'ok',
+      },
       { kind: 'tool_call', callId: 'tc_run', name: 'run_shell', status: 'cancelled' },
       {
         kind: 'delegation',
@@ -2289,14 +2319,14 @@ describe('SqliteStorageProvider', () => {
     );
     expect(await storage.repos.codeMessages.getLatestProviderStatus('cs_tie')).toBe('completed');
 
-    expect(await storage.repos.codeMessages.getLatestProviderStatusesByWorkspace('ws_turn')).toEqual(
-      {
-        cs_failed: 'failed',
-        cs_interrupted: 'interrupted',
-        cs_completed: 'completed',
-        cs_tie: 'completed',
-      },
-    );
+    expect(
+      await storage.repos.codeMessages.getLatestProviderStatusesByWorkspace('ws_turn'),
+    ).toEqual({
+      cs_failed: 'failed',
+      cs_interrupted: 'interrupted',
+      cs_completed: 'completed',
+      cs_tie: 'completed',
+    });
   });
 
   it('upgrades v8 database to v9 cleanly, persists checklists without upsert clobber, handles corrupt JSON, and scopes finalizeInFlightChecklists by workspace', async () => {
@@ -2317,7 +2347,9 @@ describe('SqliteStorageProvider', () => {
       for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 8)) {
         raw.exec(m.sql);
         raw
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(m.version, m.name, now);
       }
 
@@ -2547,7 +2579,9 @@ describe('SqliteStorageProvider', () => {
       for (const m of SQLITE_MIGRATIONS.filter((x) => x.version <= 9)) {
         raw.exec(m.sql);
         raw
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(m.version, m.name, now);
       }
       raw
@@ -2597,10 +2631,7 @@ describe('SqliteStorageProvider', () => {
         });
         const updatedProfile = await upgraded.repos.providerProfiles.getById('prof_v9');
         expect(updatedProfile?.childDefaultModel).toBe('child-model');
-        expect(updatedProfile?.providerDirs).toEqual([
-          '~/.custom-provider',
-          '/opt/provider-state',
-        ]);
+        expect(updatedProfile?.providerDirs).toEqual(['~/.custom-provider', '/opt/provider-state']);
         await upgraded.repos.providerProfiles.upsert({
           ...updatedProfile!,
           providerDirs: null,
@@ -2653,9 +2684,10 @@ describe('SqliteStorageProvider', () => {
         expect((await upgraded.repos.codeSessions.listChildren('cs_v9')).map((s) => s.id)).toEqual([
           'cs_v9_child',
         ]);
-        expect(
-          (await upgraded.repos.codeSessions.listSubtree('cs_v9')).map((s) => s.id),
-        ).toEqual(['cs_v9', 'cs_v9_child']);
+        expect((await upgraded.repos.codeSessions.listSubtree('cs_v9')).map((s) => s.id)).toEqual([
+          'cs_v9',
+          'cs_v9_child',
+        ]);
         expect(
           (await upgraded.repos.codeSessions.listSubtree('cs_v9', { includeArchived: true })).map(
             (s) => s.id,
@@ -2731,7 +2763,9 @@ describe('SqliteStorageProvider', () => {
       for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 10)) {
         raw.exec(migration.sql);
         raw
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(migration.version, migration.name, now);
       }
       raw
@@ -2798,7 +2832,9 @@ describe('SqliteStorageProvider', () => {
         const cs0 = await upgraded.repos.codeSessions.getById('cs_v10');
         expect(cs0?.lastTurnInitiator).toBeNull();
         await upgraded.repos.codeSessions.setLastTurnInitiator('cs_v10', 'bot');
-        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe('bot');
+        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe(
+          'bot',
+        );
 
         // Upsert without lastTurnInitiator preserves persisted value
         const { lastTurnInitiator: _ignored, ...csWithoutInitiator } = cs0!;
@@ -2808,7 +2844,9 @@ describe('SqliteStorageProvider', () => {
           updatedAt: now,
         });
         expect(csAfterUpsert.lastTurnInitiator).toBe('bot');
-        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe('bot');
+        expect((await upgraded.repos.codeSessions.getById('cs_v10'))?.lastTurnInitiator).toBe(
+          'bot',
+        );
 
         // FIFO ordering on bot_pending_wakes
         await upgraded.repos.botPendingWakes.insert({
@@ -2841,7 +2879,9 @@ describe('SqliteStorageProvider', () => {
           (await upgraded.repos.botPendingWakes.listByWorkspace('ws_v10')).map((w) => w.id),
         ).toEqual(['bpw_2']);
         expect(await upgraded.repos.botPendingWakes.deleteByTarget('bot_v10', 'conv_v10')).toBe(1);
-        expect(await upgraded.repos.botPendingWakes.listByTarget('bot_v10', 'conv_v10')).toEqual([]);
+        expect(await upgraded.repos.botPendingWakes.listByTarget('bot_v10', 'conv_v10')).toEqual(
+          [],
+        );
 
         // bot_autonomous_state atomic increments, pause flag, and resets
         expect(await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10')).toBeNull();
@@ -2871,9 +2911,9 @@ describe('SqliteStorageProvider', () => {
         expect(
           await upgraded.repos.botAutonomousState.listPausedByConversation('ws_v10', 'conv_v10'),
         ).toHaveLength(1);
-        expect(await upgraded.repos.botAutonomousState.listPausedByWorkspace('ws_v10')).toHaveLength(
-          1,
-        );
+        expect(
+          await upgraded.repos.botAutonomousState.listPausedByWorkspace('ws_v10'),
+        ).toHaveLength(1);
 
         await upgraded.repos.botAutonomousState.reset('bot_v10', 'conv_v10');
         const sReset = await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10');
@@ -2889,9 +2929,9 @@ describe('SqliteStorageProvider', () => {
         expect(
           await upgraded.repos.botAutonomousState.resetForConversation('ws_v10', 'conv_v10'),
         ).toBe(1);
-        expect((await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10'))?.cycleCount).toBe(
-          0,
-        );
+        expect(
+          (await upgraded.repos.botAutonomousState.get('bot_v10', 'conv_v10'))?.cycleCount,
+        ).toBe(0);
       } finally {
         await upgraded.close();
       }
@@ -3018,7 +3058,9 @@ describe('SqliteStorageProvider', () => {
     expect(bound.ok).toBe(true);
 
     const hydrated = await storage.repos.messages.getById('msg_att');
-    expect((hydrated?.attachments ?? []).map((attachment) => attachment.filename)).toEqual(['notes.md']);
+    expect((hydrated?.attachments ?? []).map((attachment) => attachment.filename)).toEqual([
+      'notes.md',
+    ]);
 
     const hits = await storage.repos.messages.search('ws_att', 'notes.md');
     expect(hits.map((hit) => hit.messageId)).toContain('msg_att');
@@ -3105,7 +3147,9 @@ describe('SqliteStorageProvider', () => {
       for (const migration of SQLITE_MIGRATIONS.filter((m) => m.version <= 13)) {
         raw.exec(migration.sql);
         raw
-          .prepare('INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .prepare(
+            'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          )
           .run(migration.version, migration.name, t0);
       }
       for (const wsId of ['ws_v11', 'ws_other']) {
@@ -3379,11 +3423,9 @@ describe('SqliteStorageProvider', () => {
           updatedAt: t2,
         });
 
-        expect((await upgraded.repos.messages.search('ws_v11', 'budget')).map((h) => h.messageId).sort()).toEqual([
-          'm_alpha',
-          'm_beta',
-          'm_ch1',
-        ]);
+        expect(
+          (await upgraded.repos.messages.search('ws_v11', 'budget')).map((h) => h.messageId).sort(),
+        ).toEqual(['m_alpha', 'm_beta', 'm_ch1']);
         expect(
           (
             await upgraded.repos.messages.search('ws_v11', 'budget', 25, {
@@ -3446,7 +3488,9 @@ describe('SqliteStorageProvider', () => {
           (await upgraded.repos.memoryGardenRuns.getRunningByBot('ws_v11', 'bot_ws_v11'))?.id,
         ).toBe('mg_running');
         expect(
-          (await upgraded.repos.memoryGardenRuns.listByBot('ws_v11', 'bot_ws_v11')).map((r) => r.id),
+          (await upgraded.repos.memoryGardenRuns.listByBot('ws_v11', 'bot_ws_v11')).map(
+            (r) => r.id,
+          ),
         ).toEqual(['mg_running', 'mg_done']);
         expect(
           (await upgraded.repos.memoryGardenRuns.listByBot('ws_v11', 'bot_ws_v11', 1)).map(
@@ -3463,7 +3507,9 @@ describe('SqliteStorageProvider', () => {
           await upgraded.repos.memoryGardenRuns.getRunningByBot('ws_v11', 'bot_ws_v11'),
         ).toBeNull();
         // Completed run and other workspace's running run remain untouched
-        expect((await upgraded.repos.memoryGardenRuns.getById('mg_done'))?.status).toBe('completed');
+        expect((await upgraded.repos.memoryGardenRuns.getById('mg_done'))?.status).toBe(
+          'completed',
+        );
         expect((await upgraded.repos.memoryGardenRuns.getById('mg_other_ws'))?.status).toBe(
           'running',
         );

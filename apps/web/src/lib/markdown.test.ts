@@ -53,10 +53,7 @@ describe('parseMarkdownBlocks', () => {
       {
         kind: 'table',
         align: [null, null],
-        header: [
-          [{ kind: 'text', text: 'Path' }],
-          [{ kind: 'text', text: 'Result' }],
-        ],
+        header: [[{ kind: 'text', text: 'Path' }], [{ kind: 'text', text: 'Result' }]],
         rows: [
           [
             [
@@ -66,29 +63,15 @@ describe('parseMarkdownBlocks', () => {
             ],
             [{ kind: 'text', text: 'OK' }],
           ],
-          [
-            [{ kind: 'code', text: '/etc/hosts' }],
-            [{ kind: 'text', text: 'OK (typical allow)' }],
-          ],
-          [
-            [{ kind: 'text', text: '~/.ssh/config' }],
-            [{ kind: 'text', text: 'EPERM' }],
-          ],
-          [
-            [{ kind: 'text', text: '~/Documents' }],
-            [{ kind: 'text', text: 'EPERM' }],
-          ],
-          [
-            [{ kind: 'text', text: 'ps' }],
-            [{ kind: 'text', text: 'operation not permitted' }],
-          ],
+          [[{ kind: 'code', text: '/etc/hosts' }], [{ kind: 'text', text: 'OK (typical allow)' }]],
+          [[{ kind: 'text', text: '~/.ssh/config' }], [{ kind: 'text', text: 'EPERM' }]],
+          [[{ kind: 'text', text: '~/Documents' }], [{ kind: 'text', text: 'EPERM' }]],
+          [[{ kind: 'text', text: 'ps' }], [{ kind: 'text', text: 'operation not permitted' }]],
         ],
       },
     ]);
 
-    expect(
-      parseMarkdownBlocks('| L | C | R |\n|:--|:-:|--:|\n| a | b | c |'),
-    ).toMatchObject({
+    expect(parseMarkdownBlocks('| L | C | R |\n|:--|:-:|--:|\n| a | b | c |')).toMatchObject({
       0: { kind: 'table', align: ['left', 'center', 'right'] },
     });
   });
@@ -105,10 +88,7 @@ describe('parseMarkdownBlocks', () => {
       {
         kind: 'table',
         align: [null, null],
-        header: [
-          [{ kind: 'text', text: 'Path' }],
-          [{ kind: 'text', text: 'Result' }],
-        ],
+        header: [[{ kind: 'text', text: 'Path' }], [{ kind: 'text', text: 'Result' }]],
         rows: [],
       },
     ]);

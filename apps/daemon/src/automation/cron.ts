@@ -86,9 +86,7 @@ function parseCronField(
     }
 
     if (rangeStart < min || rangeEnd > max) {
-      throw new Error(
-        `Value out of bounds (${min}-${max}) in cron ${label} field: "${piece}"`,
-      );
+      throw new Error(`Value out of bounds (${min}-${max}) in cron ${label} field: "${piece}"`);
     }
 
     for (let v = rangeStart; v <= rangeEnd; v += step) {
@@ -273,7 +271,5 @@ export function computeNextCronRun(
     return candidate;
   }
 
-  throw new Error(
-    `Could not find next execution time for cron "${expression}" within 5 years`,
-  );
+  throw new Error(`Could not find next execution time for cron "${expression}" within 5 years`);
 }

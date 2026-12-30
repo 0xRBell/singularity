@@ -123,25 +123,28 @@
     {:else if node.kind === 'break'}
       <br />
     {:else}
-      {#each segmentBotMentions(node.text, workspaceStore.bots, { allowAll: true }) as seg, segIdx (segIdx)}{#if seg.kind === 'mention'}<span
+      {#each segmentBotMentions( node.text, workspaceStore.bots, { allowAll: true } ) as seg, segIdx (segIdx)}{#if seg.kind === 'mention'}<span
             class="inline-flex items-center gap-1 rounded-md bg-primary/14 px-1.5 py-0.5 align-[-0.18em] text-[12.5px] font-medium leading-none text-primary ring-1 ring-primary/20"
             data-bot-mention={seg.handle}
             title={seg.bot
               ? `${seg.bot.name}${seg.bot.description ? ` — ${seg.bot.description}` : ''}`
               : 'All Bots'}
-          >{#if seg.bot}<BotAvatar
+          >
+            {#if seg.bot}<BotAvatar
                 avatar={seg.bot.avatar}
                 name={seg.bot.name}
                 seed={seg.bot.id}
                 showStatusBadge={false}
                 class="!h-3.5 !w-3.5"
-              />{:else}<Users class="h-3 w-3 shrink-0" />{/if}<span>{seg.text}</span></span>{:else}{seg.text}{/if}{/each}
+              />{:else}<Users class="h-3 w-3 shrink-0" />{/if}<span>{seg.text}</span>
+          </span>{:else}{seg.text}{/if}{/each}
     {/if}
   {/each}
 {/snippet}
 
 {#snippet streamingCaret()}
-  <span class="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"></span>
+  <span class="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"
+  ></span>
 {/snippet}
 
 {#snippet renderCode(block: Extract<MarkdownBlock, { kind: 'code' }>, key: string)}
@@ -164,7 +167,10 @@
         {/if}
       </button>
     </div>
-    <pre class="font-mono-tabular overflow-x-auto p-3.5 text-[12px] leading-relaxed text-base-content/90"><code>{block.code}</code></pre>
+    <pre
+      class="font-mono-tabular overflow-x-auto p-3.5 text-[12px] leading-relaxed text-base-content/90"><code
+        >{block.code}</code
+      ></pre>
   </div>
 {/snippet}
 
@@ -188,7 +194,11 @@
         {#each block.rows as row, rowIdx (rowIdx)}
           <tr class="border-t border-base-content/6">
             {#each row as cell, cellIdx (cellIdx)}
-              <td class="px-3 py-1.5 align-top text-base-content/90 {alignClass(block.align[cellIdx] ?? null)}">
+              <td
+                class="px-3 py-1.5 align-top text-base-content/90 {alignClass(
+                  block.align[cellIdx] ?? null,
+                )}"
+              >
                 {@render renderInlines(cell)}
               </td>
             {/each}
@@ -216,9 +226,7 @@
       {@render renderListItems(block.items, key, showCaret)}
     </ol>
   {:else if nested}
-    <ul
-      class="mt-1.5 ml-0.5 list-none space-y-2 border-l border-base-content/10 pl-3.5"
-    >
+    <ul class="mt-1.5 ml-0.5 list-none space-y-2 border-l border-base-content/10 pl-3.5">
       {@render renderListItems(block.items, key, showCaret, true)}
     </ul>
   {:else}

@@ -1,10 +1,6 @@
 <script lang="ts">
   import { Cpu } from '@lucide/svelte';
-  import {
-    MODEL_BRAND_LABELS,
-    resolveModelBrand,
-    type ModelBrandId,
-  } from '$lib/model-icons';
+  import { MODEL_BRAND_LABELS, resolveModelBrand, type ModelBrandId } from '$lib/model-icons';
 
   interface Props {
     brand?: ModelBrandId;
@@ -187,11 +183,16 @@
       stroke-width="1.9"
       stroke-linejoin="round"
     />
-    <path
-      d="M12 7L16.3 9.5V14.5L12 17L7.7 14.5V9.5L12 7Z"
-      fill="currentColor"
+    <path d="M12 7L16.3 9.5V14.5L12 17L7.7 14.5V9.5L12 7Z" fill="currentColor" />
+    <line
+      x1="15.2"
+      y1="15.2"
+      x2="19.8"
+      y2="19.8"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
     />
-    <line x1="15.2" y1="15.2" x2="19.8" y2="19.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
   </svg>
 {:else if resolvedBrand === 'kimi'}
   <!-- Moonshot / Kimi crescent mark -->
@@ -220,7 +221,13 @@
     class="shrink-0 text-[#3B82F6] {className}"
   >
     <rect x="4" y="4" width="16" height="16" rx="4.5" stroke="currentColor" stroke-width="1.9" />
-    <path d="M8.5 9H15.5L8.5 15H15.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+    <path
+      d="M8.5 9H15.5L8.5 15H15.5"
+      stroke="currentColor"
+      stroke-width="1.9"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   </svg>
 {:else if resolvedBrand === 'minimax'}
   <!-- MiniMax triple wave mark -->
@@ -275,9 +282,31 @@
     data-model-brand="opencode"
     class="shrink-0 text-base-content/80 {className}"
   >
-    <rect x="3.5" y="4.5" width="17" height="15" rx="3.2" stroke="currentColor" stroke-width="1.9" />
-    <path d="M8 9.5L11 12L8 14.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-    <line x1="12.8" y1="14.5" x2="16.2" y2="14.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+    <rect
+      x="3.5"
+      y="4.5"
+      width="17"
+      height="15"
+      rx="3.2"
+      stroke="currentColor"
+      stroke-width="1.9"
+    />
+    <path
+      d="M8 9.5L11 12L8 14.5"
+      stroke="currentColor"
+      stroke-width="1.9"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <line
+      x1="12.8"
+      y1="14.5"
+      x2="16.2"
+      y2="14.5"
+      stroke="currentColor"
+      stroke-width="1.9"
+      stroke-linecap="round"
+    />
   </svg>
 {:else}
   <Cpu class="shrink-0 text-primary/80 {className}" aria-label={ariaLabel} />

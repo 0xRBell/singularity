@@ -138,13 +138,7 @@ export class MacOsKeychainSecretStore implements SecretStore {
   async delete(secretRef: string): Promise<void> {
     const ref = assertValidSecretRef(secretRef);
     try {
-      await this.executor('security', [
-        'delete-generic-password',
-        '-s',
-        this.service,
-        '-a',
-        ref,
-      ]);
+      await this.executor('security', ['delete-generic-password', '-s', this.service, '-a', ref]);
     } catch (err) {
       if (!isKeychainNotFoundError(err)) {
         throw err;

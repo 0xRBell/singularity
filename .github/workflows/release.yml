@@ -3,15 +3,15 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version or tag (e.g. 0.2.0 or v0.2.0)"
+        description: 'Release version or tag (e.g. 0.2.0 or v0.2.0)'
         required: true
         type: string
       prerelease:
-        description: "Mark release as prerelease"
+        description: 'Mark release as prerelease'
         required: false
         default: false
         type: boolean

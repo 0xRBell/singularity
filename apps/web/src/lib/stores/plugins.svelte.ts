@@ -164,10 +164,10 @@ class PluginsStore {
 
   async importMcpServers(input: ImportMcpJsonInput): Promise<McpServerRecord[]> {
     const imported = await daemonClient.importMcpServers(input);
-    const byId = new Map(this.mcpServers.map((s) => [s.id, s]));
-    for (const srv of imported) {
-      byId.set(srv.id, srv);
-    }
+    const byId = new Map([
+      ...this.mcpServers.map((s) => [s.id, s] as const),
+      ...imported.map((s) => [s.id, s] as const),
+    ]);
     this.mcpServers = Array.from(byId.values());
     void this.refreshSecrets().catch(() => {});
     return imported;
@@ -231,6 +231,7 @@ class PluginsStore {
         this.userLayer = err.data.userLayer as UserLayerSummary;
         throw new Error(
           'This item changed on disk before approval. Review the updated definition and approve again.',
+          { cause: err },
         );
       }
       throw err;

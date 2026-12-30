@@ -124,7 +124,11 @@ export async function runDirectChatWrite(live: LiveDaemon, timeoutMs: number): P
   }
 
   const waited = await waitForTurn(live, turnId, 'conversation', timeoutMs, async () => {
-    await liveApi(live, 'POST', `/api/v1/conversations/${live.directChat.id}/turns/${turnId}/cancel`);
+    await liveApi(
+      live,
+      'POST',
+      `/api/v1/conversations/${live.directChat.id}/turns/${turnId}/cancel`,
+    );
   });
   const wallClockMs = Date.now() - started;
   const listed = await liveApi<{ messages: Message[] }>(
@@ -173,7 +177,11 @@ export async function runDirectChatRead(live: LiveDaemon, timeoutMs: number): Pr
   }
 
   const waited = await waitForTurn(live, turnId, 'conversation', timeoutMs, async () => {
-    await liveApi(live, 'POST', `/api/v1/conversations/${live.directChat.id}/turns/${turnId}/cancel`);
+    await liveApi(
+      live,
+      'POST',
+      `/api/v1/conversations/${live.directChat.id}/turns/${turnId}/cancel`,
+    );
   });
   const wallClockMs = Date.now() - started;
   const listed = await liveApi<{ messages: Message[] }>(
@@ -249,9 +257,7 @@ export async function runChannelMention(live: LiveDaemon, timeoutMs: number): Pr
   const messages = listed.data.messages.map(toOracleMessage);
   const provider = pickProviderMessage(messages);
   const success =
-    !waited.timedOut &&
-    waited.eventType === 'turn.completed' &&
-    oracleChannelMention({ messages });
+    !waited.timedOut && waited.eventType === 'turn.completed' && oracleChannelMention({ messages });
   return scoreFromMessage({
     id: 'channel-mention',
     success,

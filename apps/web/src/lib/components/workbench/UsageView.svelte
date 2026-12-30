@@ -116,11 +116,11 @@
     const q = panel.quota;
     return Boolean(
       q.subscriptionTier ||
-        q.prepaidBalance !== undefined ||
-        q.currentPeriod ||
-        q.resetAt ||
-        q.payAsYouGo ||
-        q.onDemandEnabled !== undefined,
+      q.prepaidBalance !== undefined ||
+      q.currentPeriod ||
+      q.resetAt ||
+      q.payAsYouGo ||
+      q.onDemandEnabled !== undefined,
     );
   }
 
@@ -401,7 +401,9 @@
                             <UsageRing
                               percent={remainingPct}
                               size={44}
-                              label="{bucket.label ?? bucket.id}: {Math.round(remainingPct)}% remaining"
+                              label="{bucket.label ?? bucket.id}: {Math.round(
+                                remainingPct,
+                              )}% remaining"
                             />
                           {/if}
                           <div class="min-w-0 flex-1">
@@ -578,9 +580,7 @@
                     </p>
                   </div>
                 {:else}
-                  <p class="text-[12px] text-base-content/45">
-                    No session context reported yet.
-                  </p>
+                  <p class="text-[12px] text-base-content/45">No session context reported yet.</p>
                 {/if}
               </div>
 
@@ -622,7 +622,9 @@
                 {#if legendKinds.length > 0}
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                     {#each legendKinds as kind (kind)}
-                      <span class="inline-flex items-center gap-1.5 text-[11px] text-base-content/60">
+                      <span
+                        class="inline-flex items-center gap-1.5 text-[11px] text-base-content/60"
+                      >
                         <span class="h-2 w-2 rounded-xs {segmentColorClass[kind]}"></span>
                         {USAGE_SEGMENT_LABELS[kind]}
                       </span>
@@ -670,7 +672,9 @@
                         </Badge>
                       </div>
                       <div class="mt-1.5 border-b border-base-content/8 pb-1.5">
-                        <span class="font-mono text-[13px] font-semibold tabular-nums text-base-content">
+                        <span
+                          class="font-mono text-[13px] font-semibold tabular-nums text-base-content"
+                        >
                           {formatTokenCount(activeBar.value)}
                         </span>
                         <span class="ml-1 text-[11px] text-base-content/55">
@@ -797,7 +801,9 @@
                               infoPopoverAlignClass(idx),
                             )}
                           </dt>
-                          <dd class="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-base-content/90">
+                          <dd
+                            class="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-base-content/90"
+                          >
                             {field.value}
                           </dd>
                           {#if field.reportedCount < field.totalTurns}
@@ -822,7 +828,9 @@
                               infoPopoverAlignClass(idx),
                             )}
                           </dt>
-                          <dd class="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-base-content/90">
+                          <dd
+                            class="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-base-content/90"
+                          >
                             {field.value}
                           </dd>
                         </div>

@@ -34,11 +34,7 @@ import {
   type AcpPermissionMode,
   type AcpSessionModeCatalog,
 } from './config-options.js';
-import type {
-  AcpTurnEvent,
-  PermissionRequestHandler,
-  PermissionResolution,
-} from './events.js';
+import type { AcpTurnEvent, PermissionRequestHandler, PermissionResolution } from './events.js';
 import {
   checkPathAccess,
   detectSeatbeltDenial,
@@ -47,11 +43,7 @@ import {
   writeGuardedTextFile,
   type IsolationPolicy,
 } from './isolator.js';
-import {
-  JsonRpcLocalError,
-  JsonRpcRemoteError,
-  type JsonRpcStdioTransport,
-} from './jsonrpc.js';
+import { JsonRpcLocalError, JsonRpcRemoteError, type JsonRpcStdioTransport } from './jsonrpc.js';
 import {
   JSON_RPC_ERROR_CODES,
   type AcpFsReadTextFileParams,
@@ -71,7 +63,9 @@ export type PromptContentBlock =
   | { type: 'resource_link'; uri: string; name?: string; mimeType?: string; title?: string }
   | { type: 'image'; mimeType: string; data: string };
 
-export function normalizePromptContent(content: string | PromptContentBlock[]): PromptContentBlock[] {
+export function normalizePromptContent(
+  content: string | PromptContentBlock[],
+): PromptContentBlock[] {
   if (typeof content === 'string') {
     return [{ type: 'text', text: content }];
   }
@@ -108,20 +102,13 @@ export interface AcpSessionRuntimeOptions {
   compactionSettleTimeoutMs?: number;
 }
 
-function extractFirstString(
-  record: Record<string, unknown>,
-  keys: string[],
-): string | undefined {
+function extractFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {
   for (const key of keys) {
     const val = record[key];
     if (typeof val === 'string' && val.trim().length > 0) {
       return val.trim();
     }
-    if (
-      Array.isArray(val) &&
-      val.length > 0 &&
-      val.every((item) => typeof item === 'string')
-    ) {
+    if (Array.isArray(val) && val.length > 0 && val.every((item) => typeof item === 'string')) {
       const joined = val.join(' ').trim();
       if (joined.length > 0) return joined;
     }
@@ -218,10 +205,12 @@ function extractMcpToolInfo(toolCall?: AcpRequestPermissionParams['toolCall']): 
   const lowerTool = toolName?.toLowerCase() ?? '';
   const isMcp = Boolean(
     serverName ||
-      titleToolName ||
-      lowerTool.startsWith('mcp__') ||
-      lowerTool.startsWith('singularity-harness__') ||
-      (inputRecord && typeof inputRecord.ToolName === 'string' && inputRecord.ToolName.trim().length > 0),
+    titleToolName ||
+    lowerTool.startsWith('mcp__') ||
+    lowerTool.startsWith('singularity-harness__') ||
+    (inputRecord &&
+      typeof inputRecord.ToolName === 'string' &&
+      inputRecord.ToolName.trim().length > 0),
   );
 
   return { isMcp, serverName, toolName, argsRecord };
@@ -301,7 +290,8 @@ export function normalizePermissionPayload(params: {
   isolationPolicy?: IsolationPolicy;
 }): Record<string, unknown> {
   const { category, toolCall, cwd, isolationPolicy } = params;
-  const readOnly = category !== 'shell' && category !== 'file_write' && isReadOnlyToolCall(toolCall);
+  const readOnly =
+    category !== 'shell' && category !== 'file_write' && isReadOnlyToolCall(toolCall);
   const rawInput = toolCall?.rawInput;
   const inputRecord =
     rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
@@ -312,13 +302,7 @@ export function normalizePermissionPayload(params: {
 
   const command =
     (inputRecord
-      ? extractFirstString(inputRecord, [
-          'command',
-          'cmd',
-          'commandLine',
-          'CommandLine',
-          'script',
-        ])
+      ? extractFirstString(inputRecord, ['command', 'cmd', 'commandLine', 'CommandLine', 'script'])
       : undefined) ??
     (category === 'shell' && typeof rawInput === 'string' && rawInput.trim().length > 0
       ? rawInput.trim()
@@ -345,9 +329,9 @@ export function normalizePermissionPayload(params: {
     (inputRecord && pathLookupRecord !== inputRecord
       ? extractFirstString(inputRecord, pathFieldKeys)
       : undefined) ??
-    toolCall?.locations?.find(
-      (loc) => typeof loc?.path === 'string' && loc.path.trim().length > 0,
-    )?.path.trim();
+    toolCall?.locations
+      ?.find((loc) => typeof loc?.path === 'string' && loc.path.trim().length > 0)
+      ?.path.trim();
 
   const candidatePaths: string[] = [];
   const pushPath = (p: unknown) => {
@@ -382,9 +366,7 @@ export function normalizePermissionPayload(params: {
   if (readOnly) {
     if (candidatePaths.length > 0) {
       if (isolationPolicy) {
-        const checks = candidatePaths.map((p) =>
-          checkPathAccess(p, 'read', isolationPolicy, cwd),
-        );
+        const checks = candidatePaths.map((p) => checkPathAccess(p, 'read', isolationPolicy, cwd));
         normalizedPath = checks[0]?.resolvedPath ?? rawPath;
         outsideWorkspace = checks.some((c) => !c.allowed);
       } else {
@@ -399,9 +381,7 @@ export function normalizePermissionPayload(params: {
     }
   } else if (candidatePaths.length > 0) {
     if (isolationPolicy) {
-      const checks = candidatePaths.map((p) =>
-        checkPathAccess(p, 'write', isolationPolicy, cwd),
-      );
+      const checks = candidatePaths.map((p) => checkPathAccess(p, 'write', isolationPolicy, cwd));
       normalizedPath = checks[0]?.resolvedPath ?? rawPath;
       outsideWorkspace = checks.some((c) => !c.allowed);
     } else if (category === 'file_write') {
@@ -426,8 +406,8 @@ export function normalizePermissionPayload(params: {
 
   const isHarnessMcp = Boolean(
     mcpInfo.serverName?.toLowerCase() === 'singularity-harness' ||
-      toolName?.toLowerCase().startsWith('singularity-harness__') ||
-      toolName?.toLowerCase().startsWith('mcp__singularity-harness__'),
+    toolName?.toLowerCase().startsWith('singularity-harness__') ||
+    toolName?.toLowerCase().startsWith('mcp__singularity-harness__'),
   );
 
   return {
@@ -554,9 +534,7 @@ function extractTextFromUpdate(update: Record<string, unknown>): string {
   return '';
 }
 
-function mapToolStatus(
-  raw: unknown,
-): 'completed' | 'failed' | 'denied' | undefined {
+function mapToolStatus(raw: unknown): 'completed' | 'failed' | 'denied' | undefined {
   if (raw === 'completed' || raw === 'succeeded' || raw === 'done') {
     return 'completed';
   }
@@ -614,8 +592,7 @@ export class AcpSessionRuntime {
     this.acpSessionId = options.acpSessionId;
     this.capabilities = options.capabilities;
     this.modelCatalog = options.modelCatalog;
-    this.activeModel =
-      options.activeModel ?? options.modelCatalog?.currentModelId ?? null;
+    this.activeModel = options.activeModel ?? options.modelCatalog?.currentModelId ?? null;
     this.activeReasoningLevel =
       options.activeReasoningLevel ?? options.modelCatalog?.currentReasoningLevel ?? null;
     this.optionWarnings = options.optionWarnings ? [...options.optionWarnings] : [];
@@ -900,11 +877,7 @@ export class AcpSessionRuntime {
     this.transport.close('session closed');
 
     try {
-      if (
-        this.child.exitCode === null &&
-        this.child.signalCode === null &&
-        !this.child.killed
-      ) {
+      if (this.child.exitCode === null && this.child.signalCode === null && !this.child.killed) {
         this.child.kill('SIGTERM');
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
@@ -935,10 +908,7 @@ export class AcpSessionRuntime {
     }
   }
 
-  private formatExitDiagnostic(
-    code: number | null,
-    signal: NodeJS.Signals | null,
-  ): string {
+  private formatExitDiagnostic(code: number | null, signal: NodeJS.Signals | null): string {
     const seatbeltHint = detectSeatbeltDenial(this.stderrLog);
     const tail = this.stderrLog.slice(-5).join(' | ');
     const base = `ACP process exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
@@ -958,10 +928,7 @@ export class AcpSessionRuntime {
     }
   }
 
-  private emitNormalizedPlanIfChanged(
-    turnId: string,
-    steps: ChecklistItem[] | null,
-  ): void {
+  private emitNormalizedPlanIfChanged(turnId: string, steps: ChecklistItem[] | null): void {
     if (steps === null) return;
     if (
       this.lastEmittedChecklistSteps !== null &&
@@ -1014,9 +981,7 @@ export class AcpSessionRuntime {
 
     if (!outputText && update.rawOutput !== undefined) {
       outputText =
-        typeof update.rawOutput === 'string'
-          ? update.rawOutput
-          : JSON.stringify(update.rawOutput);
+        typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput);
     }
 
     if (outputText) {
@@ -1104,10 +1069,7 @@ export class AcpSessionRuntime {
     });
   }
 
-  private async waitUntil(
-    predicate: () => boolean,
-    timeoutMs: number,
-  ): Promise<boolean> {
+  private async waitUntil(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
     if (predicate()) return true;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -1255,17 +1217,12 @@ export class AcpSessionRuntime {
         break;
       }
       case 'plan': {
-        this.emitNormalizedPlanIfChanged(
-          turnId,
-          normalizePlanEntries(update.entries),
-        );
+        this.emitNormalizedPlanIfChanged(turnId, normalizePlanEntries(update.entries));
         break;
       }
       case 'tool_call': {
         const callId =
-          typeof update.toolCallId === 'string'
-            ? update.toolCallId
-            : crypto.randomUUID();
+          typeof update.toolCallId === 'string' ? update.toolCallId : crypto.randomUUID();
         const name =
           typeof update.title === 'string'
             ? update.title
@@ -1322,9 +1279,7 @@ export class AcpSessionRuntime {
       }
       case 'tool_call_update': {
         const callId =
-          typeof update.toolCallId === 'string'
-            ? update.toolCallId
-            : crypto.randomUUID();
+          typeof update.toolCallId === 'string' ? update.toolCallId : crypto.randomUUID();
         if (this.suppressedChecklistToolCallIds.has(callId)) {
           if (update.rawInput !== undefined) {
             this.emitNormalizedPlanIfChanged(
@@ -1389,10 +1344,7 @@ export class AcpSessionRuntime {
     }
   }
 
-  private async handleIncomingRequest(
-    method: string,
-    params: unknown,
-  ): Promise<unknown> {
+  private async handleIncomingRequest(method: string, params: unknown): Promise<unknown> {
     if (method === 'session/request_permission') {
       return this.handlePermissionRequest(params as AcpRequestPermissionParams);
     }
@@ -1498,9 +1450,7 @@ export class AcpSessionRuntime {
     return selectPermissionOption(options, resolution.decision);
   }
 
-  private async handleFsRead(
-    params: AcpFsReadTextFileParams,
-  ): Promise<{ content: string }> {
+  private async handleFsRead(params: AcpFsReadTextFileParams): Promise<{ content: string }> {
     if (!params || typeof params.path !== 'string' || params.path.length === 0) {
       throw new JsonRpcLocalError(
         JSON_RPC_ERROR_CODES.INVALID_PARAMS,
@@ -1537,18 +1487,13 @@ export class AcpSessionRuntime {
       return { content };
     } catch (err) {
       if (err instanceof PathAccessDeniedError) {
-        throw new JsonRpcLocalError(
-          JSON_RPC_ERROR_CODES.SERVER_ERROR,
-          err.message,
-        );
+        throw new JsonRpcLocalError(JSON_RPC_ERROR_CODES.SERVER_ERROR, err.message);
       }
       throw err;
     }
   }
 
-  private async handleFsWrite(
-    params: AcpFsWriteTextFileParams,
-  ): Promise<Record<string, never>> {
+  private async handleFsWrite(params: AcpFsWriteTextFileParams): Promise<Record<string, never>> {
     if (
       !params ||
       typeof params.path !== 'string' ||
@@ -1571,10 +1516,7 @@ export class AcpSessionRuntime {
       return {};
     } catch (err) {
       if (err instanceof PathAccessDeniedError) {
-        throw new JsonRpcLocalError(
-          JSON_RPC_ERROR_CODES.SERVER_ERROR,
-          err.message,
-        );
+        throw new JsonRpcLocalError(JSON_RPC_ERROR_CODES.SERVER_ERROR, err.message);
       }
       throw err;
     }

@@ -322,7 +322,10 @@ describe('avatar-generator', () => {
         }),
       });
       expect(createRes.status).toBe(201);
-      const bot = (await createRes.json()) as { id: string; avatar: { kind: string; value: string } };
+      const bot = (await createRes.json()) as {
+        id: string;
+        avatar: { kind: string; value: string };
+      };
       expect(bot.avatar).toEqual({ kind: 'horizon', value: 'cobalt' });
 
       // Update bot with generated image avatar
@@ -343,9 +346,12 @@ describe('avatar-generator', () => {
       });
       expect(badRes.status).toBe(400);
     } finally {
-      if (prevKeys.OPENAI_API_KEY !== undefined) process.env.OPENAI_API_KEY = prevKeys.OPENAI_API_KEY;
-      if (prevKeys.GEMINI_API_KEY !== undefined) process.env.GEMINI_API_KEY = prevKeys.GEMINI_API_KEY;
-      if (prevKeys.GOOGLE_API_KEY !== undefined) process.env.GOOGLE_API_KEY = prevKeys.GOOGLE_API_KEY;
+      if (prevKeys.OPENAI_API_KEY !== undefined)
+        process.env.OPENAI_API_KEY = prevKeys.OPENAI_API_KEY;
+      if (prevKeys.GEMINI_API_KEY !== undefined)
+        process.env.GEMINI_API_KEY = prevKeys.GEMINI_API_KEY;
+      if (prevKeys.GOOGLE_API_KEY !== undefined)
+        process.env.GOOGLE_API_KEY = prevKeys.GOOGLE_API_KEY;
       if (prevKeys.XAI_API_KEY !== undefined) process.env.XAI_API_KEY = prevKeys.XAI_API_KEY;
       await storage.close();
     }

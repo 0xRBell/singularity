@@ -55,21 +55,13 @@ const defaultExecFileRunner: ExecFileRunner = async (file, args, options) => {
 };
 
 export type GitWorktreeErrorCode =
-  | 'NOT_A_GIT_REPO'
-  | 'BARE_REPO'
-  | 'PATH_NOT_FOUND'
-  | 'WORKTREE_ERROR'
-  | 'INVALID_PATH';
+  'NOT_A_GIT_REPO' | 'BARE_REPO' | 'PATH_NOT_FOUND' | 'WORKTREE_ERROR' | 'INVALID_PATH';
 
 export class GitWorktreeError extends Error {
   public readonly code: GitWorktreeErrorCode;
   public readonly status: 400 | 409 | 500;
 
-  constructor(
-    code: GitWorktreeErrorCode,
-    message: string,
-    status: 400 | 409 | 500 = 400,
-  ) {
+  constructor(code: GitWorktreeErrorCode, message: string, status: 400 | 409 | 500 = 400) {
     super(message);
     this.name = 'GitWorktreeError';
     this.code = code;
@@ -337,7 +329,10 @@ function parsePorcelainStatus(stdout: string): {
   return { stagedCount, unstagedCount, untrackedCount, untracked };
 }
 
-function parseNumstat(stdout: string, changedFiles: Set<string>): {
+function parseNumstat(
+  stdout: string,
+  changedFiles: Set<string>,
+): {
   insertions: number;
   deletions: number;
 } {
@@ -372,7 +367,11 @@ export class GitWorktreeService {
 
   async normalizeRepoRoot(inputPath: string): Promise<NormalizedRepoRoot> {
     if (!inputPath || inputPath.includes('\0')) {
-      throw new GitWorktreeError('INVALID_PATH', 'Repository path is empty or contains NUL byte', 400);
+      throw new GitWorktreeError(
+        'INVALID_PATH',
+        'Repository path is empty or contains NUL byte',
+        400,
+      );
     }
     const expanded = path.resolve(expandTilde(inputPath));
 
@@ -472,7 +471,7 @@ export class GitWorktreeService {
       }
 
       if (!wtPath) continue;
-      let canonicalPath = wtPath;
+      let canonicalPath: string;
       try {
         canonicalPath = await fs.promises.realpath(wtPath);
       } catch {
@@ -719,8 +718,18 @@ export class GitWorktreeService {
         continue;
       }
 
-      if (srcLstat.isDirectory() || (srcLstat.isSymbolicLink() && (await fs.promises.stat(realSrc)).isDirectory())) {
-        await this.copyDirectorySafe(realSrc, candidateDest, realPrimaryRoot, realTargetRoot, warnings, new Set());
+      if (
+        srcLstat.isDirectory() ||
+        (srcLstat.isSymbolicLink() && (await fs.promises.stat(realSrc)).isDirectory())
+      ) {
+        await this.copyDirectorySafe(
+          realSrc,
+          candidateDest,
+          realPrimaryRoot,
+          realTargetRoot,
+          warnings,
+          new Set(),
+        );
         copied.push(entry);
       } else {
         await fs.promises.mkdir(path.dirname(candidateDest), { recursive: true });
@@ -996,11 +1005,10 @@ export class GitWorktreeService {
 
     const result = await ghPrLookupSemaphore(async (): Promise<PrStatusCacheResult> => {
       try {
-        const res = await this.runExec(
-          'gh',
-          ['pr', 'view', '--json', GH_PR_JSON_FIELDS],
-          { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
-        );
+        const res = await this.runExec('gh', ['pr', 'view', '--json', GH_PR_JSON_FIELDS], {
+          cwd: worktreePath,
+          timeout: GH_TIMEOUT_MS,
+        });
         const parsed = JSON.parse(res.stdout) as RawGhPullRequest;
         return { ghAvailable: true, prStatus: mapGhPullRequest(parsed) };
       } catch (err) {
@@ -1021,11 +1029,10 @@ export class GitWorktreeService {
 
   async resolveRepoIdentity(worktreePath: string): Promise<RepoIdentity | null> {
     try {
-      const res = await this.runExec(
-        'gh',
-        ['repo', 'view', '--json', 'nameWithOwner,url'],
-        { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
-      );
+      const res = await this.runExec('gh', ['repo', 'view', '--json', 'nameWithOwner,url'], {
+        cwd: worktreePath,
+        timeout: GH_TIMEOUT_MS,
+      });
       const parsed = JSON.parse(res.stdout) as { nameWithOwner?: unknown; url?: unknown };
       const nameWithOwner =
         typeof parsed.nameWithOwner === 'string' ? parsed.nameWithOwner.trim() : '';
@@ -1034,7 +1041,10 @@ export class GitWorktreeService {
         return null;
       }
       const owner = nameWithOwner.slice(0, slashIdx).trim().toLowerCase();
-      const repo = nameWithOwner.slice(slashIdx + 1).trim().toLowerCase();
+      const repo = nameWithOwner
+        .slice(slashIdx + 1)
+        .trim()
+        .toLowerCase();
       if (!owner || !repo || repo.includes('/')) {
         return null;
       }
@@ -1070,16 +1080,7 @@ export class GitWorktreeService {
       try {
         const openRes = await this.runExec(
           'gh',
-          [
-            'pr',
-            'list',
-            '--head',
-            trimmedHead,
-            '--state',
-            'open',
-            '--json',
-            GH_PR_JSON_FIELDS,
-          ],
+          ['pr', 'list', '--head', trimmedHead, '--state', 'open', '--json', GH_PR_JSON_FIELDS],
           { cwd: worktreePath, timeout: GH_TIMEOUT_MS },
         );
         const openParsed = JSON.parse(openRes.stdout) as RawGhPullRequest[];
@@ -1155,15 +1156,7 @@ export class GitWorktreeService {
       try {
         const res = await this.runExec(
           'gh',
-          [
-            'pr',
-            'view',
-            String(identity.number),
-            '--repo',
-            repoSlug,
-            '--json',
-            GH_PR_JSON_FIELDS,
-          ],
+          ['pr', 'view', String(identity.number), '--repo', repoSlug, '--json', GH_PR_JSON_FIELDS],
           { timeout: GH_TIMEOUT_MS },
         );
         const parsed = JSON.parse(res.stdout) as RawGhPullRequest;
@@ -1245,11 +1238,10 @@ export class GitWorktreeService {
       : ['push', '-u', remote, branch];
 
     try {
-      const res = await this.runExec(
-        'git',
-        gitArgs,
-        { cwd: params.worktreePath, timeout: GIT_PUSH_TIMEOUT_MS },
-      );
+      const res = await this.runExec('git', gitArgs, {
+        cwd: params.worktreePath,
+        timeout: GIT_PUSH_TIMEOUT_MS,
+      });
       this.invalidatePrCache(params.worktreePath);
       const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
       return {
@@ -1279,11 +1271,7 @@ export class GitWorktreeService {
     forcePush?: boolean;
   }): Promise<OpenPullRequestResponse> {
     if (params.forcePush && !params.pushFirst) {
-      throw new GitWorktreeError(
-        'WORKTREE_ERROR',
-        'forcePush requires pushFirst: true.',
-        400,
-      );
+      throw new GitWorktreeError('WORKTREE_ERROR', 'forcePush requires pushFirst: true.', 400);
     }
 
     const branch = await this.getCurrentBranch(params.worktreePath);
@@ -1444,18 +1432,30 @@ export class GitWorktreeService {
       }
 
       if (!isInsideRoot(realChild, realPrimaryRoot, true)) {
-        warnings.push(
-          `Skipped escaping symlink inside .worktreeinclude directory: ${childSrc}`,
-        );
+        warnings.push(`Skipped escaping symlink inside .worktreeinclude directory: ${childSrc}`);
         continue;
       }
 
       if (lstat.isDirectory()) {
-        await this.copyDirectorySafe(realChild, childDest, realPrimaryRoot, realTargetRoot, warnings, visitedDirs);
+        await this.copyDirectorySafe(
+          realChild,
+          childDest,
+          realPrimaryRoot,
+          realTargetRoot,
+          warnings,
+          visitedDirs,
+        );
       } else if (lstat.isSymbolicLink()) {
         const targetStat = await fs.promises.stat(realChild);
         if (targetStat.isDirectory()) {
-          await this.copyDirectorySafe(realChild, childDest, realPrimaryRoot, realTargetRoot, warnings, visitedDirs);
+          await this.copyDirectorySafe(
+            realChild,
+            childDest,
+            realPrimaryRoot,
+            realTargetRoot,
+            warnings,
+            visitedDirs,
+          );
         } else {
           await fs.promises.copyFile(realChild, childDest);
         }
@@ -1479,7 +1479,14 @@ export class GitWorktreeService {
     const trimmed = ref.trim();
     if (!trimmed) return false;
     try {
-      await this.runExec('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${trimmed}^{commit}`]);
+      await this.runExec('git', [
+        '-C',
+        repoRoot,
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${trimmed}^{commit}`,
+      ]);
       return true;
     } catch {
       return false;
@@ -1562,7 +1569,7 @@ export class GitWorktreeService {
     }
     if (!resolvedBase) return null;
 
-    let commitsAhead = 0;
+    let commitsAhead: number;
     try {
       const countRes = await this.runExec('git', [
         '-C',
@@ -1676,11 +1683,7 @@ export class GitWorktreeService {
   private async requireExplicitBaseRef(repoRoot: string, explicitRef: string): Promise<string> {
     const trimmed = explicitRef.trim();
     if (!(await this.refExists(repoRoot, trimmed))) {
-      throw new GitWorktreeError(
-        'WORKTREE_ERROR',
-        `Base branch or ref not found: ${trimmed}`,
-        400,
-      );
+      throw new GitWorktreeError('WORKTREE_ERROR', `Base branch or ref not found: ${trimmed}`, 400);
     }
     return trimmed;
   }

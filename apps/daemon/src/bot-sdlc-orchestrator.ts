@@ -298,7 +298,11 @@ export class BotSdlcOrchestrator {
     overlapWarnings: string[];
   }> {
     const approval = await this.options.storage.repos.approvals.getById(approvalId);
-    if (!approval || approval.workspaceId !== workspaceId || approval.category !== 'code_dispatch') {
+    if (
+      !approval ||
+      approval.workspaceId !== workspaceId ||
+      approval.category !== 'code_dispatch'
+    ) {
       throw new CodeSessionError(404, 'NOT_FOUND', `Dispatch Approval not found: ${approvalId}`);
     }
     const botId =
@@ -440,7 +444,11 @@ export class BotSdlcOrchestrator {
 
     const bot = await this.options.storage.repos.bots.getById(session.linkedBotId);
     if (!bot || bot.workspaceId !== workspaceId || bot.archivedAt) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Managing Bot not found: ${session.linkedBotId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Managing Bot not found: ${session.linkedBotId}`,
+      );
     }
 
     const targetConversation = await this.resolveWakeDestination(workspaceId, bot, session);
@@ -508,10 +516,7 @@ export class BotSdlcOrchestrator {
     await this.deliverPendingWakes(workspaceId, target.botId, target.conversationId);
   }
 
-  public async onRootTurnInterrupted(
-    workspaceId: string,
-    codeSession: CodeSession,
-  ): Promise<void> {
+  public async onRootTurnInterrupted(workspaceId: string, codeSession: CodeSession): Promise<void> {
     if (codeSession.parentCodeSessionId !== null) return;
     if (!codeSession.linkedBotId) return;
     if (codeSession.lastTurnInitiator !== 'bot') return;
@@ -567,7 +572,6 @@ export class BotSdlcOrchestrator {
     }
 
     this.delivering.add(key);
-    let outcome: 'queued' | 'triggered' | 'paused_cycle_limit' = 'queued';
     try {
       const [ws, bot, conversation] = await Promise.all([
         this.options.storage.repos.workspaces.getById(workspaceId),
@@ -598,8 +602,7 @@ export class BotSdlcOrchestrator {
           wakes,
         });
         this.options.wsHub.broadcast(workspaceId, 'bot.cycle_limit_reached', pausedState);
-        outcome = 'paused_cycle_limit';
-        return outcome;
+        return 'paused_cycle_limit';
       }
 
       const promptText = await this.formatBatchedWakePrompt(workspaceId, bot, wakes);
@@ -615,8 +618,7 @@ export class BotSdlcOrchestrator {
         conversationId,
       );
       await this.options.storage.repos.botPendingWakes.deleteByIds(wakes.map((w) => w.id));
-      outcome = 'triggered';
-      return outcome;
+      return 'triggered';
     } finally {
       this.delivering.delete(key);
       if (this.retryDelivery.delete(key)) {
@@ -773,7 +775,10 @@ export class BotSdlcOrchestrator {
     bot: Bot,
     sessions: BotDispatchSessionSpec[],
   ): Promise<string[]> {
-    const worktreesByProject = new Map<string, Awaited<ReturnType<GitWorktreeService['listGitWorktrees']>>>();
+    const worktreesByProject = new Map<
+      string,
+      Awaited<ReturnType<GitWorktreeService['listGitWorktrees']>>
+    >();
     const seenExplicitBranches = new Set<string>();
     const warnings: string[] = [];
 
@@ -914,8 +919,7 @@ export class BotSdlcOrchestrator {
     spec: BotDispatchSessionSpec,
     profile: ProviderProfile,
   ): { model: string | null; effort: string | null } {
-    const botDefaultProfileId =
-      bot.defaultCodeProviderProfileId ?? bot.defaultProviderProfileId;
+    const botDefaultProfileId = bot.defaultCodeProviderProfileId ?? bot.defaultProviderProfileId;
     const canUseBotCodeModel =
       !spec.providerProfileId || spec.providerProfileId === botDefaultProfileId;
 
@@ -1015,9 +1019,9 @@ export class BotSdlcOrchestrator {
       ? R extends { mounts: infer M }
         ? M
         : never
-      : never = [];
-    let primaryPr: PullRequestBinding | null = null;
-    let descendantPrs: PullRequestBinding[] = [];
+      : never;
+    let primaryPr: PullRequestBinding | null;
+    let descendantPrs: PullRequestBinding[];
     try {
       const [detail, tree] = await Promise.all([
         this.options.codeSessionOrchestrator.getCodeSession(workspaceId, session.id),
@@ -1047,9 +1051,7 @@ export class BotSdlcOrchestrator {
         );
         if (commits) {
           if (commits.commitsAhead > 0) {
-            const pushNote = commits.pushed
-              ? 'pushed'
-              : `${commits.unpushedCommits} unpushed`;
+            const pushNote = commits.pushed ? 'pushed' : `${commits.unpushedCommits} unpushed`;
             commitSummary = `${commits.commitsAhead} commit${commits.commitsAhead === 1 ? '' : 's'} ahead of ${commits.baseRef} (${commits.filesChanged} file${commits.filesChanged === 1 ? '' : 's'}, +${commits.insertions}/-${commits.deletions}, ${pushNote})`;
           } else {
             commitSummary = `0 commits ahead of ${commits.baseRef}`;

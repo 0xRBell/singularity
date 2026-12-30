@@ -130,8 +130,8 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
       if (file === 'gh' && args[0] === 'pr' && args[1] === 'list') {
         const headIdx = args.indexOf('--head');
         const stateIdx = args.indexOf('--state');
-        const head = headIdx >= 0 ? args[headIdx + 1] ?? '' : '';
-        const requestedState = stateIdx >= 0 ? args[stateIdx + 1] ?? 'open' : 'open';
+        const head = headIdx >= 0 ? (args[headIdx + 1] ?? '') : '';
+        const requestedState = stateIdx >= 0 ? (args[stateIdx + 1] ?? 'open') : 'open';
         const candidates = openPrsByHead.get(head) ?? [];
         const matched = candidates
           .filter((pr) => requestedState === 'all' || pr.state === 'OPEN')
@@ -504,8 +504,12 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
       reason: 'idle_ttl',
     });
     expect(fs.existsSync(oldRoot.worktreePath)).toBe(false);
-    expect((await storage.repos.codeSessions.getById(recentRoot.session.id))?.status).toBe('active');
-    expect((await storage.repos.codeSessions.getById(parentWithActiveChild.session.id))?.status).toBe('active');
+    expect((await storage.repos.codeSessions.getById(recentRoot.session.id))?.status).toBe(
+      'active',
+    );
+    expect(
+      (await storage.repos.codeSessions.getById(parentWithActiveChild.session.id))?.status,
+    ).toBe('active');
 
     // Disable idle TTL (0) and verify old sessions are not reaped.
     const ws = (await storage.repos.workspaces.getById(workspaceId))!;
@@ -637,7 +641,9 @@ describe('AgentVacuumService and archive_code_session MCP tools', () => {
       expect((await storage.repos.codeSessions.getById(kept.session.id))?.status).toBe('active');
       expect(fs.existsSync(kept.worktreePath)).toBe(true);
     }
-    expect((await storage.repos.codeSessions.getById(oldPlain.session.id))?.status).toBe('archived');
+    expect((await storage.repos.codeSessions.getById(oldPlain.session.id))?.status).toBe(
+      'archived',
+    );
     expect(fs.existsSync(oldPlain.worktreePath)).toBe(false);
     expect((await storage.repos.codeSessions.getById(oldChildMerged.session.id))?.status).toBe(
       'archived',

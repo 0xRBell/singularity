@@ -71,7 +71,6 @@ import {
   type RoutineRetryPolicy,
   type RoutineRun,
   type RoutineRunStatus,
-  type RoutineTarget,
   type RoutineTrigger,
   type ServiceRecord,
   type ServiceRuntime,
@@ -217,17 +216,13 @@ function parseProviderDirs(raw: string | null | undefined): string[] | null {
     if (!parsed.every((entry): entry is string => typeof entry === 'string')) {
       return null;
     }
-    return parsed
-      .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0);
+    return parsed.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
   } catch {
     return null;
   }
 }
 
-function toProviderProfile(
-  row: typeof schema.providerProfilesTable.$inferSelect,
-): ProviderProfile {
+function toProviderProfile(row: typeof schema.providerProfilesTable.$inferSelect): ProviderProfile {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -315,9 +310,7 @@ function toPublicAttachment(attachment: StoredAttachment): Attachment {
     id: attachment.id,
     workspaceId: attachment.workspaceId,
     conversationId: attachment.conversationId,
-    ...(attachment.codeSessionId !== undefined
-      ? { codeSessionId: attachment.codeSessionId }
-      : {}),
+    ...(attachment.codeSessionId !== undefined ? { codeSessionId: attachment.codeSessionId } : {}),
     messageId: attachment.messageId,
     filename: attachment.filename,
     mimeType: attachment.mimeType,
@@ -440,9 +433,7 @@ function toSession(row: typeof schema.sessionsTable.$inferSelect): SessionPointe
   };
 }
 
-function toMemoryGardenRun(
-  row: typeof schema.memoryGardenRunsTable.$inferSelect,
-): MemoryGardenRun {
+function toMemoryGardenRun(row: typeof schema.memoryGardenRunsTable.$inferSelect): MemoryGardenRun {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -499,8 +490,7 @@ function toRoutine(row: typeof schema.routinesTable.$inferSelect): Routine {
     target: RoutineTargetSchema.parse(parseJson<unknown>(row.targetJson)),
     overlapPolicy: (row.overlapPolicy as RoutineOverlapPolicy) ?? 'skip',
     retryPolicy: parseJson<RoutineRetryPolicy>(row.retryPolicyJson),
-    unattendedApprovalMode:
-      row.unattendedApprovalMode as Routine['unattendedApprovalMode'],
+    unattendedApprovalMode: row.unattendedApprovalMode as Routine['unattendedApprovalMode'],
     approvalTimeoutMs: row.approvalTimeoutMs,
     scopedAllowlist: parseJson<PolicyRule[]>(row.scopedAllowlistJson),
     lastRunAt: row.lastRunAt,
@@ -949,11 +939,7 @@ function buildRepositories(
           .map(toBot);
       },
       async getById(id) {
-        const row = db
-          .select()
-          .from(schema.botsTable)
-          .where(eq(schema.botsTable.id, id))
-          .get();
+        const row = db.select().from(schema.botsTable).where(eq(schema.botsTable.id, id)).get();
         return row ? toBot(row) : null;
       },
       async getBySlug(workspaceId, slug) {
@@ -961,10 +947,7 @@ function buildRepositories(
           .select()
           .from(schema.botsTable)
           .where(
-            and(
-              eq(schema.botsTable.workspaceId, workspaceId),
-              eq(schema.botsTable.slug, slug),
-            ),
+            and(eq(schema.botsTable.workspaceId, workspaceId), eq(schema.botsTable.slug, slug)),
           )
           .get();
         return row ? toBot(row) : null;
@@ -1074,9 +1057,7 @@ function buildRepositories(
           conds.push(eq(schema.conversationsTable.kind, opts.kind));
         }
         if (opts?.parentConversationId) {
-          conds.push(
-            eq(schema.conversationsTable.parentConversationId, opts.parentConversationId),
-          );
+          conds.push(eq(schema.conversationsTable.parentConversationId, opts.parentConversationId));
         }
         if (opts?.parentMessageId) {
           conds.push(eq(schema.conversationsTable.parentMessageId, opts.parentMessageId));
@@ -1228,15 +1209,23 @@ function buildRepositories(
       },
       async deleteChannel(workspaceId, id) {
         const result = sqlite.transaction((): DeleteChannelResult => {
-          const channel = db.select({ kind: schema.conversationsTable.kind })
+          const channel = db
+            .select({ kind: schema.conversationsTable.kind })
             .from(schema.conversationsTable)
-            .where(and(eq(schema.conversationsTable.id, id), eq(schema.conversationsTable.workspaceId, workspaceId)))
+            .where(
+              and(
+                eq(schema.conversationsTable.id, id),
+                eq(schema.conversationsTable.workspaceId, workspaceId),
+              ),
+            )
             .get();
           if (!channel) return { status: 'not_found' };
           if (channel.kind !== 'channel') return { status: 'not_channel' };
 
           // Threads have no parent foreign key (including in existing databases).
-          const descendants = sqlite.prepare(`
+          const descendants = sqlite
+            .prepare(
+              `
             WITH RECURSIVE tree(id) AS (
               SELECT @id
               UNION
@@ -1244,31 +1233,51 @@ function buildRepositories(
               WHERE c.workspace_id = @workspaceId AND c.kind = 'thread'
             )
             SELECT id FROM tree
-          `).all({ id, workspaceId }) as { id: string }[];
+          `,
+            )
+            .all({ id, workspaceId }) as { id: string }[];
           const conversationIds = descendants.map((row) => row.id);
           const ids = sql`(SELECT value FROM json_each(${JSON.stringify(conversationIds)}))`;
-          const streaming = db.select({ id: schema.messagesTable.id }).from(schema.messagesTable)
-            .where(and(
-              sql`${schema.messagesTable.conversationId} IN ${ids}`,
-              eq(schema.messagesTable.status, 'streaming'),
-            )).get();
+          const streaming = db
+            .select({ id: schema.messagesTable.id })
+            .from(schema.messagesTable)
+            .where(
+              and(
+                sql`${schema.messagesTable.conversationId} IN ${ids}`,
+                eq(schema.messagesTable.status, 'streaming'),
+              ),
+            )
+            .get();
           if (streaming) return { status: 'busy' };
 
-          db.delete(schema.sessionsTable).where(and(
-            eq(schema.sessionsTable.workspaceId, workspaceId),
-            inArray(schema.sessionsTable.contextType, ['channel', 'thread']),
-            sql`${schema.sessionsTable.contextId} IN ${ids}`,
-          )).run();
+          db.delete(schema.sessionsTable)
+            .where(
+              and(
+                eq(schema.sessionsTable.workspaceId, workspaceId),
+                inArray(schema.sessionsTable.contextType, ['channel', 'thread']),
+                sql`${schema.sessionsTable.contextId} IN ${ids}`,
+              ),
+            )
+            .run();
           // Keep the approval history, but detach it from deleted messages.
-          db.update(schema.approvalsTable).set({ conversationId: null, messageId: null }).where(and(
-            eq(schema.approvalsTable.workspaceId, workspaceId),
-            sql`${schema.approvalsTable.conversationId} IN ${ids}`,
-          )).run();
+          db.update(schema.approvalsTable)
+            .set({ conversationId: null, messageId: null })
+            .where(
+              and(
+                eq(schema.approvalsTable.workspaceId, workspaceId),
+                sql`${schema.approvalsTable.conversationId} IN ${ids}`,
+              ),
+            )
+            .run();
           // Foreign keys cascade to messages and members; the message trigger cleans up FTS.
-          db.delete(schema.conversationsTable).where(and(
-            eq(schema.conversationsTable.workspaceId, workspaceId),
-            sql`${schema.conversationsTable.id} IN ${ids}`,
-          )).run();
+          db.delete(schema.conversationsTable)
+            .where(
+              and(
+                eq(schema.conversationsTable.workspaceId, workspaceId),
+                sql`${schema.conversationsTable.id} IN ${ids}`,
+              ),
+            )
+            .run();
           return { status: 'deleted', conversationIds };
         })();
         if (result.status === 'deleted') {
@@ -1292,21 +1301,16 @@ function buildRepositories(
           .from(schema.conversationMembersTable)
           .where(eq(schema.conversationMembersTable.conversationId, conversationId))
           .all()
-          .map(
-            (row): ConversationMember => ({
-              conversationId: row.conversationId,
-              actorKind: row.actorKind as ActorKind,
-              actorId: row.actorId,
-              role: row.role as ConversationMember['role'],
-              joinedAt: row.joinedAt,
-            }),
-          );
+          .map((row): ConversationMember => ({
+            conversationId: row.conversationId,
+            actorKind: row.actorKind as ActorKind,
+            actorId: row.actorId,
+            role: row.role as ConversationMember['role'],
+            joinedAt: row.joinedAt,
+          }));
       },
       async addMember(member) {
-        db.insert(schema.conversationMembersTable)
-          .values(member)
-          .onConflictDoNothing()
-          .run();
+        db.insert(schema.conversationMembersTable).values(member).onConflictDoNothing().run();
       },
       async removeMember(conversationId, actor) {
         db.delete(schema.conversationMembersTable)
@@ -1335,9 +1339,7 @@ function buildRepositories(
             .prepare(
               'SELECT created_at AS createdAt, rowid FROM messages WHERE id = ? AND conversation_id = ?',
             )
-            .get(opts.beforeId, conversationId) as
-            | { createdAt: string; rowid: number }
-            | undefined;
+            .get(opts.beforeId, conversationId) as { createdAt: string; rowid: number } | undefined;
           if (!anchor) {
             return [];
           }
@@ -1751,7 +1753,10 @@ function buildRepositories(
 
           let totalBytes = 0;
           for (const row of rows) {
-            if (row.workspaceId !== params.workspaceId || row.conversationId !== params.conversationId) {
+            if (
+              row.workspaceId !== params.workspaceId ||
+              row.conversationId !== params.conversationId
+            ) {
               return {
                 ok: false,
                 status: 400,
@@ -1791,7 +1796,11 @@ function buildRepositories(
           return {
             ok: true,
             attachments: ordered.map((row) =>
-              toPublicAttachment({ ...toStoredAttachment(row), messageId: params.messageId, expiresAt: null }),
+              toPublicAttachment({
+                ...toStoredAttachment(row),
+                messageId: params.messageId,
+                expiresAt: null,
+              }),
             ),
           };
         })();
@@ -2088,9 +2097,7 @@ function buildRepositories(
 
         const turnCount = session.turnCount ?? existingById?.turnCount ?? 0;
         const rotatedAt =
-          session.rotatedAt !== undefined
-            ? session.rotatedAt
-            : (existingById?.rotatedAt ?? null);
+          session.rotatedAt !== undefined ? session.rotatedAt : (existingById?.rotatedAt ?? null);
         const lastRotatedMessageId =
           session.lastRotatedMessageId !== undefined
             ? session.lastRotatedMessageId
@@ -2442,18 +2449,16 @@ function buildRepositories(
           .where(eq(schema.userLayerItemsTable.workspaceId, workspaceId))
           .orderBy(asc(schema.userLayerItemsTable.itemKey))
           .all()
-          .map(
-            (row): UserLayerItemRecord => ({
-              id: row.id,
-              workspaceId: row.workspaceId,
-              itemKey: row.itemKey,
-              kind: row.kind as UserLayerItemKind,
-              enabled: Boolean(row.enabled),
-              approvedDigest: row.approvedDigest ?? null,
-              approvedAt: row.approvedAt ?? null,
-              updatedAt: row.updatedAt,
-            }),
-          );
+          .map((row): UserLayerItemRecord => ({
+            id: row.id,
+            workspaceId: row.workspaceId,
+            itemKey: row.itemKey,
+            kind: row.kind as UserLayerItemKind,
+            enabled: Boolean(row.enabled),
+            approvedDigest: row.approvedDigest ?? null,
+            approvedAt: row.approvedAt ?? null,
+            updatedAt: row.updatedAt,
+          }));
       },
       async getUserLayerItem(workspaceId, itemKey) {
         const row = db
@@ -3002,9 +3007,7 @@ function buildRepositories(
           conds.push(eq(schema.codeSessionsTable.linkedBotId, opts.linkedBotId));
         }
         if (opts?.linkedConversationId) {
-          conds.push(
-            eq(schema.codeSessionsTable.linkedConversationId, opts.linkedConversationId),
-          );
+          conds.push(eq(schema.codeSessionsTable.linkedConversationId, opts.linkedConversationId));
         }
         if (opts?.projectId) {
           conds.push(
@@ -3021,7 +3024,10 @@ function buildRepositories(
           .select()
           .from(schema.codeSessionsTable)
           .where(and(...conds))
-          .orderBy(desc(schema.codeSessionsTable.updatedAt), desc(schema.codeSessionsTable.createdAt))
+          .orderBy(
+            desc(schema.codeSessionsTable.updatedAt),
+            desc(schema.codeSessionsTable.createdAt),
+          )
           .all()
           .map((row) => withChildCount(toCodeSession(row)));
       },
@@ -3218,11 +3224,12 @@ function buildRepositories(
         if (uniqueWorktreeIds.length === 0) {
           return { ok: true };
         }
-        return sqlite.transaction((): ClaimWriterLocksResult => {
-          const placeholders = uniqueWorktreeIds.map(() => '?').join(', ');
-          const conflict = sqlite
-            .prepare(
-              `
+        return sqlite
+          .transaction((): ClaimWriterLocksResult => {
+            const placeholders = uniqueWorktreeIds.map(() => '?').join(', ');
+            const conflict = sqlite
+              .prepare(
+                `
               SELECT
                 m.worktree_id AS worktreeId,
                 m.code_session_id AS lockedByCodeSessionId,
@@ -3234,30 +3241,31 @@ function buildRepositories(
                 AND m.code_session_id != ?
               LIMIT 1
             `,
-            )
-            .get(...uniqueWorktreeIds, codeSessionId) as
-            | {
-                worktreeId: string;
-                lockedByCodeSessionId: string;
-                lockedByTitle: string;
-              }
-            | undefined;
+              )
+              .get(...uniqueWorktreeIds, codeSessionId) as
+              | {
+                  worktreeId: string;
+                  lockedByCodeSessionId: string;
+                  lockedByTitle: string;
+                }
+              | undefined;
 
-          if (conflict) {
-            return { ok: false, conflict };
-          }
+            if (conflict) {
+              return { ok: false, conflict };
+            }
 
-          db.update(schema.codeSessionMountsTable)
-            .set({ role: 'writer' })
-            .where(
-              and(
-                eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId),
-                inArray(schema.codeSessionMountsTable.worktreeId, uniqueWorktreeIds),
-              ),
-            )
-            .run();
-          return { ok: true };
-        }).immediate();
+            db.update(schema.codeSessionMountsTable)
+              .set({ role: 'writer' })
+              .where(
+                and(
+                  eq(schema.codeSessionMountsTable.codeSessionId, codeSessionId),
+                  inArray(schema.codeSessionMountsTable.worktreeId, uniqueWorktreeIds),
+                ),
+              )
+              .run();
+            return { ok: true };
+          })
+          .immediate();
       },
       async releaseWriterLocks(codeSessionId) {
         const res = db
@@ -3354,9 +3362,7 @@ function buildRepositories(
       },
       async countChildren(parentCodeSessionId) {
         const row = sqlite
-          .prepare(
-            'SELECT COUNT(*) AS count FROM code_sessions WHERE parent_code_session_id = ?',
-          )
+          .prepare('SELECT COUNT(*) AS count FROM code_sessions WHERE parent_code_session_id = ?')
           .get(parentCodeSessionId) as { count: number };
         return row.count;
       },
@@ -3718,8 +3724,7 @@ function buildRepositories(
                WHERE id = ? AND (code_session_id = ? OR counterpart_code_session_id = ?)`,
             )
             .get(opts.beforeId, codeSessionId, codeSessionId) as
-            | { createdAt: string; rowid: number }
-            | undefined;
+            { createdAt: string; rowid: number } | undefined;
           if (!anchor) {
             return { messages: [], hasMore: false };
           }
@@ -3862,9 +3867,7 @@ function buildRepositories(
           .get();
         if (
           !row ||
-          (row.status !== 'completed' &&
-            row.status !== 'interrupted' &&
-            row.status !== 'failed')
+          (row.status !== 'completed' && row.status !== 'interrupted' && row.status !== 'failed')
         ) {
           return null;
         }
@@ -4216,7 +4219,9 @@ function buildRepositories(
           isNotNull(schema.messagesTable.providerProfileId),
         ];
         if (opts?.providerProfileId) {
-          conversationFilters.push(eq(schema.messagesTable.providerProfileId, opts.providerProfileId));
+          conversationFilters.push(
+            eq(schema.messagesTable.providerProfileId, opts.providerProfileId),
+          );
         }
 
         const conversationRows = db
@@ -4276,7 +4281,10 @@ function buildRepositories(
             usage,
           });
         }
-        points.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.messageId.localeCompare(b.messageId));
+        points.sort(
+          (a, b) =>
+            a.recordedAt.localeCompare(b.recordedAt) || a.messageId.localeCompare(b.messageId),
+        );
         return points.slice(-limit);
       },
 
@@ -4366,9 +4374,7 @@ export class SqliteStorageProvider implements StorageProvider {
       const spName = `sp_${++this.savepointSeq}`;
       this.sqlite.exec(`SAVEPOINT ${spName}`);
       try {
-        const result = await this.txContext.run({ depth: active.depth + 1 }, () =>
-          fn(this.repos),
-        );
+        const result = await this.txContext.run({ depth: active.depth + 1 }, () => fn(this.repos));
         this.sqlite.exec(`RELEASE SAVEPOINT ${spName}`);
         return result;
       } catch (error) {
@@ -4401,8 +4407,6 @@ export class SqliteStorageProvider implements StorageProvider {
   }
 }
 
-export function createSqliteStorageProvider(
-  options: SqliteStorageOptions,
-): StorageProvider {
+export function createSqliteStorageProvider(options: SqliteStorageOptions): StorageProvider {
   return new SqliteStorageProvider(options);
 }

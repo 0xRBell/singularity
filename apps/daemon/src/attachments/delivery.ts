@@ -59,9 +59,7 @@ export async function listMemberConversationReadPaths(
   const paths: string[] = [];
   for (const item of conversations) {
     const membershipConversationId =
-      item.kind === 'thread' && item.parentConversationId
-        ? item.parentConversationId
-        : item.id;
+      item.kind === 'thread' && item.parentConversationId ? item.parentConversationId : item.id;
     const members = await storage.repos.conversations.listMembers(membershipConversationId);
     if (members.some((member) => member.actorKind === 'bot' && member.actorId === botId)) {
       paths.push(path.join(workspaceRoot, 'conversations', item.id));

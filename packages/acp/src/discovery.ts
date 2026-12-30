@@ -43,10 +43,7 @@ export function getCandidateSearchPaths(extraPaths: string[] = []): string[] {
   return ordered;
 }
 
-export function findBinary(
-  binaryName: string,
-  extraPaths: string[] = [],
-): string | undefined {
+export function findBinary(binaryName: string, extraPaths: string[] = []): string | undefined {
   if (!binaryName) return undefined;
 
   if (path.isAbsolute(binaryName) || binaryName.includes(path.sep)) {
@@ -75,6 +72,35 @@ export function findBinary(
   return undefined;
 }
 
+const BLOCKED_SPAWN_ENV_PREFIXES = ['SINGULARITY_'] as const;
+
+/**
+ * Builds a sanitized child-process environment for ACP agent and probe subprocesses.
+ * Strips Singularity-internal daemon/control-plane variables (`SINGULARITY_*`) from the
+ * inherited parent environment while preserving host runtime variables needed by provider
+ * CLIs and applying explicit caller overrides.
+ */
+export function sanitizeSpawnEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  overrides?: Record<string, string>,
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (BLOCKED_SPAWN_ENV_PREFIXES.some((prefix) => key.toUpperCase().startsWith(prefix))) {
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) continue;
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
 const MAX_PROBE_OUTPUT_BYTES = 64 * 1024;
 
 export function runProbeCommand(
@@ -94,7 +120,7 @@ export function runProbeCommand(
     try {
       child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: options?.env ? { ...process.env, ...options.env } : process.env,
+        env: sanitizeSpawnEnv(process.env, options?.env),
       });
     } catch (err) {
       resolve({

@@ -30,13 +30,7 @@ export type WorkingPhase =
   | 'archived';
 
 export type WorkingAnimationKind =
-  | 'dot_wave'
-  | 'breathe_ring'
-  | 'scan'
-  | 'edit'
-  | 'execute'
-  | 'steady_warn'
-  | 'static';
+  'dot_wave' | 'breathe_ring' | 'scan' | 'edit' | 'execute' | 'steady_warn' | 'static';
 
 export type WorkingTone = 'primary' | 'warning' | 'error' | 'success' | 'neutral';
 
@@ -247,8 +241,7 @@ export function buildWorkingStatus(params: {
   return {
     phase: params.phase,
     label: params.label,
-    announcement:
-      params.announcement !== undefined ? params.announcement : meta.coarseAnnouncement,
+    announcement: params.announcement !== undefined ? params.announcement : meta.coarseAnnouncement,
     animation: meta.animation,
     tone: meta.tone,
     isActive: meta.isActive,
@@ -259,7 +252,10 @@ export function buildWorkingStatus(params: {
 }
 
 function normalizeToolName(name: string): string {
-  return name.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -270,7 +266,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function truncateClean(text: string, maxLen: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, Math.max(1, maxLen - 1)).replace(/…+$/, '').trimEnd()}…`;
+  return `${clean
+    .slice(0, Math.max(1, maxLen - 1))
+    .replace(/…+$/, '')
+    .trimEnd()}…`;
 }
 
 function extractFileBasename(input: unknown): string | null {
@@ -309,9 +308,7 @@ function extractRawCommand(input: unknown): string | null {
   return firstLine.length > 0 ? firstLine : null;
 }
 
-export function formatChecklistCounter(
-  checklist: Checklist | null | undefined,
-): string | null {
+export function formatChecklistCounter(checklist: Checklist | null | undefined): string | null {
   const progress = summarizeChecklistProgress(checklist);
   if (!progress || progress.total <= 0) return null;
   return `${progress.completed}/${progress.total}`;
@@ -948,8 +945,7 @@ export function createStatusSmoother(options: StatusSmootherOptions): StatusSmoo
     if (!candidate || candidate === lastAnnounced) {
       return lastAnnounced;
     }
-    const urgent =
-      next.phase === 'waiting_approval' || next.phase === 'error' || !next.isActive;
+    const urgent = next.phase === 'waiting_approval' || next.phase === 'error' || !next.isActive;
     if (urgent || ts - lastAnnouncedAt >= announceCooldownMs) {
       lastAnnounced = candidate;
       lastAnnouncedAt = ts;
@@ -966,10 +962,7 @@ export function createStatusSmoother(options: StatusSmootherOptions): StatusSmoo
     options.onChange(next, announcement);
   }
 
-  function shouldCommitImmediately(
-    prev: WorkingStatusModel,
-    next: WorkingStatusModel,
-  ): boolean {
+  function shouldCommitImmediately(prev: WorkingStatusModel, next: WorkingStatusModel): boolean {
     if (minDwellMs <= 0) return true;
     if (prev.isActive !== next.isActive) return true;
     if (prev.phase === 'waiting_approval' || next.phase === 'waiting_approval') return true;

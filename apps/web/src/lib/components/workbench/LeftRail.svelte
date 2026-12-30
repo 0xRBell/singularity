@@ -166,7 +166,11 @@
   {/if}
 
   <!-- Brand Wordmark + Search + Collapse Header -->
-  <div class="{desktopBridge.isDesktop ? 'titlebar-drag ' : ''}flex items-center justify-between gap-2 px-3.5 pb-2.5">
+  <div
+    class="{desktopBridge.isDesktop
+      ? 'titlebar-drag '
+      : ''}flex items-center justify-between gap-2 px-3.5 pb-2.5"
+  >
     <span class="flex min-w-0 items-center gap-1.5 pl-0.5">
       <img src={titlebarIcon} alt="" class="h-6 w-6 shrink-0 object-contain" />
       <span class="truncate text-[15px] font-semibold tracking-tight text-base-content">
@@ -237,7 +241,9 @@
         {:else}
           <ChevronDown class="h-3 w-3 shrink-0 text-base-content/45" />
         {/if}
-        <span class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
+        <span
+          class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase"
+        >
           Bots &amp; Channels
         </span>
         {#if uiStore.leftRailTeamCollapsed && collapsedTeamIndicator.tone !== 'none' && collapsedTeamIndicator.label}
@@ -318,7 +324,8 @@
           {#each conversationsStore.channels as channel (channel.id)}
             {@const active =
               (uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id) ||
-              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+              ((uiStore.activeView === 'code_session' ||
+                uiStore.activeView === 'new_code_session') &&
                 uiStore.activeTabContextKey === channel.id)}
             {@const running = conversationsStore.getActiveTurns(channel.id).length}
             {@const pendingCount = pendingApprovalCountByChannel[channel.id] ?? 0}
@@ -382,7 +389,8 @@
           {#each workspaceStore.bots as bot (bot.id)}
             {@const active =
               (uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id) ||
-              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+              ((uiStore.activeView === 'code_session' ||
+                uiStore.activeView === 'new_code_session') &&
                 uiStore.selectedBotId === bot.id &&
                 Boolean(uiStore.activeTabContextKey) &&
                 !uiStore.activeTabContextKey?.startsWith('tree:'))}
@@ -476,7 +484,9 @@
   <CodeRail />
 
   <!-- Compact Utility Footer -->
-  <div class="relative flex items-center justify-between gap-1.5 border-t border-base-content/6 px-2.5 py-2">
+  <div
+    class="relative flex items-center justify-between gap-1.5 border-t border-base-content/6 px-2.5 py-2"
+  >
     <button
       type="button"
       onclick={() => uiStore.setView('settings')}

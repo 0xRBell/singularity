@@ -67,8 +67,7 @@ function stripInlineCodeSpans(text: string): string {
         const found = text.indexOf(delimiter, cursor);
         if (found === -1) break;
         const beforeOk = found === 0 || text[found - 1] !== '`';
-        const afterOk =
-          found + tickCount >= text.length || text[found + tickCount] !== '`';
+        const afterOk = found + tickCount >= text.length || text[found + tickCount] !== '`';
         if (beforeOk && afterOk) {
           closeIdx = found;
           break;

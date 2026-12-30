@@ -198,7 +198,7 @@ export function extractApprovalFields(
   const titleMcpMatch = title.trim().match(/^mcp\s+tool\s+([^\s(]+)/i);
   const toolName = rawToolName ?? titleMcpMatch?.[1]?.trim();
 
-  let targetText = '';
+  let targetText: string;
   if (category === 'shell') {
     targetText = command ?? '';
   } else if (category === 'file_write') {
@@ -225,9 +225,7 @@ function normalizeApprovalPayload(
     ...(extracted.command && typeof payload.command !== 'string'
       ? { command: extracted.command }
       : {}),
-    ...(extracted.path && typeof payload.path !== 'string'
-      ? { path: extracted.path }
-      : {}),
+    ...(extracted.path && typeof payload.path !== 'string' ? { path: extracted.path } : {}),
     ...(extracted.toolName && typeof payload.toolName !== 'string'
       ? { toolName: extracted.toolName }
       : {}),
@@ -581,7 +579,12 @@ function isAllowedReadPathArg(
   }
   if (isolationPolicy) {
     const candidate = expandLeadingTilde(arg);
-    const check = checkPathAccess(candidate, 'read', isolationPolicy, cwd ?? isolationPolicy.botHomeDir);
+    const check = checkPathAccess(
+      candidate,
+      'read',
+      isolationPolicy,
+      cwd ?? isolationPolicy.botHomeDir,
+    );
     return check.allowed;
   }
   // Without an explicit IsolationPolicy, fail closed on home tilde, absolute paths, parent traversal, or internal paths
@@ -714,12 +717,11 @@ const HTTP_FLAGS_WITH_VALUE = new Set([
 function isLoopbackHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const candidate =
-    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
-      ? trimmed
-      : /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/.test(trimmed)
-        ? `http://${trimmed}`
-        : null;
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/.test(trimmed)
+      ? `http://${trimmed}`
+      : null;
   if (!candidate) return false;
   try {
     const parsed = new URL(candidate);
@@ -776,10 +778,7 @@ function inspectHttpClientArgs(bin: string, args: string[]): CodeSessionShellIns
 
     // For HTTPie (`http GET http://localhost:3000 foo=bar`), skip HTTP method & key=value items
     if (bin === 'http' || bin === 'https') {
-      if (
-        urls.length === 0 &&
-        /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a)
-      ) {
+      if (urls.length === 0 && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a)) {
         continue;
       }
       if (urls.length > 0 && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(a)) {
@@ -866,9 +865,7 @@ function collectRedirectionTargets(tokens: string[]): string[] {
   return targets;
 }
 
-function unwrapCommandWrappers(
-  tokens: string[],
-): { cmdIdx: number; chdirArgs: string[] } {
+function unwrapCommandWrappers(tokens: string[]): { cmdIdx: number; chdirArgs: string[] } {
   let cmdIdx = 0;
   const chdirArgs: string[] = [];
 
@@ -1005,12 +1002,7 @@ function unwrapCommandWrappers(
           cmdIdx += 2;
           continue;
         }
-        if (
-          t === '-p' ||
-          t === '-l' ||
-          t.startsWith('--format=') ||
-          t.startsWith('--output=')
-        ) {
+        if (t === '-p' || t === '-l' || t.startsWith('--format=') || t.startsWith('--output=')) {
           cmdIdx += 1;
           continue;
         }
@@ -1032,10 +1024,7 @@ function isAllowedTempOrNullPath(rawPath: string): boolean {
   return false;
 }
 
-function lookupBranchForWorktree<T>(
-  map: Map<string, T>,
-  targetPath: string,
-): T | undefined {
+function lookupBranchForWorktree<T>(map: Map<string, T>, targetPath: string): T | undefined {
   let resolvedTarget: string;
   try {
     resolvedTarget = resolveRealPathSafe(targetPath);
@@ -1181,7 +1170,16 @@ function parseHeredocDelimiter(
 
   while (i < command.length) {
     const ch = command[i]!;
-    if (/\s/.test(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '<' || ch === '>' || ch === '(' || ch === ')') {
+    if (
+      /\s/.test(ch) ||
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '(' ||
+      ch === ')'
+    ) {
       break;
     }
     started = true;
@@ -1278,7 +1276,10 @@ function consumeSingleHeredocBody(
 function matchQuotedCatHeredocSubstitution(command: string, startIdx: number): number {
   if (command[startIdx] !== '$' || command[startIdx + 1] !== '(') return -1;
   let i = startIdx + 2;
-  while (i < command.length && (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')) {
+  while (
+    i < command.length &&
+    (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')
+  ) {
     i += 1;
   }
   if (!command.startsWith('cat', i)) return -1;
@@ -1311,7 +1312,10 @@ function matchQuotedCatHeredocSubstitution(command: string, startIdx: number): n
   const consumed = consumeSingleHeredocBody(command, i, delim.delimiter, stripTabs);
   if (!consumed.ok) return -1;
   i = consumed.endIdx;
-  while (i < command.length && (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')) {
+  while (
+    i < command.length &&
+    (command[i] === ' ' || command[i] === '\t' || command[i] === '\r' || command[i] === '\n')
+  ) {
     i += 1;
   }
   if (command[i] !== ')') return -1;
@@ -1320,9 +1324,7 @@ function matchQuotedCatHeredocSubstitution(command: string, startIdx: number): n
 
 function parseShellWithHeredocs(
   command: string,
-):
-  | { ok: true; cleanedCommand: string; heredocs: ParsedHeredoc[] }
-  | { ok: false; reason: string } {
+): { ok: true; cleanedCommand: string; heredocs: ParsedHeredoc[] } | { ok: false; reason: string } {
   const heredocs: ParsedHeredoc[] = [];
   let cleaned = '';
   let quote: "'" | '"' | null = null;
@@ -1408,12 +1410,7 @@ function parseShellWithHeredocs(
       cleaned += '\n';
       let bodyPos = i + 1;
       for (const spec of pending) {
-        const consumed = consumeSingleHeredocBody(
-          command,
-          bodyPos,
-          spec.delimiter,
-          spec.stripTabs,
-        );
+        const consumed = consumeSingleHeredocBody(command, bodyPos, spec.delimiter, spec.stripTabs);
         if (!consumed.ok) {
           return { ok: false, reason: 'Unterminated heredoc requires approval' };
         }
@@ -1452,7 +1449,13 @@ function extractPathFromToken(token: string): string | null {
     const eqIdx = token.indexOf('=');
     if (eqIdx === -1) return null;
     const val = token.slice(eqIdx + 1);
-    if (val.startsWith('~') || val.startsWith('/') || val === '..' || val.startsWith('../') || val.includes('/../')) {
+    if (
+      val.startsWith('~') ||
+      val.startsWith('/') ||
+      val === '..' ||
+      val.startsWith('../') ||
+      val.includes('/../')
+    ) {
       return val;
     }
     return null;
@@ -1474,10 +1477,7 @@ const DYNAMIC_SUBST_SENTINEL = '__SINGULARITY_DYNAMIC_SUBST__';
 const MAX_SUBST_INSPECT_DEPTH = 5;
 const SHELL_INTERPRETER_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 
-function findClosingParen(
-  command: string,
-  openParenIdx: number,
-): number {
+function findClosingParen(command: string, openParenIdx: number): number {
   let depth = 1;
   let quote: "'" | '"' | null = null;
   let escaping = false;
@@ -1664,9 +1664,9 @@ function splitShellChainRespectingSubstitutions(
   return segments;
 }
 
-function extractHeredocSubstitutions(body: string):
-  | { ok: true; substitutions: string[] }
-  | { ok: false; reason: string } {
+function extractHeredocSubstitutions(
+  body: string,
+): { ok: true; substitutions: string[] } | { ok: false; reason: string } {
   const substitutions: string[] = [];
   let escaping = false;
 
@@ -1684,7 +1684,10 @@ function extractHeredocSubstitutions(body: string):
     if (ch === '$' && next === '(') {
       const closeIdx = findClosingParen(body, i + 1);
       if (closeIdx === -1) {
-        return { ok: false, reason: 'Unbalanced command substitution inside unquoted heredoc requires approval' };
+        return {
+          ok: false,
+          reason: 'Unbalanced command substitution inside unquoted heredoc requires approval',
+        };
       }
       substitutions.push(body.slice(i + 2, closeIdx));
       i = closeIdx;
@@ -1693,7 +1696,10 @@ function extractHeredocSubstitutions(body: string):
     if (ch === '`') {
       const closeBt = findClosingBacktick(body, i);
       if (closeBt === -1) {
-        return { ok: false, reason: 'Unbalanced backtick substitution inside unquoted heredoc requires approval' };
+        return {
+          ok: false,
+          reason: 'Unbalanced backtick substitution inside unquoted heredoc requires approval',
+        };
       }
       substitutions.push(unescapeBacktickBody(body.slice(i + 1, closeBt)));
       i = closeBt;
@@ -1702,9 +1708,7 @@ function extractHeredocSubstitutions(body: string):
   return { ok: true, substitutions };
 }
 
-function extractAndStripShellSubstitutions(
-  segment: string,
-):
+function extractAndStripShellSubstitutions(segment: string):
   | {
       ok: true;
       cleaned: string;
@@ -2265,8 +2269,7 @@ function inspectCodeLooseShellCommandInternal(
         }
         for (const arg of args) {
           if (arg === '--' || arg.startsWith('-')) continue;
-          const candidate =
-            bin === 'dd' && arg.startsWith('of=') ? arg.slice('of='.length) : arg;
+          const candidate = bin === 'dd' && arg.startsWith('of=') ? arg.slice('of='.length) : arg;
           if (!candidate) continue;
           if (isReadOnlyWorktreeTarget(candidate, codePolicy, commandCwd)) {
             return {
@@ -2451,7 +2454,11 @@ function inspectCodeLooseShellCommandInternal(
           }
         }
 
-        if (refspecs.length === 0 && defaultBranch && (!currentBranch || currentBranch === defaultBranch)) {
+        if (
+          refspecs.length === 0 &&
+          defaultBranch &&
+          (!currentBranch || currentBranch === defaultBranch)
+        ) {
           return {
             allowed: false,
             forceAsk: true,
@@ -2491,14 +2498,9 @@ function extractAllPayloadPaths(payload: Record<string, unknown>): string[] {
   return Array.from(new Set(paths));
 }
 
-const CODE_GIT_SELF_GATED_TOOLS = new Set<string>([
-  'push_worktree_branch',
-  'open_pull_request',
-]);
+const CODE_GIT_SELF_GATED_TOOLS = new Set<string>(['push_worktree_branch', 'open_pull_request']);
 
-export function evaluateCodeSessionPolicy(
-  input: CodeSessionPolicyInput,
-): CodeSessionPolicyResult {
+export function evaluateCodeSessionPolicy(input: CodeSessionPolicyInput): CodeSessionPolicyResult {
   const codePolicy = buildCodeSessionIsolationPolicy({
     workspaceRoot: input.workspaceRoot ?? '',
     appInternalRoot: input.appInternalRoot ?? '',
@@ -2737,12 +2739,7 @@ export class ApprovalGate {
       const targets = payloadPaths.length > 0 ? payloadPaths : [extracted.path!];
       const allProviderAllowed = targets.every((targetPath) => {
         const resolved = context?.isolationPolicy
-          ? checkPathAccess(
-              targetPath,
-              'write',
-              context.isolationPolicy,
-              context.cwd,
-            ).resolvedPath
+          ? checkPathAccess(targetPath, 'write', context.isolationPolicy, context.cwd).resolvedPath
           : targetPath;
         return (
           isGrokCompactionPath(resolved) ||
@@ -2816,12 +2813,7 @@ export class ApprovalGate {
       context?.isolationPolicy?.writableWorktreePaths &&
       context.isolationPolicy.writableWorktreePaths.length > 0
     ) {
-      const check = checkPathAccess(
-        extracted.path,
-        'write',
-        context.isolationPolicy,
-        context.cwd,
-      );
+      const check = checkPathAccess(extracted.path, 'write', context.isolationPolicy, context.cwd);
       if (
         check.allowed &&
         context.isolationPolicy.writableWorktreePaths.some((root) =>
@@ -2834,10 +2826,7 @@ export class ApprovalGate {
 
     // shared/ and services/ are native Workspace trees. Writing there is not an
     // approval, in any autonomy mode. Bot-home writes still follow the mode.
-    if (
-      category === 'file_write' &&
-      isSharedOrServicesWrite(payload, context?.isolationPolicy)
-    ) {
+    if (category === 'file_write' && isSharedOrServicesWrite(payload, context?.isolationPolicy)) {
       return 'allow';
     }
 
@@ -2872,11 +2861,7 @@ export class ApprovalGate {
     // Re-read the latest bot state so `approve_always` rules persisted earlier
     // in the same turn take effect immediately.
     const latestBot = (await this.storage.repos.bots.getById(input.bot.id)) ?? input.bot;
-    const normalizedPayload = normalizeApprovalPayload(
-      input.category,
-      input.payload,
-      input.title,
-    );
+    const normalizedPayload = normalizeApprovalPayload(input.category, input.payload, input.title);
     const explicitRule = this.firstMatchingRuleEffect(
       latestBot.autonomyPolicy.rules,
       input.category,
@@ -2890,16 +2875,10 @@ export class ApprovalGate {
       ? explicitRule
       : input.forceAsk
         ? 'ask'
-        : this.evaluatePolicy(
-            latestBot,
-            input.category,
-            normalizedPayload,
-            input.title,
-            {
-              isolationPolicy: input.isolationPolicy,
-              cwd: input.cwd,
-            },
-          );
+        : this.evaluatePolicy(latestBot, input.category, normalizedPayload, input.title, {
+            isolationPolicy: input.isolationPolicy,
+            cwd: input.cwd,
+          });
 
     let effectiveOutcome = policyOutcome;
     if (
@@ -2909,11 +2888,7 @@ export class ApprovalGate {
       input.scopedAllowlist &&
       input.scopedAllowlist.length > 0
     ) {
-      const { targetText } = extractApprovalFields(
-        input.category,
-        normalizedPayload,
-        input.title,
-      );
+      const { targetText } = extractApprovalFields(input.category, normalizedPayload, input.title);
       for (const rule of input.scopedAllowlist) {
         if (this.ruleMatches(rule, input.category, targetText)) {
           effectiveOutcome = rule.effect;
@@ -3024,11 +2999,7 @@ export class ApprovalGate {
   }
 
   async createStandaloneApproval(input: StandaloneApprovalInput): Promise<Approval> {
-    const normalizedPayload = normalizeApprovalPayload(
-      input.category,
-      input.payload,
-      input.title,
-    );
+    const normalizedPayload = normalizeApprovalPayload(input.category, input.payload, input.title);
     const approval: Approval = {
       id: `appr_${crypto.randomUUID()}`,
       workspaceId: input.workspaceId,
@@ -3061,11 +3032,7 @@ export class ApprovalGate {
   async requestCodeSessionPermission(
     input: CodeSessionApprovalRequestInput,
   ): Promise<ApprovalDecision> {
-    const normalizedPayload = normalizeApprovalPayload(
-      input.category,
-      input.payload,
-      input.title,
-    );
+    const normalizedPayload = normalizeApprovalPayload(input.category, input.payload, input.title);
     const evaluation = evaluateCodeSessionPolicy({
       autonomyPolicy: input.autonomyPolicy,
       category: input.category,
@@ -3296,10 +3263,7 @@ export class ApprovalGate {
     return this.expireEntries(matches, reason);
   }
 
-  async cancelForConversation(
-    conversationId: string,
-    reason = 'Turn cancelled',
-  ): Promise<number> {
+  async cancelForConversation(conversationId: string, reason = 'Turn cancelled'): Promise<number> {
     const matches: PendingApprovalEntry[] = [];
     for (const entry of this.pending.values()) {
       if (entry.conversationId === conversationId) {
@@ -3350,10 +3314,7 @@ export class ApprovalGate {
     return count;
   }
 
-  private async expireEntries(
-    entries: PendingApprovalEntry[],
-    reason: string,
-  ): Promise<number> {
+  private async expireEntries(entries: PendingApprovalEntry[], reason: string): Promise<number> {
     let count = 0;
     for (const entry of entries) {
       if (!this.pending.has(entry.approvalId)) continue;
@@ -3398,11 +3359,7 @@ export class ApprovalGate {
     return null;
   }
 
-  private ruleMatches(
-    rule: PolicyRule,
-    category: ApprovalCategory,
-    targetText: string,
-  ): boolean {
+  private ruleMatches(rule: PolicyRule, category: ApprovalCategory, targetText: string): boolean {
     if (!targetText) return false;
     if (rule.category === 'shell_prefix' && category === 'shell') {
       const pattern = rule.pattern.trim();
@@ -3427,11 +3384,7 @@ export class ApprovalGate {
     const bot = await this.storage.repos.bots.getById(approval.botId);
     if (!bot) return;
 
-    const extracted = extractApprovalFields(
-      approval.category,
-      approval.payload,
-      approval.title,
-    );
+    const extracted = extractApprovalFields(approval.category, approval.payload, approval.title);
 
     let ruleCategory: PolicyRule['category'] | null = null;
     let pattern = '';
@@ -3453,10 +3406,7 @@ export class ApprovalGate {
     if (!ruleCategory || !pattern) return;
 
     const alreadyExists = bot.autonomyPolicy.rules.some(
-      (r) =>
-        r.effect === 'allow' &&
-        r.category === ruleCategory &&
-        r.pattern === pattern,
+      (r) => r.effect === 'allow' && r.category === ruleCategory && r.pattern === pattern,
     );
     if (alreadyExists) return;
 

@@ -200,7 +200,9 @@ export function computeCollapsedProjectGlance(params: {
     parts.push(`${runningCount} running`);
   }
   if (failingPrCount > 0) {
-    parts.push(`${failingPrCount} Pull ${failingPrCount === 1 ? 'Request' : 'Requests'} needing attention`);
+    parts.push(
+      `${failingPrCount} Pull ${failingPrCount === 1 ? 'Request' : 'Requests'} needing attention`,
+    );
   } else if (openPrCount > 0) {
     parts.push(`${openPrCount} open Pull ${openPrCount === 1 ? 'Request' : 'Requests'}`);
   }
@@ -255,7 +257,7 @@ export function computePopoverPosition(params: {
   const preferredLeft = anchorRect.left - panelWidth - gap;
 
   let placement: 'right' | 'left' = 'right';
-  let left = preferredRight;
+  let left: number;
 
   if (preferredRight + panelWidth + margin > viewportWidth && preferredLeft >= margin) {
     placement = 'left';

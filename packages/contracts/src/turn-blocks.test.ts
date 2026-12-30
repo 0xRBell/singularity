@@ -223,9 +223,7 @@ describe('turn-blocks contracts and helpers', () => {
       status: 'completed',
       summary: 'Kept the plan',
     });
-    expect(blocks).toEqual([
-      { kind: 'compaction', status: 'completed', summary: 'Kept the plan' },
-    ]);
+    expect(blocks).toEqual([{ kind: 'compaction', status: 'completed', summary: 'Kept the plan' }]);
   });
 
   it('stripTrailingErrorBlocks removes only trailing error blocks', () => {

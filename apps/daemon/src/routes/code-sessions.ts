@@ -34,10 +34,7 @@ function handleError(c: Context<DaemonAppEnv>, err: unknown): Response {
   if (err instanceof GitWorktreeError) {
     return c.json({ error: err.message, code: err.code }, err.status);
   }
-  return c.json(
-    { error: err instanceof Error ? err.message : 'Internal Server Error' },
-    500,
-  );
+  return c.json({ error: err instanceof Error ? err.message : 'Internal Server Error' }, 500);
 }
 
 async function parseOptionalJsonBody<T>(
@@ -80,9 +77,7 @@ async function parseOptionalJsonBody<T>(
   return { ok: true, data: parsed.data };
 }
 
-export function createCodeSessionRoutes(
-  options: CodeSessionRoutesOptions,
-): Hono<DaemonAppEnv> {
+export function createCodeSessionRoutes(options: CodeSessionRoutesOptions): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
 
   const resolveWorkspaceId = async (ctxWorkspaceId: string): Promise<string> => {
@@ -108,23 +103,14 @@ export function createCodeSessionRoutes(
   router.post('/', async (c) => {
     const ctx = c.get('requestContext');
     if (ctx.actor.kind !== 'human' && ctx.actor.kind !== 'bot') {
-      return c.json(
-        { error: 'Only human or Bot actors may launch or message Code Sessions' },
-        403,
-      );
+      return c.json({ error: 'Only human or Bot actors may launch or message Code Sessions' }, 403);
     }
 
     const body = await parseJsonBody(c, CreateCodeSessionInputSchema);
     if (!body.ok) return body.response;
 
-    if (
-      body.data.autonomyPolicy === 'code_loose' &&
-      (ctx.actor.kind as string) !== 'human'
-    ) {
-      return c.json(
-        { error: 'Only human actors may enable code_loose Autonomy Policy' },
-        403,
-      );
+    if (body.data.autonomyPolicy === 'code_loose' && (ctx.actor.kind as string) !== 'human') {
+      return c.json({ error: 'Only human actors may enable code_loose Autonomy Policy' }, 403);
     }
 
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
@@ -224,19 +210,10 @@ export function createCodeSessionRoutes(
     if (!body.ok) return body.response;
 
     const ctx = c.get('requestContext');
-    if (
-      body.data.autonomyPolicy === 'code_loose' &&
-      (ctx.actor.kind as string) !== 'human'
-    ) {
-      return c.json(
-        { error: 'Only human actors may enable code_loose Autonomy Policy' },
-        403,
-      );
+    if (body.data.autonomyPolicy === 'code_loose' && (ctx.actor.kind as string) !== 'human') {
+      return c.json({ error: 'Only human actors may enable code_loose Autonomy Policy' }, 403);
     }
-    if (
-      body.data.linkedConversationId !== undefined &&
-      (ctx.actor.kind as string) !== 'human'
-    ) {
+    if (body.data.linkedConversationId !== undefined && (ctx.actor.kind as string) !== 'human') {
       return c.json(
         { error: 'Only human actors may unlink a Code Session from a conversation' },
         403,
@@ -280,10 +257,7 @@ export function createCodeSessionRoutes(
   router.post('/:id/messages', async (c) => {
     const ctx = c.get('requestContext');
     if (ctx.actor.kind !== 'human' && ctx.actor.kind !== 'bot') {
-      return c.json(
-        { error: 'Only human or Bot actors may launch or message Code Sessions' },
-        403,
-      );
+      return c.json({ error: 'Only human or Bot actors may launch or message Code Sessions' }, 403);
     }
 
     const body = await parseJsonBody(c, SendCodeMessageInputSchema);
@@ -322,11 +296,7 @@ export function createCodeSessionRoutes(
 
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
     try {
-      const result = await options.orchestrator.addMount(
-        workspaceId,
-        c.req.param('id'),
-        body.data,
-      );
+      const result = await options.orchestrator.addMount(workspaceId, c.req.param('id'), body.data);
       return c.json(result, 201);
     } catch (err) {
       return handleError(c, err);
@@ -367,10 +337,7 @@ export function createCodeSessionRoutes(
   router.post('/:id/reopen', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
     try {
-      const result = await options.orchestrator.reopenCodeSession(
-        workspaceId,
-        c.req.param('id'),
-      );
+      const result = await options.orchestrator.reopenCodeSession(workspaceId, c.req.param('id'));
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -380,17 +347,11 @@ export function createCodeSessionRoutes(
   router.delete('/:id/checklist', async (c) => {
     const ctx = c.get('requestContext');
     if ((ctx.actor.kind as string) !== 'human') {
-      return c.json(
-        { error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' },
-        403,
-      );
+      return c.json({ error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' }, 403);
     }
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     try {
-      const result = await options.orchestrator.dismissChecklist(
-        workspaceId,
-        c.req.param('id'),
-      );
+      const result = await options.orchestrator.dismissChecklist(workspaceId, c.req.param('id'));
       return c.json(result, 200);
     } catch (err) {
       return handleError(c, err);
@@ -402,16 +363,13 @@ export function createCodeSessionRoutes(
     if (!body.ok) return body.response;
 
     const queryForce = c.req.query('forceDirty');
-    const forceDirty =
-      body.data.forceDirty === true || queryForce === 'true' || queryForce === '1';
+    const forceDirty = body.data.forceDirty === true || queryForce === 'true' || queryForce === '1';
 
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
     try {
-      const result = await options.orchestrator.deleteCodeSession(
-        workspaceId,
-        c.req.param('id'),
-        { forceDirty },
-      );
+      const result = await options.orchestrator.deleteCodeSession(workspaceId, c.req.param('id'), {
+        forceDirty,
+      });
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -501,11 +459,9 @@ export function createCodeSessionRoutes(
     const refreshParam = c.req.query('refresh');
     const refresh = refreshParam === '1' || refreshParam === 'true';
     try {
-      const status = await options.orchestrator.getPrStatus(
-        workspaceId,
-        c.req.param('id'),
-        { refresh },
-      );
+      const status = await options.orchestrator.getPrStatus(workspaceId, c.req.param('id'), {
+        refresh,
+      });
       return c.json(status);
     } catch (err) {
       return handleError(c, err);
@@ -583,10 +539,7 @@ export function createCodeSessionRoutes(
 
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     try {
-      const result = await options.orchestrator.unpinPullRequest(
-        workspaceId,
-        c.req.param('id'),
-      );
+      const result = await options.orchestrator.unpinPullRequest(workspaceId, c.req.param('id'));
       return c.json(result);
     } catch (err) {
       return handleError(c, err);

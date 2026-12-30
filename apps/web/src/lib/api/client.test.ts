@@ -67,9 +67,9 @@ describe('DaemonClient REST', () => {
   });
 
   it('supports optional baseUrl, defaultHeaders, and emits onUnauthorized on non-auth 401 before throwing', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({ error: 'Unauthorized', code: 'auth_failed' }, 401),
-    );
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized', code: 'auth_failed' }, 401));
 
     const client = new DaemonClient({
       baseUrl: 'http://127.0.0.1:43010',
@@ -335,9 +335,9 @@ describe('DaemonClient REST', () => {
     });
 
     expect(await client.listPlugins()).toHaveLength(1);
-    expect((await client.previewPlugin({ sourceKind: 'local', sourceUri: '/tmp/plugin' })).pluginId).toBe(
-      'acme.github',
-    );
+    expect(
+      (await client.previewPlugin({ sourceKind: 'local', sourceUri: '/tmp/plugin' })).pluginId,
+    ).toBe('acme.github');
     expect(
       (
         await client.installPlugin({
@@ -347,9 +347,9 @@ describe('DaemonClient REST', () => {
         })
       ).plugin.id,
     ).toBe('plg_1');
-    expect((await client.fetchPluginCatalog({ sourceUri: 'https://example.com/cat.json' })).name).toBe(
-      'Official',
-    );
+    expect(
+      (await client.fetchPluginCatalog({ sourceUri: 'https://example.com/cat.json' })).name,
+    ).toBe('Official');
     expect((await client.updatePlugin('plg_1', { enabled: false })).enabled).toBe(false);
     expect((await client.refreshPlugin('plg_1')).plugin.version).toBe('1.0.0');
     expect((await client.uninstallPlugin('plg_1')).ok).toBe(true);
@@ -357,7 +357,9 @@ describe('DaemonClient REST', () => {
     expect(await client.listMcpServers()).toHaveLength(1);
     expect(
       await client.importMcpServers({
-        mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } },
+        mcpServers: {
+          github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
+        },
       }),
     ).toHaveLength(1);
     const tested = await client.testMcpServer('mcp_1');
@@ -387,7 +389,12 @@ describe('DaemonClient REST', () => {
       workspaceId: 'ws_1',
       name: 'Morning Check',
       enabled: true,
-      trigger: { kind: 'cron' as const, expression: '*/15 * * * *', timezone: 'UTC', overlapPolicy: 'skip' as const },
+      trigger: {
+        kind: 'cron' as const,
+        expression: '*/15 * * * *',
+        timezone: 'UTC',
+        overlapPolicy: 'skip' as const,
+      },
       preCheck: null,
       target: {
         kind: 'bot' as const,
@@ -501,7 +508,14 @@ describe('DaemonClient REST', () => {
       conversations: [],
       routines: [],
       services: [],
-      files: [{ name: 'pricing.md', path: 'shared/pricing.md', badge: 'shared' as const, isPrivate: false }],
+      files: [
+        {
+          name: 'pricing.md',
+          path: 'shared/pricing.md',
+          badge: 'shared' as const,
+          isPrivate: false,
+        },
+      ],
     };
 
     const fetchMock = vi
@@ -780,7 +794,11 @@ describe('DaemonClient Projects & Code Sessions', () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ projects: [] }))
       .mockResolvedValueOnce(
-        jsonResponse({ branches: ['main', 'feat/x'], currentBranch: 'main', defaultBranch: 'main' }),
+        jsonResponse({
+          branches: ['main', 'feat/x'],
+          currentBranch: 'main',
+          defaultBranch: 'main',
+        }),
       )
       .mockResolvedValueOnce(jsonResponse({ codeSessions: [] }))
       .mockResolvedValueOnce(jsonResponse({ entries: [] }))

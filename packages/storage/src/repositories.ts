@@ -109,7 +109,9 @@ export interface MessageRepository {
   ): Promise<Message[]>;
   getById(id: string): Promise<Message | null>;
   getByTurnId(conversationId: string, turnId: string): Promise<Message | null>;
-  upsert(message: Omit<Message, 'attachments'> & { attachments?: Message['attachments'] }): Promise<Message>;
+  upsert(
+    message: Omit<Message, 'attachments'> & { attachments?: Message['attachments'] },
+  ): Promise<Message>;
   deleteById(id: string): Promise<void>;
   markInFlightInterrupted(workspaceId: string): Promise<number>;
   updateStatus(id: string, status: MessageStatus): Promise<void>;
@@ -127,8 +129,7 @@ export interface StoredAttachment extends Attachment {
 }
 
 export type BindAttachmentsResult =
-  | { ok: true; attachments: Attachment[] }
-  | { ok: false; status: 400 | 409 | 422; error: string };
+  { ok: true; attachments: Attachment[] } | { ok: false; status: 400 | 409 | 422; error: string };
 
 export interface AttachmentRepository {
   getById(id: string): Promise<StoredAttachment | null>;

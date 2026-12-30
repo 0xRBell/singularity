@@ -49,9 +49,7 @@ export function filterSkillCandidates(
   return skills
     .filter(
       (skill) =>
-        !q ||
-        skill.name.toLowerCase().includes(q) ||
-        skill.description.toLowerCase().includes(q),
+        !q || skill.name.toLowerCase().includes(q) || skill.description.toLowerCase().includes(q),
     )
     .slice(0, limit);
 }

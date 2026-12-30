@@ -177,18 +177,12 @@ function seatbeltSensitiveReadDenySubpaths(): string[] {
  */
 function appendLoginKeychainSeatbeltRules(lines: string[]): void {
   for (const resolved of loginKeychainDirs()) {
-    lines.push(
-      `(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`,
-    );
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 }
 
 function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
-  const lines: string[] = [
-    '(version 1)',
-    '(allow default)',
-    '(deny file-write*)',
-  ];
+  const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
   // Allow writes to safe system/temp locations, PTY devices, and driver runtime paths
   const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
@@ -288,11 +282,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
       }
 
       if (ancestorTargets.length > 0) {
-        appendAncestorMetadataAllows(
-          lines,
-          sharedDir,
-          expandCanonicalPaths(ancestorTargets),
-        );
+        appendAncestorMetadataAllows(lines, sharedDir, expandCanonicalPaths(ancestorTargets));
       }
       for (const lit of Array.from(new Set(verifiedSkillSymlinkLiterals))) {
         lines.push(`(allow file-read* (literal "${escapeSeatbeltString(lit)}"))`);
@@ -370,9 +360,7 @@ function appendAncestorMetadataAllows(
   const allowedLiterals = new Set<string>();
 
   for (const internalRoot of internalRoots) {
-    const prefix = internalRoot.endsWith(path.sep)
-      ? internalRoot
-      : `${internalRoot}${path.sep}`;
+    const prefix = internalRoot.endsWith(path.sep) ? internalRoot : `${internalRoot}${path.sep}`;
     const normInternal = normalizeForComparison(internalRoot);
     const normPrefix = normalizeForComparison(prefix);
 
@@ -422,11 +410,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     return buildCodeSessionSeatbeltProfile(policy);
   }
 
-  const lines: string[] = [
-    '(version 1)',
-    '(allow default)',
-    '(deny file-write*)',
-  ];
+  const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
   // Explicitly allow writes to safe system/temp locations, PTY devices, and granted Workspace paths
   const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
@@ -487,9 +471,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   ]);
 
   for (const resolved of denyReadWriteDirs) {
-    lines.push(
-      `(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`,
-    );
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   const denyWriteDirs = expandCanonicalPaths(policy.otherBotHomes);
@@ -631,9 +613,7 @@ export function resolveRealPathSafe(
   baseDir?: string,
   visited: Set<string> = new Set(),
 ): string {
-  const absolute = baseDir
-    ? path.resolve(baseDir, targetPath)
-    : path.resolve(targetPath);
+  const absolute = baseDir ? path.resolve(baseDir, targetPath) : path.resolve(targetPath);
 
   const missingSegments: string[] = [];
   let cursor = absolute;
@@ -743,8 +723,7 @@ function broadProviderContainerRoots(): string[] {
 const SYSTEM_OS_SUBTREE_DENIES = ['/System', '/usr', '/bin', '/sbin'] as const;
 
 export type ProviderDirValidationResult =
-  | { valid: true; normalized: string; resolved: string }
-  | { valid: false; reason: string };
+  { valid: true; normalized: string; resolved: string } | { valid: false; reason: string };
 
 /**
  * Validates a user-configured or driver-supplied provider directory path.
@@ -828,8 +807,7 @@ export function validateProviderDirPath(
     if (isSubpath(resolvedHome, resolved)) {
       return {
         valid: false,
-        reason:
-          'Home directory or an ancestor of it cannot be used as a provider directory.',
+        reason: 'Home directory or an ancestor of it cannot be used as a provider directory.',
       };
     }
   } catch {
@@ -853,7 +831,10 @@ export function validateProviderDirPath(
   // Reject OS system subtrees and the read-only User Layer (~/.agents)
   const userAgentsRoot = path.join(os.homedir(), '.agents');
   for (const deniedSubtree of [...SYSTEM_OS_SUBTREE_DENIES, userAgentsRoot]) {
-    if (isSubpath(resolved, deniedSubtree) || isSubpath(resolveRealPathSafe(deniedSubtree), resolved)) {
+    if (
+      isSubpath(resolved, deniedSubtree) ||
+      isSubpath(resolveRealPathSafe(deniedSubtree), resolved)
+    ) {
       return {
         valid: false,
         reason: `Provider directory "${trimmed}" overlaps a protected or read-only directory and cannot be allowed.`,
@@ -863,7 +844,9 @@ export function validateProviderDirPath(
 
   const defaultSingularityRoot = path.join(os.homedir(), '.singularity');
   const appInternalRoots = Array.from(
-    new Set([policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v))),
+    new Set(
+      [policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v)),
+    ),
   );
   for (const internalRoot of appInternalRoots) {
     if (
@@ -1048,18 +1031,12 @@ export function isGrokCompactionPath(candidatePath: string): boolean {
       resolvedProjects = path.resolve(projectsRoot);
     }
     const normProjects = normalizeForComparison(resolvedProjects);
-    const prefix = normProjects.endsWith(path.sep)
-      ? normProjects
-      : `${normProjects}${path.sep}`;
+    const prefix = normProjects.endsWith(path.sep) ? normProjects : `${normProjects}${path.sep}`;
     if (!normCandidate.startsWith(prefix)) {
       continue;
     }
     const parts = normCandidate.slice(prefix.length).split(path.sep).filter(Boolean);
-    if (
-      parts.length >= 4 &&
-      parts[1] === 'agent-transcripts' &&
-      parts[3] === 'compaction'
-    ) {
+    if (parts.length >= 4 && parts[1] === 'agent-transcripts' && parts[3] === 'compaction') {
       return true;
     }
     if (
@@ -1086,9 +1063,7 @@ function appendGrokCompactionSeatbeltRules(lines: string[]): void {
         `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+/compaction(/.*)?$"))`,
       );
       // Creating compaction/ requires write on the conversation transcript directory.
-      lines.push(
-        `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+$"))`,
-      );
+      lines.push(`(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+$"))`);
       lines.push(
         `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+$"))`,
       );
@@ -1223,9 +1198,9 @@ export function checkPathAccess(
     const defaultBase =
       policy.mode === 'code_session'
         ? (baseDir ??
-            policy.writableWorktreePaths?.[0] ??
-            policy.readOnlyWorktreePaths?.[0] ??
-            policy.botHomeDir)
+          policy.writableWorktreePaths?.[0] ??
+          policy.readOnlyWorktreePaths?.[0] ??
+          policy.botHomeDir)
         : (baseDir ?? policy.botHomeDir);
     resolved = resolveRealPathSafe(expandLeadingTilde(targetPath), defaultBase);
   } catch (err) {
@@ -1250,7 +1225,9 @@ export function checkPathAccess(
           reason: `Write access denied under Attachments directory: ${resolved}`,
         };
       }
-      const allowed = (policy.conversationReadPaths ?? []).some((root) => root && isSubpath(resolved, root));
+      const allowed = (policy.conversationReadPaths ?? []).some(
+        (root) => root && isSubpath(resolved, root),
+      );
       if (!allowed) {
         return {
           allowed: false,
@@ -1483,7 +1460,12 @@ export async function writeGuardedTextFile(params: {
   content: string;
   policy?: IsolationPolicy;
 }): Promise<{ resolvedPath: string }> {
-  const resolvedPath = resolveGuardedPath(params.targetPath, 'write', params.baseDir, params.policy);
+  const resolvedPath = resolveGuardedPath(
+    params.targetPath,
+    'write',
+    params.baseDir,
+    params.policy,
+  );
   await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
   await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
   return { resolvedPath };

@@ -8,7 +8,17 @@
     validateComposerFiles,
     type ComposerAttachmentChip,
   } from '$lib/attachments';
-  import { AlertTriangle, ArrowUp, Clock, Code2, GitBranch, MessageSquare, Square, X, Zap } from '@lucide/svelte';
+  import {
+    AlertTriangle,
+    ArrowUp,
+    Clock,
+    Code2,
+    GitBranch,
+    MessageSquare,
+    Square,
+    X,
+    Zap,
+  } from '@lucide/svelte';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractPromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
@@ -71,16 +81,15 @@
 
   let parentMessage = $derived.by(() => {
     if (!thread.parentConversationId || !thread.parentMessageId) return null;
-    const parentMsgs =
-      conversationsStore.messagesByConversation[thread.parentConversationId] ?? [];
+    const parentMsgs = conversationsStore.messagesByConversation[thread.parentConversationId] ?? [];
     return parentMsgs.find((m) => m.id === thread.parentMessageId) ?? null;
   });
 
   let parentIsChannel = $derived(
     Boolean(
       thread.parentConversationId &&
-        conversationsStore.conversations.find((c) => c.id === thread.parentConversationId)
-          ?.kind === 'channel',
+      conversationsStore.conversations.find((c) => c.id === thread.parentConversationId)?.kind ===
+        'channel',
     ),
   );
 
@@ -184,15 +193,13 @@
 
   function handleScroll(): void {
     if (!scrollEl) return;
-    const distanceFromBottom =
-      scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+    const distanceFromBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
     pinnedToBottom = distanceFromBottom <= 40;
   }
 
   function handleModelSelectionChange(next: ModelSelectionValue): void {
     void conversationsStore.setModelSelection(thread.id, next).catch((err) => {
-      uiStore.globalError =
-        err instanceof Error ? err.message : 'Failed to save model selection';
+      uiStore.globalError = err instanceof Error ? err.message : 'Failed to save model selection';
     });
   }
 
@@ -211,7 +218,11 @@
       } catch (err) {
         attachmentChips = attachmentChips.map((chip) =>
           chip.localId === localId
-            ? { ...chip, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+            ? {
+                ...chip,
+                status: 'failed',
+                error: err instanceof Error ? err.message : 'Upload failed',
+              }
             : chip,
         );
       }
@@ -232,7 +243,11 @@
     } catch (err) {
       attachmentChips = attachmentChips.map((item) =>
         item.localId === localId
-          ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+          ? {
+              ...item,
+              status: 'failed',
+              error: err instanceof Error ? err.message : 'Upload failed',
+            }
           : item,
       );
     }
@@ -242,7 +257,9 @@
     const chip = attachmentChips.find((item) => item.localId === localId);
     if (!chip) return;
     if (chip.attachment) {
-      await daemonClient.deleteStagedAttachment(thread.id, chip.attachment.id).catch(() => undefined);
+      await daemonClient
+        .deleteStagedAttachment(thread.id, chip.attachment.id)
+        .catch(() => undefined);
     }
     if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
     attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
@@ -280,9 +297,7 @@
   async function handleCancelAllActive(): Promise<void> {
     sendError = null;
     try {
-      await Promise.all(
-        activeTurns.map((t) => conversationsStore.cancelTurn(thread.id, t.turnId)),
-      );
+      await Promise.all(activeTurns.map((t) => conversationsStore.cancelTurn(thread.id, t.turnId)));
     } catch (err) {
       sendError = err instanceof Error ? err.message : 'Failed to stop Thread turn';
     }
@@ -387,11 +402,7 @@
     </div>
   {/if}
 
-  <div
-    bind:this={scrollEl}
-    onscroll={handleScroll}
-    class="min-h-0 flex-1 overflow-y-auto pr-1"
-  >
+  <div bind:this={scrollEl} onscroll={handleScroll} class="min-h-0 flex-1 overflow-y-auto pr-1">
     {#if messages.length === 0}
       <div class="py-8 text-center text-[12px] text-base-content/50">
         Start a focused Thread conversation below.
@@ -489,7 +500,9 @@
     />
 
     {#if queuedTurns.length > 0}
-      <div class="mb-2 space-y-1 rounded-xl bg-base-100/80 p-2 text-[11px] ring-1 ring-base-content/8">
+      <div
+        class="mb-2 space-y-1 rounded-xl bg-base-100/80 p-2 text-[11px] ring-1 ring-base-content/8"
+      >
         <div class="flex items-center gap-1 text-base-content/55">
           <Clock class="h-3 w-3" />
           <span>Queued ({queuedTurns.length})</span>
@@ -519,7 +532,9 @@
 
     <div class="mb-1 px-1 text-[11px] text-base-content/45">
       {#if expectedResponderBot}
-        Will reply: <span class="font-mono-tabular text-base-content/75">@{expectedResponderBot.slug}</span> (or @mention)
+        Will reply: <span class="font-mono-tabular text-base-content/75">
+          @{expectedResponderBot.slug}
+        </span> (or @mention)
       {:else}
         Mention <span class="font-mono-tabular text-base-content/75">@botname</span> to wake a Bot
       {/if}
@@ -536,7 +551,7 @@
       allMentionLabel="All Thread Bots"
       allMentionDescription={`Wake all ${threadMemberBots.length} Bots in this Thread`}
       mentionLimit={6}
-      promptHistory={promptHistory}
+      {promptHistory}
       resetKey={thread.id}
       placeholder="Reply in Thread..."
       ariaLabel="Reply in Thread"
@@ -569,7 +584,9 @@
                 <Code2 class="h-2.5 w-2.5 shrink-0 text-primary" />
                 <span class="max-w-[140px] truncate font-medium">{cs.title}</span>
                 {#if branch}
-                  <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[9.5px] text-base-content/55">
+                  <span
+                    class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[9.5px] text-base-content/55"
+                  >
                     <GitBranch class="h-2 w-2 shrink-0" />
                     <span class="max-w-[80px] truncate">{branch}</span>
                   </span>

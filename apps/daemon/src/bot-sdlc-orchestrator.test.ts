@@ -27,7 +27,6 @@ import { createSqliteStorageProvider, type StorageProvider } from '@singularity/
 import { ApprovalGate } from './approval-gate.js';
 import { BotSdlcOrchestrator } from './bot-sdlc-orchestrator.js';
 import { CodeGitMcpServer } from './code/code-git-mcp.js';
-import { CodeSessionError } from './code/code-session-error.js';
 import { CodeSessionMcpServer } from './code/code-session-mcp.js';
 import { CodeSessionOrchestrator } from './code/code-session-orchestrator.js';
 import { GitWorktreeService } from './code/git-worktree.js';
@@ -57,7 +56,10 @@ async function initTempGitRepo(baseDir: string, name: string): Promise<string> {
   return fs.promises.realpath(repoDir);
 }
 
-async function waitFor(predicate: () => Promise<boolean> | boolean, timeoutMs = 6000): Promise<void> {
+async function waitFor(
+  predicate: () => Promise<boolean> | boolean,
+  timeoutMs = 6000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await predicate()) return;
@@ -94,7 +96,13 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
   let promptsByBot: Map<string, string[]>;
   let promptGateByCwd: Map<string, () => Promise<void>>;
   let failNextCodeTurn = false;
-  let pluginSkills: Array<{ name: string; description: string; path: string; enabled: boolean; shadowedBy?: string | null }>;
+  let pluginSkills: Array<{
+    name: string;
+    description: string;
+    path: string;
+    enabled: boolean;
+    shadowedBy?: string | null;
+  }>;
   let ws: Workspace;
   let prof1: ProviderProfile;
   let prof2: ProviderProfile;
@@ -530,15 +538,28 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
       readOnlyWorktreePaths: emRoPaths,
     };
 
-    expect(checkPathAccess(path.join(project.rootPath, 'README.md'), 'read', emPolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(project.rootPath, 'README.md'), 'write', emPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(wt!.path, 'README.md'), 'read', emPolicy).allowed).toBe(true);
-    expect(checkPathAccess(path.join(wt!.path, 'README.md'), 'write', emPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(appInternalRoot, 'daemon.token'), 'read', emPolicy).allowed).toBe(false);
-    expect(checkPathAccess(path.join(appInternalRoot, 'singularity.db'), 'read', emPolicy).allowed).toBe(false);
     expect(
-      checkPathAccess(path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.md'), 'read', emPolicy)
-        .allowed,
+      checkPathAccess(path.join(project.rootPath, 'README.md'), 'read', emPolicy).allowed,
+    ).toBe(true);
+    expect(
+      checkPathAccess(path.join(project.rootPath, 'README.md'), 'write', emPolicy).allowed,
+    ).toBe(false);
+    expect(checkPathAccess(path.join(wt!.path, 'README.md'), 'read', emPolicy).allowed).toBe(true);
+    expect(checkPathAccess(path.join(wt!.path, 'README.md'), 'write', emPolicy).allowed).toBe(
+      false,
+    );
+    expect(
+      checkPathAccess(path.join(appInternalRoot, 'daemon.token'), 'read', emPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(appInternalRoot, 'singularity.db'), 'read', emPolicy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(
+        path.join(workspaceRoot, 'bots', 'peer', 'private', 'secret.md'),
+        'read',
+        emPolicy,
+      ).allowed,
     ).toBe(false);
 
     const prompt = composeSystemPromptParts({
@@ -679,9 +700,7 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     expect(formattedBrief).toContain(pluginSkills[0]!.path);
   });
 
-  it(
-    'enforces full_auto codeSpawnPause, human-takeover wake suppression, coalesced batched wakes, cycle limits, unlink wakes, and message_manager auth',
-    async () => {
+  it('enforces full_auto codeSpawnPause, human-takeover wake suppression, coalesced batched wakes, cycle limits, unlink wakes, and message_manager auth', async () => {
     await storage.repos.bots.upsert({
       ...emBot,
       autonomyPolicy: { mode: 'full_auto', rules: [] },
@@ -706,14 +725,18 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
 
     // 4th dispatch exceeds codeSpawnPause = 3 -> raises code_spawn_continue
     const pausedSpawn = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
-      sessions: [{ title: 'Extra', projectId: project.id, brief: makeBrief({ owns: ['src/extra'] }) }],
+      sessions: [
+        { title: 'Extra', projectId: project.id, brief: makeBrief({ owns: ['src/extra'] }) },
+      ],
     });
     expect(pausedSpawn.status).toBe('paused_spawn_limit');
 
     // Wait for all 3 code sessions and their onRootTurnSettled wakes to finish
     releaseCodeTurns();
     await waitFor(async () => {
-      const allIdle = batch.sessions.every((s) => codeOrchestrator.getRuntimeState(s.id) === 'idle');
+      const allIdle = batch.sessions.every(
+        (s) => codeOrchestrator.getRuntimeState(s.id) === 'idle',
+      );
       const state = await storage.repos.botAutonomousState.get(emBot.id, emDirectChat.id);
       const pending = await storage.repos.botPendingWakes.listByTarget(emBot.id, emDirectChat.id);
       const emPromptsReady = (promptsByBot.get(emBot.id)?.length ?? 0) >= 1;
@@ -743,7 +766,11 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
         conversationId: emDirectChat.id,
         sourceCodeSessionId: s.id,
         kind: 'completed',
-        payloadJson: JSON.stringify({ title: s.title, summary: `${s.title} done`, branch: s.branch }),
+        payloadJson: JSON.stringify({
+          title: s.title,
+          summary: `${s.title} done`,
+          branch: s.branch,
+        }),
         createdAt: new Date().toISOString(),
       });
     }
@@ -775,15 +802,29 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect((await storage.repos.codeSessions.getById(targetId))?.lastTurnInitiator).toBe('human');
     expect((promptsByBot.get(emBot.id) ?? []).length).toBe(countBeforeHuman);
-    expect(await storage.repos.botPendingWakes.listByTarget(emBot.id, emDirectChat.id)).toHaveLength(0);
+    expect(
+      await storage.repos.botPendingWakes.listByTarget(emBot.id, emDirectChat.id),
+    ).toHaveLength(0);
 
     // Hit botAutonomousCycleLimit (= 2): increment once more via escalation, next wake pauses
-    const esc1 = await botSdlc.handleMessageManager(ws.id, targetId, 'Need API schema decision', 'escalation');
+    const esc1 = await botSdlc.handleMessageManager(
+      ws.id,
+      targetId,
+      'Need API schema decision',
+      'escalation',
+    );
     expect(esc1.delivered).toBe('triggered');
     await waitFor(() => !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id));
-    expect((await storage.repos.botAutonomousState.get(emBot.id, emDirectChat.id))?.cycleCount).toBe(2);
+    expect(
+      (await storage.repos.botAutonomousState.get(emBot.id, emDirectChat.id))?.cycleCount,
+    ).toBe(2);
 
-    const esc2 = await botSdlc.handleMessageManager(ws.id, targetId, 'Second blocker', 'escalation');
+    const esc2 = await botSdlc.handleMessageManager(
+      ws.id,
+      targetId,
+      'Second blocker',
+      'escalation',
+    );
     expect(esc2.delivered).toBe('paused_cycle_limit');
     expect(emittedEvents.some((e) => e.type === 'bot.cycle_limit_reached')).toBe(true);
     const pausedList = await botSdlc.listPausedCycles(ws.id, emDirectChat.id);
@@ -801,7 +842,9 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     const cont = await botSdlc.continueCycle(ws.id, emDirectChat.id, emBot.id);
     expect(cont.deliveredCount).toBe(1);
     await waitFor(() => !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id));
-    expect((await storage.repos.botAutonomousState.get(emBot.id, emDirectChat.id))?.cycleCount).toBe(1);
+    expect(
+      (await storage.repos.botAutonomousState.get(emBot.id, emDirectChat.id))?.cycleCount,
+    ).toBe(1);
 
     // Human message in conversation resets cycleCount and unattendedDispatchCount
     await botSdlc.onHumanConversationActivity(ws.id, emDirectChat.id);
@@ -811,7 +854,9 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
 
     // Unlink from Channel -> wake routes to Bot Direct Chat without re-attaching linkedConversationId
     const chanBatch = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, engChannel.id, {
-      sessions: [{ title: 'Channel Task', projectId: project.id, brief: makeBrief({ owns: ['src/ch'] }) }],
+      sessions: [
+        { title: 'Channel Task', projectId: project.id, brief: makeBrief({ owns: ['src/ch'] }) },
+      ],
     });
     if (chanBatch.status !== 'launched') throw new Error('expected channel launch');
     const chanCsId = chanBatch.sessions[0]!.id;
@@ -822,7 +867,9 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     await botSdlc.handleMessageManager(ws.id, chanCsId, 'Escalating after unlink', 'escalation');
     await waitFor(() => !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id));
     expect((await storage.repos.codeSessions.getById(chanCsId))?.linkedConversationId).toBeNull();
-    const dcMessages = await storage.repos.messages.listByConversation(emDirectChat.id, { limit: 50 });
+    const dcMessages = await storage.repos.messages.listByConversation(emDirectChat.id, {
+      limit: 50,
+    });
     expect(dcMessages.length).toBeGreaterThan(0);
 
     // message_manager refused with 403 on child Code Session and unowned root
@@ -849,175 +896,175 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     ).rejects.toMatchObject({ status: 403 });
 
     void codeTurnBarrier;
-    },
-    15000,
-  );
+  }, 15000);
 
-  it(
-    'handles failed turns, child-to-root wakes preserving Bot initiator, invalid baseBranch, unedited dispatch notes, null model fallback, and unmentioned Channel wake delivery',
-    async () => {
-      // M4: Invalid baseBranch fails with 400 and creates zero sessions
-      await expect(
-        botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
-          sessions: [
-            {
-              title: 'Bad base branch',
-              projectId: project.id,
-              baseBranch: 'does-not-exist',
-              brief: makeBrief(),
-            },
-          ],
-        }),
-      ).rejects.toMatchObject({ status: 400 });
-      expect(await storage.repos.codeSessions.list(ws.id)).toHaveLength(0);
-
-      // M6 & H5: Unedited editedSplit does NOT post "Human edited the dispatch before launch",
-      // and null/empty model & effort fall back to Bot defaults.
-      const pending = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
+  it('handles failed turns, child-to-root wakes preserving Bot initiator, invalid baseBranch, unedited dispatch notes, null model fallback, and unmentioned Channel wake delivery', async () => {
+    // M4: Invalid baseBranch fails with 400 and creates zero sessions
+    await expect(
+      botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
         sessions: [
+          {
+            title: 'Bad base branch',
+            projectId: project.id,
+            baseBranch: 'does-not-exist',
+            brief: makeBrief(),
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await storage.repos.codeSessions.list(ws.id)).toHaveLength(0);
+
+    // M6 & H5: Unedited editedSplit does NOT post "Human edited the dispatch before launch",
+    // and null/empty model & effort fall back to Bot defaults.
+    const pending = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
+      sessions: [
+        {
+          title: 'Unedited Slice',
+          projectId: project.id,
+          brief: makeBrief({ owns: ['src/clean'] }),
+        },
+      ],
+    });
+    if (pending.status !== 'pending_approval') throw new Error('expected pending');
+
+    const launchedUnedited = await botSdlc.resolveCodeDispatch(
+      ws.id,
+      pending.approvalId,
+      'approve_once',
+      {
+        children: [
           {
             title: 'Unedited Slice',
             projectId: project.id,
+            model: null,
+            effort: null,
             brief: makeBrief({ owns: ['src/clean'] }),
           },
         ],
-      });
-      if (pending.status !== 'pending_approval') throw new Error('expected pending');
+      },
+    );
+    expect(launchedUnedited.status).toBe('launched');
+    const uneditedId = launchedUnedited.sessions[0]!.id;
+    const uneditedSession = await storage.repos.codeSessions.getById(uneditedId);
+    expect(uneditedSession?.model).toBe('bot-code-model');
+    expect(uneditedSession?.effort).toBe('high');
 
-      const launchedUnedited = await botSdlc.resolveCodeDispatch(
-        ws.id,
-        pending.approvalId,
-        'approve_once',
+    await waitFor(
+      () =>
+        codeOrchestrator.getRuntimeState(uneditedId) === 'idle' &&
+        (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Unedited Slice')) &&
+        !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
+    );
+    const dcMsgsAfterUnedited = await storage.repos.messages.listByConversation(emDirectChat.id, {
+      limit: 50,
+    });
+    expect(
+      dcMsgsAfterUnedited.some((m) =>
+        m.contentMd.includes('Human edited the dispatch before launch'),
+      ),
+    ).toBe(false);
+
+    // H1: Failed Bot-dispatched root emits a failed wake with the failure error string
+    await storage.repos.bots.upsert({
+      ...emBot,
+      autonomyPolicy: { mode: 'full_auto', rules: [] },
+    });
+    await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
+    failNextCodeTurn = true;
+    const failedDispatch = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
+      sessions: [
+        { title: 'Failing Slice', projectId: project.id, brief: makeBrief({ owns: ['src/fail'] }) },
+      ],
+    });
+    if (failedDispatch.status !== 'launched') throw new Error('expected launched');
+    const failId = failedDispatch.sessions[0]!.id;
+    await waitFor(
+      () =>
+        codeOrchestrator.getRuntimeState(failId) === 'idle' &&
+        (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Failing Slice')) &&
+        !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
+    );
+    const failWakePrompt =
+      (promptsByBot.get(emBot.id) ?? []).find((p) => p.includes('Failing Slice')) ?? '';
+    expect(failWakePrompt).toContain('[Failed]');
+    expect(failWakePrompt).toContain('Test suite failed on auth.test.ts');
+
+    // H4: Bot-dispatched root spawns a child -> child completes & wakes root ->
+    // root keeps lastTurnInitiator === 'bot' and auto-wakes EM when done.
+    await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
+    const parentId = uneditedId;
+    const promptsBeforeChild = (promptsByBot.get(emBot.id) ?? []).length;
+    expect((await storage.repos.codeSessions.getById(parentId))?.lastTurnInitiator).toBe('bot');
+    const spawned = await codeOrchestrator.spawnChildren(
+      ws.id,
+      parentId,
+      { children: [{ title: 'Worker Child', brief: makeBrief({ owns: ['src/clean/worker'] }) }] },
+      { caller: 'tool', autonomous: true },
+    );
+    expect(spawned.status).toBe('spawned');
+    const childId = spawned.children[0]!.id;
+    await waitFor(
+      () =>
+        codeOrchestrator.getRuntimeState(childId) === 'idle' &&
+        codeOrchestrator.getRuntimeState(parentId) === 'idle' &&
+        (promptsByBot.get(emBot.id) ?? []).length > promptsBeforeChild &&
+        !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
+    );
+    expect((await storage.repos.codeSessions.getById(parentId))?.lastTurnInitiator).toBe('bot');
+
+    // M5: Human message in a Channel that does NOT mention paused @em resets & delivers @em's queued wake
+    const chDispatch = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, engChannel.id, {
+      sessions: [
         {
-          children: [
-            {
-              title: 'Unedited Slice',
-              projectId: project.id,
-              model: null,
-              effort: null,
-              brief: makeBrief({ owns: ['src/clean'] }),
-            },
-          ],
-        },
-      );
-      expect(launchedUnedited.status).toBe('launched');
-      const uneditedId = launchedUnedited.sessions[0]!.id;
-      const uneditedSession = await storage.repos.codeSessions.getById(uneditedId);
-      expect(uneditedSession?.model).toBe('bot-code-model');
-      expect(uneditedSession?.effort).toBe('high');
-
-      await waitFor(
-        () =>
-          codeOrchestrator.getRuntimeState(uneditedId) === 'idle' &&
-          (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Unedited Slice')) &&
-          !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
-      );
-      const dcMsgsAfterUnedited = await storage.repos.messages.listByConversation(emDirectChat.id, {
-        limit: 50,
-      });
-      expect(
-        dcMsgsAfterUnedited.some((m) =>
-          m.contentMd.includes('Human edited the dispatch before launch'),
-        ),
-      ).toBe(false);
-
-      // H1: Failed Bot-dispatched root emits a failed wake with the failure error string
-      await storage.repos.bots.upsert({
-        ...emBot,
-        autonomyPolicy: { mode: 'full_auto', rules: [] },
-      });
-      await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
-      failNextCodeTurn = true;
-      const failedDispatch = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, emDirectChat.id, {
-        sessions: [
-          { title: 'Failing Slice', projectId: project.id, brief: makeBrief({ owns: ['src/fail'] }) },
-        ],
-      });
-      if (failedDispatch.status !== 'launched') throw new Error('expected launched');
-      const failId = failedDispatch.sessions[0]!.id;
-      await waitFor(
-        () =>
-          codeOrchestrator.getRuntimeState(failId) === 'idle' &&
-          (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Failing Slice')) &&
-          !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
-      );
-      const failWakePrompt = (promptsByBot.get(emBot.id) ?? []).find((p) =>
-        p.includes('Failing Slice'),
-      ) ?? '';
-      expect(failWakePrompt).toContain('[Failed]');
-      expect(failWakePrompt).toContain('Test suite failed on auth.test.ts');
-
-      // H4: Bot-dispatched root spawns a child -> child completes & wakes root ->
-      // root keeps lastTurnInitiator === 'bot' and auto-wakes EM when done.
-      await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
-      const parentId = uneditedId;
-      const promptsBeforeChild = (promptsByBot.get(emBot.id) ?? []).length;
-      expect((await storage.repos.codeSessions.getById(parentId))?.lastTurnInitiator).toBe('bot');
-      const spawned = await codeOrchestrator.spawnChildren(
-        ws.id,
-        parentId,
-        { children: [{ title: 'Worker Child', brief: makeBrief({ owns: ['src/clean/worker'] }) }] },
-        { caller: 'tool', autonomous: true },
-      );
-      expect(spawned.status).toBe('spawned');
-      const childId = spawned.children[0]!.id;
-      await waitFor(
-        () =>
-          codeOrchestrator.getRuntimeState(childId) === 'idle' &&
-          codeOrchestrator.getRuntimeState(parentId) === 'idle' &&
-          (promptsByBot.get(emBot.id) ?? []).length > promptsBeforeChild &&
-          !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
-      );
-      expect((await storage.repos.codeSessions.getById(parentId))?.lastTurnInitiator).toBe('bot');
-
-      // M5: Human message in a Channel that does NOT mention paused @em resets & delivers @em's queued wake
-      const chDispatch = await botSdlc.dispatchCodeSessions(ws.id, emBot.id, engChannel.id, {
-        sessions: [
-          { title: 'Channel Pause Test', projectId: project.id, brief: makeBrief({ owns: ['src/ch2'] }) },
-        ],
-      });
-      if (chDispatch.status !== 'launched') throw new Error('expected launched');
-      const chCsId = chDispatch.sessions[0]!.id;
-      await waitFor(
-        () =>
-          codeOrchestrator.getRuntimeState(chCsId) === 'idle' &&
-          (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Channel Pause Test')) &&
-          !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, engChannel.id),
-      );
-
-      // Push @em into paused state in engChannel (limit is 2)
-      await storage.repos.botAutonomousState.setCyclePaused(ws.id, emBot.id, engChannel.id, true);
-      await storage.repos.botPendingWakes.insert({
-        id: 'bpw_channel_paused',
-        workspaceId: ws.id,
-        botId: emBot.id,
-        conversationId: engChannel.id,
-        sourceCodeSessionId: chCsId,
-        kind: 'escalation',
-        payloadJson: JSON.stringify({
           title: 'Channel Pause Test',
-          summary: 'Queued while paused in channel',
-          updateKind: 'escalation',
-        }),
-        createdAt: new Date().toISOString(),
-      });
-      await botSdlc.onHumanConversationActivity(ws.id, engChannel.id, {
-        excludeBotIds: new Set([peerBot.id]),
-      });
-      await waitFor(
-        () =>
-          (promptsByBot.get(emBot.id) ?? []).some((p) =>
-            p.includes('Queued while paused in channel'),
-          ) && !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, engChannel.id),
-      );
-      const emChannelWake = (promptsByBot.get(emBot.id) ?? []).find((p) =>
+          projectId: project.id,
+          brief: makeBrief({ owns: ['src/ch2'] }),
+        },
+      ],
+    });
+    if (chDispatch.status !== 'launched') throw new Error('expected launched');
+    const chCsId = chDispatch.sessions[0]!.id;
+    await waitFor(
+      () =>
+        codeOrchestrator.getRuntimeState(chCsId) === 'idle' &&
+        (promptsByBot.get(emBot.id) ?? []).some((p) => p.includes('Channel Pause Test')) &&
+        !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, engChannel.id),
+    );
+
+    // Push @em into paused state in engChannel (limit is 2)
+    await storage.repos.botAutonomousState.setCyclePaused(ws.id, emBot.id, engChannel.id, true);
+    await storage.repos.botPendingWakes.insert({
+      id: 'bpw_channel_paused',
+      workspaceId: ws.id,
+      botId: emBot.id,
+      conversationId: engChannel.id,
+      sourceCodeSessionId: chCsId,
+      kind: 'escalation',
+      payloadJson: JSON.stringify({
+        title: 'Channel Pause Test',
+        summary: 'Queued while paused in channel',
+        updateKind: 'escalation',
+      }),
+      createdAt: new Date().toISOString(),
+    });
+    await botSdlc.onHumanConversationActivity(ws.id, engChannel.id, {
+      excludeBotIds: new Set([peerBot.id]),
+    });
+    await waitFor(
+      () =>
+        (promptsByBot.get(emBot.id) ?? []).some((p) =>
+          p.includes('Queued while paused in channel'),
+        ) && !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, engChannel.id),
+    );
+    const emChannelWake =
+      (promptsByBot.get(emBot.id) ?? []).find((p) =>
         p.includes('Queued while paused in channel'),
       ) ?? '';
-      expect(emChannelWake).toContain('Queued while paused in channel');
-      expect(await storage.repos.botPendingWakes.listByTarget(emBot.id, engChannel.id)).toHaveLength(0);
-    },
-    15000,
-  );
+    expect(emChannelWake).toContain('Queued while paused in channel');
+    expect(await storage.repos.botPendingWakes.listByTarget(emBot.id, engChannel.id)).toHaveLength(
+      0,
+    );
+  }, 15000);
 
   it('supports repo-less Agents (no projectId) for Bot dispatch, human creation with linkedConversationId, child spawning, and scratch cleanup', async () => {
     await storage.repos.bots.upsert({
@@ -1065,7 +1112,9 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
         !turnOrchestrator.isBotSessionBusy(ws.id, emBot.id, emDirectChat.id),
     );
 
-    const agentSpawn = spawnedParams.find((p) => p.cwd.includes(path.join('agent-scratch', agent.id)));
+    const agentSpawn = spawnedParams.find((p) =>
+      p.cwd.includes(path.join('agent-scratch', agent.id)),
+    );
     expect(agentSpawn).toBeDefined();
     expect(agentSpawn?.isolationPolicy?.writableWorktreePaths).toContain(
       path.join(workspaceRoot, 'shared'),

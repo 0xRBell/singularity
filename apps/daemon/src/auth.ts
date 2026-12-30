@@ -62,16 +62,13 @@ export class LocalTokenAuthStrategy implements AuthStrategy {
   }
 
   deriveSessionSigningKey(): Buffer {
-    return crypto
-      .createHmac('sha256', this.expectedBuffer)
-      .update(SESSION_SIGNING_DOMAIN)
-      .digest();
+    return crypto.createHmac('sha256', this.expectedBuffer).update(SESSION_SIGNING_DOMAIN).digest();
   }
 
   async resolveSessionContext(): Promise<RequestContext> {
     const resolvedWorkspaceId =
       typeof this.workspaceIdResolver === 'function'
-        ? (await this.workspaceIdResolver()) ?? 'default'
+        ? ((await this.workspaceIdResolver()) ?? 'default')
         : this.workspaceIdResolver;
 
     return {
@@ -166,10 +163,7 @@ export class SessionCookieManager {
     };
   }
 
-  verify(
-    cookieValue: string | null | undefined,
-    nowMs = Date.now(),
-  ): SessionCookieClaims | null {
+  verify(cookieValue: string | null | undefined, nowMs = Date.now()): SessionCookieClaims | null {
     if (!cookieValue || typeof cookieValue !== 'string') return null;
     const dotIndex = cookieValue.indexOf('.');
     if (dotIndex <= 0 || dotIndex !== cookieValue.lastIndexOf('.')) return null;
@@ -243,10 +237,7 @@ export class SessionCookieManager {
     return parseSessionCookie(cookieHeader);
   }
 
-  formatSetCookieHeader(
-    value: string,
-    options?: { secure?: boolean; maxAgeSec?: number },
-  ): string {
+  formatSetCookieHeader(value: string, options?: { secure?: boolean; maxAgeSec?: number }): string {
     const maxAgeSec = options?.maxAgeSec ?? this.maxAgeSec;
     const secureSuffix = options?.secure ? '; Secure' : '';
     return `${SESSION_COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secureSuffix}`;
@@ -302,10 +293,7 @@ export class BootstrapCodeStore {
 
     // Constant-time scan over active entries without early exit
     for (const entry of this.entries) {
-      if (
-        provided.length === entry.buf.length &&
-        crypto.timingSafeEqual(provided, entry.buf)
-      ) {
+      if (provided.length === entry.buf.length && crypto.timingSafeEqual(provided, entry.buf)) {
         matched = entry;
       }
     }
@@ -334,9 +322,7 @@ export class BootstrapCodeStore {
   }
 }
 
-export type RateLimitCheckResult =
-  | { allowed: true }
-  | { allowed: false; retryAfterSec: number };
+export type RateLimitCheckResult = { allowed: true } | { allowed: false; retryAfterSec: number };
 
 export class AuthRateLimiter {
   private readonly maxFailures: number;

@@ -45,10 +45,7 @@ function extractCookiePair(setCookieHeader: string | null): string {
   return pair;
 }
 
-function connectWsExpectError(
-  url: string,
-  headers?: Record<string, string>,
-): Promise<number> {
+function connectWsExpectError(url: string, headers?: Record<string, string>): Promise<number> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const ws = new WebSocket(url, headers ? { headers } : undefined);
@@ -409,9 +406,9 @@ describe('Milestone 1 — Daemon Auth, Security, Static UI Serving & CLI', () =>
       ).toBe(false);
 
       expect(resolveAllowedCorsOrigins(undefined).size).toBe(0);
-      expect(resolveAllowedCorsOrigins('*, https://ui.example.com/ , http://127.0.0.1:5173')).toEqual(
-        new Set(['https://ui.example.com', 'http://127.0.0.1:5173']),
-      );
+      expect(
+        resolveAllowedCorsOrigins('*, https://ui.example.com/ , http://127.0.0.1:5173'),
+      ).toEqual(new Set(['https://ui.example.com', 'http://127.0.0.1:5173']));
 
       expect(isHttpsRequest({ 'x-forwarded-proto': 'https, http' })).toBe(true);
       expect(isHttpsRequest({ 'x-forwarded-proto': 'http' })).toBe(false);
@@ -868,9 +865,7 @@ describe('Milestone 1 — Daemon Auth, Security, Static UI Serving & CLI', () =>
         },
       });
       expect(allowedRes.status).toBe(200);
-      expect(allowedRes.headers.get('access-control-allow-origin')).toBe(
-        'https://allowed.example',
-      );
+      expect(allowedRes.headers.get('access-control-allow-origin')).toBe('https://allowed.example');
 
       const otherRes = await fetch(`${customDaemon.url}/api/v1/system/health`, {
         headers: {
@@ -921,9 +916,7 @@ describe('Milestone 1 — Daemon Auth, Security, Static UI Serving & CLI', () =>
       // /assets/* -> immutable caching
       const assetRes = await fetch(`${daemon.url}/assets/app-abc123.js`);
       expect(assetRes.status).toBe(200);
-      expect(assetRes.headers.get('cache-control')).toBe(
-        'private, max-age=31536000, immutable',
-      );
+      expect(assetRes.headers.get('cache-control')).toBe('private, max-age=31536000, immutable');
       expect(assetRes.headers.get('content-type')).toContain('text/javascript');
       expect(assetRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await assetRes.text()).toContain('singularity-web');
@@ -1051,18 +1044,12 @@ describe('Milestone 1 — Daemon Auth, Security, Static UI Serving & CLI', () =>
         }),
       ).toBe(fs.realpathSync(envDir));
 
-      expect(resolveWebAssetsDir({ daemonDir: fakeDaemonDir })).toBe(
-        fs.realpathSync(bundledWeb),
-      );
+      expect(resolveWebAssetsDir({ daemonDir: fakeDaemonDir })).toBe(fs.realpathSync(bundledWeb));
 
       fs.rmSync(bundledWeb, { recursive: true, force: true });
-      expect(resolveWebAssetsDir({ daemonDir: fakeDaemonDir })).toBe(
-        fs.realpathSync(siblingWeb),
-      );
+      expect(resolveWebAssetsDir({ daemonDir: fakeDaemonDir })).toBe(fs.realpathSync(siblingWeb));
 
-      expect(
-        resolveWebAssetsDir({ cliWebDir: path.join(tempDir, 'does-not-exist') }),
-      ).toBeNull();
+      expect(resolveWebAssetsDir({ cliWebDir: path.join(tempDir, 'does-not-exist') })).toBeNull();
     });
   });
 
@@ -1102,8 +1089,8 @@ describe('Milestone 1 — Daemon Auth, Security, Static UI Serving & CLI', () =>
         const evt = events.find((e) => e.type === 'workspace.settings_updated');
         expect(evt).toBeDefined();
         expect(
-          (evt!.payload as { workspace: { settings: { keepDaemonOnQuit: boolean } } })
-            .workspace.settings.keepDaemonOnQuit,
+          (evt!.payload as { workspace: { settings: { keepDaemonOnQuit: boolean } } }).workspace
+            .settings.keepDaemonOnQuit,
         ).toBe(false);
       });
 

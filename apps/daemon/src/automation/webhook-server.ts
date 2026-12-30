@@ -2,11 +2,7 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import type {
-  Routine,
-  WebhookIngressStatus,
-  WebhookProviderPreset,
-} from '@singularity/contracts';
+import type { Routine, WebhookIngressStatus, WebhookProviderPreset } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { PluginManager } from '../plugin-manager.js';
 import type { RoutineEngine } from './routine-engine.js';
@@ -62,9 +58,7 @@ export function verifyWebhookHmac(params: {
   }
 
   const rawHeader =
-    preset === 'github'
-      ? headers['x-hub-signature-256']
-      : headers['x-singularity-signature'];
+    preset === 'github' ? headers['x-hub-signature-256'] : headers['x-singularity-signature'];
   if (!rawHeader) return false;
 
   const provided = rawHeader.trim().replace(/^sha256=/i, '');
@@ -115,7 +109,7 @@ export class WebhookReceiverServer {
         return c.json({ error: 'Webhook secret not configured' }, 401);
       }
 
-      let authorized = false;
+      let authorized: boolean;
       if (routine.trigger.authMode === 'bearer') {
         const authHeader = c.req.header('authorization') ?? '';
         const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
@@ -139,7 +133,11 @@ export class WebhookReceiverServer {
 
       let parsedBody: unknown = rawBody;
       const contentType = c.req.header('content-type') ?? '';
-      if (contentType.includes('application/json') || rawBody.trim().startsWith('{') || rawBody.trim().startsWith('[')) {
+      if (
+        contentType.includes('application/json') ||
+        rawBody.trim().startsWith('{') ||
+        rawBody.trim().startsWith('[')
+      ) {
         try {
           parsedBody = JSON.parse(rawBody);
         } catch {
@@ -220,9 +218,8 @@ export class WebhookReceiverServer {
     if (!ws) return null;
     const routines = await this.options.storage.repos.routines.list(ws.id);
     return (
-      routines.find(
-        (r) => r.enabled && r.trigger.kind === 'webhook' && r.trigger.slug === slug,
-      ) ?? null
+      routines.find((r) => r.enabled && r.trigger.kind === 'webhook' && r.trigger.slug === slug) ??
+      null
     );
   }
 }

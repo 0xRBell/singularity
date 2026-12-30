@@ -709,7 +709,10 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     ).toBe(false);
     expect(
       isMemoryOnlyPermissionAllowed(
-        mkReq('mcp_tool', 'Call external tool', { toolName: 'github__create_issue', path: 'MEMORY.md' }),
+        mkReq('mcp_tool', 'Call external tool', {
+          toolName: 'github__create_issue',
+          path: 'MEMORY.md',
+        }),
         memoryDir,
         memoryDir,
       ),
@@ -1068,14 +1071,11 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     expect(archiveText).toContain('Status update for both bots.');
 
     // Rotate all member Bots (no botId)
-    const allRes = await fetch(
-      `${daemon.url}/api/v1/conversations/${channel.id}/rotate-session`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({}),
-      },
-    );
+    const allRes = await fetch(`${daemon.url}/api/v1/conversations/${channel.id}/rotate-session`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
     expect(allRes.status).toBe(200);
     const allBody = (await allRes.json()) as { rotated: Array<{ botId: string }> };
     expect(allBody.rotated.map((r) => r.botId).sort()).toEqual([botA.id, botB.id].sort());
@@ -1151,7 +1151,9 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
 
     const overChars = await orchestrator.buildBotMemoryContext(workspace, botA);
     expect(overChars.indexChars).toBe(MAX_MEMORY_INDEX_CHARS + 500);
-    expect(overChars.memoryIndexContent).toContain('… (truncated; read memory/MEMORY.md for full contents)');
+    expect(overChars.memoryIndexContent).toContain(
+      '… (truncated; read memory/MEMORY.md for full contents)',
+    );
     expect(overChars.memoryIndexContent!.startsWith('A'.repeat(MAX_MEMORY_INDEX_CHARS))).toBe(true);
     expect(overChars.memoryBudgetPressure).not.toBeNull();
     expect(overChars.memoryBudgetPressure).toContain('MEMORY.md');

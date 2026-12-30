@@ -105,13 +105,13 @@ describe('classifyWorkingPhaseFromTool', () => {
       announcement: 'Running tests',
     });
 
-    expect(
-      classifyWorkingPhaseFromTool('bash', { cmd: 'npx vitest run src/foo.test.ts' }),
-    ).toEqual({
-      phase: 'running_tests',
-      label: 'Running tests…',
-      announcement: 'Running tests',
-    });
+    expect(classifyWorkingPhaseFromTool('bash', { cmd: 'npx vitest run src/foo.test.ts' })).toEqual(
+      {
+        phase: 'running_tests',
+        label: 'Running tests…',
+        announcement: 'Running tests',
+      },
+    );
 
     expect(
       classifyWorkingPhaseFromTool('run_command', { command: 'mise exec -- pnpm typecheck' }),
@@ -159,7 +159,13 @@ describe('deriveTurnWorkingStatus', () => {
   it('prioritizes waiting_approval over running blocks', () => {
     const status = deriveTurnWorkingStatus({
       blocks: [
-        { kind: 'tool_call', callId: 'c1', name: 'run_command', input: { command: 'pnpm test' }, status: 'running' },
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'run_command',
+          input: { command: 'pnpm test' },
+          status: 'running',
+        },
       ],
       status: 'streaming',
       pendingApprovalCount: 1,
@@ -339,9 +345,7 @@ describe('deriveCodeSessionWorkingStatus & deriveConversationWorkingStatus', () 
       turnId: 't1',
       status: 'streaming',
       contentMd: '',
-      blocks: [
-        { kind: 'tool_call', callId: 'tc2', name: 'grep', status: 'running' },
-      ],
+      blocks: [{ kind: 'tool_call', callId: 'tc2', name: 'grep', status: 'running' }],
       createdAt: T0,
     };
 
@@ -379,7 +383,13 @@ describe('deriveCodeSessionWorkingStatus & deriveConversationWorkingStatus', () 
 
   it('derives conversation status from active turns, streaming blocks, and multi-bot channels', () => {
     const blocks: MessageBlock[] = [
-      { kind: 'tool_call', callId: 'c1', name: 'read_file', input: { path: 'README.md' }, status: 'running' },
+      {
+        kind: 'tool_call',
+        callId: 'c1',
+        name: 'read_file',
+        input: { path: 'README.md' },
+        status: 'running',
+      },
     ];
     const msg: Message = {
       id: 'msg_1',
@@ -491,7 +501,15 @@ describe('createStatusSmoother', () => {
     // 2. Fast upgrade from generic Working… -> Reading a.ts… commits immediately
     clock += 40;
     const readingA = deriveTurnWorkingStatus({
-      blocks: [{ kind: 'tool_call', callId: 'c1', name: 'read_file', input: { path: 'a.ts' }, status: 'running' }],
+      blocks: [
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          input: { path: 'a.ts' },
+          status: 'running',
+        },
+      ],
       status: 'streaming',
     });
     smoother.push(readingA);
@@ -503,7 +521,15 @@ describe('createStatusSmoother', () => {
     // 3. Rapid lateral swaps within dwell window are coalesced, not strobed
     clock += 50;
     const readingB = deriveTurnWorkingStatus({
-      blocks: [{ kind: 'tool_call', callId: 'c2', name: 'read_file', input: { path: 'b.ts' }, status: 'running' }],
+      blocks: [
+        {
+          kind: 'tool_call',
+          callId: 'c2',
+          name: 'read_file',
+          input: { path: 'b.ts' },
+          status: 'running',
+        },
+      ],
       status: 'streaming',
     });
     smoother.push(readingB);
@@ -512,7 +538,15 @@ describe('createStatusSmoother', () => {
 
     clock += 50;
     const editingC = deriveTurnWorkingStatus({
-      blocks: [{ kind: 'tool_call', callId: 'c3', name: 'edit_file', input: { path: 'c.ts' }, status: 'running' }],
+      blocks: [
+        {
+          kind: 'tool_call',
+          callId: 'c3',
+          name: 'edit_file',
+          input: { path: 'c.ts' },
+          status: 'running',
+        },
+      ],
       status: 'streaming',
     });
     smoother.push(editingC);

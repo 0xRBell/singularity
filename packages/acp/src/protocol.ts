@@ -139,11 +139,7 @@ export interface AcpAgentCapabilities {
   };
   sessionCapabilities?: {
     systemPrompt?:
-      | boolean
-      | 'none'
-      | 'append'
-      | 'override'
-      | { append?: boolean; override?: boolean };
+      boolean | 'none' | 'append' | 'override' | { append?: boolean; override?: boolean };
     models?: boolean;
   };
 }

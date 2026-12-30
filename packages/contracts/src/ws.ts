@@ -247,9 +247,7 @@ export const SessionRotatedPayloadSchema = z.object({
   botSlug: z.string().min(1),
   reason: z.enum(['manual', 'idle_age', 'turn_limit']),
   distilled: z.boolean(),
-  distillationSkippedReason: z
-    .enum(['below_min_turns', 'failed', 'timeout'])
-    .optional(),
+  distillationSkippedReason: z.enum(['below_min_turns', 'failed', 'timeout']).optional(),
   archivePath: z.string().optional(),
 });
 export type SessionRotatedPayload = z.infer<typeof SessionRotatedPayloadSchema>;
@@ -515,9 +513,7 @@ export type UserLayerUpdatedPayload = z.infer<typeof UserLayerUpdatedPayloadSche
 export const WorkspaceSettingsUpdatedPayloadSchema = z.object({
   workspace: WorkspaceSchema,
 });
-export type WorkspaceSettingsUpdatedPayload = z.infer<
-  typeof WorkspaceSettingsUpdatedPayloadSchema
->;
+export type WorkspaceSettingsUpdatedPayload = z.infer<typeof WorkspaceSettingsUpdatedPayloadSchema>;
 
 export const BotCycleLimitReachedPayloadSchema = BotCyclePausedStateSchema;
 export type BotCycleLimitReachedPayload = z.infer<typeof BotCycleLimitReachedPayloadSchema>;

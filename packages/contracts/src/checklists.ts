@@ -31,8 +31,8 @@ export function isChecklistItemResolved(status: ChecklistItemStatus): boolean {
 export function isChecklistResolved(checklist: Checklist | null | undefined): boolean {
   return Boolean(
     checklist &&
-      checklist.items.length > 0 &&
-      checklist.items.every((item) => isChecklistItemResolved(item.status)),
+    checklist.items.length > 0 &&
+    checklist.items.every((item) => isChecklistItemResolved(item.status)),
   );
 }
 

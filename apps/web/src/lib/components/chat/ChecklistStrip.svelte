@@ -214,7 +214,7 @@
                 ? 'text-base-content/55 line-through decoration-base-content/25'
                 : item.status === 'skipped'
                   ? 'text-base-content/45 line-through decoration-base-content/20'
-                    : item.status === 'in_progress'
+                  : item.status === 'in_progress'
                     ? 'font-medium text-primary'
                     : item.status === 'failed'
                       ? 'text-error/90'

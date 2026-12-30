@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  detectListLine,
-  handleListShiftEnter,
-  handleListTab,
-} from './composer-lists';
+import { detectListLine, handleListShiftEnter, handleListTab } from './composer-lists';
 
 describe('composer-lists helpers', () => {
   describe('detectListLine', () => {

@@ -79,7 +79,6 @@ import {
   type PermissionRequest,
   type PermissionResolution,
   type PromptContentBlock,
-  type ProviderDriver,
 } from '@singularity/acp';
 import { resolveHttpMcpProxyPath } from '@singularity/plugins';
 import {
@@ -103,18 +102,9 @@ import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import { PROVIDER_MEMORY_DENY_RULE } from '../system-prompt.js';
 import type { WsHub } from '../ws-hub.js';
-import {
-  CODE_GIT_MCP_SERVER_NAME,
-  type CodeGitMcpServer,
-} from './code-git-mcp.js';
-import {
-  CODE_SESSION_MCP_SERVER_NAME,
-  type CodeSessionMcpServer,
-} from './code-session-mcp.js';
-import {
-  CodeSessionError,
-  type CodeSessionErrorCode,
-} from './code-session-error.js';
+import { CODE_GIT_MCP_SERVER_NAME, type CodeGitMcpServer } from './code-git-mcp.js';
+import { CODE_SESSION_MCP_SERVER_NAME, type CodeSessionMcpServer } from './code-session-mcp.js';
+import { CodeSessionError } from './code-session-error.js';
 import { CodeTreeOrchestrator } from './code-tree-orchestrator.js';
 import {
   deriveCodeSessionSlug,
@@ -154,13 +144,12 @@ function appendDeltaToContentMd(
     lastBlock.kind !== 'text' &&
     !/\s$/.test(currentContentMd) &&
     !/^\s/.test(safeDelta);
-  return needsSeparator
-    ? `${currentContentMd}\n\n${safeDelta}`
-    : currentContentMd + safeDelta;
+  return needsSeparator ? `${currentContentMd}\n\n${safeDelta}` : currentContentMd + safeDelta;
 }
 const REPO_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 const MAX_INSTRUCTION_FILE_BYTES = 64 * 1024;
-const PR_TRIGGER_COMMAND_RE = /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
+const PR_TRIGGER_COMMAND_RE =
+  /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
 
 function autonomyPolicyToAcpPermissionMode(
   policy: CodeSession['autonomyPolicy'],
@@ -168,7 +157,7 @@ function autonomyPolicyToAcpPermissionMode(
   return policy === 'code_loose' ? 'auto' : 'supervised';
 }
 
-export { CodeSessionError, type CodeSessionErrorCode };
+export { CodeSessionError };
 
 export interface CodeSessionOrchestratorOptions {
   storage: StorageProvider;
@@ -415,7 +404,10 @@ export function buildCodeSessionHandoffContext(params: {
     const formatted = formatCodeMessageEntry(msg);
     if (!formatted) continue;
 
-    if (selectedReversed.length > 0 && charBudgetUsed + formatted.length > DEFAULT_HANDOFF_MAX_CHARS) {
+    if (
+      selectedReversed.length > 0 &&
+      charBudgetUsed + formatted.length > DEFAULT_HANDOFF_MAX_CHARS
+    ) {
       overflowCount = i + 1;
       break;
     }
@@ -458,7 +450,9 @@ export function buildCodeSessionHandoffContext(params: {
 
   const olderCount = candidateOlder.length + overflowCount;
   if (olderCount > 0) {
-    lines.push(`(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`);
+    lines.push(
+      `(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`,
+    );
   }
 
   if (selectedReversed.length > 0) {
@@ -796,9 +790,7 @@ export class CodeSessionOrchestrator {
       await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
 
-    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode
-      ? 'off'
-      : 'unsupported';
+    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode ? 'off' : 'unsupported';
 
     const codeSession: CodeSession = {
       id: codeSessionId,
@@ -1009,8 +1001,8 @@ export class CodeSessionOrchestrator {
     const storedBrief = parseStoredBrief(detail.codeSession.briefJson);
     const worktrees = await Promise.all(
       detail.mounts.map(async (mount) => {
-        let diffSummary: CodeSessionDiffSummary | null = null;
-        let branchCommitSummary: BranchCommitSummary | null = null;
+        let diffSummary: CodeSessionDiffSummary | null;
+        let branchCommitSummary: BranchCommitSummary | null;
         try {
           const diff = await this.options.gitWorktree.getWorktreeDiff(mount.worktree.path);
           diffSummary = {
@@ -1068,9 +1060,7 @@ export class CodeSessionOrchestrator {
     }));
 
     const latest = nonEmpty[nonEmpty.length - 1];
-    const lastMessageSummary = latest
-      ? extractFinalTurnSummary(latest, 2000) || null
-      : null;
+    const lastMessageSummary = latest ? extractFinalTurnSummary(latest, 2000) || null : null;
 
     return {
       codeSession: detail.codeSession,
@@ -1245,7 +1235,9 @@ export class CodeSessionOrchestrator {
     });
   }
 
-  private async getDefaultHeadRefName(mounts: readonly CodeSessionMountDetail[]): Promise<string | null> {
+  private async getDefaultHeadRefName(
+    mounts: readonly CodeSessionMountDetail[],
+  ): Promise<string | null> {
     const defaultWorktree = selectDefaultWorktree(mounts);
     if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
       return null;
@@ -1253,7 +1245,9 @@ export class CodeSessionOrchestrator {
     return this.options.gitWorktree.getCurrentBranch(defaultWorktree.path);
   }
 
-  private async resolveDefaultHostForMounts(mounts: readonly CodeSessionMountDetail[]): Promise<string> {
+  private async resolveDefaultHostForMounts(
+    mounts: readonly CodeSessionMountDetail[],
+  ): Promise<string> {
     const defaultWorktree = selectDefaultWorktree(mounts);
     if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
       return 'github.com';
@@ -1415,11 +1409,7 @@ export class CodeSessionOrchestrator {
                 defaultHeadRefName,
                 descendantBindings,
               )
-            : selectPrimaryPullRequest(
-                pullRequestBindings,
-                pinnedPullRequest,
-                defaultHeadRefName,
-              );
+            : selectPrimaryPullRequest(pullRequestBindings, pinnedPullRequest, defaultHeadRefName);
         return {
           ...session,
           mounts,
@@ -1493,7 +1483,8 @@ export class CodeSessionOrchestrator {
     if (!session || session.workspaceId !== workspaceId) {
       return null;
     }
-    const rootSession = (await this.options.storage.repos.codeSessions.getRoot(session.id)) ?? session;
+    const rootSession =
+      (await this.options.storage.repos.codeSessions.getRoot(session.id)) ?? session;
     const subtree = await this.options.storage.repos.codeSessions.listSubtree(rootSession.id, {
       includeArchived: Boolean(opts?.includeArchived),
     });
@@ -1591,11 +1582,7 @@ export class CodeSessionOrchestrator {
       throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
     }
     if (!project && !input.worktreeId && (input.baseBranch || input.branch)) {
-      throw new CodeSessionError(
-        400,
-        'INVALID_STATE',
-        'baseBranch and branch require a projectId',
-      );
+      throw new CodeSessionError(400, 'INVALID_STATE', 'baseBranch and branch require a projectId');
     }
 
     const requestedLinkedConvId =
@@ -1603,9 +1590,8 @@ export class CodeSessionOrchestrator {
         ? opts.linkedConversationId
         : (input.linkedConversationId ?? null);
     if (requestedLinkedConvId) {
-      const linkedConv = await this.options.storage.repos.conversations.getById(
-        requestedLinkedConvId,
-      );
+      const linkedConv =
+        await this.options.storage.repos.conversations.getById(requestedLinkedConvId);
       if (!linkedConv || linkedConv.workspaceId !== workspaceId) {
         throw new CodeSessionError(
           404,
@@ -1615,7 +1601,7 @@ export class CodeSessionOrchestrator {
       }
     }
 
-    let profile: ProviderProfile | null = null;
+    let profile: ProviderProfile | null;
     if (input.providerProfileId) {
       profile = await this.options.storage.repos.providerProfiles.getById(input.providerProfileId);
       if (!profile || profile.workspaceId !== workspaceId) {
@@ -1859,11 +1845,7 @@ export class CodeSessionOrchestrator {
 
     const targetProfile = await this.options.storage.repos.providerProfiles.getById(nextProfileId);
     if (!targetProfile || targetProfile.workspaceId !== workspaceId) {
-      throw new CodeSessionError(
-        404,
-        'NOT_FOUND',
-        `Provider profile not found: ${nextProfileId}`,
-      );
+      throw new CodeSessionError(404, 'NOT_FOUND', `Provider profile not found: ${nextProfileId}`);
     }
 
     let nextCodeMode = patch.codeMode ?? existing.codeMode;
@@ -2032,15 +2014,14 @@ export class CodeSessionOrchestrator {
 
       const attachmentIds = input.attachmentIds ?? [];
       if (attachmentIds.length > 0) {
-        const validation = await this.options.storage.repos.attachments.validateStagedForCodeSession(
-          {
+        const validation =
+          await this.options.storage.repos.attachments.validateStagedForCodeSession({
             workspaceId,
             codeSessionId: opts?.draftKey ? null : codeSessionId,
             draftKey: opts?.draftKey ?? null,
             attachmentIds,
             nowIso: new Date().toISOString(),
-          },
-        );
+          });
         if (!validation.ok) {
           throw new CodeSessionError(validation.status, 'INVALID_ATTACHMENT', validation.error);
         }
@@ -2119,8 +2100,7 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
-        const initiator: CodeSessionTurnInitiator =
-          opts?.authorKind === 'bot' ? 'bot' : 'human';
+        const initiator: CodeSessionTurnInitiator = opts?.authorKind === 'bot' ? 'bot' : 'human';
         await this.options.storage.repos.codeSessions.setLastTurnInitiator(
           codeSessionId,
           initiator,
@@ -2460,7 +2440,11 @@ export class CodeSessionOrchestrator {
   }> {
     const parent = await this.options.storage.repos.codeSessions.getById(parentCodeSessionId);
     if (!parent || parent.workspaceId !== workspaceId) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${parentCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${parentCodeSessionId}`,
+      );
     }
     const children = await this.options.storage.repos.codeSessions.listChildren(parent.id, {
       includeArchived: Boolean(opts?.includeArchived),
@@ -2522,7 +2506,11 @@ export class CodeSessionOrchestrator {
   }> {
     const target = await this.options.storage.repos.codeSessions.getById(targetCodeSessionId);
     if (!target || target.workspaceId !== workspaceId) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${targetCodeSessionId}`,
+      );
     }
     if (target.parentCodeSessionId !== parentCodeSessionId) {
       throw new CodeSessionError(
@@ -2536,7 +2524,11 @@ export class CodeSessionOrchestrator {
       this.getCodeSession(workspaceId, target.id),
     ]);
     if (!snapshot) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${targetCodeSessionId}`,
+      );
     }
     return {
       codeSessionId: snapshot.codeSession.id,
@@ -2591,8 +2583,7 @@ export class CodeSessionOrchestrator {
       );
       if (activeProfile) {
         const modelLabel = codeSession.model ?? activeProfile.defaultModel ?? 'provider default';
-        const effortLabel =
-          codeSession.effort ?? activeProfile.defaultReasoningLevel ?? 'default';
+        const effortLabel = codeSession.effort ?? activeProfile.defaultReasoningLevel ?? 'default';
         ctxLines.push(
           `Provider Profile: ${activeProfile.name} (id: ${activeProfile.id}, driver: ${activeProfile.driverId}, model: ${modelLabel}, effort: ${effortLabel})`,
         );
@@ -2624,7 +2615,9 @@ export class CodeSessionOrchestrator {
       const enabledSkills = skills.filter((s) => s.enabled);
       if (enabledSkills.length > 0) {
         const skillLines = enabledSkills.map((s) =>
-          s.description ? `- **${s.name}**: ${s.description} (${s.path})` : `- **${s.name}** (${s.path})`,
+          s.description
+            ? `- **${s.name}**: ${s.description} (${s.path})`
+            : `- **${s.name}** (${s.path})`,
         );
         sections.push(['## Available Skills', ...skillLines].join('\n'));
       }
@@ -2664,9 +2657,7 @@ export class CodeSessionOrchestrator {
           if (!norm(realCandidate).startsWith(rootPrefix)) {
             continue;
           }
-          const stat = lstat.isSymbolicLink()
-            ? await fs.promises.stat(realCandidate)
-            : lstat;
+          const stat = lstat.isSymbolicLink() ? await fs.promises.stat(realCandidate) : lstat;
           if (!stat.isFile()) continue;
           const fh = await fs.promises.open(realCandidate, 'r');
           try {
@@ -2675,9 +2666,7 @@ export class CodeSessionOrchestrator {
             const text = buf.subarray(0, bytesRead).toString('utf8').trim();
             if (!text) continue;
             const truncated =
-              stat.size > MAX_INSTRUCTION_FILE_BYTES
-                ? `${text}\n… (truncated)`
-                : text;
+              stat.size > MAX_INSTRUCTION_FILE_BYTES ? `${text}\n… (truncated)` : text;
             foundFiles.push(`#### ${fileName}\n${truncated}`);
           } finally {
             await fh.close();
@@ -2824,10 +2813,13 @@ export class CodeSessionOrchestrator {
       }
       if (!pendingFlush) {
         pendingFlush = true;
-        checkpointTimer = setTimeout(() => {
-          checkpointTimer = null;
-          void flushMessage().catch(() => undefined);
-        }, Math.max(10, DELTA_CHECKPOINT_INTERVAL_MS - elapsed));
+        checkpointTimer = setTimeout(
+          () => {
+            checkpointTimer = null;
+            void flushMessage().catch(() => undefined);
+          },
+          Math.max(10, DELTA_CHECKPOINT_INTERVAL_MS - elapsed),
+        );
         checkpointTimer.unref?.();
       }
     };
@@ -2900,8 +2892,7 @@ export class CodeSessionOrchestrator {
       let effectiveReadOnlyPaths: string[];
       let effectivePolicyReadOnlyPaths: string[];
       let repoLessContext:
-        | { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] }
-        | undefined;
+        { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] } | undefined;
 
       if (isRepoLess) {
         const scratchDir = this.getAgentScratchDir(codeSessionId);
@@ -2968,11 +2959,7 @@ export class CodeSessionOrchestrator {
       ).sort();
 
       const gitMetadataWritePaths = Array.from(
-        new Set(
-          gitDirLists.flatMap((entry) =>
-            entry ? [entry.gitDir, entry.gitCommonDir] : [],
-          ),
-        ),
+        new Set(gitDirLists.flatMap((entry) => (entry ? [entry.gitDir, entry.gitCommonDir] : []))),
       );
       const codeSessionToken = this.getOrIssueCodeSessionToken(workspaceId, codeSessionId);
       const mcpServers = [
@@ -2986,11 +2973,7 @@ export class CodeSessionOrchestrator {
         ...workspaceMcpServers,
       ];
 
-      const providerReadWritePaths = resolveEffectiveProviderDirs(
-        driver,
-        profile,
-        providerEnv,
-      );
+      const providerReadWritePaths = resolveEffectiveProviderDirs(driver, profile, providerEnv);
       const sessionAttachmentReadPaths = ws?.rootPath
         ? [path.join(ws.rootPath, 'code-sessions', codeSessionId, 'attachments')]
         : [];
@@ -3101,7 +3084,11 @@ export class CodeSessionOrchestrator {
           return { decision: 'deny' };
         }
         const extracted = extractApprovalFields(request.category, request.payload, request.title);
-        if (request.category === 'shell' && extracted.command && PR_TRIGGER_COMMAND_RE.test(extracted.command)) {
+        if (
+          request.category === 'shell' &&
+          extracted.command &&
+          PR_TRIGGER_COMMAND_RE.test(extracted.command)
+        ) {
           activeTurn.sawPrTriggerCommand = true;
         }
         const latestSession =
@@ -3265,7 +3252,8 @@ export class CodeSessionOrchestrator {
       let fromProfileName =
         pendingHandoff?.fromProviderProfileName ?? acquired.handoffFromProfileName ?? null;
       if (!fromProfileName && fromProfileId) {
-        const prevProfile = await this.options.storage.repos.providerProfiles.getById(fromProfileId);
+        const prevProfile =
+          await this.options.storage.repos.providerProfiles.getById(fromProfileId);
         fromProfileName = prevProfile?.name ?? null;
       }
 
@@ -3322,9 +3310,7 @@ export class CodeSessionOrchestrator {
           imageProcessor: this.imageProcessor,
         });
         const promptBlocks: PromptContentBlock[] = [
-          ...(promptText.trim().length > 0
-            ? [{ type: 'text' as const, text: promptText }]
-            : []),
+          ...(promptText.trim().length > 0 ? [{ type: 'text' as const, text: promptText }] : []),
           ...attachmentBlocks,
         ];
         await acquired.handle.prompt(promptBlocks, turnId);
@@ -3352,12 +3338,7 @@ export class CodeSessionOrchestrator {
         return;
       }
 
-      await this.finalizeCodeSessionChecklistForTurn(
-        workspaceId,
-        codeSessionId,
-        turnId,
-        'pending',
-      );
+      await this.finalizeCodeSessionChecklistForTurn(workspaceId, codeSessionId, turnId, 'pending');
 
       const completed: CodeMessage = {
         ...mutableMessage,
@@ -3376,7 +3357,11 @@ export class CodeSessionOrchestrator {
       });
 
       if (activeTurn.sawPrTriggerCommand) {
-        void this.refreshPrStatusesAndBroadcast(workspaceId, codeSessionId, mountDetails.map((d) => d.worktree)).catch(() => undefined);
+        void this.refreshPrStatusesAndBroadcast(
+          workspaceId,
+          codeSessionId,
+          mountDetails.map((d) => d.worktree),
+        ).catch(() => undefined);
         // Bound the lookup wait so shell-created PRs are persisted before wake payloads are assembled.
         await Promise.race([
           this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, mountDetails).catch(
@@ -3539,11 +3524,7 @@ export class CodeSessionOrchestrator {
     return this.enqueueCodeSessionChecklistOp(codeSessionId, async () => {
       const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
       if (!session || session.workspaceId !== workspaceId) {
-        throw new CodeSessionError(
-          404,
-          'NOT_FOUND',
-          `Code Session not found: ${codeSessionId}`,
-        );
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
       }
       if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
         throw new CodeSessionError(
@@ -3569,10 +3550,7 @@ export class CodeSessionOrchestrator {
   }): Promise<void> {
     return this.enqueueCodeSessionChecklistOp(params.codeSessionId, async () => {
       if (params.steps.length === 0) {
-        await this.options.storage.repos.codeSessions.setChecklist(
-          params.codeSessionId,
-          null,
-        );
+        await this.options.storage.repos.codeSessions.setChecklist(params.codeSessionId, null);
         this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
           codeSessionId: params.codeSessionId,
           checklist: null,
@@ -3597,10 +3575,7 @@ export class CodeSessionOrchestrator {
         turnId: params.turnId,
         updatedAt: new Date().toISOString(),
       };
-      await this.options.storage.repos.codeSessions.setChecklist(
-        params.codeSessionId,
-        checklist,
-      );
+      await this.options.storage.repos.codeSessions.setChecklist(params.codeSessionId, checklist);
       this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
         codeSessionId: params.codeSessionId,
         checklist,
@@ -3619,11 +3594,7 @@ export class CodeSessionOrchestrator {
       if (!session?.checklist || session.checklist.turnId !== turnId) {
         return;
       }
-      const next = finalizeChecklistInFlight(
-        session.checklist,
-        terminal,
-        new Date().toISOString(),
-      );
+      const next = finalizeChecklistInFlight(session.checklist, terminal, new Date().toISOString());
       if (!next) {
         return;
       }
@@ -3802,7 +3773,10 @@ export class CodeSessionOrchestrator {
     ) {
       const previous = [...blocks]
         .reverse()
-        .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction');
+        .find(
+          (block): block is Extract<MessageBlock, { kind: 'compaction' }> =>
+            block.kind === 'compaction',
+        );
       return upsertCompactionBlock(blocks, {
         kind: 'compaction',
         status:
@@ -3851,9 +3825,7 @@ export class CodeSessionOrchestrator {
       // Ignore cancel errors on closing handles
     }
     if (active.cancelHandlers && active.cancelHandlers.length > 0) {
-      await Promise.all(
-        active.cancelHandlers.map((fn) => fn().catch(() => undefined)),
-      );
+      await Promise.all(active.cancelHandlers.map((fn) => fn().catch(() => undefined)));
     }
     await active.settledPromise;
     return { stopped: true, turnId: active.turnId };
@@ -4144,8 +4116,7 @@ export class CodeSessionOrchestrator {
               clearCheckpoint();
 
               if (activeTurn.cancelled || result.status === 'interrupted') {
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const interrupted: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4162,8 +4133,7 @@ export class CodeSessionOrchestrator {
                 });
               } else if (result.status === 'failed') {
                 const errText = this.redactText(result.error ?? 'Bot consult failed');
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const failed: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4182,8 +4152,7 @@ export class CodeSessionOrchestrator {
                   message: failed,
                 });
               } else {
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const completed: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4272,9 +4241,7 @@ export class CodeSessionOrchestrator {
             // Ignore cancel errors
           }
           if (turn.cancelHandlers && turn.cancelHandlers.length > 0) {
-            await Promise.all(
-              turn.cancelHandlers.map((fn) => fn().catch(() => undefined)),
-            );
+            await Promise.all(turn.cancelHandlers.map((fn) => fn().catch(() => undefined)));
           }
         }),
       );
@@ -4654,11 +4621,7 @@ export class CodeSessionOrchestrator {
 
       // 2. Refuse archiving if a removable managed Worktree has local commits not
       // pushed to origin and not merged into the Project default branch (or parent branch).
-      const removable = await this.inspectRemovableManagedWorktrees(
-        workspaceId,
-        member.id,
-        true,
-      );
+      const removable = await this.inspectRemovableManagedWorktrees(workspaceId, member.id, true);
       for (const entry of removable) {
         const liveBranch =
           (await this.options.gitWorktree.getCurrentBranch(entry.worktree.path)) ??
@@ -5388,12 +5351,12 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
-      throw new CodeSessionError(
-        403,
-        'FORBIDDEN',
-        'Cannot push a read-only mounted Worktree',
-      );
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
+      throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot push a read-only mounted Worktree');
     }
 
     const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
@@ -5446,8 +5409,12 @@ export class CodeSessionOrchestrator {
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
         currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
-        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
-        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        writableWorktreePaths: mounts
+          .filter((m) => m.role === 'writer')
+          .map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts
+          .filter((m) => m.role !== 'writer')
+          .map((m) => m.worktree.path),
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
         onWaitStateChange: async (state) => {
@@ -5484,11 +5451,7 @@ export class CodeSessionOrchestrator {
     opts?: { actorKind?: 'human' | 'provider' },
   ): Promise<OpenPullRequestResponse> {
     if (input.forcePush && !input.pushFirst) {
-      throw new GitWorktreeError(
-        'WORKTREE_ERROR',
-        'forcePush requires pushFirst: true.',
-        400,
-      );
+      throw new GitWorktreeError('WORKTREE_ERROR', 'forcePush requires pushFirst: true.', 400);
     }
 
     const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
@@ -5505,7 +5468,11 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
       throw new CodeSessionError(
         403,
         'FORBIDDEN',
@@ -5567,8 +5534,12 @@ export class CodeSessionOrchestrator {
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
         currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
-        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
-        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        writableWorktreePaths: mounts
+          .filter((m) => m.role === 'writer')
+          .map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts
+          .filter((m) => m.role !== 'writer')
+          .map((m) => m.worktree.path),
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
         onWaitStateChange: async (state) => {
@@ -5580,7 +5551,11 @@ export class CodeSessionOrchestrator {
         },
       });
       if (decision === 'deny') {
-        throw new CodeSessionError(403, 'FORBIDDEN', 'Pull request creation denied by human approval');
+        throw new CodeSessionError(
+          403,
+          'FORBIDDEN',
+          'Pull request creation denied by human approval',
+        );
       }
     }
 

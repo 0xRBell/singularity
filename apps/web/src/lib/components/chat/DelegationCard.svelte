@@ -31,7 +31,7 @@
     Boolean(targetBot) ||
       Boolean(
         delegation.targetConversationId &&
-          conversationsStore.findById(delegation.targetConversationId),
+        conversationsStore.findById(delegation.targetConversationId),
       ),
   );
 
@@ -77,7 +77,10 @@
         if (existing) {
           conversationId = existing.id;
           await conversationsStore.openConversation(existing.id);
-          uiStore.selectBotChat(existing.defaultResponderBotId ?? delegation.targetBotId, existing.id);
+          uiStore.selectBotChat(
+            existing.defaultResponderBotId ?? delegation.targetBotId,
+            existing.id,
+          );
         }
       }
 

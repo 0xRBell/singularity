@@ -51,9 +51,7 @@
 
   let availableOnboardingDrivers = $derived(
     workspaceStore.drivers.filter(
-      (d) =>
-        d.id !== 'custom-acp' &&
-        !workspaceStore.profiles.some((p) => p.driverId === d.id),
+      (d) => d.id !== 'custom-acp' && !workspaceStore.profiles.some((p) => p.driverId === d.id),
     ),
   );
 
@@ -304,7 +302,9 @@
 </script>
 
 <div class="flex min-h-full w-full items-center justify-center p-6 pt-12">
-  <div class="floating-panel w-full max-w-[600px] rounded-2xl border border-base-content/8 bg-base-200/92 p-7">
+  <div
+    class="floating-panel w-full max-w-[600px] rounded-2xl border border-base-content/8 bg-base-200/92 p-7"
+  >
     <div class="flex items-start justify-between gap-4">
       <div>
         <h1 class="text-[18px] font-semibold tracking-tight text-base-content">
@@ -375,9 +375,15 @@
         </div>
 
         {#if desktopBridge.canManageDesktopLifecycle}
-          <label class="flex cursor-pointer items-center justify-between rounded-2xl bg-base-100/70 px-4 py-3 text-[13px]">
+          <label
+            class="flex cursor-pointer items-center justify-between rounded-2xl bg-base-100/70 px-4 py-3 text-[13px]"
+          >
             <span class="text-base-content/85">Start Singularity daemon at login</span>
-            <input type="checkbox" class="toggle toggle-primary toggle-sm" bind:checked={launchAtLogin} />
+            <input
+              type="checkbox"
+              class="toggle toggle-primary toggle-sm"
+              bind:checked={launchAtLogin}
+            />
           </label>
         {/if}
 
@@ -402,7 +408,9 @@
                 <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-[13px] font-semibold text-base-content">{profile.name}</span>
+                      <span class="text-[13px] font-semibold text-base-content">
+                        {profile.name}
+                      </span>
                       <span class="font-mono-tabular text-[11px] text-base-content/45">
                         {profile.driverId}
                       </span>
@@ -418,7 +426,8 @@
                     </div>
                     {#if profile.commandOverride}
                       <div class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/50">
-                        {profile.commandOverride} {profile.args.join(' ')}
+                        {profile.commandOverride}
+                        {profile.args.join(' ')}
                       </div>
                     {/if}
                   </div>
@@ -601,7 +610,9 @@
                         {/if}
                       </div>
                       {#if driver.detection.version || driver.detection.binaryPath}
-                        <div class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/45">
+                        <div
+                          class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/45"
+                        >
                           {[driver.detection.version, driver.detection.binaryPath]
                             .filter(Boolean)
                             .join(' · ')}

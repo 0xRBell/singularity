@@ -364,8 +364,7 @@ export class CodeSessionMcpServer {
       if (toolName === 'message_manager') {
         const contentMd = typeof args.contentMd === 'string' ? args.contentMd.trim() : '';
         const rawKind = args.kind;
-        const kind: 'escalation' | 'update' =
-          rawKind === 'update' ? 'update' : 'escalation';
+        const kind: 'escalation' | 'update' = rawKind === 'update' ? 'update' : 'escalation';
         if (!contentMd) {
           throw new CodeSessionError(
             400,

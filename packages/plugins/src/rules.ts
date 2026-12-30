@@ -1,10 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {
-  BotSlugSchema,
-  type RulesDocument,
-  type RulesScope,
-} from '@singularity/contracts';
+import { BotSlugSchema, type RulesDocument, type RulesScope } from '@singularity/contracts';
 
 function assertInsideWorkspace(workspaceRoot: string, targetPath: string): string {
   const resolvedRoot = path.resolve(workspaceRoot);
@@ -52,10 +48,7 @@ export async function readRulesDocument(params: {
 }): Promise<RulesDocument> {
   const filePath = resolveRulesPath(params);
   try {
-    const [stat, content] = await Promise.all([
-      fs.stat(filePath),
-      fs.readFile(filePath, 'utf8'),
-    ]);
+    const [stat, content] = await Promise.all([fs.stat(filePath), fs.readFile(filePath, 'utf8')]);
     return {
       scope: params.scope,
       ...(params.botId ? { botId: params.botId } : {}),

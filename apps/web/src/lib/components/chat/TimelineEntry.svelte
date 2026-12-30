@@ -98,13 +98,9 @@
     return match?.name ?? message.reasoningLevel;
   });
   let handoffBlocks = $derived(message.blocks.filter((b) => b.kind === 'handoff'));
-  let sessionRotationBlocks = $derived(
-    message.blocks.filter((b) => b.kind === 'session_rotation'),
-  );
+  let sessionRotationBlocks = $derived(message.blocks.filter((b) => b.kind === 'session_rotation'));
   let delegationBlocks = $derived(message.blocks.filter((b) => b.kind === 'delegation'));
-  let codeSessionRefBlocks = $derived(
-    message.blocks.filter((b) => b.kind === 'code_session_ref'),
-  );
+  let codeSessionRefBlocks = $derived(message.blocks.filter((b) => b.kind === 'code_session_ref'));
   let timelineBlocks = $derived(
     message.blocks.filter(
       (b) =>
@@ -161,9 +157,7 @@
       Boolean(message.turnId) &&
       (message.status === 'interrupted' || message.status === 'failed'),
   );
-  let finalResponseForCopy = $derived(
-    extractFinalResponseMd(message.blocks, message.contentMd),
-  );
+  let finalResponseForCopy = $derived(extractFinalResponseMd(message.blocks, message.contentMd));
   let canCopyResponse = $derived(
     !isHuman && message.status !== 'streaming' && finalResponseForCopy.trim().length > 0,
   );
@@ -242,9 +236,9 @@
     ? 'py-2'
     : isHuman
       ? 'pt-4 pb-2'
-      : 'py-3.5'} {isLast
-    ? 'pb-4'
-    : ''} {isHighlighted ? 'bg-primary/8 px-3 ring-1 ring-primary/45' : ''}"
+      : 'py-3.5'} {isLast ? 'pb-4' : ''} {isHighlighted
+    ? 'bg-primary/8 px-3 ring-1 ring-primary/45'
+    : ''}"
 >
   {#each handoffBlocks as handoff (`${handoff.fromProviderProfileId ?? 'none'}:${handoff.toProviderProfileId}:${handoff.toProviderProfileName}`)}
     <div class="my-4 flex items-center gap-3">
@@ -293,19 +287,25 @@
               <Code2 class="h-3 w-3 shrink-0 text-primary/80" />
               <span class="truncate font-medium">{ref.title}</span>
               {#if ref.branch}
-                <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10.5px] text-base-content/45">
+                <span
+                  class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10.5px] text-base-content/45"
+                >
                   <GitBranch class="h-2.5 w-2.5 shrink-0" />
                   <span class="truncate">{ref.branch}</span>
                 </span>
               {/if}
-              <ArrowUpRight class="h-3 w-3 shrink-0 text-base-content/40 transition-colors group-hover/ref:text-primary" />
+              <ArrowUpRight
+                class="h-3 w-3 shrink-0 text-base-content/40 transition-colors group-hover/ref:text-primary"
+              />
             </button>
           {/each}
         </div>
       {/if}
       {#if message.contentMd.trim().length > 0}
         <div
-          class="human-bubble {compact ? 'max-w-[92%] px-3.5 py-2 text-[13px]' : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl leading-relaxed text-base-content select-text"
+          class="human-bubble {compact
+            ? 'max-w-[92%] px-3.5 py-2 text-[13px]'
+            : 'max-w-[80%] px-4 py-2.5 text-[14px]'} rounded-2xl leading-relaxed text-base-content select-text"
         >
           <MarkdownContent content={message.contentMd} />
         </div>
@@ -380,7 +380,8 @@
                 class="h-3 w-3 opacity-75"
               />
               <span>
-                {modelLabel ?? profile?.name}{#if reasoningLabel} · {reasoningLabel}{/if}
+                {modelLabel ?? profile?.name}{#if reasoningLabel}
+                  · {reasoningLabel}{/if}
               </span>
             </span>
           {/if}

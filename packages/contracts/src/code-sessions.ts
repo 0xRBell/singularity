@@ -282,9 +282,7 @@ export const CodeSessionPullRequestsResponseSchema = z.object({
   pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
   primaryPullRequest: PullRequestBindingSchema.nullable().default(null),
 });
-export type CodeSessionPullRequestsResponse = z.infer<
-  typeof CodeSessionPullRequestsResponseSchema
->;
+export type CodeSessionPullRequestsResponse = z.infer<typeof CodeSessionPullRequestsResponseSchema>;
 
 export const BindPullRequestInputSchema = z.object({
   ref: z.string().trim().min(1, 'Pull Request reference cannot be empty'),
@@ -538,12 +536,11 @@ export type CodeSessionTreeNode = CodeSessionSummary & {
   descendantPullRequestBindings: PullRequestBinding[];
 };
 
-export const CodeSessionTreeNodeSchema: z.ZodType<CodeSessionTreeNode> = CodeSessionSummarySchema.extend(
-  {
+export const CodeSessionTreeNodeSchema: z.ZodType<CodeSessionTreeNode> =
+  CodeSessionSummarySchema.extend({
     children: z.lazy(() => z.array(CodeSessionTreeNodeSchema)),
     descendantPullRequestBindings: z.array(PullRequestBindingSchema).default([]),
-  },
-);
+  });
 
 export const GetCodeSessionTreeResponseSchema = z.object({
   root: CodeSessionTreeNodeSchema,
@@ -646,9 +643,7 @@ export type StopCodeSessionResponse = z.infer<typeof StopCodeSessionResponseSche
 export const StopCodeSessionChildrenResponseSchema = z.object({
   stoppedSessionIds: z.array(z.string().min(1)),
 });
-export type StopCodeSessionChildrenResponse = z.infer<
-  typeof StopCodeSessionChildrenResponseSchema
->;
+export type StopCodeSessionChildrenResponse = z.infer<typeof StopCodeSessionChildrenResponseSchema>;
 
 export const SpawnManualChildResponseSchema = z.object({
   child: CodeSessionSchema,

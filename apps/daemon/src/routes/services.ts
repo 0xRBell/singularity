@@ -1,8 +1,5 @@
 import { Hono } from 'hono';
-import {
-  CreateServiceInputSchema,
-  UpdateServiceInputSchema,
-} from '@singularity/contracts';
+import { CreateServiceInputSchema, UpdateServiceInputSchema } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { ServiceManager } from '../automation/service-manager.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
@@ -32,20 +29,13 @@ export function createServiceRoutes(options: ServiceRoutesOptions): Hono<DaemonA
 
     const ctx = c.get('requestContext');
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
-    const detail = await options.serviceManager.createService(
-      workspaceId,
-      body.data,
-      ctx.actor,
-    );
+    const detail = await options.serviceManager.createService(workspaceId, body.data, ctx.actor);
     return c.json(detail, 201);
   });
 
   router.get('/:id', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
-    const detail = await options.serviceManager.getServiceDetail(
-      workspaceId,
-      c.req.param('id'),
-    );
+    const detail = await options.serviceManager.getServiceDetail(workspaceId, c.req.param('id'));
     if (!detail) {
       return c.json({ error: 'Service not found' }, 404);
     }

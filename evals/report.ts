@@ -57,7 +57,11 @@ export function formatScorecardMarkdown(report: ScorecardReport): string {
   if (report.skipReason) {
     lines.push(`- Skip reason: ${report.skipReason}`);
   }
-  lines.push('', '| Task | Success | Wall clock (ms) | Tool calls | Model |', '| --- | --- | --- | --- | --- |');
+  lines.push(
+    '',
+    '| Task | Success | Wall clock (ms) | Tool calls | Model |',
+    '| --- | --- | --- | --- | --- |',
+  );
   for (const task of report.tasks) {
     lines.push(
       `| ${task.id} | ${task.success ? 'pass' : 'fail'} | ${task.wallClockMs} | ${task.toolCallCount} | ${task.model ?? ''} |`,

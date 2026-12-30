@@ -93,9 +93,7 @@ function providerDirsEqual(
 
 const QUOTA_CACHE_TTL_MS = 60_000;
 
-export function createProviderRoutes(
-  options: ProviderRoutesOptions,
-): Hono<DaemonAppEnv> {
+export function createProviderRoutes(options: ProviderRoutesOptions): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
   const quotaCache = new Map<string, { expiresAt: number; quota: ProviderQuota }>();
 
@@ -169,7 +167,9 @@ export function createProviderRoutes(
       options.storage.repos.providerUsage.listContext(workspaceId),
       Promise.all(profiles.map((profile) => resolveProfileQuota(workspaceId, profile, refresh))),
     ]);
-    const contextByProfile = new Map(contexts.map((snapshot) => [snapshot.providerProfileId, snapshot]));
+    const contextByProfile = new Map(
+      contexts.map((snapshot) => [snapshot.providerProfileId, snapshot]),
+    );
     const dashboard: ProviderUsageDashboard = {
       workspaceId,
       profiles: profiles.map((profile, index) => ({
@@ -279,9 +279,7 @@ export function createProviderRoutes(
     }
 
     const nextProviderDirs =
-      validatedDirs.dirs !== undefined
-        ? validatedDirs.dirs
-        : (existing.providerDirs ?? null);
+      validatedDirs.dirs !== undefined ? validatedDirs.dirs : (existing.providerDirs ?? null);
     const dirsChanged = !providerDirsEqual(existing.providerDirs, nextProviderDirs);
 
     const updated: ProviderProfile = {
@@ -293,9 +291,7 @@ export function createProviderRoutes(
           : existing.commandOverride,
       args: body.data.args ?? existing.args,
       defaultModel:
-        body.data.defaultModel !== undefined
-          ? body.data.defaultModel
-          : existing.defaultModel,
+        body.data.defaultModel !== undefined ? body.data.defaultModel : existing.defaultModel,
       defaultReasoningLevel:
         body.data.defaultReasoningLevel !== undefined
           ? body.data.defaultReasoningLevel
@@ -416,9 +412,7 @@ export function createProviderRoutes(
     const mergedCapabilities: DriverCapabilities = {
       ...(probe.capabilities ?? profile.capabilities),
       ...(nextCatalog.models.length > 0 ? { supportsModelSelection: true } : {}),
-      ...(nextCatalog.reasoningLevels.length > 0
-        ? { supportsReasoningSelection: true }
-        : {}),
+      ...(nextCatalog.reasoningLevels.length > 0 ? { supportsReasoningSelection: true } : {}),
     };
 
     const updated = await options.storage.repos.providerProfiles.upsert({
@@ -431,9 +425,7 @@ export function createProviderRoutes(
     options.wsHub?.broadcast(workspaceId, 'provider.updated', { profile: updated });
 
     const modelIds =
-      probe.models && probe.models.length > 0
-        ? probe.models
-        : nextCatalog.models.map((m) => m.id);
+      probe.models && probe.models.length > 0 ? probe.models : nextCatalog.models.map((m) => m.id);
 
     return {
       ok: probe.ok,

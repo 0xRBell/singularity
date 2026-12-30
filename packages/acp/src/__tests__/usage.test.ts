@@ -117,7 +117,9 @@ describe('parseContextUsage', () => {
         cost: { amount: 0.02, currency: 'USD' },
       }),
     ).toEqual({ used: 10, size: 100, cost: { amount: 0.02, currency: 'USD' } });
-    expect(parseContextUsage({ sessionUpdate: 'agent_message_chunk', used: 1, size: 2 })).toBeNull();
+    expect(
+      parseContextUsage({ sessionUpdate: 'agent_message_chunk', used: 1, size: 2 }),
+    ).toBeNull();
     expect(parseContextUsage({ sessionUpdate: 'usage_update', used: 1 })).toBeNull();
   });
 });
@@ -200,7 +202,12 @@ describe('quota parsers', () => {
     expect(
       parseAgyStructuredQuota({
         buckets: [
-          { id: '5h', label: '5-hour', remainingFraction: 0.4, resetAt: '2026-12-28T22:00:00.000Z' },
+          {
+            id: '5h',
+            label: '5-hour',
+            remainingFraction: 0.4,
+            resetAt: '2026-12-28T22:00:00.000Z',
+          },
           { id: 'weekly', remaining: 12, limit: 50 },
         ],
       }),

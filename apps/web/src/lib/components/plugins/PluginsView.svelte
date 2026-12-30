@@ -57,11 +57,11 @@
 </script>
 
 <div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3">
+  <header
+    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3"
+  >
     <div class="flex min-w-0 items-center gap-2.5">
-      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">
-        Plugins &amp; MCP
-      </h2>
+      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Plugins &amp; MCP</h2>
       {#if pluginsStore.pendingUserLayerReviewCount > 0}
         <Badge tone="warn">
           {pluginsStore.pendingUserLayerReviewCount} pending review
@@ -118,7 +118,9 @@
         >
           <Blocks class="h-3.5 w-3.5" />
           <span>Plugins</span>
-          <span class="font-mono-tabular text-[11px] opacity-60">{pluginsStore.plugins.length}</span>
+          <span class="font-mono-tabular text-[11px] opacity-60">
+            {pluginsStore.plugins.length}
+          </span>
         </button>
 
         <button

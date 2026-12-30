@@ -22,7 +22,10 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
         return { stdout: `${currentBranch}\n`, stderr: '' };
       }
       if (file === 'git' && args[0] === 'push') {
-        return { stdout: '', stderr: 'To origin\n * [new branch] singularity/feat-x -> singularity/feat-x' };
+        return {
+          stdout: '',
+          stderr: 'To origin\n * [new branch] singularity/feat-x -> singularity/feat-x',
+        };
       }
       if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
         if (!hasOpenPr) {
@@ -141,9 +144,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(createRes.action).toBe('created');
     expect(createRes.pushed).toBe(true);
     expect(createRes.prStatus.number).toBe(42);
-    const pushBeforePrCall = calls
-      .filter((c) => c.file === 'git' && c.args[0] === 'push')
-      .at(-1);
+    const pushBeforePrCall = calls.filter((c) => c.file === 'git' && c.args[0] === 'push').at(-1);
     expect(pushBeforePrCall?.args).toEqual([
       'push',
       '--force-with-lease',
@@ -201,9 +202,12 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       id: 1,
       method: 'tools/list',
     });
-    const toolDefs = (listRes?.result as {
-      tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>;
-    })?.tools ?? [];
+    const toolDefs =
+      (
+        listRes?.result as {
+          tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>;
+        }
+      )?.tools ?? [];
     const tools = toolDefs.map((t) => t.name);
     expect(tools).toEqual(['push_worktree_branch', 'open_pull_request']);
     expect(toolDefs[0]?.inputSchema.properties).toHaveProperty('force');

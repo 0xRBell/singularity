@@ -1,9 +1,5 @@
 <script lang="ts">
-  import type {
-    Bot,
-    BotMemoryOverview,
-    MemoryGardenRun,
-  } from '@singularity/contracts';
+  import type { Bot, BotMemoryOverview, MemoryGardenRun } from '@singularity/contracts';
   import {
     AlertTriangle,
     Archive,
@@ -80,9 +76,7 @@
   let isArchiveSelected = $derived(selectedPath.startsWith('archive/'));
   let isIndexSelected = $derived(selectedPath === 'MEMORY.md');
   let isDirty = $derived(!isArchiveSelected && editorContent !== savedContent);
-  let topicFiles = $derived(
-    (overview?.activeFiles ?? []).filter((f) => f !== 'MEMORY.md'),
-  );
+  let topicFiles = $derived((overview?.activeFiles ?? []).filter((f) => f !== 'MEMORY.md'));
   let archiveFiles = $derived(overview?.archiveFiles ?? []);
   let indexPct = $derived.by(() => {
     if (!overview || overview.indexMaxChars <= 0) return 0;
@@ -93,8 +87,7 @@
     return Math.min(100, Math.round((overview.activeFiles.length / overview.activeFilesCap) * 100));
   });
   let isGardenRunning = $derived(
-    triggeringGarden ||
-      Boolean(overview?.recentRuns.some((r) => r.status === 'running')),
+    triggeringGarden || Boolean(overview?.recentRuns.some((r) => r.status === 'running')),
   );
 
   function detectPreset(cronExpr: string): 'weekly' | 'daily' | 'custom' {
@@ -123,9 +116,7 @@
       const existsInActive = data.activeFiles.includes(keepPath);
       const existsInArchive = data.archiveFiles.includes(keepPath);
       const targetPath =
-        keepPath === 'MEMORY.md' || existsInActive || existsInArchive
-          ? keepPath
-          : 'MEMORY.md';
+        keepPath === 'MEMORY.md' || existsInActive || existsInArchive ? keepPath : 'MEMORY.md';
 
       if (targetPath === 'MEMORY.md' && !existsInActive) {
         selectedPath = 'MEMORY.md';
@@ -316,8 +307,7 @@
       await daemonClient.triggerBotMemoryGarden(bot.id);
       await loadOverview({ keepSelection: true });
     } catch (err) {
-      gardenError =
-        err instanceof Error ? err.message : 'Failed to trigger Memory Gardening';
+      gardenError = err instanceof Error ? err.message : 'Failed to trigger Memory Gardening';
     } finally {
       triggeringGarden = false;
     }
@@ -335,7 +325,9 @@
     });
   }
 
-  function runStatusTone(status: MemoryGardenRun['status']): 'ok' | 'warn' | 'err' | 'accent' | 'neutral' {
+  function runStatusTone(
+    status: MemoryGardenRun['status'],
+  ): 'ok' | 'warn' | 'err' | 'accent' | 'neutral' {
     if (status === 'completed') return 'ok';
     if (status === 'running') return 'accent';
     if (status === 'failed') return 'err';
@@ -460,7 +452,8 @@
 
       {#if overview.budgetPressure}
         <p class="mt-2.5 text-[11.5px] leading-relaxed text-warning">
-          Hot memory is nearing its cap. Consolidate stale notes into topic files, archive old topics, or run Memory Gardening now.
+          Hot memory is nearing its cap. Consolidate stale notes into topic files, archive old
+          topics, or run Memory Gardening now.
         </p>
       {/if}
     {/if}
@@ -522,7 +515,9 @@
 
     <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-[200px_1fr]">
       <!-- File list sidebar -->
-      <div class="flex max-h-[300px] flex-col gap-1 overflow-y-auto rounded-xl border border-base-content/6 bg-base-200/50 p-2">
+      <div
+        class="flex max-h-[300px] flex-col gap-1 overflow-y-auto rounded-xl border border-base-content/6 bg-base-200/50 p-2"
+      >
         <!-- Pinned Hot Index -->
         <button
           type="button"
@@ -537,14 +532,18 @@
             <FileText class="h-3.5 w-3.5 shrink-0 text-primary" />
             <span class="font-mono-tabular truncate">MEMORY.md</span>
           </span>
-          <span class="shrink-0 rounded bg-base-300/80 px-1 py-0.5 text-[9.5px] font-medium text-base-content/60">
+          <span
+            class="shrink-0 rounded bg-base-300/80 px-1 py-0.5 text-[9.5px] font-medium text-base-content/60"
+          >
             Hot
           </span>
         </button>
 
         <!-- Active topic files -->
         {#if topicFiles.length > 0}
-          <div class="mt-1.5 px-2 text-[10px] font-semibold tracking-wider text-base-content/40 uppercase">
+          <div
+            class="mt-1.5 px-2 text-[10px] font-semibold tracking-wider text-base-content/40 uppercase"
+          >
             Topics ({topicFiles.length})
           </div>
           {#each topicFiles as relPath (relPath)}
@@ -561,9 +560,7 @@
             </button>
           {/each}
         {:else if overview}
-          <p class="px-2 py-1.5 text-[11px] text-base-content/45">
-            No topic files yet.
-          </p>
+          <p class="px-2 py-1.5 text-[11px] text-base-content/45">No topic files yet.</p>
         {/if}
 
         <!-- Collapsible read-only archive/ -->
@@ -590,9 +587,7 @@
 
           {#if archiveExpanded}
             {#if archiveFiles.length === 0}
-              <p class="px-2 py-1 text-[11px] text-base-content/40">
-                No archived files.
-              </p>
+              <p class="px-2 py-1 text-[11px] text-base-content/40">No archived files.</p>
             {:else}
               <div class="mt-1 space-y-0.5 pl-1">
                 {#each archiveFiles as relPath (relPath)}
@@ -646,11 +641,7 @@
                 >
                   {archivingFile ? 'Archiving…' : 'Confirm Archive'}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onclick={() => (confirmArchive = false)}
-                >
+                <Button variant="ghost" size="xs" onclick={() => (confirmArchive = false)}>
                   Cancel
                 </Button>
               {:else}
@@ -701,11 +692,11 @@
               : 'Write Markdown notes...'}
             class="textarea font-mono-tabular min-h-[200px] w-full flex-1 resize-y rounded-xl bg-base-100 text-[12px] leading-relaxed {isArchiveSelected
               ? 'opacity-80'
-              : ''}"
-          ></textarea>
+              : ''}"></textarea>
           <div class="mt-1.5 flex items-center justify-between text-[10.5px] text-base-content/45">
             <span class="font-mono-tabular">
-              {editorContent.length.toLocaleString()} chars{#if fileByteSize !== null} · {fileByteSize.toLocaleString()} B{/if}
+              {editorContent.length.toLocaleString()} chars{#if fileByteSize !== null}
+                · {fileByteSize.toLocaleString()} B{/if}
             </span>
             {#if fileUpdatedAt}
               <span class="font-mono-tabular">Updated {formatTimestamp(fileUpdatedAt)}</span>
@@ -731,7 +722,8 @@
           {/if}
         </div>
         <p class="mt-0.5 text-[11.5px] text-base-content/55">
-          Sandboxed pass over <span class="font-mono-tabular">memory/</span> that deduplicates notes, archives stale topics, and flags contradictions.
+          Sandboxed pass over <span class="font-mono-tabular">memory/</span> that deduplicates notes,
+          archives stale topics, and flags contradictions.
         </p>
       </div>
       <Button
@@ -767,14 +759,19 @@
 
       <div class="grid grid-cols-1 gap-3 border-t border-base-content/6 pt-2.5 sm:grid-cols-2">
         <div>
-          <label class="block text-[11.5px] font-medium text-base-content/75" for="mem-garden-preset">
+          <label
+            class="block text-[11.5px] font-medium text-base-content/75"
+            for="mem-garden-preset"
+          >
             Schedule
           </label>
           <select
             id="mem-garden-preset"
             value={gardenPreset}
             onchange={(e) =>
-              handlePresetChange((e.currentTarget as HTMLSelectElement).value as 'weekly' | 'daily' | 'custom')}
+              handlePresetChange(
+                (e.currentTarget as HTMLSelectElement).value as 'weekly' | 'daily' | 'custom',
+              )}
             class="select select-xs mt-1 h-8 w-full rounded-xl bg-base-100 text-[12px]"
           >
             {#each SCHEDULE_PRESETS as preset (preset.id)}
@@ -800,11 +797,14 @@
         </div>
       </div>
 
-      <label class="flex cursor-pointer items-center justify-between gap-3 border-t border-base-content/6 pt-2.5 text-[12px]">
+      <label
+        class="flex cursor-pointer items-center justify-between gap-3 border-t border-base-content/6 pt-2.5 text-[12px]"
+      >
         <span>
           <span class="block font-medium text-base-content/85">Notify on contradictions</span>
           <span class="block text-[11px] text-base-content/50">
-            Post a concise summary to this Bot’s Direct Chat only when conflicting rules need your input.
+            Post a concise summary to this Bot’s Direct Chat only when conflicting rules need your
+            input.
           </span>
         </span>
         <input
@@ -841,14 +841,18 @@
         </div>
 
         {#if overview.lastGardenSummary}
-          <p class="rounded-xl bg-base-200/55 px-3 py-2 text-[11.5px] leading-relaxed text-base-content/75">
+          <p
+            class="rounded-xl bg-base-200/55 px-3 py-2 text-[11.5px] leading-relaxed text-base-content/75"
+          >
             {overview.lastGardenSummary}
           </p>
         {/if}
 
         {#if overview.recentRuns.length > 0}
           <div class="pt-1">
-            <div class="mb-1.5 text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
+            <div
+              class="mb-1.5 text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase"
+            >
               Recent Runs
             </div>
             <div class="max-h-36 space-y-1.5 overflow-y-auto">
@@ -862,12 +866,20 @@
                       {run.trigger}
                     </span>
                     <span class="truncate text-base-content/75">
-                      {run.error || run.summary || `${run.filesUpdated} updated · ${run.filesArchived} archived`}
+                      {run.error ||
+                        run.summary ||
+                        `${run.filesUpdated} updated · ${run.filesArchived} archived`}
                     </span>
                   </div>
-                  <div class="font-mono-tabular flex shrink-0 items-center gap-2 text-[10.5px] text-base-content/45">
+                  <div
+                    class="font-mono-tabular flex shrink-0 items-center gap-2 text-[10.5px] text-base-content/45"
+                  >
                     {#if run.contradictionsFlagged > 0}
-                      <span class="text-warning">{run.contradictionsFlagged} conflict{run.contradictionsFlagged === 1 ? '' : 's'}</span>
+                      <span class="text-warning">
+                        {run.contradictionsFlagged} conflict{run.contradictionsFlagged === 1
+                          ? ''
+                          : 's'}
+                      </span>
                     {/if}
                     <span>{formatTimestamp(run.startedAt)}</span>
                   </div>
@@ -876,9 +888,7 @@
             </div>
           </div>
         {:else}
-          <p class="text-[11.5px] text-base-content/45">
-            No Memory Gardening runs recorded yet.
-          </p>
+          <p class="text-[11.5px] text-base-content/45">No Memory Gardening runs recorded yet.</p>
         {/if}
       </div>
     {/if}

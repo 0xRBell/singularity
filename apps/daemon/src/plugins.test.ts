@@ -2,11 +2,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AcpSessionHandle,
-  ProviderDriver,
-  SpawnSessionParams,
-} from '@singularity/acp';
+import type { AcpSessionHandle, ProviderDriver, SpawnSessionParams } from '@singularity/acp';
 import { DriverCapabilitiesSchema } from '@singularity/contracts';
 import { EncryptedFileSecretStore, InMemorySecretStore } from '@singularity/plugins';
 import { createSqliteStorageProvider, type StorageProvider } from '@singularity/storage';
@@ -36,7 +32,12 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
   let capturedSpawns: CapturedSpawn[] = [];
   let capturedTestEnv: Record<string, string> = {};
   let nextTurnBehavior:
-    | ((params: SpawnSessionParams, promptText: string, turnId: string, acpSessionId: string) => Promise<void>)
+    | ((
+        params: SpawnSessionParams,
+        promptText: string,
+        turnId: string,
+        acpSessionId: string,
+      ) => Promise<void>)
     | null = null;
 
   const headers = {
@@ -140,7 +141,13 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
           acpSessionId: sid,
           capabilities: params.profile.capabilities,
           async prompt(content, turnId = 'turn_mock') {
-            const text = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
+            const text =
+              typeof content === 'string'
+                ? content
+                : content
+                    .filter((block) => block.type === 'text')
+                    .map((block) => block.text)
+                    .join('\n\n');
             record.prompts.push(text);
             if (nextTurnBehavior) {
               await nextTurnBehavior(params, text, turnId, sid);
@@ -302,7 +309,9 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
 
     // 5. Test live plugin-contributed HTTP MCP server health probe
     const mcpListRes = await api('/mcp-servers');
-    const linearMcp = (mcpListRes.json.mcpServers as Array<{ id: string; pluginId: string | null }>)[0]!;
+    const linearMcp = (
+      mcpListRes.json.mcpServers as Array<{ id: string; pluginId: string | null }>
+    )[0]!;
     const testRes = await api(`/mcp-servers/${linearMcp.id}/test`, { method: 'POST' });
     expect(testRes.status).toBe(200);
     expect((testRes.json.health as { ok: boolean; toolCount?: number }).ok).toBe(true);
@@ -715,8 +724,8 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
   let daemon: RunningDaemon;
   let capturedSpawns: CapturedSpawn[] = [];
   let nextTurnBehavior:
-    | ((params: SpawnSessionParams, promptText: string, turnId: string) => Promise<void>)
-    | null = null;
+    ((params: SpawnSessionParams, promptText: string, turnId: string) => Promise<void>) | null =
+    null;
 
   async function api(pathname: string, init?: RequestInit) {
     const res = await fetch(`${daemon.url}/api/v1${pathname}`, {
@@ -801,7 +810,13 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
           acpSessionId: sid,
           capabilities: params.profile.capabilities,
           async prompt(content, turnId = 'turn_ul') {
-            const text = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
+            const text =
+              typeof content === 'string'
+                ? content
+                : content
+                    .filter((block) => block.type === 'text')
+                    .map((block) => block.text)
+                    .join('\n\n');
             record.prompts.push(text);
             if (nextTurnBehavior) {
               await nextTurnBehavior(params, text, turnId);
@@ -914,11 +929,7 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
       recursive: true,
     });
 
-    await fs.writeFile(
-      path.join(userAgentsDir, 'AGENTS.md'),
-      'USER_GLOBAL_RULE_ACTIVE',
-      'utf8',
-    );
+    await fs.writeFile(path.join(userAgentsDir, 'AGENTS.md'), 'USER_GLOBAL_RULE_ACTIVE', 'utf8');
     await fs.writeFile(
       path.join(userAgentsDir, 'rules', '01-style.md'),
       'USER_STYLE_RULE_ACTIVE',
@@ -1078,8 +1089,12 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
     };
     expect(ul.enabled).toBe(true);
     expect(ul.skillCount).toBe(3); // user-helper, linked-skill, plg-skill
-    expect(ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-internal'))).toBe(true);
-    expect(ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-private'))).toBe(true);
+    expect(
+      ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-internal')),
+    ).toBe(true);
+    expect(
+      ul.warnings.some((w) => w.code === 'symlink_denied' && w.path.includes('evil-private')),
+    ).toBe(true);
 
     const ulStdioItem = ul.executables.find((e) => e.itemKey === 'mcp:ul_stdio')!;
     const ulHttpItem = ul.executables.find((e) => e.itemKey === 'mcp:ul_http')!;
@@ -1093,7 +1108,11 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
     // GET /rules?scope=user returns read-only rules; PUT /rules with scope:user returns 403
     const getUserRules = await api('/rules?scope=user');
     expect(getUserRules.status).toBe(200);
-    const userRulesDoc = getUserRules.json.rules as { scope: string; readOnly: boolean; content: string };
+    const userRulesDoc = getUserRules.json.rules as {
+      scope: string;
+      readOnly: boolean;
+      content: string;
+    };
     expect(userRulesDoc.scope).toBe('user');
     expect(userRulesDoc.readOnly).toBe(true);
     expect(userRulesDoc.content).toContain('USER_GLOBAL_RULE_ACTIVE');
@@ -1117,7 +1136,12 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
       const found = (mRes.json.messages as Array<{ id: string; status: string }>).find(
         (m) => m.id === msg1Id,
       );
-      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+      if (
+        found &&
+        (found.status === 'completed' ||
+          found.status === 'failed' ||
+          found.status === 'interrupted')
+      ) {
         break;
       }
       await new Promise((r) => setTimeout(r, 25));
@@ -1216,10 +1240,15 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
     let finalMsg2: { status: string; contentMd: string } | undefined;
     for (let i = 0; i < 80; i++) {
       const mRes = await api(`/conversations/${convId}/messages`);
-      const found = (mRes.json.messages as Array<{ id: string; status: string; contentMd: string }>).find(
-        (m) => m.id === msg2Id,
-      );
-      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+      const found = (
+        mRes.json.messages as Array<{ id: string; status: string; contentMd: string }>
+      ).find((m) => m.id === msg2Id);
+      if (
+        found &&
+        (found.status === 'completed' ||
+          found.status === 'failed' ||
+          found.status === 'interrupted')
+      ) {
         finalMsg2 = found;
         break;
       }
@@ -1303,7 +1332,9 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
     const skillsAfterDisable = await daemon.pluginManager.listSkills(workspaceId);
     expect(skillsAfterDisable.some((s) => s.sourceLayer === 'user')).toBe(false);
     const rulesAfterDisable = await api('/rules?scope=user');
-    expect((rulesAfterDisable.json.rules as { exists: boolean; content: string }).exists).toBe(false);
+    expect((rulesAfterDisable.json.rules as { exists: boolean; content: string }).exists).toBe(
+      false,
+    );
     expect((rulesAfterDisable.json.rules as { exists: boolean; content: string }).content).toBe('');
 
     nextTurnBehavior = null;
@@ -1318,7 +1349,12 @@ describe('User Layer (~/.agents/) Daemon Integration (M4)', () => {
       const found = (mRes.json.messages as Array<{ id: string; status: string }>).find(
         (m) => m.id === msg3Id,
       );
-      if (found && (found.status === 'completed' || found.status === 'failed' || found.status === 'interrupted')) {
+      if (
+        found &&
+        (found.status === 'completed' ||
+          found.status === 'failed' ||
+          found.status === 'interrupted')
+      ) {
         break;
       }
       await new Promise((r) => setTimeout(r, 25));

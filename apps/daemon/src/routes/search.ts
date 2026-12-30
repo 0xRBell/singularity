@@ -102,11 +102,7 @@ function rankRoutines(routines: Routine[], query: string, limit: number): Search
             : routine.trigger.kind === 'service_event'
               ? routine.trigger.eventType
               : '';
-    const score = scoreTextMatch(
-      query,
-      routine.name,
-      `${routine.trigger.kind} ${triggerDetail}`,
-    );
+    const score = scoreTextMatch(query, routine.name, `${routine.trigger.kind} ${triggerDetail}`);
     if (score <= 0) continue;
     scored.push({
       score,
@@ -230,23 +226,31 @@ export function createSearchRoutes(options: SearchRoutesOptions): Hono<DaemonApp
     const limitRaw = c.req.query('limit');
     const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 12, 1), 50) : 12;
 
-    const [messages, bots, conversations, routines, services, files, projects, codeSessions, codeMounts, worktrees] =
-      await Promise.all([
-        query.length > 0
-          ? options.storage.repos.messages.search(workspaceId, query, limit)
-          : Promise.resolve([]),
-        options.storage.repos.bots.list(workspaceId),
-        options.storage.repos.conversations.list(workspaceId),
-        options.storage.repos.routines.list(workspaceId),
-        options.storage.repos.services.list(workspaceId),
-        ws?.rootPath
-          ? searchWorkspaceFiles(ws.rootPath, query, { limit })
-          : Promise.resolve([]),
-        options.storage.repos.projects.list(workspaceId),
-        options.storage.repos.codeSessions.list(workspaceId, { status: 'all' }),
-        options.storage.repos.codeSessions.listMountsByWorkspace(workspaceId),
-        options.storage.repos.worktrees.listByWorkspace(workspaceId),
-      ]);
+    const [
+      messages,
+      bots,
+      conversations,
+      routines,
+      services,
+      files,
+      projects,
+      codeSessions,
+      codeMounts,
+      worktrees,
+    ] = await Promise.all([
+      query.length > 0
+        ? options.storage.repos.messages.search(workspaceId, query, limit)
+        : Promise.resolve([]),
+      options.storage.repos.bots.list(workspaceId),
+      options.storage.repos.conversations.list(workspaceId),
+      options.storage.repos.routines.list(workspaceId),
+      options.storage.repos.services.list(workspaceId),
+      ws?.rootPath ? searchWorkspaceFiles(ws.rootPath, query, { limit }) : Promise.resolve([]),
+      options.storage.repos.projects.list(workspaceId),
+      options.storage.repos.codeSessions.list(workspaceId, { status: 'all' }),
+      options.storage.repos.codeSessions.listMountsByWorkspace(workspaceId),
+      options.storage.repos.worktrees.listByWorkspace(workspaceId),
+    ]);
 
     const payload: GlobalSearchResponse = {
       query,

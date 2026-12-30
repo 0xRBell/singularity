@@ -456,7 +456,11 @@ describe('workspace Code Session tab strip state helpers', () => {
       { id: 'cs_child', parentCodeSessionId: 'cs_root', status: 'active' as const },
       { id: 'cs_grandchild', parentCodeSessionId: 'cs_child', status: 'active' as const },
       { id: 'cs_root_arch_child', parentCodeSessionId: null, status: 'active' as const },
-      { id: 'cs_arch_child', parentCodeSessionId: 'cs_root_arch_child', status: 'archived' as const },
+      {
+        id: 'cs_arch_child',
+        parentCodeSessionId: 'cs_root_arch_child',
+        status: 'archived' as const,
+      },
     ];
 
     expect(resolveStandaloneTreeRootId('cs_solo', sessions)).toBeNull();

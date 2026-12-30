@@ -23,11 +23,6 @@ export function normalizePullRequestIdentity(identity: PullRequestIdentity): Pul
   };
 }
 
-export function pullRequestIdentityKey(identity: PullRequestIdentity): string {
-  const n = normalizePullRequestIdentity(identity);
-  return `${n.host}/${n.owner}/${n.repo}#${n.number}`;
-}
-
 export function pullRequestIdentitiesEqual(
   a: PullRequestIdentity,
   b: PullRequestIdentity,
@@ -167,9 +162,7 @@ export function toPullRequestSnapshotPatch(
  * mounts ordered by `mountedAt` ascending, first with `worktree.origin === 'managed'`,
  * else earliest mount.
  */
-export function selectDefaultWorktree(
-  mounts: readonly CodeSessionMountDetail[],
-): Worktree | null {
+export function selectDefaultWorktree(mounts: readonly CodeSessionMountDetail[]): Worktree | null {
   if (mounts.length === 0) return null;
   const sorted = [...mounts].sort((a, b) => a.mountedAt.localeCompare(b.mountedAt));
   const managed = sorted.find((m) => m.worktree.origin === 'managed');

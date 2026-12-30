@@ -166,7 +166,7 @@ Implemented behavior lives in code. After a feature ships, treat `packages/*` an
 | [`10-bot-memory-and-session-rotation.md`](./10-bot-memory-and-session-rotation.md) | **Implemented.** **Bot** memory lifecycle, **Session Rotation**, ephemeral **Routine** runs, **Memory Gardening**, and Warm search MCP tools |
 | [`browser-inspection.md`](./browser-inspection.md) | **Ready.** Built-in automated browser inspection (`singularity-browser`, `packages/browser`, daemon-owned headless Chromium via CDP pipe) |
 | [`daemon-served-ui.md`](./daemon-served-ui.md) | **Implemented.** Standalone `apps/web` served by `apps/daemon` on `:43010`, HMAC `HttpOnly` cookie session auth, and thin Electron shell (SIN-13) |
-| [`shift-left-mechanical-gates.md`](./shift-left-mechanical-gates.md) | **Ready.** Phase 1 shift-left mechanical gates (`pnpm gate`, ESLint 9 + Svelte 5, Prettier, Vitest architectural fitness suite, `knip`, `lefthook`, and portable harness hooks) |
+| [`shift-left-mechanical-gates.md`](./shift-left-mechanical-gates.md) | **Implemented.** Phase 1 shift-left mechanical gates (`pnpm gate`, ESLint 9 + Svelte 5, Prettier, Vitest architectural fitness suite, `knip`, `lefthook`, and portable harness hooks) |
 | [`cli-and-mcp-server.md`](./cli-and-mcp-server.md) | **Ready.** Phase 2 single `singularity` CLI (`apps/cli`), embedded external `/mcp` server on `apps/daemon`, durable **Runs**, and the **`Harnesses`** workbench view |
 
 ### Archive

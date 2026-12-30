@@ -63,7 +63,10 @@ function getEffectiveOverlapPolicy(routine: Routine): RoutineOverlapPolicy {
   return routine.overlapPolicy ?? 'skip';
 }
 
-function resolveRuntimeCommand(runtime: 'node' | 'python' | 'shell', scriptPath: string): {
+function resolveRuntimeCommand(
+  runtime: 'node' | 'python' | 'shell',
+  scriptPath: string,
+): {
   command: string;
   args: string[];
 } {
@@ -142,9 +145,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
     try {
       parsed = JSON.parse(lastLine);
     } catch {
-      throw new Error(
-        `Pre-check script stdout is not valid JSON: ${lastLine.slice(0, 200)}`,
-      );
+      throw new Error(`Pre-check script stdout is not valid JSON: ${lastLine.slice(0, 200)}`);
     }
   }
 
@@ -154,9 +155,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
     Array.isArray(parsed) ||
     typeof (parsed as { wake?: unknown }).wake !== 'boolean'
   ) {
-    throw new Error(
-      'Pre-check script JSON must be an object containing boolean "wake" field',
-    );
+    throw new Error('Pre-check script JSON must be an object containing boolean "wake" field');
   }
 
   const rec = parsed as { wake: boolean; payload?: unknown };
@@ -222,7 +221,8 @@ export class RoutineEngine {
       throw new Error('RoutineEngine is closed');
     }
 
-    const latestRoutine = (await this.options.storage.repos.routines.getById(routine.id)) ?? routine;
+    const latestRoutine =
+      (await this.options.storage.repos.routines.getById(routine.id)) ?? routine;
     const overlapPolicy = getEffectiveOverlapPolicy(latestRoutine);
     const now = new Date().toISOString();
 
@@ -291,9 +291,7 @@ export class RoutineEngine {
 
         if (opts?.awaitCompletion) {
           await this.waitForRoutineIdle(latestRoutine.id);
-          return (
-            (await this.options.storage.repos.routines.getRunById(queuedRun.id)) ?? queuedRun
-          );
+          return (await this.options.storage.repos.routines.getRunById(queuedRun.id)) ?? queuedRun;
         }
         return queuedRun;
       }
@@ -495,10 +493,7 @@ export class RoutineEngine {
 
         // Failed attempt — retry if attempts remain
         if (attempt <= maxRetries && !control.cancelled && !this.closed) {
-          const delayMs = Math.min(
-            backoffBaseMs * Math.pow(2, attempt - 1),
-            maxBackoffMs,
-          );
+          const delayMs = Math.min(backoffBaseMs * Math.pow(2, attempt - 1), maxBackoffMs);
           currentRun = {
             ...currentRun,
             attempt,
@@ -536,10 +531,7 @@ export class RoutineEngine {
         }
 
         if (attempt <= maxRetries) {
-          const delayMs = Math.min(
-            backoffBaseMs * Math.pow(2, attempt - 1),
-            maxBackoffMs,
-          );
+          const delayMs = Math.min(backoffBaseMs * Math.pow(2, attempt - 1), maxBackoffMs);
           currentRun = {
             ...currentRun,
             attempt,
@@ -662,13 +654,10 @@ export class RoutineEngine {
         }),
       );
 
-      const effectivePayload =
-        preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
+      const effectivePayload = preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
       const sessionMode = routine.target.sessionMode ?? 'fresh';
-      const defaultRecentContext =
-        routine.target.destination.kind === 'run_log' ? 0 : 3;
-      const recentContextMessages =
-        routine.target.recentContextMessages ?? defaultRecentContext;
+      const defaultRecentContext = routine.target.destination.kind === 'run_log' ? 0 : 3;
+      const recentContextMessages = routine.target.recentContextMessages ?? defaultRecentContext;
 
       const handle = await this.options.orchestrator.triggerRoutineBotTurn({
         workspaceId: routine.workspaceId,
@@ -769,14 +758,11 @@ export class RoutineEngine {
     });
 
     try {
-      const effectivePayload =
-        preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
+      const effectivePayload = preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
       const res = await this.fetchImpl(url, {
         method: routine.target.method,
         headers:
-          routine.target.method === 'POST'
-            ? { 'content-type': 'application/json' }
-            : undefined,
+          routine.target.method === 'POST' ? { 'content-type': 'application/json' } : undefined,
         body:
           routine.target.method === 'POST'
             ? JSON.stringify({
@@ -805,9 +791,7 @@ export class RoutineEngine {
       return {
         status: 'failed',
         run: mutableRun,
-        error: this.redactText(
-          err instanceof Error ? err.message : 'Service HTTP request failed',
-        ),
+        error: this.redactText(err instanceof Error ? err.message : 'Service HTTP request failed'),
       };
     } finally {
       clearTimeout(timeoutTimer);
@@ -855,9 +839,7 @@ export class RoutineEngine {
       botHomeDir: sharedDir,
       botPrivateDir: path.join(sharedDir, '.routine-scratch'),
       otherBotHomes: allBots.map((b) => path.join(realWsRoot, 'bots', b.slug)),
-      otherBotPrivateDirs: allBots.map((b) =>
-        path.join(realWsRoot, 'bots', b.slug, 'private'),
-      ),
+      otherBotPrivateDirs: allBots.map((b) => path.join(realWsRoot, 'bots', b.slug, 'private')),
       sharedDir,
       extraReadWritePaths: [],
     };
@@ -901,8 +883,7 @@ export class RoutineEngine {
     }
 
     const { command, args } = resolveRuntimeCommand(preCheck.runtime, resolvedScript);
-    const isolator =
-      this.options.isolator ?? createExecutionIsolator(ws.isolationGlobalEnabled);
+    const isolator = this.options.isolator ?? createExecutionIsolator(ws.isolationGlobalEnabled);
     const wrapped = isolator.wrapSpawn(command, args, policy);
 
     const stdinPayload = JSON.stringify({

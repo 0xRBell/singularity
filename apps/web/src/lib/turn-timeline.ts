@@ -41,11 +41,7 @@ export function formatSessionRotationDivider(
   if (block.archivePath) titleParts.push(`Archive: ${block.archivePath}`);
 
   const caption =
-    block.reason === 'manual'
-      ? null
-      : block.reason === 'idle_age'
-        ? 'idle'
-        : 'turn limit';
+    block.reason === 'manual' ? null : block.reason === 'idle_age' ? 'idle' : 'turn limit';
 
   return {
     label,
@@ -129,7 +125,10 @@ const SEARCH_TOOLS = new Set([
 ]);
 
 function normalizeToolName(name: string): string {
-  return name.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
 }
 
 function classifyTool(name: string): ToolCategory {

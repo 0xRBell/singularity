@@ -176,7 +176,9 @@
         </div>
       {/if}
 
-      <div class="floating-panel space-y-4 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
+      <div
+        class="floating-panel space-y-4 rounded-2xl border border-base-content/8 bg-base-200/85 p-5"
+      >
         <div>
           <label class="block text-[12px] font-medium text-base-content/80" for="settings-ws-name">
             Workspace Name
@@ -219,10 +221,7 @@
         </div>
 
         <div>
-          <label
-            class="block text-[12px] font-medium text-base-content/80"
-            for="settings-max-hops"
-          >
+          <label class="block text-[12px] font-medium text-base-content/80" for="settings-max-hops">
             Autonomous Hop Limit (Loop Guard)
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
@@ -246,7 +245,8 @@
             Agent spawn pause
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
-            Pause autonomous child spawning or full-auto Bot dispatches after this many unattended sessions.
+            Pause autonomous child spawning or full-auto Bot dispatches after this many unattended
+            sessions.
           </p>
           <input
             id="settings-code-spawn-pause"
@@ -266,7 +266,8 @@
             Bot Autonomous Cycle Limit
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
-            Maximum unattended auto-wake cycles per Bot conversation before pausing for human Continue or Dismiss.
+            Maximum unattended auto-wake cycles per Bot conversation before pausing for human
+            Continue or Dismiss.
           </p>
           <input
             id="settings-bot-cycle-limit"
@@ -286,7 +287,8 @@
             Agent idle vacuum (hours)
           </label>
           <p class="mt-0.5 text-[11px] text-base-content/50">
-            Automatically archive idle, clean Agents and reclaim managed Worktrees after this many hours of inactivity (0 disables).
+            Automatically archive idle, clean Agents and reclaim managed Worktrees after this many
+            hours of inactivity (0 disables).
           </p>
           <input
             id="settings-agent-idle-vacuum-hours"
@@ -304,7 +306,8 @@
               Auto-vacuum merged &amp; closed Pull Requests
             </span>
             <span class="block text-[11px] text-base-content/50">
-              Automatically archive idle, clean Agents once all of their bound Pull Requests are merged or closed.
+              Automatically archive idle, clean Agents once all of their bound Pull Requests are
+              merged or closed.
             </span>
           </span>
           <input
@@ -315,7 +318,9 @@
         </label>
       </div>
 
-      <div class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
+      <div
+        class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5"
+      >
         <label class="flex cursor-pointer items-center justify-between gap-4 text-[13px]">
           <span>
             <span class="block font-medium text-base-content">OS Execution Isolation</span>
@@ -372,7 +377,9 @@
       </div>
 
       {#if desktopBridge.canManageDesktopLifecycle && daemonStatus}
-        <div class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5">
+        <div
+          class="floating-panel space-y-3 rounded-2xl border border-base-content/8 bg-base-200/85 p-5"
+        >
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div class="flex items-center gap-2 text-[13px] font-semibold text-base-content">
@@ -420,8 +427,12 @@
                 <span>Daemon Connection</span>
                 <Badge tone="ok">Online</Badge>
               </div>
-              <p class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/55 select-text">
-                {daemonOrigin}{#if workspaceStore.health?.version} · v{workspaceStore.health.version}{/if}{#if workspaceStore.health !== null} · Uptime {formatUptime(workspaceStore.health.uptimeSec)}{/if}
+              <p
+                class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/55 select-text"
+              >
+                {daemonOrigin}{#if workspaceStore.health?.version}
+                  · v{workspaceStore.health.version}{/if}{#if workspaceStore.health !== null}
+                  · Uptime {formatUptime(workspaceStore.health.uptimeSec)}{/if}
               </p>
             </div>
             {#if workspaceStore.authStatus?.mode === 'cookie'}

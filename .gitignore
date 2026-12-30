@@ -19,6 +19,8 @@ apps/desktop/build/*
 *.log
 .env
 .env.*
+.cache/
+.singularity-gate-ack.json
 
 # Opt-in live scorecard output
 evals/.last-run.json

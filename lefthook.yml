@@ -1,0 +1,28 @@
+pre-commit:
+  parallel: true
+  setup:
+    - run: |
+        if [ ! -x node_modules/.bin/eslint ]; then
+          echo 'Run "mise exec -- pnpm install" before executing gates' >&2
+          exit 1
+        fi
+  commands:
+    eslint:
+      glob: '*.{ts,mts,js,mjs,svelte}'
+      run: pnpm exec eslint --cache --cache-location .cache/eslint --no-warn-ignored {staged_files}
+    prettier:
+      glob: '*.{ts,mts,js,mjs,svelte,json,css,html,yml,yaml}'
+      run: pnpm exec prettier --check {staged_files}
+    arch:
+      run: pnpm gate:arch
+
+pre-push:
+  setup:
+    - run: |
+        if [ ! -x node_modules/.bin/eslint ]; then
+          echo 'Run "mise exec -- pnpm install" before executing gates' >&2
+          exit 1
+        fi
+  commands:
+    gate-fast:
+      run: pnpm gate:fast

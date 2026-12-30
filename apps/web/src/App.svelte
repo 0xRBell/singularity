@@ -1,17 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { CodeSessionCreatedPayload } from '@singularity/contracts';
-  import {
-    PanelLeft,
-    PanelRight,
-    RefreshCw,
-    Search,
-  } from '@lucide/svelte';
-  import {
-    DaemonApiError,
-    daemonClient,
-    extractBootstrapCodeFromHash,
-  } from '$lib/api/client';
+  import { PanelLeft, PanelRight, RefreshCw, Search } from '@lucide/svelte';
+  import { DaemonApiError, daemonClient, extractBootstrapCodeFromHash } from '$lib/api/client';
   import { desktopBridge } from '$lib/desktop-bridge';
   import { buildQuickJumpTargets } from '$lib/search-helpers';
   import {
@@ -68,9 +59,7 @@
             : null)),
   );
 
-  let selectedCodeSession = $derived(
-    codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
-  );
+  let selectedCodeSession = $derived(codeSessionsStore.getSession(uiStore.selectedCodeSessionId));
 
   let needsOnboarding = $derived(
     uiStore.connectionState === 'online' &&
@@ -106,8 +95,8 @@
     if (uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') {
       return Boolean(
         selectedConversation &&
-          uiStore.activeTabContextKey === selectedConversation.id &&
-          !isStandaloneTreeContextKey(uiStore.activeTabContextKey),
+        uiStore.activeTabContextKey === selectedConversation.id &&
+        !isStandaloneTreeContextKey(uiStore.activeTabContextKey),
       );
     }
     return false;
@@ -116,10 +105,7 @@
   let standaloneTabRoot = $derived.by(() => {
     if (isConversationTabView) return null;
     if (uiStore.activeView !== 'code_session' || !selectedCodeSession) return null;
-    const rootId = resolveStandaloneTreeRootId(
-      selectedCodeSession.id,
-      codeSessionsStore.sessions,
-    );
+    const rootId = resolveStandaloneTreeRootId(selectedCodeSession.id, codeSessionsStore.sessions);
     return rootId ? (codeSessionsStore.getSession(rootId) ?? null) : null;
   });
 
@@ -289,7 +275,7 @@
     const offEvents = daemonClient.onEvent((event) => {
       const hadSelectedCodeSession = Boolean(
         uiStore.selectedCodeSessionId &&
-          codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
+        codeSessionsStore.getSession(uiStore.selectedCodeSessionId),
       );
       workspaceStore.applyWsEvent(event);
       conversationsStore.applyWsEvent(event);
@@ -343,9 +329,7 @@
         if (event.type === 'project.deleted') {
           uiStore.pruneCollapsedProjects(new Set(codeSessionsStore.projects.map((p) => p.id)));
         }
-        uiStore.pruneCodeSessionTabs(
-          new Set(codeSessionsStore.sessions.map((s) => s.id)),
-        );
+        uiStore.pruneCodeSessionTabs(new Set(codeSessionsStore.sessions.map((s) => s.id)));
         if (
           hadSelectedCodeSession &&
           uiStore.selectedCodeSessionId &&
@@ -361,9 +345,7 @@
               uiStore.activateConversationTab();
             }
           } else if (uiStore.activeView === 'code_session') {
-            uiStore.setView(
-              codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
-            );
+            uiStore.setView(codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat');
           }
         }
       }
@@ -433,11 +415,7 @@
     const canUseWorkbench = uiStore.connectionState === 'online' && !needsOnboarding;
 
     if (lowerKey === 'k' && !e.shiftKey && !e.altKey) {
-      if (
-        canUseWorkbench &&
-        !uiStore.newBotModalOpen &&
-        !uiStore.newChannelModalOpen
-      ) {
+      if (canUseWorkbench && !uiStore.newBotModalOpen && !uiStore.newChannelModalOpen) {
         e.preventDefault();
         uiStore.toggleCommandPalette();
       }
@@ -517,7 +495,11 @@
         <h1 class="text-[16px] font-semibold tracking-tight">Local Daemon Offline</h1>
         <p class="mt-2 text-[13px] leading-relaxed text-base-content/60">
           Could not connect to <span class="font-mono-tabular">apps/daemon</span> on
-          <span class="font-mono-tabular">{typeof window !== 'undefined' && window.location.host ? window.location.host : '127.0.0.1:43010'}</span>. Start the daemon and retry.
+          <span class="font-mono-tabular">
+            {typeof window !== 'undefined' && window.location.host
+              ? window.location.host
+              : '127.0.0.1:43010'}
+          </span>. Start the daemon and retry.
         </p>
         {#if workspaceStore.error}
           <p class="font-mono-tabular mt-2.5 text-[11px] text-error">
@@ -551,8 +533,6 @@
     </main>
   {:else}
     {#if uiStore.leftRailOpen}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
         aria-hidden="true"
@@ -566,7 +546,9 @@
     {:else}
       <!-- Floating reopen + search pill cleared past macOS traffic lights when inset titlebar is active -->
       <div
-        class="{desktopBridge.isDesktop ? 'titlebar-no-drag ' : ''}floating-pill absolute top-3 {desktopBridge.hasMacInsetTitlebar
+        class="{desktopBridge.isDesktop
+          ? 'titlebar-no-drag '
+          : ''}floating-pill absolute top-3 {desktopBridge.hasMacInsetTitlebar
           ? 'left-24'
           : 'left-3'} z-30 flex items-center gap-0.5 rounded-full border border-base-content/8 bg-base-200/90 p-1 backdrop-blur-md"
       >
@@ -609,7 +591,10 @@
             ></div>
           {/if}
           <div class="titlebar-drag pointer-events-none min-w-0 flex-1"></div>
-          <div class="pointer-events-none shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
+          <div
+            class="pointer-events-none shrink-0"
+            style:width="var(--top-right-chrome, 8rem)"
+          ></div>
         </div>
       {/if}
 
@@ -680,10 +665,7 @@
         <SettingsView />
       {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
-          <CodeSessionCanvas
-            session={selectedCodeSession}
-            embeddedInTabBar={hasWorkspaceTabBar}
-          />
+          <CodeSessionCanvas session={selectedCodeSession} embeddedInTabBar={hasWorkspaceTabBar} />
         {:else}
           <NewCodeSessionView />
         {/if}
@@ -706,8 +688,9 @@
             Select a Channel or Bot from the sidebar, or press
             <kbd
               class="font-mono-tabular mx-1 rounded-md border border-base-content/10 bg-base-200 px-1.5 py-0.5 text-[11px] text-base-content/70"
-              >⌘K</kbd
             >
+              ⌘K
+            </kbd>
             to jump anywhere.
           </p>
         </div>
@@ -715,8 +698,6 @@
     </main>
 
     {#if uiStore.inspectorOpen}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="fixed inset-0 z-30 hidden bg-black/35 max-sm:block"
         aria-hidden="true"

@@ -132,15 +132,6 @@
   let botStatus = $derived(
     activeBot ? (conversationsStore.botStatuses[activeBot.id] ?? 'idle') : 'idle',
   );
-  let defaultProfile = $derived(
-    activeBot
-      ? workspaceStore.profiles.find((p) => p.id === activeBot.defaultProviderProfileId)
-      : defaultResponderBot
-        ? workspaceStore.profiles.find(
-            (p) => p.id === defaultResponderBot.defaultProviderProfileId,
-          )
-        : workspaceStore.profiles[0],
-  );
 
   let hasModelOverride = $derived(
     !!conversation &&
@@ -206,9 +197,7 @@
     conversationApprovals.filter((a) => !a.messageId || !messageIds.has(a.messageId)),
   );
 
-  let mentionBots = $derived(
-    isChannel && memberBots.length > 0 ? memberBots : workspaceStore.bots,
-  );
+  let mentionBots = $derived(isChannel && memberBots.length > 0 ? memberBots : workspaceStore.bots);
   let availableSkills = $derived(
     toComposerSkillCandidates(
       activeBot ? pluginsStore.getSkillsForBot(activeBot.id) : pluginsStore.skills,
@@ -323,8 +312,7 @@
   function handleModelSelectionChange(next: ModelSelectionValue): void {
     if (!conversation) return;
     void conversationsStore.setModelSelection(conversation.id, next).catch((err) => {
-      uiStore.globalError =
-        err instanceof Error ? err.message : 'Failed to save model selection';
+      uiStore.globalError = err instanceof Error ? err.message : 'Failed to save model selection';
     });
   }
 
@@ -335,10 +323,7 @@
     for (const file of accepted) {
       const localId = `chip_${crypto.randomUUID()}`;
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
-      attachmentChips = [
-        ...attachmentChips,
-        { localId, file, status: 'uploading', previewUrl },
-      ];
+      attachmentChips = [...attachmentChips, { localId, file, status: 'uploading', previewUrl }];
       try {
         const attachment = await daemonClient.uploadAttachment(conversation.id, file);
         attachmentChips = attachmentChips.map((chip) =>
@@ -372,7 +357,11 @@
     } catch (err) {
       attachmentChips = attachmentChips.map((item) =>
         item.localId === localId
-          ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Upload failed' }
+          ? {
+              ...item,
+              status: 'failed',
+              error: err instanceof Error ? err.message : 'Upload failed',
+            }
           : item,
       );
     }
@@ -382,7 +371,9 @@
     const chip = attachmentChips.find((item) => item.localId === localId);
     if (!chip || !conversation) return;
     if (chip.attachment) {
-      await daemonClient.deleteStagedAttachment(conversation.id, chip.attachment.id).catch(() => undefined);
+      await daemonClient
+        .deleteStagedAttachment(conversation.id, chip.attachment.id)
+        .catch(() => undefined);
     }
     if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
     attachmentChips = attachmentChips.filter((item) => item.localId !== localId);
@@ -391,7 +382,8 @@
   async function handleRotateSession(): Promise<void> {
     if (!conversation || rotatingSession) return;
     if (activeTurns.length > 0) {
-      sendError = 'A Bot turn is currently streaming; wait for completion or stop it before rotating.';
+      sendError =
+        'A Bot turn is currently streaming; wait for completion or stop it before rotating.';
       return;
     }
 
@@ -599,7 +591,6 @@
     if (!conversation) return;
     uiStore.toggleReferencedCodeSession(conversation.id, codeSessionId);
   }
-
 </script>
 
 {#snippet composerBox()}
@@ -623,7 +614,9 @@
           <span>Queued turns ({queuedTurns.length})</span>
         </div>
         {#each queuedTurns as q (q.turnId)}
-          <div class="flex items-center justify-between gap-2 rounded-xl bg-base-100/75 px-3 py-1.5">
+          <div
+            class="flex items-center justify-between gap-2 rounded-xl bg-base-100/75 px-3 py-1.5"
+          >
             <div class="flex min-w-0 items-center gap-2">
               <span class="font-mono-tabular shrink-0 text-[11px] font-semibold text-primary">
                 @{botSlugById(q.botId)}
@@ -682,12 +675,12 @@
       bind:this={composerRef}
       bind:value={composerText}
       skills={availableSkills}
-      mentionBots={mentionBots}
+      {mentionBots}
       highlightBots={workspaceStore.bots}
       allowAllMention={isChannel}
       allMentionLabel="All Channel Bots"
       allMentionDescription={`Wake all ${memberBots.length} Bot${memberBots.length === 1 ? '' : 's'} in #${conversation?.title ?? ''}`}
-      promptHistory={promptHistory}
+      {promptHistory}
       resetKey={composerResetKey}
       placeholder={composerPlaceholder}
       disabled={!conversation}
@@ -724,7 +717,9 @@
                 <Code2 class="h-3 w-3 shrink-0 text-primary" />
                 <span class="max-w-[180px] truncate font-medium">{cs.title}</span>
                 {#if branch}
-                  <span class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10px] text-base-content/55">
+                  <span
+                    class="font-mono-tabular inline-flex items-center gap-0.5 truncate text-[10px] text-base-content/55"
+                  >
                     <GitBranch class="h-2.5 w-2.5 shrink-0" />
                     <span class="max-w-[110px] truncate">{branch}</span>
                   </span>
@@ -791,7 +786,9 @@
 
         <button
           type="button"
-          disabled={sending || !conversation || !canSendComposerPayload(composerText, attachmentChips)}
+          disabled={sending ||
+            !conversation ||
+            !canSendComposerPayload(composerText, attachmentChips)}
           onclick={() => handleSend('queue')}
           class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
           title={activeTurn ? 'Queue message for next turn' : 'Send message'}
@@ -817,9 +814,7 @@
     <!-- Whisper-quiet context header once the conversation has messages -->
     <header class="flex min-h-13 min-w-0 shrink-0 items-stretch">
       {#if !uiStore.leftRailOpen}
-        <div
-          class="shrink-0 {desktopBridge.hasMacInsetTitlebar ? 'w-48' : 'w-24'}"
-        ></div>
+        <div class="shrink-0 {desktopBridge.hasMacInsetTitlebar ? 'w-48' : 'w-24'}"></div>
       {/if}
       <div
         class="{desktopBridge.isDesktop
@@ -828,103 +823,106 @@
           ? 'pl-6'
           : ''}"
       >
-      <div class="titlebar-no-drag flex min-w-0 max-w-full items-center gap-2">
-        {#if isChannel && conversation}
-          <button
-            type="button"
-            onclick={() => uiStore.setInspectorTab('details')}
-            class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
-            title="Inspect Channel Details"
-          >
-            <Hash class="h-4 w-4 shrink-0 text-base-content/55" />
-            <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
-              {conversation.title}
-            </span>
-            <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/40">
-              {memberBots.length} {memberBots.length === 1 ? 'Bot' : 'Bots'}
-            </span>
-          </button>
+        <div class="titlebar-no-drag flex min-w-0 max-w-full items-center gap-2">
+          {#if isChannel && conversation}
+            <button
+              type="button"
+              onclick={() => uiStore.setInspectorTab('details')}
+              class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
+              title="Inspect Channel Details"
+            >
+              <Hash class="h-4 w-4 shrink-0 text-base-content/55" />
+              <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
+                {conversation.title}
+              </span>
+              <span class="font-mono-tabular shrink-0 text-[11px] text-base-content/40">
+                {memberBots.length}
+                {memberBots.length === 1 ? 'Bot' : 'Bots'}
+              </span>
+            </button>
 
-          {#if conversationWorkingStatus.phase !== 'idle'}
-            <WorkingIndicator
-              status={conversationWorkingStatus}
-              variant="inline"
-              size="xs"
-              showChecklistProgress={true}
-              showElapsed={true}
-              announce={true}
-              class="max-w-[240px] shrink"
+            {#if conversationWorkingStatus.phase !== 'idle'}
+              <WorkingIndicator
+                status={conversationWorkingStatus}
+                variant="inline"
+                size="xs"
+                showChecklistProgress={true}
+                showElapsed={true}
+                announce={true}
+                class="max-w-[240px] shrink"
+              />
+            {/if}
+          {:else if activeBot}
+            <button
+              type="button"
+              onclick={() => uiStore.setInspectorTab('details')}
+              class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
+              title="Inspect Bot Details"
+            >
+              <BotAvatar
+                avatar={activeBot.avatar}
+                name={activeBot.name}
+                seed={activeBot.id}
+                status={botStatus}
+                size="xs"
+              />
+              <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
+                {activeBot.name}
+              </span>
+            </button>
+
+            {#if conversationWorkingStatus.phase !== 'idle'}
+              <WorkingIndicator
+                status={conversationWorkingStatus}
+                variant="inline"
+                size="xs"
+                showChecklistProgress={true}
+                showElapsed={true}
+                announce={true}
+                class="max-w-[240px] shrink"
+              />
+            {/if}
+
+            <button
+              type="button"
+              onclick={() => uiStore.openEditBotModal(activeBot.id)}
+              class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-200/80 hover:text-base-content"
+              title="Edit Bot settings"
+              aria-label="Edit Bot"
+            >
+              <Pencil class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+
+          {#if conversation}
+            <button
+              type="button"
+              onclick={() => void handleRotateSession()}
+              disabled={rotatingSession || activeTurns.length > 0}
+              data-testid="rotate-session-btn"
+              class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-base-content/8 bg-base-200/60 px-2 text-[11.5px] font-medium text-base-content/60 transition-colors hover:border-base-content/15 hover:bg-base-200 hover:text-base-content disabled:cursor-not-allowed disabled:opacity-45"
+              title={activeTurns.length > 0
+                ? 'Wait for the active Bot turn to finish before rotating the session'
+                : 'Compact & Fresh Session — distill key facts into memory and start a fresh context (/reset)'}
+            >
+              <RotateCw
+                class="h-3 w-3 shrink-0 {rotatingSession ? 'animate-spin text-primary' : ''}"
+              />
+              <span class="hidden sm:inline">
+                {rotatingSession ? 'Rotating…' : 'Compact & Fresh Session'}
+              </span>
+            </button>
+
+            <ConversationSessionsChip
+              {conversation}
+              bot={activeBot}
+              directChatBotId={conversation.kind === 'direct_chat'
+                ? (activeBot?.id ?? conversation.defaultResponderBotId ?? null)
+                : null}
+              variant="header"
             />
           {/if}
-        {:else if activeBot}
-          <button
-            type="button"
-            onclick={() => uiStore.setInspectorTab('details')}
-            class="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left transition-colors hover:bg-base-200/75"
-            title="Inspect Bot Details"
-          >
-            <BotAvatar
-              avatar={activeBot.avatar}
-              name={activeBot.name}
-              seed={activeBot.id}
-              status={botStatus}
-              size="xs"
-            />
-            <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
-              {activeBot.name}
-            </span>
-          </button>
-
-          {#if conversationWorkingStatus.phase !== 'idle'}
-            <WorkingIndicator
-              status={conversationWorkingStatus}
-              variant="inline"
-              size="xs"
-              showChecklistProgress={true}
-              showElapsed={true}
-              announce={true}
-              class="max-w-[240px] shrink"
-            />
-          {/if}
-
-          <button
-            type="button"
-            onclick={() => uiStore.openEditBotModal(activeBot.id)}
-            class="flex h-7 w-7 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-200/80 hover:text-base-content"
-            title="Edit Bot settings"
-            aria-label="Edit Bot"
-          >
-            <Pencil class="h-3.5 w-3.5" />
-          </button>
-        {/if}
-
-        {#if conversation}
-          <button
-            type="button"
-            onclick={() => void handleRotateSession()}
-            disabled={rotatingSession || activeTurns.length > 0}
-            data-testid="rotate-session-btn"
-            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-base-content/8 bg-base-200/60 px-2 text-[11.5px] font-medium text-base-content/60 transition-colors hover:border-base-content/15 hover:bg-base-200 hover:text-base-content disabled:cursor-not-allowed disabled:opacity-45"
-            title={activeTurns.length > 0
-              ? 'Wait for the active Bot turn to finish before rotating the session'
-              : 'Compact & Fresh Session — distill key facts into memory and start a fresh context (/reset)'}
-          >
-            <RotateCw class="h-3 w-3 shrink-0 {rotatingSession ? 'animate-spin text-primary' : ''}" />
-            <span class="hidden sm:inline">
-              {rotatingSession ? 'Rotating…' : 'Compact & Fresh Session'}
-            </span>
-          </button>
-
-          <ConversationSessionsChip
-            {conversation}
-            bot={activeBot}
-            directChatBotId={conversation.kind === 'direct_chat'
-              ? (activeBot?.id ?? conversation.defaultResponderBotId ?? null)
-              : null}
-            variant="header"
-          />
-        {/if}
-      </div>
+        </div>
       </div>
       <div class="shrink-0" style:width="var(--top-right-chrome, 8rem)"></div>
     </header>
@@ -932,10 +930,14 @@
 
   {#if isEmptyHero}
     <!-- Centered Hero + Centered Composer over ambient cobalt glow -->
-    <div class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
+    <div
+      class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12"
+    >
       <div class="flex w-full max-w-[680px] flex-col items-center">
         {#if isChannel && conversation}
-          <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
+          <h1
+            class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]"
+          >
             #{conversation.title}
           </h1>
           {#if conversation.topic}
@@ -943,7 +945,9 @@
               {conversation.topic}
             </p>
           {/if}
-          <div class="mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] text-base-content/45">
+          <div
+            class="mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] text-base-content/45"
+          >
             {#if memberBots.length > 0}
               <span class="font-mono-tabular">
                 {memberBots.map((b) => `@${b.slug}`).join(' · ')}
@@ -962,7 +966,9 @@
             </button>
           </div>
         {:else if activeBot}
-          <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
+          <h1
+            class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]"
+          >
             What's on your mind?
           </h1>
           <button
@@ -997,13 +1003,21 @@
                 class="group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13px] text-base-content/65 transition-colors hover:bg-base-200/75 hover:text-base-content"
               >
                 {#if starter.icon === 'folder'}
-                  <FolderOpen class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                  <FolderOpen
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary"
+                  />
                 {:else if starter.icon === 'users'}
-                  <Users class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                  <Users
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary"
+                  />
                 {:else if starter.icon === 'terminal'}
-                  <Terminal class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                  <Terminal
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary"
+                  />
                 {:else}
-                  <Sparkles class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary" />
+                  <Sparkles
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-colors group-hover:text-primary"
+                  />
                 {/if}
                 <span class="truncate">{starter.label}</span>
               </button>
@@ -1135,11 +1149,7 @@
                   >
                     Continue (+{hopIncrement} hops)
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onclick={() => handleStopTrace(trace.traceId)}
-                  >
+                  <Button variant="ghost" size="xs" onclick={() => handleStopTrace(trace.traceId)}>
                     Stop
                   </Button>
                 </div>

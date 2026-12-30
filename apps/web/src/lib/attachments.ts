@@ -31,8 +31,10 @@ export function validateComposerFiles(
     return { accepted: [], error: 'A message can include at most 8 Attachments' };
   }
   const accepted: File[] = [];
-  let total =
-    existing.reduce((sum, chip) => sum + (chip.attachment?.byteSize ?? chip.file.size), 0);
+  let total = existing.reduce(
+    (sum, chip) => sum + (chip.attachment?.byteSize ?? chip.file.size),
+    0,
+  );
   for (const file of incoming.slice(0, remainingSlots)) {
     if (file.size > ATTACHMENT_MAX_BYTES) {
       return { accepted, error: `${file.name} exceeds the 10 MB limit` };
@@ -54,9 +56,7 @@ export function composerAttachmentsReady(chips: ComposerAttachmentChip[]): boole
 }
 
 export function composerAttachmentIds(chips: ComposerAttachmentChip[]): string[] {
-  return chips
-    .map((chip) => chip.attachment?.id)
-    .filter((id): id is string => Boolean(id));
+  return chips.map((chip) => chip.attachment?.id).filter((id): id is string => Boolean(id));
 }
 
 export function canSendComposerPayload(text: string, chips: ComposerAttachmentChip[]): boolean {

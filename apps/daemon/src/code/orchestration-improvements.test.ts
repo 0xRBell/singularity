@@ -205,7 +205,8 @@ describe('Orchestration behavior improvements', () => {
             supportsPermissionRequests: true,
           },
           activeModel: params.model ?? params.profile.defaultModel ?? null,
-          activeReasoningLevel: params.reasoningLevel ?? params.profile.defaultReasoningLevel ?? null,
+          activeReasoningLevel:
+            params.reasoningLevel ?? params.profile.defaultReasoningLevel ?? null,
           isAlive: () => !closed,
           prompt: async (content, turnId) => {
             const text =
@@ -219,7 +220,11 @@ describe('Orchestration behavior improvements', () => {
               await onPrompt(params, text, turnId);
               return;
             }
-            params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't1', delta: `OK: ${text.slice(0, 40)}` });
+            params.onEvent?.({
+              type: 'message.delta',
+              turnId: turnId ?? 't1',
+              delta: `OK: ${text.slice(0, 40)}`,
+            });
             params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't1' });
           },
           cancel: async () => {},
@@ -295,7 +300,13 @@ describe('Orchestration behavior improvements', () => {
       contentMd: `${longOpening}\n\n${finalSummary}`,
       blocks: [
         { kind: 'text', text: longOpening },
-        { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'completed', output: 'ok' },
+        {
+          kind: 'tool_call',
+          callId: 'tc_1',
+          name: 'run_command',
+          status: 'completed',
+          output: 'ok',
+        },
         { kind: 'text', text: finalSummary },
       ],
     });
@@ -382,9 +393,7 @@ describe('Orchestration behavior improvements', () => {
         'ws_default',
         parent.codeSession.id,
         {
-          children: [
-            { title: 'bad-base', baseBranch: 'nonexistent-ref', brief: makeBrief() },
-          ],
+          children: [{ title: 'bad-base', baseBranch: 'nonexistent-ref', brief: makeBrief() }],
         },
         { caller: 'tool', autonomous: true },
       ),
@@ -423,55 +432,46 @@ describe('Orchestration behavior improvements', () => {
     await waitIdle(d, parent.codeSession.id);
 
     const token = getSessionMcpToken(capturedSpawns[0]!);
-    const providersRes = await callMcp(
-      `${d.url}/internal/mcp/code-session`,
-      token,
-      'tools/call',
-      { name: 'list_providers', arguments: {} },
-    );
+    const providersRes = await callMcp(`${d.url}/internal/mcp/code-session`, token, 'tools/call', {
+      name: 'list_providers',
+      arguments: {},
+    });
     expect(providersRes.result?.isError).toBeFalsy();
-    const profiles = (providersRes.result?.structured as { profiles: Array<{ id: string; models: Array<{ id: string }> }> }).profiles;
+    const profiles = (
+      providersRes.result?.structured as {
+        profiles: Array<{ id: string; models: Array<{ id: string }> }>;
+      }
+    ).profiles;
     expect(profiles[0]?.id).toBe('prof_catalog');
     expect(profiles[0]?.models.map((m) => m.id)).toEqual(['claude-sonnet-4-6', 'claude-opus-4-6']);
 
     // Unknown model hard-rejects with valid model list
-    const badModel = await callMcp(
-      `${d.url}/internal/mcp/code-session`,
-      token,
-      'tools/call',
-      {
-        name: 'spawn_code_session',
-        arguments: {
-          children: [
-            { title: 'bad-model-child', model: 'totally-fake-model', brief: makeBrief() },
-          ],
-        },
+    const badModel = await callMcp(`${d.url}/internal/mcp/code-session`, token, 'tools/call', {
+      name: 'spawn_code_session',
+      arguments: {
+        children: [{ title: 'bad-model-child', model: 'totally-fake-model', brief: makeBrief() }],
       },
-    );
+    });
     expect(badModel.result?.isError).toBe(true);
     expect(badModel.result?.content?.[0]?.text).toContain('claude-sonnet-4-6');
 
     // Display name normalizes to canonical ID
-    const normRes = await callMcp(
-      `${d.url}/internal/mcp/code-session`,
-      token,
-      'tools/call',
-      {
-        name: 'spawn_code_session',
-        arguments: {
-          children: [
-            {
-              title: 'normalized-child',
-              model: 'Claude Sonnet 4.6',
-              effort: 'HIGH',
-              brief: makeBrief(),
-            },
-          ],
-        },
+    const normRes = await callMcp(`${d.url}/internal/mcp/code-session`, token, 'tools/call', {
+      name: 'spawn_code_session',
+      arguments: {
+        children: [
+          {
+            title: 'normalized-child',
+            model: 'Claude Sonnet 4.6',
+            effort: 'HIGH',
+            brief: makeBrief(),
+          },
+        ],
       },
-    );
+    });
     expect(normRes.result?.isError).toBeFalsy();
-    const childId = (normRes.result?.structured as { children: Array<{ id: string }> }).children[0]!.id;
+    const childId = (normRes.result?.structured as { children: Array<{ id: string }> }).children[0]!
+      .id;
     await waitIdle(d, childId);
     const childSession = await storage.repos.codeSessions.getById(childId);
     expect(childSession?.model).toBe('claude-sonnet-4-6');
@@ -552,12 +552,10 @@ describe('Orchestration behavior improvements', () => {
       createdAt: now,
     });
 
-    const openPrRes = await callMcp(
-      `${d.url}/internal/mcp/code-session`,
-      token,
-      'tools/call',
-      { name: 'archive_code_session', arguments: { targetCodeSessionId: childId } },
-    );
+    const openPrRes = await callMcp(`${d.url}/internal/mcp/code-session`, token, 'tools/call', {
+      name: 'archive_code_session',
+      arguments: { targetCodeSessionId: childId },
+    });
     expect(openPrRes.result?.isError).toBe(true);
     expect(openPrRes.result?.content?.[0]?.text).toContain('still OPEN');
 
@@ -581,12 +579,10 @@ describe('Orchestration behavior improvements', () => {
       },
     );
 
-    const okRes = await callMcp(
-      `${d.url}/internal/mcp/code-session`,
-      token,
-      'tools/call',
-      { name: 'archive_code_session', arguments: { targetCodeSessionId: childId } },
-    );
+    const okRes = await callMcp(`${d.url}/internal/mcp/code-session`, token, 'tools/call', {
+      name: 'archive_code_session',
+      arguments: { targetCodeSessionId: childId },
+    });
     expect(okRes.result?.isError).toBeFalsy();
     expect(okRes.result?.structured?.status).toBe('archived');
   });
@@ -705,7 +701,10 @@ describe('Orchestration behavior improvements', () => {
     // Release child B -> both wakes coalesce into ONE single parent wake turn
     releaseChildB();
     await waitIdle(d, childBId);
-    await waitFor(() => parentPrompts.length, (len) => len >= 1);
+    await waitFor(
+      () => parentPrompts.length,
+      (len) => len >= 1,
+    );
     await waitIdle(d, parent.codeSession.id);
 
     expect(parentPrompts).toHaveLength(1);
@@ -725,7 +724,11 @@ describe('Orchestration behavior improvements', () => {
       { name: 'list_children', arguments: {} },
     );
     expect(listedChildren.result?.isError).toBeFalsy();
-    const childrenArr = (listedChildren.result?.structured as { children: Array<{ id: string; primaryPullRequest: { number: number } | null }> }).children;
+    const childrenArr = (
+      listedChildren.result?.structured as {
+        children: Array<{ id: string; primaryPullRequest: { number: number } | null }>;
+      }
+    ).children;
     expect(childrenArr).toHaveLength(2);
     expect(childrenArr.find((c) => c.id === childBId)?.primaryPullRequest?.number).toBe(123);
 
@@ -742,7 +745,10 @@ describe('Orchestration behavior improvements', () => {
     const listedAll = await d.codeSessionOrchestrator.listCodeSessions('ws_default');
     const parentSummary = listedAll.find((s) => s.id === parent.codeSession.id);
     expect(parentSummary?.primaryPullRequest?.number).toBe(123);
-    const parentDetail = await d.codeSessionOrchestrator.getCodeSession('ws_default', parent.codeSession.id);
+    const parentDetail = await d.codeSessionOrchestrator.getCodeSession(
+      'ws_default',
+      parent.codeSession.id,
+    );
     expect(parentDetail?.primaryPullRequest?.number).toBe(123);
   });
 });

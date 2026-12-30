@@ -130,8 +130,10 @@ describe('Attachment delivery plan', () => {
     });
     expect(plan.promptBlocks.some((block) => block.type === 'resource_link')).toBe(true);
     expect(plan.promptBlocks.some((block) => block.type === 'image')).toBe(false);
-    expect(plan.promptBlocks.some((block) => block.type === 'text' && block.text.includes('Image pixels were omitted'))).toBe(
-      true,
-    );
+    expect(
+      plan.promptBlocks.some(
+        (block) => block.type === 'text' && block.text.includes('Image pixels were omitted'),
+      ),
+    ).toBe(true);
   });
 });

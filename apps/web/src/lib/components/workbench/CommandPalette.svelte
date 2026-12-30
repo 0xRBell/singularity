@@ -597,9 +597,7 @@
       ? server.routines
       : routinesStore.routines
           .filter(
-            (r) =>
-              r.name.toLowerCase().includes(q) ||
-              r.trigger.kind.toLowerCase().includes(q),
+            (r) => r.name.toLowerCase().includes(q) || r.trigger.kind.toLowerCase().includes(q),
           )
           .slice(0, 6)
           .map((r) => ({
@@ -667,11 +665,7 @@
 
   let flatItems = $derived(groups.flatMap((g) => g.items));
 
-  let itemIndexById = $derived.by(() => {
-    const map = new Map<string, number>();
-    flatItems.forEach((item, idx) => map.set(item.id, idx));
-    return map;
-  });
+  let itemIndexById = $derived(new Map(flatItems.map((item, idx) => [item.id, idx])));
 
   $effect(() => {
     if (flatItems.length === 0) {
@@ -968,8 +962,11 @@
                             {formatActorLabel(item.hit)}
                           </span>
                           <span class="text-base-content/35">in</span>
-                          <span class="truncate rounded-full bg-base-100/80 px-1.5 py-0.5 text-[10px] text-base-content/70">
-                            {#if item.hit.conversationKind === 'channel'}#{/if}{item.hit.conversationTitle}
+                          <span
+                            class="truncate rounded-full bg-base-100/80 px-1.5 py-0.5 text-[10px] text-base-content/70"
+                          >
+                            {#if item.hit.conversationKind === 'channel'}#{/if}{item.hit
+                              .conversationTitle}
                           </span>
                         </div>
                         <span class="font-mono-tabular shrink-0 text-[10px] text-base-content/45">
@@ -981,7 +978,9 @@
                           {#if seg.highlight}
                             <mark
                               class="rounded bg-primary/20 px-0.5 font-medium text-base-content"
-                            >{seg.text}</mark>
+                            >
+                              {seg.text}
+                            </mark>
                           {:else}
                             {seg.text}
                           {/if}
@@ -999,7 +998,9 @@
                         <span class="truncate text-[13px] font-medium text-base-content">
                           {item.hit.title}
                         </span>
-                        <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                        <span
+                          class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55"
+                        >
                           {item.hit.status === 'archived' ? 'Archived' : 'Agent'}
                         </span>
                       </div>
@@ -1015,7 +1016,9 @@
                         <span class="truncate text-[13px] font-medium text-base-content">
                           {item.hit.name}
                         </span>
-                        <span class="font-mono-tabular rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                        <span
+                          class="font-mono-tabular rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55"
+                        >
                           {item.hit.defaultBranch}
                         </span>
                       </div>
@@ -1042,7 +1045,9 @@
                         <span class="truncate text-[13px] font-medium text-base-content">
                           {item.hit.kind === 'channel' ? `#${item.hit.title}` : item.hit.title}
                         </span>
-                        <span class="rounded-full bg-base-100/70 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                        <span
+                          class="rounded-full bg-base-100/70 px-1.5 py-0.5 text-[10px] text-base-content/55"
+                        >
                           {item.hit.kind === 'channel'
                             ? 'Channel'
                             : item.hit.kind === 'direct_chat'
@@ -1093,7 +1098,9 @@
                           <Lock class="h-3 w-3 shrink-0 text-warning" />
                         {/if}
                         {#if item.hit.badge}
-                          <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55">
+                          <span
+                            class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-[10px] text-base-content/55"
+                          >
                             {item.hit.badge}
                           </span>
                         {/if}
@@ -1114,7 +1121,9 @@
                           {item.hit.name}
                         </span>
                         <div class="flex shrink-0 items-center gap-1.5 text-[10px]">
-                          <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-base-content/60">
+                          <span
+                            class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-base-content/60"
+                          >
                             {item.hit.triggerKind}
                           </span>
                           <span
@@ -1154,7 +1163,9 @@
                               :{item.hit.assignedPort}
                             </span>
                           {/if}
-                          <span class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-base-content/60">
+                          <span
+                            class="rounded-full bg-base-100/75 px-1.5 py-0.5 text-base-content/60"
+                          >
                             {item.hit.runtime}
                           </span>
                         </div>
@@ -1166,7 +1177,9 @@
                       {/if}
                     </div>
                   {:else if item.section === 'actions'}
-                    <span class="mt-0.5 shrink-0 {active ? 'text-primary' : 'text-base-content/50'}">
+                    <span
+                      class="mt-0.5 shrink-0 {active ? 'text-primary' : 'text-base-content/50'}"
+                    >
                       {#if item.iconKind === 'new_bot' || item.iconKind === 'new_channel'}
                         <Plus class="h-4 w-4" />
                       {:else if item.iconKind === 'provider'}
@@ -1231,7 +1244,9 @@
         <span><kbd class="font-mono-tabular">ESC</kbd> close</span>
       </div>
       <span class="font-mono-tabular text-[10px] text-base-content/45">
-        {trimmedQuery ? `${flatItems.length} result${flatItems.length === 1 ? '' : 's'} · FTS5` : '⌘K Command Palette'}
+        {trimmedQuery
+          ? `${flatItems.length} result${flatItems.length === 1 ? '' : 's'} · FTS5`
+          : '⌘K Command Palette'}
       </span>
     </div>
   </div>

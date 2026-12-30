@@ -1,11 +1,6 @@
 import { z } from 'zod';
 
-export const CodeBriefDeliverySchema = z.enum([
-  'open_pr',
-  'draft_pr',
-  'branch_only',
-  'none',
-]);
+export const CodeBriefDeliverySchema = z.enum(['open_pr', 'draft_pr', 'branch_only', 'none']);
 export type CodeBriefDelivery = z.infer<typeof CodeBriefDeliverySchema>;
 
 export const CodeBriefSchema = z.object({

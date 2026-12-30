@@ -146,10 +146,7 @@ class WorkspaceStore {
     return profile;
   }
 
-  async updateProfile(
-    id: string,
-    patch: UpdateProviderProfileInput,
-  ): Promise<ProviderProfile> {
+  async updateProfile(id: string, patch: UpdateProviderProfileInput): Promise<ProviderProfile> {
     const profile = await daemonClient.updateProviderProfile(id, patch);
     this.profiles = this.profiles.map((p) => (p.id === id ? profile : p));
     return profile;
@@ -183,9 +180,7 @@ class WorkspaceStore {
       // Fall back to per-profile test probes (e.g. if connected to a daemon predating /refresh-models)
       if (this.profiles.length > 0) {
         let receivedCatalog = false;
-        const results = await Promise.allSettled(
-          this.profiles.map((p) => this.testProfile(p.id)),
-        );
+        const results = await Promise.allSettled(this.profiles.map((p) => this.testProfile(p.id)));
         for (const r of results) {
           if (r.status === 'fulfilled' && r.value.profile?.modelCatalog !== undefined) {
             receivedCatalog = true;
@@ -223,9 +218,7 @@ class WorkspaceStore {
     this.refreshingModels = true;
     this.modelRefreshError = null;
     try {
-      const results = await Promise.allSettled(
-        unprobed.map((p) => this.testProfile(p.id)),
-      );
+      const results = await Promise.allSettled(unprobed.map((p) => this.testProfile(p.id)));
       let anyMissingCatalog = false;
       for (let i = 0; i < unprobed.length; i += 1) {
         const prof = unprobed[i];
@@ -330,10 +323,7 @@ class WorkspaceStore {
         if (this.settings && this.settings.userAgentsEnabled !== payload.enabled) {
           this.settings = { ...this.settings, userAgentsEnabled: payload.enabled };
         }
-        if (
-          this.workspace &&
-          this.workspace.settings.userAgentsEnabled !== payload.enabled
-        ) {
+        if (this.workspace && this.workspace.settings.userAgentsEnabled !== payload.enabled) {
           this.workspace = {
             ...this.workspace,
             settings: { ...this.workspace.settings, userAgentsEnabled: payload.enabled },

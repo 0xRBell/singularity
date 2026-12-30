@@ -1,8 +1,5 @@
 import { Hono } from 'hono';
-import {
-  ApprovalStatusSchema,
-  ResolveApprovalInputSchema,
-} from '@singularity/contracts';
+import { ApprovalStatusSchema, ResolveApprovalInputSchema } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from '../approval-gate.js';
 import type { BotSdlcOrchestrator } from '../bot-sdlc-orchestrator.js';
@@ -196,10 +193,7 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
         return c.json({ error: 'Approval not found' }, 404);
       }
       if (result.status === 'already_resolved') {
-        return c.json(
-          { error: 'Approval already resolved', approval: result.approval },
-          409,
-        );
+        return c.json({ error: 'Approval already resolved', approval: result.approval }, 409);
       }
       if (result.status === 'invalid_decision') {
         return c.json({ error: result.error }, 400);

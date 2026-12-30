@@ -172,8 +172,7 @@ export function parseGrokBillingQuota(result: unknown): ProviderQuota | null {
   const config = asRecord(record.config) ?? record;
   const quota: ProviderQuota = { status: 'available' };
 
-  const usedPercent =
-    asFiniteNumber(record.usedPercent) ?? asFiniteNumber(config.usedPercent);
+  const usedPercent = asFiniteNumber(record.usedPercent) ?? asFiniteNumber(config.usedPercent);
   if (usedPercent !== undefined) {
     quota.creditUsagePercent = usedPercent;
   } else {

@@ -66,7 +66,7 @@ export function createAuthRoutes(options: AuthRoutesOptions): Hono<DaemonAppEnv>
 
     const bearerToken = extractBearerToken(c.req.header('authorization'));
     const rawBody = await c.req.text();
-    let candidateToken: string | null = null;
+    let candidateToken: string | null;
 
     if (rawBody.trim().length === 0) {
       if (bearerToken) {

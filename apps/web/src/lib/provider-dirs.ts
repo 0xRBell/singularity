@@ -54,9 +54,6 @@ export function addProviderDir(
   return { next: [...currentDirs, trimmed], added: true };
 }
 
-export function removeProviderDir(
-  currentDirs: readonly string[],
-  dirToRemove: string,
-): string[] {
+export function removeProviderDir(currentDirs: readonly string[], dirToRemove: string): string[] {
   return currentDirs.filter((entry) => entry !== dirToRemove);
 }

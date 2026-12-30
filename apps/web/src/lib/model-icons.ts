@@ -30,7 +30,11 @@ function matchBrandFromModelText(text: string): ModelBrandId | null {
   if (/\b(claude|anthropic|sonnet|opus|haiku)\b/.test(lower) || lower.includes('claude')) {
     return 'claude';
   }
-  if (/\b(gemini|gemma|palm|imagen)\b/.test(lower) || lower.includes('gemini') || lower.includes('google/')) {
+  if (
+    /\b(gemini|gemma|palm|imagen)\b/.test(lower) ||
+    lower.includes('gemini') ||
+    lower.includes('google/')
+  ) {
     return 'gemini';
   }
   if (
@@ -74,7 +78,10 @@ function matchBrandFromModelText(text: string): ModelBrandId | null {
   return null;
 }
 
-function matchBrandFromDriver(driverId?: string | null, profileName?: string | null): ModelBrandId | null {
+function matchBrandFromDriver(
+  driverId?: string | null,
+  profileName?: string | null,
+): ModelBrandId | null {
   const d = (driverId ?? '').trim().toLowerCase();
   if (d === 'claude-acp' || d.includes('claude')) return 'claude';
   if (d === 'codex-acp' || d.includes('codex') || d.includes('openai')) return 'openai';

@@ -23,10 +23,7 @@ function stripWrappingQuotes(value: string): string {
  * Parses `SKILL.md` YAML frontmatter (`name`, `description`) with clean fallback
  * to folder name and first markdown paragraph when frontmatter is absent or partial.
  */
-export function parseSkillFrontmatter(
-  markdown: string,
-  fallbackName: string,
-): ParsedSkillDocument {
+export function parseSkillFrontmatter(markdown: string, fallbackName: string): ParsedSkillDocument {
   const normalized = markdown.replace(/\r\n/g, '\n');
   let name: string | undefined;
   let description: string | undefined;
@@ -107,7 +104,9 @@ async function readSkillFile(skillFilePath: string): Promise<ParsedSkillDocument
   }
 }
 
-async function scanSkillsDirectory(dirPath: string): Promise<Array<{ filePath: string; parsed: ParsedSkillDocument }>> {
+async function scanSkillsDirectory(
+  dirPath: string,
+): Promise<Array<{ filePath: string; parsed: ParsedSkillDocument }>> {
   const results: Array<{ filePath: string; parsed: ParsedSkillDocument }> = [];
   let entries;
   try {

@@ -3,7 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import type { Bot, Conversation, Message, ProviderProfile, WsEventEnvelope } from '@singularity/contracts';
+import type {
+  Bot,
+  Conversation,
+  Message,
+  ProviderProfile,
+  WsEventEnvelope,
+} from '@singularity/contracts';
 import {
   promptContentToText,
   type AcpSessionHandle,
@@ -155,7 +161,9 @@ function waitForWsEvent(
         resolve(match);
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
-        reject(new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`));
+        reject(
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
+        );
       }
     }, 15);
   });
@@ -230,11 +238,14 @@ describe('Attachment orchestrator delivery', () => {
   async function uploadPng(conversationId: string, filename = 'shot.png') {
     const form = new FormData();
     form.set('file', new File([PNG], filename, { type: 'image/png' }));
-    const uploaded = await fetch(`${daemon!.url}/api/v1/conversations/${conversationId}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const uploaded = await fetch(
+      `${daemon!.url}/api/v1/conversations/${conversationId}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     expect(uploaded.status).toBe(201);
     return ((await uploaded.json()) as { attachment: { id: string; filename: string } }).attachment;
   }
@@ -275,20 +286,26 @@ describe('Attachment orchestrator delivery', () => {
     ).json()) as { turnId: string };
     await waitForWsEvent(
       events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === mentioned.turnId,
+      (e) =>
+        e.type === 'turn.completed' &&
+        (e.payload as { turnId: string }).turnId === mentioned.turnId,
     );
     ws.close();
 
     expect(prompts).toHaveLength(1);
     const blocks = promptBlocks(prompts[0]!.content);
-    expect(blocks.some((block) => block.type === 'resource_link' && block.name === 'shot.png')).toBe(true);
+    expect(
+      blocks.some((block) => block.type === 'resource_link' && block.name === 'shot.png'),
+    ).toBe(true);
     expect(blocks.some((block) => block.type === 'image')).toBe(false);
     expect(
       blocks.some(
         (block) => block.type === 'text' && block.text.includes('Image pixels were omitted'),
       ),
     ).toBe(true);
-    expect(await storage.repos.attachments.listUnseenForBot(alpha.id, [channel.id])).toHaveLength(0);
+    expect(await storage.repos.attachments.listUnseenForBot(alpha.id, [channel.id])).toHaveLength(
+      0,
+    );
   });
 
   it('does not mark Attachments delivered after a failed turn so Retry re-delivers them', async () => {
@@ -343,7 +360,8 @@ describe('Attachment orchestrator delivery', () => {
     ).json()) as { turnId: string };
     await waitForWsEvent(
       events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === retry.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === retry.turnId,
     );
     ws.close();
 
@@ -358,7 +376,11 @@ describe('Attachment orchestrator delivery', () => {
       async onPrompt(content, params, turnId) {
         const text = promptContentToText(content);
         const harnessCfg = params.mcpServers.find((m) => m.name === 'singularity-harness');
-        if (params.cwd.endsWith('/alpha') && text.includes('DELEGATE_FILE') && harnessCfg?.transport === 'http') {
+        if (
+          params.cwd.endsWith('/alpha') &&
+          text.includes('DELEGATE_FILE') &&
+          harnessCfg?.transport === 'http'
+        ) {
           await fetch(harnessCfg.url, {
             method: 'POST',
             headers: {
@@ -407,16 +429,21 @@ describe('Attachment orchestrator delivery', () => {
     ).json()) as { turnId: string };
     await waitForWsEvent(
       events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === sent.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === sent.turnId,
     );
     ws.close();
 
     const betaPrompt = prompts.find((item) => item.cwd.endsWith('/beta'));
     expect(betaPrompt).toBeTruthy();
     const blocks = promptBlocks(betaPrompt!.content);
-    expect(blocks.some((block) => block.type === 'resource_link' && block.name === 'notes.png')).toBe(true);
+    expect(
+      blocks.some((block) => block.type === 'resource_link' && block.name === 'notes.png'),
+    ).toBe(true);
     const grants = betaPrompt!.isolationPolicy?.conversationReadPaths ?? [];
-    expect(grants.some((grant) => grant.endsWith(`/attachments/${attachment.id}/notes.png`))).toBe(true);
+    expect(grants.some((grant) => grant.endsWith(`/attachments/${attachment.id}/notes.png`))).toBe(
+      true,
+    );
     expect(grants.some((grant) => grant.endsWith(`/conversations/${dm.id}`))).toBe(false);
   });
 });

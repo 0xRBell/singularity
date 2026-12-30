@@ -11,7 +11,11 @@ import {
   type Conversation,
   type ProviderProfile,
 } from '@singularity/contracts';
-import { createSqliteStorageProvider, initWorkspaceFilesystem, type StorageProvider } from '@singularity/storage';
+import {
+  createSqliteStorageProvider,
+  initWorkspaceFilesystem,
+  type StorageProvider,
+} from '@singularity/storage';
 import { isSafeReadOnlyMcpTool } from './approval-gate.js';
 import { LocalTokenAuthStrategy } from './auth.js';
 import { CONTROL_PLANE_READ_ONLY_TOOL_NAMES } from './harness-control-plane.js';
@@ -366,9 +370,9 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       botId: secondBot.id,
     });
     expect((secondDelete.structured as { status: string; deleted: boolean }).deleted).toBe(true);
-    expect(
-      (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length,
-    ).toBe(pendingBeforeSecondDelete);
+    expect((await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length).toBe(
+      pendingBeforeSecondDelete,
+    );
 
     const sock = new CapturingSocket();
     ctx.wsHub.handleConnection(sock as unknown as WebSocket, workspaceId, 0);
@@ -376,9 +380,7 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       (raw) => JSON.parse(raw) as { type: string; payload?: { bot?: Bot; botId?: string } },
     );
     expect(
-      events.some(
-        (event) => event.type === 'bot.upserted' && event.payload?.bot?.slug === 'ops',
-      ),
+      events.some((event) => event.type === 'bot.upserted' && event.payload?.bot?.slug === 'ops'),
     ).toBe(true);
     expect(
       events.some(
@@ -525,9 +527,9 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       },
       unattendedApprovalMode: 'deny_on_timeout',
     });
-    expect(
-      (await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length,
-    ).toBe(pendingBeforeRoutine);
+    expect((await storage.repos.approvals.list(workspaceId, { status: 'pending' })).length).toBe(
+      pendingBeforeRoutine,
+    );
     const routineId = (routineRes.structured as { routine: { id: string } }).routine.id;
     expect(routineId).toMatch(/^rtn_/);
     const sock = new CapturingSocket();
@@ -701,9 +703,8 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       scope: 'shared',
     });
     expect(sharedRes.isError).toBeUndefined();
-    const sharedHits = (
-      sharedRes.structured as { hits: Array<{ path: string; scope: string }> }
-    ).hits;
+    const sharedHits = (sharedRes.structured as { hits: Array<{ path: string; scope: string }> })
+      .hits;
     expect(sharedHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
       { path: 'shared/playbook.md', scope: 'shared' },
     ]);

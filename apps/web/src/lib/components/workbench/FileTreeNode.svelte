@@ -39,9 +39,7 @@
     type="button"
     onclick={handleClick}
     style={`padding-left: ${depth * 14 + 8}px`}
-    title={entry.isPrivate
-      ? 'Visible to you & owning Bot only; blocked for peer Bots'
-      : entry.path}
+    title={entry.isPrivate ? 'Visible to you & owning Bot only; blocked for peer Bots' : entry.path}
     class="flex w-full items-center justify-between gap-1.5 rounded-xl py-1.5 pr-2 text-left text-[12px] transition-colors {isSelected
       ? 'bg-base-300/90 font-medium text-base-content'
       : 'text-base-content/75 hover:bg-base-300/45 hover:text-base-content'}"
@@ -65,9 +63,7 @@
 
     <span class="flex shrink-0 items-center gap-1">
       {#if entry.badge === 'shared'}
-        <span
-          class="rounded-full bg-primary/12 px-1.5 py-0.5 text-[9px] font-medium text-primary"
-        >
+        <span class="rounded-full bg-primary/12 px-1.5 py-0.5 text-[9px] font-medium text-primary">
           team
         </span>
       {:else if entry.badge === 'private' || entry.isPrivate}
@@ -93,12 +89,7 @@
   {#if entry.kind === 'directory' && expanded && entry.children && entry.children.length > 0}
     <div>
       {#each entry.children as child (child.path)}
-        <FileTreeNode
-          entry={child}
-          depth={depth + 1}
-          {selectedPath}
-          {onSelectFile}
-        />
+        <FileTreeNode entry={child} depth={depth + 1} {selectedPath} {onSelectFile} />
       {/each}
     </div>
   {:else if entry.kind === 'directory' && expanded && (!entry.children || entry.children.length === 0)}

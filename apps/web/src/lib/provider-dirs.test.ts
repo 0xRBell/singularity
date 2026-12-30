@@ -9,10 +9,7 @@ import {
 describe('provider-dirs helpers', () => {
   it('uses driver defaults when profile.providerDirs is null or undefined', () => {
     expect(
-      getEffectiveProviderDirs(
-        { providerDirs: null },
-        { defaultProviderDirs: ['~/.gemini'] },
-      ),
+      getEffectiveProviderDirs({ providerDirs: null }, { defaultProviderDirs: ['~/.gemini'] }),
     ).toEqual({
       dirs: ['~/.gemini'],
       defaults: ['~/.gemini'],
@@ -44,10 +41,7 @@ describe('provider-dirs helpers', () => {
     });
 
     expect(
-      getEffectiveProviderDirs(
-        { providerDirs: [] },
-        { defaultProviderDirs: ['~/.grok'] },
-      ),
+      getEffectiveProviderDirs({ providerDirs: [] }, { defaultProviderDirs: ['~/.grok'] }),
     ).toEqual({
       dirs: [],
       defaults: ['~/.grok'],
@@ -74,8 +68,6 @@ describe('provider-dirs helpers', () => {
       added: false,
     });
 
-    expect(removeProviderDir(['~/.gemini', '/opt/gemini'], '~/.gemini')).toEqual([
-      '/opt/gemini',
-    ]);
+    expect(removeProviderDir(['~/.gemini', '/opt/gemini'], '~/.gemini')).toEqual(['/opt/gemini']);
   });
 });

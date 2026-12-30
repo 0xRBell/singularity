@@ -82,7 +82,9 @@ export function buildTrayTooltip(state: TrayStateSnapshot): string {
     }
   }
   if (state.pendingApprovals > 0) {
-    parts.push(`${state.pendingApprovals} Pending Approval${state.pendingApprovals === 1 ? '' : 's'}`);
+    parts.push(
+      `${state.pendingApprovals} Pending Approval${state.pendingApprovals === 1 ? '' : 's'}`,
+    );
   }
   if (state.crashedServices > 0) {
     parts.push(`${state.crashedServices} Crashed`);

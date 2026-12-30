@@ -1,5 +1,15 @@
 <script lang="ts">
-  import { Brain, Check, Copy, FolderOpen, Plus, RefreshCw, RotateCcw, Trash2, X } from '@lucide/svelte';
+  import {
+    Brain,
+    Check,
+    Copy,
+    FolderOpen,
+    Plus,
+    RefreshCw,
+    RotateCcw,
+    Trash2,
+    X,
+  } from '@lucide/svelte';
   import type { ProviderProfile, UpdateProviderProfileInput } from '@singularity/contracts';
   import type { AuthFlowInfo, DetectedDriver } from '$lib/api/types';
   import {
@@ -32,13 +42,9 @@
   let copiedId = $state<string | null>(null);
   let actionError = $state<string | null>(null);
 
-  let configuredDriverIds = $derived(
-    new Set(workspaceStore.profiles.map((p) => p.driverId)),
-  );
+  let configuredDriverIds = $derived(new Set(workspaceStore.profiles.map((p) => p.driverId)));
   let availableDrivers = $derived(
-    workspaceStore.drivers.filter(
-      (d) => d.id !== 'custom-acp' && !configuredDriverIds.has(d.id),
-    ),
+    workspaceStore.drivers.filter((d) => d.id !== 'custom-acp' && !configuredDriverIds.has(d.id)),
   );
 
   let showCustomForm = $state(false);
@@ -250,7 +256,9 @@
 </script>
 
 <div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2.5 px-6 pt-16 pb-3">
+  <header
+    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2.5 px-6 pt-16 pb-3"
+  >
     <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">
       Providers &amp; Drivers
     </h2>
@@ -286,7 +294,9 @@
       {/if}
 
       {#if showCustomForm}
-        <div class="floating-panel space-y-3.5 rounded-2xl border border-primary/25 bg-base-200/90 p-5">
+        <div
+          class="floating-panel space-y-3.5 rounded-2xl border border-primary/25 bg-base-200/90 p-5"
+        >
           <div class="text-[13px] font-semibold">Add Custom ACP Provider Profile</div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
@@ -338,7 +348,9 @@
             />
           </div>
           <div class="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onclick={() => (showCustomForm = false)}>Cancel</Button>
+            <Button variant="ghost" size="sm" onclick={() => (showCustomForm = false)}>
+              Cancel
+            </Button>
             <Button variant="primary" size="sm" disabled={addingCustom} onclick={addCustomProfile}>
               {addingCustom ? 'Adding...' : 'Add & Test'}
             </Button>
@@ -429,7 +441,8 @@
                   </div>
                   {#if profile.commandOverride}
                     <div class="font-mono-tabular mt-1 truncate text-[11px] text-base-content/45">
-                      {profile.commandOverride} {profile.args.join(' ')}
+                      {profile.commandOverride}
+                      {profile.args.join(' ')}
                     </div>
                   {/if}
                 </div>
@@ -566,7 +579,9 @@
                   >
                     {#snippet leadingIcon()}
                       <ModelIcon
-                        modelId={profile.defaultModel || profile.modelCatalog?.currentModelId || null}
+                        modelId={profile.defaultModel ||
+                          profile.modelCatalog?.currentModelId ||
+                          null}
                         modelName={selectedDefaultModelOption?.label ??
                           currentCatalogModelOption?.label ??
                           null}
@@ -681,7 +696,9 @@
                     {/snippet}
                     {#snippet defaultIcon()}
                       <ModelIcon
-                        modelId={profile.defaultModel || profile.modelCatalog?.currentModelId || null}
+                        modelId={profile.defaultModel ||
+                          profile.modelCatalog?.currentModelId ||
+                          null}
                         modelName={effectiveDefaultModelLabel}
                         driverId={profile.driverId}
                         profileName={profile.name}
@@ -798,7 +815,8 @@
                   </div>
                 {:else}
                   <div class="mt-1.5 text-[11px] text-base-content/45">
-                    No provider directories configured. Add a path if this CLI reads or writes outside the workspace.
+                    No provider directories configured. Add a path if this CLI reads or writes
+                    outside the workspace.
                   </div>
                 {/if}
 
@@ -868,7 +886,9 @@
               driver.detection.installed || driver.detection.adapterAvailable,
             )}
             {@const isAdding = connectingDriverId === driver.id}
-            <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-base-200/60 p-4 ring-1 ring-base-content/6">
+            <div
+              class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-base-200/60 p-4 ring-1 ring-base-content/6"
+            >
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <ModelIcon
@@ -876,7 +896,9 @@
                     profileName={driver.displayName}
                     class="h-4 w-4"
                   />
-                  <span class="text-[13px] font-semibold text-base-content">{driver.displayName}</span>
+                  <span class="text-[13px] font-semibold text-base-content">
+                    {driver.displayName}
+                  </span>
                   <span class="font-mono-tabular text-[11px] text-base-content/45">
                     {driver.id}
                   </span>

@@ -88,11 +88,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(res.models).toEqual(['mock-pro', 'mock-flash']);
     expect(res.modelCatalog?.modelConfigId).toBe('model');
     expect(res.modelCatalog?.reasoningConfigId).toBe('thought_level');
-    expect(res.modelCatalog?.reasoningLevels.map((r) => r.id)).toEqual([
-      'low',
-      'medium',
-      'high',
-    ]);
+    expect(res.modelCatalog?.reasoningLevels.map((r) => r.id)).toEqual(['low', 'medium', 'high']);
     expect(typeof res.latencyMs).toBe('number');
   });
 
@@ -221,16 +217,15 @@ describe('ACP Session Runtime & Driver Integration', () => {
     ).toBe(true);
     expect(
       shouldHardDenyIsolatedFilesystemAccess(
-        { readOnly: true, outsideWorkspace: false, path: path.join(policy.workspaceRoot, 'AGENTS.md') },
+        {
+          readOnly: true,
+          outsideWorkspace: false,
+          path: path.join(policy.workspaceRoot, 'AGENTS.md'),
+        },
         'mcp_tool',
       ),
     ).toBe(false);
-    expect(
-      shouldHardDenyIsolatedFilesystemAccess(
-        { command: 'echo hi' },
-        'shell',
-      ),
-    ).toBe(false);
+    expect(shouldHardDenyIsolatedFilesystemAccess({ command: 'echo hi' }, 'shell')).toBe(false);
     expect(
       shouldHardDenyIsolatedFilesystemAccess(
         { outsideWorkspace: true, path: '/tmp/out.md' },
@@ -261,9 +256,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
       isolationPolicy: policy,
     });
     expect(compactionPayload.outsideWorkspace).toBe(false);
-    expect(
-      shouldHardDenyIsolatedFilesystemAccess(compactionPayload, 'file_write'),
-    ).toBe(false);
+    expect(shouldHardDenyIsolatedFilesystemAccess(compactionPayload, 'file_write')).toBe(false);
 
     // Configured providerReadWritePaths allows both read and write without hard-denying
     const policyWithGemini: IsolationPolicy = {
@@ -334,24 +327,18 @@ describe('ACP Session Runtime & Driver Integration', () => {
         XDG_CONFIG_HOME: '/opt/xdg/config',
         XDG_CACHE_HOME: '/opt/xdg/cache',
       }),
-    ).toEqual([
-      '/opt/xdg/data/opencode',
-      '/opt/xdg/config/opencode',
-      '/opt/xdg/cache/opencode',
-    ]);
+    ).toEqual(['/opt/xdg/data/opencode', '/opt/xdg/config/opencode', '/opt/xdg/cache/opencode']);
     expect(new CustomAcpDriver().getDefaultProviderDirs()).toEqual([]);
 
-    expect(
-      resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: null }),
-    ).toEqual([path.join(os.homedir(), '.gemini')]);
+    expect(resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: null })).toEqual([
+      path.join(os.homedir(), '.gemini'),
+    ]);
     expect(
       resolveEffectiveProviderDirs(new AgyDriver(), {
         providerDirs: ['~/custom-gemini', '/opt/gemini'],
       }),
     ).toEqual([path.join(os.homedir(), 'custom-gemini'), '/opt/gemini']);
-    expect(
-      resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: [] }),
-    ).toEqual([]);
+    expect(resolveEffectiveProviderDirs(new AgyDriver(), { providerDirs: [] })).toEqual([]);
     expect(
       resolveEffectiveProviderDirs(
         new GrokDriver(),
@@ -525,9 +512,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
       stopReason: 'end_turn',
       usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
     });
-    const missing = events.find(
-      (ev) => ev.type === 'turn.completed' && ev.turnId === 't-missing',
-    );
+    const missing = events.find((ev) => ev.type === 'turn.completed' && ev.turnId === 't-missing');
     expect(missing).toEqual({
       type: 'turn.completed',
       turnId: 't-missing',
@@ -538,7 +523,8 @@ describe('ACP Session Runtime & Driver Integration', () => {
   it('streams chunks, tool calls, diffs, and pauses/resumes on inline permission requests', async () => {
     const driver = new CustomAcpDriver();
     const events: AcpTurnEvent[] = [];
-    let resolveApproval: ((decision: 'approve_once' | 'approve_always' | 'deny') => void) | undefined;
+    let resolveApproval:
+      ((decision: 'approve_once' | 'approve_always' | 'deny') => void) | undefined;
 
     const handle = await driver.spawnSession({
       profile: makeMockProfile(),
@@ -1516,14 +1502,9 @@ describe('ACP Session Runtime & Driver Integration', () => {
       await promptPromise;
 
       const toolEvents = events.filter(
-        (e) =>
-          e.type === 'tool.started' ||
-          e.type === 'tool.output' ||
-          e.type === 'tool.completed',
+        (e) => e.type === 'tool.started' || e.type === 'tool.output' || e.type === 'tool.completed',
       );
-      expect(toolEvents.every((e) => 'callId' in e && e.callId === 'tc-read-1')).toBe(
-        true,
-      );
+      expect(toolEvents.every((e) => 'callId' in e && e.callId === 'tc-read-1')).toBe(true);
 
       const planEvents = events.filter((e) => e.type === 'plan.updated');
       expect(planEvents).toHaveLength(2);
@@ -1670,10 +1651,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
       ]);
 
       const toolEvents = events.filter(
-        (e) =>
-          e.type === 'tool.started' ||
-          e.type === 'tool.output' ||
-          e.type === 'tool.completed',
+        (e) => e.type === 'tool.started' || e.type === 'tool.output' || e.type === 'tool.completed',
       );
       expect(toolEvents).toEqual([]);
     } finally {
@@ -1724,9 +1702,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
       expect(
         events.filter(
           (e) =>
-            e.type === 'tool.started' ||
-            e.type === 'tool.output' ||
-            e.type === 'tool.completed',
+            e.type === 'tool.started' || e.type === 'tool.output' || e.type === 'tool.completed',
         ),
       ).toEqual([]);
     } finally {
@@ -1777,9 +1753,7 @@ describe('ACP Session Runtime & Driver Integration', () => {
       expect(
         events.filter(
           (e) =>
-            e.type === 'tool.started' ||
-            e.type === 'tool.output' ||
-            e.type === 'tool.completed',
+            e.type === 'tool.started' || e.type === 'tool.output' || e.type === 'tool.completed',
         ),
       ).toEqual([]);
     } finally {
@@ -1944,10 +1918,14 @@ describe('ACP Session Runtime & Driver Integration', () => {
           summary: 'Kept the bugfix plan',
         },
       ]);
-      expect(events.some((e) => e.type === 'message.delta' && e.delta === 'Continuing after compaction.')).toBe(
+      expect(
+        events.some(
+          (e) => e.type === 'message.delta' && e.delta === 'Continuing after compaction.',
+        ),
+      ).toBe(true);
+      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-1')).toBe(
         true,
       );
-      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-1')).toBe(true);
     } finally {
       await harness.cleanup();
     }
@@ -1980,9 +1958,15 @@ describe('ACP Session Runtime & Driver Integration', () => {
       harness.finishPrompt(req1, 'end_turn');
       await promptPromise;
 
-      await expect(harness.waitForPromptRequest()).rejects.toThrow(/Timed out waiting for session\/prompt/);
-      expect(events.some((e) => e.type === 'message.delta' && e.delta === 'Still working.')).toBe(true);
-      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-2')).toBe(true);
+      await expect(harness.waitForPromptRequest()).rejects.toThrow(
+        /Timed out waiting for session\/prompt/,
+      );
+      expect(events.some((e) => e.type === 'message.delta' && e.delta === 'Still working.')).toBe(
+        true,
+      );
+      expect(events.some((e) => e.type === 'turn.completed' && e.turnId === 'turn-compact-2')).toBe(
+        true,
+      );
     } finally {
       await harness.cleanup();
     }
@@ -2005,7 +1989,9 @@ describe('ACP Session Runtime & Driver Integration', () => {
       await new Promise((r) => setTimeout(r, 15));
       harness.finishPrompt(req1, 'end_turn');
       await promptPromise;
-      await expect(harness.waitForPromptRequest()).rejects.toThrow(/Timed out waiting for session\/prompt/);
+      await expect(harness.waitForPromptRequest()).rejects.toThrow(
+        /Timed out waiting for session\/prompt/,
+      );
       expect(events.some((e) => e.type === 'compaction.completed')).toBe(true);
     } finally {
       await harness.cleanup();

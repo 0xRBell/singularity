@@ -35,12 +35,7 @@ export const ConversationMemberSchema = z.object({
 });
 export type ConversationMember = z.infer<typeof ConversationMemberSchema>;
 
-export const MessageStatusSchema = z.enum([
-  'streaming',
-  'completed',
-  'interrupted',
-  'failed',
-]);
+export const MessageStatusSchema = z.enum(['streaming', 'completed', 'interrupted', 'failed']);
 export type MessageStatus = z.infer<typeof MessageStatusSchema>;
 
 export const MessageBlockSchema = z.discriminatedUnion('kind', [
@@ -125,9 +120,7 @@ export const MessageBlockSchema = z.discriminatedUnion('kind', [
     botSlug: z.string().min(1),
     reason: z.enum(['manual', 'idle_age', 'turn_limit']),
     distilled: z.boolean(),
-    distillationSkippedReason: z
-      .enum(['below_min_turns', 'failed', 'timeout'])
-      .optional(),
+    distillationSkippedReason: z.enum(['below_min_turns', 'failed', 'timeout']).optional(),
     archivePath: z.string().optional(),
   }),
 ]);
@@ -322,9 +315,7 @@ export const RotateConversationSessionInputSchema = z.object({
   botId: z.string().min(1).optional(),
   skipDistillation: z.boolean().optional(),
 });
-export type RotateConversationSessionInput = z.infer<
-  typeof RotateConversationSessionInputSchema
->;
+export type RotateConversationSessionInput = z.infer<typeof RotateConversationSessionInputSchema>;
 
 export const RotatedSessionSummarySchema = z.object({
   botId: z.string().min(1),

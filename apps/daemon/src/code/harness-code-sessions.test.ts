@@ -258,7 +258,7 @@ async function callHarnessMcp(
   };
   expect(body.error).toBeUndefined();
   const text = body.result?.content?.[0]?.text ?? '';
-  let json: Record<string, unknown> | null = null;
+  let json: Record<string, unknown> | null;
   try {
     json = JSON.parse(text) as Record<string, unknown>;
   } catch {
@@ -280,9 +280,7 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
   let repoPath: string;
   let profile: ProviderProfile;
   let bot1Id: string;
-  let bot2Id: string;
   let conv1Id: string;
-  let conv2Id: string;
   let bot1Token: string;
   let bot2Token: string;
   let spawnedParams: SpawnSessionParams[];
@@ -401,7 +399,6 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
       createdAt: now,
       updatedAt: now,
     });
-    bot2Id = bot2.id;
 
     const conv1 = await storage.repos.conversations.upsert({
       id: 'conv_bot1',
@@ -431,7 +428,6 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
       createdAt: now,
       updatedAt: now,
     });
-    conv2Id = conv2.id;
 
     spawnedParams = [];
     turnGates = [];
@@ -581,7 +577,12 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      result: { tools: Array<{ name: string; inputSchema: { additionalProperties?: boolean; properties?: Record<string, unknown> } }> };
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: { additionalProperties?: boolean; properties?: Record<string, unknown> };
+        }>;
+      };
     };
     const names = body.result.tools.map((t) => t.name);
     expect(names).toContain('list_projects');
@@ -603,7 +604,10 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
 
     const steerTool = body.result.tools.find((t) => t.name === 'steer_code_session')!;
     expect(steerTool.inputSchema.additionalProperties).toBe(false);
-    expect(Object.keys(steerTool.inputSchema.properties ?? {})).toEqual(['codeSessionId', 'message']);
+    expect(Object.keys(steerTool.inputSchema.properties ?? {})).toEqual([
+      'codeSessionId',
+      'message',
+    ]);
   });
 
   it('gates register_project behind human project_register Approval with deny/approve/idempotency', async () => {
@@ -785,9 +789,9 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     // Wait for mock ACP turn 1 to actually start, confirm no singularity-harness MCP server
     await turn1Started.promise;
     expect(spawnedParams).toHaveLength(1);
-    expect(
-      (spawnedParams[0]?.mcpServers ?? []).some((s) => s.name === 'singularity-harness'),
-    ).toBe(false);
+    expect((spawnedParams[0]?.mcpServers ?? []).some((s) => s.name === 'singularity-harness')).toBe(
+      false,
+    );
 
     // Resolve turn 1 and wait for idle
     turn1Gate.resolve();
@@ -1049,7 +1053,10 @@ describe('Harness MCP Code Session tools (Milestone 4)', () => {
     });
     expect(launchRes.isError).toBe(false);
     expect(launchRes.json?.status).toBe('pending_approval');
-    const approveRes = await resolveApprovalViaRest(String(launchRes.json?.approvalId), 'approve_once');
+    const approveRes = await resolveApprovalViaRest(
+      String(launchRes.json?.approvalId),
+      'approve_once',
+    );
     expect(approveRes.status).toBe(200);
     const launchedSessions = await storage.repos.codeSessions.list(workspaceId, {
       linkedBotId: bot1Id,

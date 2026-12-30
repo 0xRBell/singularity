@@ -39,13 +39,13 @@
   let groupedSessions = $derived.by((): SessionGroup[] => {
     const q = searchQuery.trim().toLowerCase();
     const projectNameById = new Map(codeSessionsStore.projects.map((p) => [p.id, p.name]));
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local temporary accumulator inside $derived.by
     const byProject = new Map<string, SessionGroup>();
 
     for (const session of codeSessionsStore.sessions) {
       const primaryMount = session.mounts[0];
       const projectId = primaryMount?.worktree.projectId ?? '__other__';
-      const projectName =
-        primaryMount?.projectName ?? projectNameById.get(projectId) ?? 'Agents';
+      const projectName = primaryMount?.projectName ?? projectNameById.get(projectId) ?? 'Agents';
       const branch = primaryMount?.worktree.branch ?? '';
 
       if (q) {
@@ -165,9 +165,7 @@
 
   <div bind:this={listEl} class="max-h-64 overflow-y-auto p-1.5">
     {#if codeSessionsStore.sessions.length === 0}
-      <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
-        No Agents yet.
-      </div>
+      <div class="px-3 py-4 text-center text-[12px] text-base-content/50">No Agents yet.</div>
     {:else if groupedSessions.length === 0}
       <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
         No Agents match "{searchQuery.trim()}".

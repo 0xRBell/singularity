@@ -14,9 +14,7 @@ export type DaemonAppEnv = {
 export interface SchemaLike<T> {
   safeParse(
     input: unknown,
-  ):
-    | { success: true; data: T }
-    | { success: false; error: { issues: unknown[] } };
+  ): { success: true; data: T } | { success: false; error: { issues: unknown[] } };
 }
 
 export async function parseJsonBody<T>(

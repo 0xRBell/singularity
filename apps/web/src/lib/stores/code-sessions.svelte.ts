@@ -137,9 +137,7 @@ class CodeSessionsStore {
 
   async refreshProjectWorktrees(projectId: string): Promise<Worktree[]> {
     const worktrees = await daemonClient.listProjectWorktrees(projectId);
-    this.projects = this.projects.map((p) =>
-      p.id === projectId ? { ...p, worktrees } : p,
-    );
+    this.projects = this.projects.map((p) => (p.id === projectId ? { ...p, worktrees } : p));
     return worktrees;
   }
 
@@ -309,11 +307,7 @@ class CodeSessionsStore {
       ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
       ...(writeWorktreeIds ? { writeWorktreeIds } : {}),
     });
-    let nextMessages = upsertCodeMessageInMap(
-      this.messagesBySession,
-      id,
-      res.message,
-    );
+    let nextMessages = upsertCodeMessageInMap(this.messagesBySession, id, res.message);
     if (res.botReplyMessages && res.botReplyMessages.length > 0) {
       for (const replyMsg of res.botReplyMessages) {
         nextMessages = upsertCodeMessageInMap(nextMessages, id, replyMsg);
@@ -411,9 +405,7 @@ class CodeSessionsStore {
     const existing = this.getSession(id);
     this.sessions = upsertCodeSessionInList(this.sessions, {
       ...res.codeSession,
-      checklist: existing
-        ? (existing.checklist ?? null)
-        : (res.codeSession.checklist ?? null),
+      checklist: existing ? (existing.checklist ?? null) : (res.codeSession.checklist ?? null),
       mounts: existing?.mounts ?? [],
       runtimeState: existing?.runtimeState ?? 'idle',
       lastTurnStatus: existing?.lastTurnStatus ?? null,
@@ -523,10 +515,7 @@ class CodeSessionsStore {
   }
 
   async deleteSession(id: string, forceDirty = false): Promise<void> {
-    await daemonClient.deleteCodeSession(
-      id,
-      forceDirty ? { forceDirty: true } : undefined,
-    );
+    await daemonClient.deleteCodeSession(id, forceDirty ? { forceDirty: true } : undefined);
     this.openSessionSeq.set(id, (this.openSessionSeq.get(id) ?? 0) + 1);
     this.inflightOpen.delete(id);
     this.sessions = this.sessions.filter((s) => s.id !== id);
@@ -551,10 +540,7 @@ class CodeSessionsStore {
         : nextCount === 0 && existing.runtimeState === 'waiting_approval'
           ? 'running'
           : existing.runtimeState;
-    if (
-      existing.pendingApprovalCount === nextCount &&
-      existing.runtimeState === nextRuntimeState
-    ) {
+    if (existing.pendingApprovalCount === nextCount && existing.runtimeState === nextRuntimeState) {
       return;
     }
     this.sessions = upsertCodeSessionInList(this.sessions, {
@@ -619,7 +605,10 @@ class CodeSessionsStore {
     return res;
   }
 
-  async refreshPrStatus(id: string, forceRefresh = false): Promise<CodeSessionPrStatusResponse | null> {
+  async refreshPrStatus(
+    id: string,
+    forceRefresh = false,
+  ): Promise<CodeSessionPrStatusResponse | null> {
     this.refreshingPrBySession = {
       ...this.refreshingPrBySession,
       [id]: true,

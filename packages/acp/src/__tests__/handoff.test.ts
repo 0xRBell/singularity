@@ -34,9 +34,7 @@ describe('Deterministic Session Handoff Context Pack', () => {
       conversationKind: 'direct_chat',
       conversationTitle: 'Architect',
       toProviderProfileName: 'Claude Work',
-      messages: [
-        makeMessage({ id: 'm1', contentMd: 'Current prompt' }),
-      ],
+      messages: [makeMessage({ id: 'm1', contentMd: 'Current prompt' })],
       excludeMessageIds: ['m1'],
     });
     expect(res).toBeNull();
@@ -116,9 +114,7 @@ describe('Deterministic Session Handoff Context Pack', () => {
               : { kind: 'bot', id: 'bot_coder', displayName: 'Coder' },
           contentMd: `Turn number ${i} discussing module ${i}.`,
           blocks:
-            i === 2
-              ? [{ kind: 'diff', path: 'src/early.ts', unifiedDiff: '+const a = 1;' }]
-              : [],
+            i === 2 ? [{ kind: 'diff', path: 'src/early.ts', unifiedDiff: '+const a = 1;' }] : [],
         }),
       );
     }
@@ -235,9 +231,7 @@ describe('Deterministic Session Handoff Context Pack', () => {
     expect(withOpen).not.toBeNull();
     expect(withOpen!.promptPrefix).toContain('Current open checklist (2/5 resolved):');
     expect(withOpen!.promptPrefix).toContain('- [~] Working step (in progress)');
-    expect(
-      withOpen!.promptPrefix.indexOf('Current open checklist (2/5 resolved):'),
-    ).toBeLessThan(
+    expect(withOpen!.promptPrefix.indexOf('Current open checklist (2/5 resolved):')).toBeLessThan(
       withOpen!.promptPrefix.indexOf('Recent conversation history (oldest to newest):'),
     );
 

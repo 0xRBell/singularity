@@ -19,7 +19,7 @@ import {
   type ReturnContext,
 } from '../workbench-state';
 
-export type { CodeInspectorTab, InspectorTab, MainView, ReturnContext };
+export type { ReturnContext };
 export type DaemonConnectionState = 'connecting' | 'locked' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
 
@@ -112,9 +112,7 @@ class UiStore {
   }
 
   toggleTheme(): void {
-    this.applyTheme(
-      this.theme === 'singularity-dark' ? 'singularity-light' : 'singularity-dark',
-    );
+    this.applyTheme(this.theme === 'singularity-dark' ? 'singularity-light' : 'singularity-dark');
   }
 
   setLeftRailTeamCollapsed(collapsed: boolean): void {
@@ -135,11 +133,7 @@ class UiStore {
   setProjectCollapsed(projectId: string, collapsed: boolean): void {
     if (!projectId) return;
     if (Boolean(this.collapsedProjects[projectId]) === collapsed) return;
-    this.collapsedProjects = setProjectCollapsedInMap(
-      this.collapsedProjects,
-      projectId,
-      collapsed,
-    );
+    this.collapsedProjects = setProjectCollapsedInMap(this.collapsedProjects, projectId, collapsed);
     if (typeof window !== 'undefined') {
       saveCollapsedProjects(window.localStorage, this.collapsedProjects);
     }
@@ -186,8 +180,7 @@ class UiStore {
       [conversationId]: {
         providerProfileId,
         modelId: prev?.providerProfileId === providerProfileId ? prev.modelId : null,
-        reasoningLevel:
-          prev?.providerProfileId === providerProfileId ? prev.reasoningLevel : null,
+        reasoningLevel: prev?.providerProfileId === providerProfileId ? prev.reasoningLevel : null,
       },
     };
   }
@@ -406,7 +399,10 @@ class UiStore {
     }
   }
 
-  closeCodeSessionTab(contextKey: string, codeSessionId: string): { nextCodeSessionId: string | null } {
+  closeCodeSessionTab(
+    contextKey: string,
+    codeSessionId: string,
+  ): { nextCodeSessionId: string | null } {
     const existing = this.openCodeSessionTabsByContext[contextKey] ?? [];
     const activeId = this.activeView === 'code_session' ? this.selectedCodeSessionId : null;
     const { nextTabs, nextActiveSessionId } = closeTabInList(existing, codeSessionId, activeId);

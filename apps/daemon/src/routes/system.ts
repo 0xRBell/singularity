@@ -49,9 +49,7 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       initialized: Boolean(ws?.initialized),
       workspaceId: ws?.id ?? null,
       storageAdapter: options.storage.kind,
-      ...(typeof options.buildMtimeMs === 'number'
-        ? { buildMtimeMs: options.buildMtimeMs }
-        : {}),
+      ...(typeof options.buildMtimeMs === 'number' ? { buildMtimeMs: options.buildMtimeMs } : {}),
     };
     return c.json(health);
   });
@@ -75,9 +73,7 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       ...(body.data.keepDaemonOnQuit !== undefined
         ? { keepDaemonOnQuit: body.data.keepDaemonOnQuit }
         : {}),
-      ...(body.data.launchAtLogin !== undefined
-        ? { launchAtLogin: body.data.launchAtLogin }
-        : {}),
+      ...(body.data.launchAtLogin !== undefined ? { launchAtLogin: body.data.launchAtLogin } : {}),
     });
 
     const workspace: Workspace = {
@@ -85,9 +81,7 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       name: body.data.name ?? existing?.name ?? 'Singularity',
       rootPath: resolvedRootPath,
       baseSystemPrompt:
-        body.data.baseSystemPrompt ??
-        existing?.baseSystemPrompt ??
-        DEFAULT_APP_BASE_PROMPT,
+        body.data.baseSystemPrompt ?? existing?.baseSystemPrompt ?? DEFAULT_APP_BASE_PROMPT,
       maxAutonomousHops: existing?.maxAutonomousHops ?? 6,
       isolationGlobalEnabled: existing?.isolationGlobalEnabled ?? true,
       settings: mergedSettings,
@@ -133,8 +127,7 @@ export function createSystemRoutes(options: SystemRoutesOptions): Hono<DaemonApp
       name: body.data.name ?? ws.name,
       baseSystemPrompt: body.data.baseSystemPrompt ?? ws.baseSystemPrompt,
       maxAutonomousHops: body.data.maxAutonomousHops ?? ws.maxAutonomousHops,
-      isolationGlobalEnabled:
-        body.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
+      isolationGlobalEnabled: body.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
       settings: body.data.settings
         ? WorkspaceSettingsSchema.parse({ ...ws.settings, ...body.data.settings })
         : ws.settings,

@@ -31,22 +31,13 @@
     validateComposerFiles,
     type ComposerAttachmentChip,
   } from '$lib/attachments';
-  import {
-    counterpartJumpTarget,
-    counterpartRowLabel,
-  } from '$lib/code-session-tree';
+  import { counterpartJumpTarget, counterpartRowLabel } from '$lib/code-session-tree';
   import { parseAgentWakeMessage } from '$lib/code-session-wakes';
-  import {
-    isStandaloneTreeContextKey,
-    resolveStandaloneTreeRootId,
-  } from '$lib/workbench-state';
+  import { isStandaloneTreeContextKey, resolveStandaloneTreeRootId } from '$lib/workbench-state';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractCodePromptHistory } from '$lib/prompt-history';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
-  import {
-    extractDirtyWorktrees,
-    extractLockConflict,
-  } from '$lib/stores/code-session-events';
+  import { extractDirtyWorktrees, extractLockConflict } from '$lib/stores/code-session-events';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
@@ -142,8 +133,7 @@
   let modelLabel = $derived.by(() => {
     if (!session.model) return null;
     return (
-      activeProfile?.modelCatalog?.models.find((m) => m.id === session.model)?.name ??
-      session.model
+      activeProfile?.modelCatalog?.models.find((m) => m.id === session.model)?.name ?? session.model
     );
   });
 
@@ -160,7 +150,7 @@
       dirtyDialog = null;
       pinnedToBottom = true;
       void codeSessionsStore.openSession(session.id).catch((err) => {
-        actionError = err instanceof Error ? err.message : 'Failed to load Code Session';
+        actionError = err instanceof Error ? err.message : 'Failed to load Agent';
       });
     }
   });
@@ -269,10 +259,7 @@
     for (const file of accepted) {
       const localId = `chip_${crypto.randomUUID()}`;
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
-      attachmentChips = [
-        ...attachmentChips,
-        { localId, file, status: 'uploading', previewUrl },
-      ];
+      attachmentChips = [...attachmentChips, { localId, file, status: 'uploading', previewUrl }];
       try {
         const attachment = await daemonClient.uploadCodeSessionAttachment(targetSessionId, file);
         if (session.id !== targetSessionId) {
@@ -342,7 +329,12 @@
   async function handleSend(): Promise<void> {
     const content = composerText.trim();
     const attachmentIds = composerAttachmentIds(attachmentChips);
-    if (!canSendComposerPayload(composerText, attachmentChips) || sending || isRunning || isArchived) {
+    if (
+      !canSendComposerPayload(composerText, attachmentChips) ||
+      sending ||
+      isRunning ||
+      isArchived
+    ) {
       return;
     }
     sending = true;
@@ -424,7 +416,7 @@
       if (dirty) {
         dirtyDialog = { action: 'archive', worktrees: dirty };
       } else {
-        actionError = formatError(err, 'Failed to archive Code Session');
+        actionError = formatError(err, 'Failed to archive Agent');
       }
     } finally {
       archiving = false;
@@ -438,7 +430,7 @@
     try {
       await codeSessionsStore.reopenSession(session.id);
     } catch (err) {
-      actionError = formatError(err, 'Failed to reopen Code Session');
+      actionError = formatError(err, 'Failed to reopen Agent');
     } finally {
       reopening = false;
     }
@@ -464,7 +456,7 @@
       if (dirty) {
         dirtyDialog = { action: 'delete', worktrees: dirty };
       } else {
-        actionError = formatError(err, 'Failed to delete Code Session');
+        actionError = formatError(err, 'Failed to delete Agent');
       }
     } finally {
       deleting = false;
@@ -487,8 +479,7 @@
   }
 
   let showStreamingBubble = $derived(
-    Boolean(activeStreaming) &&
-      !messages.some((m) => m.id === activeStreaming?.messageId),
+    Boolean(activeStreaming) && !messages.some((m) => m.id === activeStreaming?.messageId),
   );
 
   function closeSessionMenu(restoreFocus = false): void {
@@ -527,9 +518,7 @@
       : 'min-h-13'}"
   >
     {#if !embeddedInTabBar && !uiStore.leftRailOpen}
-      <div
-        class="shrink-0 {desktopBridge.hasMacInsetTitlebar ? 'w-48' : 'w-24'}"
-      ></div>
+      <div class="shrink-0 {desktopBridge.hasMacInsetTitlebar ? 'w-48' : 'w-24'}"></div>
     {/if}
     <div
       class="flex min-w-0 flex-1 items-center gap-2 {embeddedInTabBar
@@ -600,7 +589,9 @@
             <span class="truncate text-[14px] font-semibold tracking-tight text-base-content">
               {session.title}
             </span>
-            <Pencil class="h-3 w-3 shrink-0 text-base-content/40 opacity-0 transition-opacity group-hover:opacity-100" />
+            <Pencil
+              class="h-3 w-3 shrink-0 text-base-content/40 opacity-0 transition-opacity group-hover:opacity-100"
+            />
           </button>
         {/if}
 
@@ -808,7 +799,10 @@
               </div>
             {:else if msg.authorKind === 'bot_reply'}
               {@const replyBot = findBot(msg.authorId)}
-              <div class="flex items-start gap-3.5 select-text" data-testid="code-session-bot-reply">
+              <div
+                class="flex items-start gap-3.5 select-text"
+                data-testid="code-session-bot-reply"
+              >
                 <BotAvatar
                   avatar={replyBot?.avatar}
                   name={replyBot?.name ?? 'Bot'}
@@ -863,13 +857,17 @@
                 <div
                   class="rounded-2xl border border-base-content/8 bg-base-200/50 px-3.5 py-2.5 text-[12.5px] text-base-content/72 select-text"
                 >
-                  <div class="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-base-content/50 select-none">
+                  <div
+                    class="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-base-content/50 select-none"
+                  >
                     <span>System notice</span>
                     <span class="font-mono-tabular text-[10.5px] text-base-content/38">
                       {formatTime(msg.createdAt)}
                     </span>
                   </div>
-                  <div class="[&>div]:space-y-1.5 [&>div]:text-[12.5px] [&>div]:leading-[1.52] [&>div]:text-base-content/72">
+                  <div
+                    class="[&>div]:space-y-1.5 [&>div]:text-[12.5px] [&>div]:leading-[1.52] [&>div]:text-base-content/72"
+                  >
                     <MarkdownContent content={msg.contentMd} />
                   </div>
                 </div>
@@ -877,7 +875,9 @@
             {:else if msg.contentMd || drawerBlocks.length > 0 || msg.status === 'streaming' || msg.status === 'failed' || msg.status === 'interrupted'}
               <div class="min-w-0 select-text">
                 <div class="flex flex-wrap items-center gap-2 select-none">
-                  <span class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content">
+                  <span
+                    class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content"
+                  >
                     <ModelIcon
                       modelId={session.model}
                       modelName={modelLabel}
@@ -897,7 +897,10 @@
                       status: msg.status,
                       checklist: session.checklist,
                       pendingApprovalCount: pendingApprovals.length,
-                      startedAt: activeStreaming?.messageId === msg.id ? (activeStreaming.startedAt ?? msg.createdAt) : msg.createdAt,
+                      startedAt:
+                        activeStreaming?.messageId === msg.id
+                          ? (activeStreaming.startedAt ?? msg.createdAt)
+                          : msg.createdAt,
                     })}
                     <WorkingIndicator status={msgStatus} variant="dot" size="xs" />
                   {/if}
@@ -909,7 +912,9 @@
                   status={msg.status}
                   checklist={msg.status === 'streaming' ? session.checklist : null}
                   pendingApprovalCount={msg.status === 'streaming' ? pendingApprovals.length : 0}
-                  startedAt={activeStreaming?.messageId === msg.id ? (activeStreaming.startedAt ?? msg.createdAt) : msg.createdAt}
+                  startedAt={activeStreaming?.messageId === msg.id
+                    ? (activeStreaming.startedAt ?? msg.createdAt)
+                    : msg.createdAt}
                   resetKey={`${msg.id}:${msg.turnId ?? ''}`}
                 />
               </div>
@@ -920,7 +925,9 @@
         {#if showStreamingBubble && activeStreaming}
           <article class="min-w-0 select-text">
             <div class="flex items-center gap-2 select-none">
-              <span class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content">
+              <span
+                class="inline-flex items-center gap-1.5 text-[13px] font-semibold text-base-content"
+              >
                 <ModelIcon
                   modelId={session.model}
                   modelName={modelLabel}
@@ -963,9 +970,7 @@
           class="floating-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-base-content/8 bg-base-200/95 px-5 py-3.5"
         >
           <div class="min-w-0">
-            <div class="text-[13px] font-semibold text-base-content">
-              This Agent is archived
-            </div>
+            <div class="text-[13px] font-semibold text-base-content">This Agent is archived</div>
             <p class="mt-0.5 text-[12px] text-base-content/50">
               Reopen to restore the transcript and recreate managed Worktrees for existing branches.
             </p>
@@ -1000,7 +1005,7 @@
           bind:value={composerText}
           skills={availableSkills}
           mentionBots={workspaceStore.bots}
-          promptHistory={promptHistory}
+          {promptHistory}
           resetKey={session.id}
           placeholder={isRunning
             ? 'Turn is running — stop or wait to send another prompt...'
@@ -1119,7 +1124,9 @@
 
             <button
               type="button"
-              disabled={!canSendComposerPayload(composerText, attachmentChips) || sending || isRunning}
+              disabled={!canSendComposerPayload(composerText, attachmentChips) ||
+                sending ||
+                isRunning}
               onclick={handleSend}
               class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-content shadow-sm transition-all hover:brightness-110 disabled:bg-primary/22 disabled:text-primary/70 disabled:shadow-none"
               title={isRunning ? 'Wait for current turn to finish' : 'Send prompt'}
@@ -1165,9 +1172,9 @@
             Uncommitted changes in managed Worktrees
           </h3>
           <p class="mt-1 text-[12.5px] leading-relaxed text-base-content/65">
-            {dirtyDialog.action === 'delete' ? 'Deleting' : 'Archiving'} this Code Session will
-            remove the following managed Worktrees with uncommitted or untracked changes. Local
-            branches and pull requests are preserved.
+            {dirtyDialog.action === 'delete' ? 'Deleting' : 'Archiving'} this Agent will remove the following
+            managed Worktrees with uncommitted or untracked changes. Local branches and pull requests
+            are preserved.
           </p>
         </div>
       </div>

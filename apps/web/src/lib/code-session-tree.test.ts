@@ -157,9 +157,9 @@ describe('code session tree helpers', () => {
 
   it('rolls a parent glance up to a descendant Pull Request when the parent has none', () => {
     expect(parentGlancePullRequest(parent, [parent, child])?.number).toBe(7);
-    expect(treePullRequestBindings(parent, [parent, child]).map((binding) => binding.number)).toEqual([
-      7,
-    ]);
+    expect(
+      treePullRequestBindings(parent, [parent, child]).map((binding) => binding.number),
+    ).toEqual([7]);
   });
 
   it('shows an active child under the Project when its parent is archived', () => {
@@ -189,9 +189,9 @@ describe('code session tree helpers', () => {
         { title: 'tests', brief: brief(['src/api']) },
       ]),
     ).toEqual(['api and tests overlap on src/api']);
-    expect(parseSplitChildren({ children: [{ title: 'api', brief: brief(['src/api']) }] })).toHaveLength(
-      1,
-    );
+    expect(
+      parseSplitChildren({ children: [{ title: 'api', brief: brief(['src/api']) }] }),
+    ).toHaveLength(1);
     expect(clampCodeSpawnPause(0)).toBe(1);
     expect(clampCodeSpawnPause(8.4)).toBe(8);
     expect(clampCodeSpawnPause(140)).toBe(100);
@@ -320,16 +320,14 @@ describe('code session tree helpers', () => {
 
     expect(validateSplitSpecs([], { requireProject: true }).valid).toBe(false);
     expect(
-      validateSplitSpecs(
-        [{ title: 'No project', brief: brief(['src/a']) }],
-        { requireProject: true },
-      ).valid,
+      validateSplitSpecs([{ title: 'No project', brief: brief(['src/a']) }], {
+        requireProject: true,
+      }).valid,
     ).toBe(false);
     expect(
-      validateSplitSpecs(
-        [{ title: 'Child split', brief: brief(['src/a']) }],
-        { requireProject: false },
-      ).valid,
+      validateSplitSpecs([{ title: 'Child split', brief: brief(['src/a']) }], {
+        requireProject: false,
+      }).valid,
     ).toBe(true);
     expect(
       validateSplitSpecs(

@@ -50,8 +50,14 @@ function heicBrand(buf: Buffer): string | null {
 }
 
 function looksLikeSvg(text: string): boolean {
-  const trimmed = text.replace(/^\uFEFF/, '').trimStart().slice(0, 512).toLowerCase();
-  return trimmed.startsWith('<svg') || trimmed.includes('<svg') || trimmed.includes('image/svg+xml');
+  const trimmed = text
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .slice(0, 512)
+    .toLowerCase();
+  return (
+    trimmed.startsWith('<svg') || trimmed.includes('<svg') || trimmed.includes('image/svg+xml')
+  );
 }
 
 function decodeUtf8Strict(buf: Buffer): string | null {
@@ -86,6 +92,7 @@ function textMimeFromName(filename: string): { mimeType: string; extension: stri
 export function sanitizeAttachmentFilename(originalName: string, fallbackExt: string): string {
   const base = path.basename(originalName.replace(/\\/g, '/'));
   const cleaned = base
+    // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control characters from uploaded filenames
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[<>:"|?*]/g, '_')
     .replace(/^\.+$/, '')
@@ -142,7 +149,10 @@ export function validateAttachmentPayload(
 
   const text = decodeUtf8Strict(bytes);
   if (text === null) {
-    throw new AttachmentValidationError('Attachment must be a supported image, PDF, or UTF-8 text', 415);
+    throw new AttachmentValidationError(
+      'Attachment must be a supported image, PDF, or UTF-8 text',
+      415,
+    );
   }
   if (looksLikeSvg(text)) {
     throw new AttachmentValidationError('SVG Attachments are not allowed', 415);

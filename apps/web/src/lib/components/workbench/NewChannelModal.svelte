@@ -46,11 +46,7 @@
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     errorMsg = null;
-    const cleanTitle = title
-      .trim()
-      .replace(/^#+/, '')
-      .replace(/\s+/g, '-')
-      .toLowerCase();
+    const cleanTitle = title.trim().replace(/^#+/, '').replace(/\s+/g, '-').toLowerCase();
     if (!cleanTitle) {
       errorMsg = 'Enter a Channel name.';
       return;

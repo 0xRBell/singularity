@@ -88,10 +88,7 @@ export function createFileRoutes(options: FileRoutesOptions): Hono<DaemonAppEnv>
       return c.json(result);
     } catch (err) {
       const status = classifyFsErrorStatus(err);
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Failed to read file' },
-        status,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to read file' }, status);
     }
   });
 
@@ -109,10 +106,7 @@ export function createFileRoutes(options: FileRoutesOptions): Hono<DaemonAppEnv>
       return c.json(result);
     } catch (err) {
       const status = classifyFsErrorStatus(err);
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Failed to write file' },
-        status,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to write file' }, status);
     }
   });
 

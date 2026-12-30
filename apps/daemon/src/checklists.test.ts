@@ -192,9 +192,7 @@ function waitForWsEvent(
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
         reject(
-          new Error(
-            `Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`,
-          ),
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
         );
       }
     }, 15);
@@ -263,8 +261,7 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     const driverB = createScriptedDriver('mock-b', () => driverBHandler);
     const runtime: ProviderRuntimeAdapter = {
       listDrivers: () => [driverA, driverB],
-      getDriver: (id) =>
-        id === driverA.id ? driverA : id === driverB.id ? driverB : undefined,
+      getDriver: (id) => (id === driverA.id ? driverA : id === driverB.id ? driverB : undefined),
     };
 
     const secretStore = new InMemorySecretStore();
@@ -413,9 +410,13 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
 
-    const sendRes = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Authenticate and deploy',
-    });
+    const sendRes = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Authenticate and deploy',
+      },
+    );
 
     const convChecklistEvent = await waitForWsEvent(
       wsConn.events,
@@ -426,8 +427,7 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     await waitForWsEvent(
       wsConn.events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === sendRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === sendRes.turnId,
     );
 
     const convPayload = convChecklistEvent.payload as {
@@ -478,9 +478,14 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     expect(csPayload.checklist!.actorBotSlug).toBeNull();
 
     const detail = await api<GetCodeSessionResponse>('GET', `/api/v1/code-sessions/${csId}`);
-    expect(detail.codeSession.checklist?.items[0]!.title).not.toContain('sk-super-secret-value-999');
+    expect(detail.codeSession.checklist?.items[0]!.title).not.toContain(
+      'sk-super-secret-value-999',
+    );
 
-    const listed = await api<{ codeSessions: CodeSessionSummary[] }>('GET', '/api/v1/code-sessions');
+    const listed = await api<{ codeSessions: CodeSessionSummary[] }>(
+      'GET',
+      '/api/v1/code-sessions',
+    );
     const summary = listed.codeSessions.find((s) => s.id === csId);
     expect(summary?.checklist?.items).toHaveLength(2);
     expect(summary?.checklist?.items[0]!.title).not.toContain('sk-super-secret-value-999');
@@ -543,7 +548,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       wsConn.events,
       (e) =>
         e.type === 'conversation.checklist_updated' &&
-        (e.payload as { conversationId: string; checklist: Checklist | null }).conversationId === dm.id &&
+        (e.payload as { conversationId: string; checklist: Checklist | null }).conversationId ===
+          dm.id &&
         (e.payload as { checklist: Checklist | null }).checklist === null,
     );
     await waitForWsEvent(
@@ -584,9 +590,13 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'CS turn 2' });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const csT2 = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'Status?',
-    });
+    const csT2 = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'Status?',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
       (e) =>
@@ -604,14 +614,19 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Cleared' });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const csT3 = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'Clear checklist',
-    });
+    const csT3 = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'Clear checklist',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
       (e) =>
         e.type === 'code_session.checklist_updated' &&
-        (e.payload as { codeSessionId: string; checklist: Checklist | null }).codeSessionId === csId &&
+        (e.payload as { codeSessionId: string; checklist: Checklist | null }).codeSessionId ===
+          csId &&
         (e.payload as { checklist: Checklist | null }).checklist === null,
     );
     await waitForWsEvent(
@@ -664,7 +679,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       wsConn.events,
       (e) =>
         e.type === 'conversation.checklist_updated' &&
-        (e.payload as { conversationId: string; checklist: Checklist | null }).conversationId === dm.id &&
+        (e.payload as { conversationId: string; checklist: Checklist | null }).conversationId ===
+          dm.id &&
         (e.payload as { checklist: Checklist | null }).checklist === null,
     );
     await waitForWsEvent(
@@ -708,14 +724,19 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Fresh CS turn' });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const csT2 = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'New task',
-    });
+    const csT2 = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'New task',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
       (e) =>
         e.type === 'code_session.checklist_updated' &&
-        (e.payload as { codeSessionId: string; checklist: Checklist | null }).codeSessionId === csId &&
+        (e.payload as { codeSessionId: string; checklist: Checklist | null }).codeSessionId ===
+          csId &&
         (e.payload as { checklist: Checklist | null }).checklist === null,
     );
     await waitForWsEvent(
@@ -744,12 +765,17 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const compTurn = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Complete with in_progress',
-    });
+    const compTurn = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Complete with in_progress',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === compTurn.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === compTurn.turnId,
     );
     expect((await storage.repos.conversations.getById(dm.id))?.checklist?.items).toEqual([
       { title: 'Done step', status: 'completed' },
@@ -765,12 +791,17 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       });
       params.onEvent?.({ type: 'turn.failed', turnId: turnId ?? 't', error: 'Boom' });
     };
-    const failTurn = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Fail with in_progress',
-    });
+    const failTurn = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Fail with in_progress',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.failed' && (e.payload as { turnId: string }).turnId === failTurn.turnId,
+      (e) =>
+        e.type === 'turn.failed' && (e.payload as { turnId: string }).turnId === failTurn.turnId,
     );
     expect((await storage.repos.conversations.getById(dm.id))?.checklist?.items).toEqual([
       { title: 'Failing step', status: 'failed' },
@@ -791,14 +822,20 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       });
       params.onEvent?.({ type: 'turn.interrupted', turnId: turnId ?? 't', reason: 'cancelled' });
     };
-    const intTurn = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Cancel me',
-    });
+    const intTurn = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Cancel me',
+      },
+    );
     await enteredInterruptTurn.promise;
     await api('POST', `/api/v1/conversations/${dm.id}/turns/${intTurn.turnId}/cancel`);
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.interrupted' && (e.payload as { turnId: string }).turnId === intTurn.turnId,
+      (e) =>
+        e.type === 'turn.interrupted' &&
+        (e.payload as { turnId: string }).turnId === intTurn.turnId,
     );
     expect((await storage.repos.conversations.getById(dm.id))?.checklist?.items).toEqual([
       { title: 'Interrupted step', status: 'pending' },
@@ -835,8 +872,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
           wsConn!.events,
           (e) =>
             e.type === 'conversation.checklist_updated' &&
-            (e.payload as { conversationId: string; checklist: Checklist | null }).conversationId ===
-              channel.id &&
+            (e.payload as { conversationId: string; checklist: Checklist | null })
+              .conversationId === channel.id &&
             (e.payload as { checklist: Checklist | null }).checklist?.actorBotId === alphaBot.id,
         );
         params.onEvent?.({
@@ -872,27 +909,25 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     allowAlphaFail.resolve();
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.failed' && (e.payload as { turnId: string }).turnId === alphaTurn.turnId,
+      (e) =>
+        e.type === 'turn.failed' && (e.payload as { turnId: string }).turnId === alphaTurn.turnId,
     );
 
     // Beta's checklist MUST STILL be in_progress (not flipped to failed by Alpha!)
     const duringBeta = await storage.repos.conversations.getById(channel.id);
     expect(duringBeta?.checklist?.turnId).toBe(betaTurn.turnId);
     expect(duringBeta?.checklist?.actorBotSlug).toBe('beta');
-    expect(duringBeta?.checklist?.items).toEqual([
-      { title: 'Beta work', status: 'in_progress' },
-    ]);
+    expect(duringBeta?.checklist?.items).toEqual([{ title: 'Beta work', status: 'in_progress' }]);
 
     // Now let Beta finish -> Beta's item transitions to pending
     allowBetaFinish.resolve();
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === betaTurn.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === betaTurn.turnId,
     );
     const afterBeta = await storage.repos.conversations.getById(channel.id);
-    expect(afterBeta?.checklist?.items).toEqual([
-      { title: 'Beta work', status: 'pending' },
-    ]);
+    expect(afterBeta?.checklist?.items).toEqual([{ title: 'Beta work', status: 'pending' }]);
 
     // 5. Code Session completion, failure, and interruption finalization
     driverAHandler = async (_text, params, turnId) => {
@@ -912,7 +947,9 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     const csId = cs.codeSession.id;
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_completed' && (e.payload as { turnId: string }).turnId === cs.turnId,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === cs.turnId,
     );
     expect((await storage.repos.codeSessions.getById(csId))?.checklist?.items).toEqual([
       { title: 'CS complete step', status: 'pending' },
@@ -927,12 +964,18 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       });
       params.onEvent?.({ type: 'turn.failed', turnId: turnId ?? 't', error: 'CS boom' });
     };
-    const csFail = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'Fail now',
-    });
+    const csFail = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'Fail now',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_failed' && (e.payload as { turnId: string }).turnId === csFail.turnId,
+      (e) =>
+        e.type === 'code_session.turn_failed' &&
+        (e.payload as { turnId: string }).turnId === csFail.turnId,
     );
     expect((await storage.repos.codeSessions.getById(csId))?.checklist?.items).toEqual([
       { title: 'CS fail step', status: 'failed' },
@@ -953,9 +996,13 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       });
       params.onEvent?.({ type: 'turn.interrupted', turnId: turnId ?? 't', reason: 'cancelled' });
     };
-    const csStopTurn = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'Stop me',
-    });
+    const csStopTurn = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'Stop me',
+      },
+    );
     await csEntered.promise;
     await api('POST', `/api/v1/code-sessions/${csId}/stop`);
     await waitForWsEvent(
@@ -1007,7 +1054,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     ]);
 
     const checklistEventsBefore = wsConn.events.filter(
-      (e) => e.type === 'code_session.checklist_updated' || e.type === 'conversation.checklist_updated',
+      (e) =>
+        e.type === 'code_session.checklist_updated' || e.type === 'conversation.checklist_updated',
     ).length;
 
     // Now human @mentions @alpha inside the Code Session, and @alpha emits plan.updated AND steps: []
@@ -1049,7 +1097,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
 
     // ZERO checklist_updated WS events emitted during consult
     const checklistEventsAfter = wsConn.events.filter(
-      (e) => e.type === 'code_session.checklist_updated' || e.type === 'conversation.checklist_updated',
+      (e) =>
+        e.type === 'code_session.checklist_updated' || e.type === 'conversation.checklist_updated',
     ).length;
     expect(checklistEventsAfter).toBe(checklistEventsBefore);
   });
@@ -1161,16 +1210,25 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
           { title: 'Draft architecture', status: 'pending' },
         ],
       });
-      params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Requirements gathered.' });
+      params.onEvent?.({
+        type: 'message.delta',
+        turnId: turnId ?? 't',
+        delta: 'Requirements gathered.',
+      });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const convT1 = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Start planning',
-      providerProfileId: profileA.id,
-    });
+    const convT1 = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Start planning',
+        providerProfileId: profileA.id,
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convT1.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convT1.turnId,
     );
 
     let receivedConvHandoffPrompt = '';
@@ -1179,13 +1237,18 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Continuing on B' });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const convT2 = await api<{ turnId: string }>('POST', `/api/v1/conversations/${dm.id}/messages`, {
-      contentMd: 'Continue on provider B',
-      providerProfileId: profileB.id,
-    });
+    const convT2 = await api<{ turnId: string }>(
+      'POST',
+      `/api/v1/conversations/${dm.id}/messages`,
+      {
+        contentMd: 'Continue on provider B',
+        providerProfileId: profileB.id,
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convT2.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convT2.turnId,
     );
     expect(receivedConvHandoffPrompt).toContain('<session_handoff');
     expect(receivedConvHandoffPrompt).toContain('Current open checklist (1/2 resolved):');
@@ -1201,7 +1264,11 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
           { title: 'Implement fix', status: 'pending' },
         ],
       });
-      params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Ready to implement' });
+      params.onEvent?.({
+        type: 'message.delta',
+        turnId: turnId ?? 't',
+        delta: 'Ready to implement',
+      });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
     const cs = await api<CreateCodeSessionResponse>('POST', '/api/v1/code-sessions', {
@@ -1213,7 +1280,9 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     const csId = cs.codeSession.id;
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_completed' && (e.payload as { turnId: string }).turnId === cs.turnId,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === cs.turnId,
     );
 
     await api('PATCH', `/api/v1/code-sessions/${csId}`, {
@@ -1226,12 +1295,18 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       params.onEvent?.({ type: 'message.delta', turnId: turnId ?? 't', delta: 'Continued on B' });
       params.onEvent?.({ type: 'turn.completed', turnId: turnId ?? 't' });
     };
-    const csT2 = await api<SendCodeMessageResponse>('POST', `/api/v1/code-sessions/${csId}/messages`, {
-      contentMd: 'Finish the fix',
-    });
+    const csT2 = await api<SendCodeMessageResponse>(
+      'POST',
+      `/api/v1/code-sessions/${csId}/messages`,
+      {
+        contentMd: 'Finish the fix',
+      },
+    );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_completed' && (e.payload as { turnId: string }).turnId === csT2.turnId,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === csT2.turnId,
     );
     expect(receivedCsHandoffPrompt).toContain('<session_handoff');
     expect(receivedCsHandoffPrompt).toContain('Current open checklist (1/2 resolved):');
@@ -1250,7 +1325,9 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     });
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_completed' && (e.payload as { turnId: string }).turnId === cs.turnId,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === cs.turnId,
     );
 
     const now = new Date().toISOString();
@@ -1348,7 +1425,9 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     const csId = cs.codeSession.id;
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'code_session.turn_completed' && (e.payload as { turnId: string }).turnId === cs.turnId,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === cs.turnId,
     );
 
     await storage.repos.conversations.setChecklist(dm.id, sampleChecklist);
@@ -1554,8 +1633,7 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     await waitForWsEvent(
       wsConn.events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === convTurn.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convTurn.turnId,
     );
     expect((await storage.repos.conversations.getById(dm.id))?.checklist?.items).toEqual([
       { title: 'Step A', status: 'completed' },
@@ -1762,8 +1840,7 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     await waitForWsEvent(
       wsConn.events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === convTurn.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convTurn.turnId,
     );
 
     const patchedConv = await api<Conversation>('PATCH', `/api/v1/conversations/${dm.id}`, {
@@ -1806,9 +1883,13 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
         (e.payload as { turnId: string }).turnId === cs.turnId,
     );
 
-    const patchedCs = await api<UpdateCodeSessionResponse>('PATCH', `/api/v1/code-sessions/${csId}`, {
-      title: 'Renamed Code Session',
-    });
+    const patchedCs = await api<UpdateCodeSessionResponse>(
+      'PATCH',
+      `/api/v1/code-sessions/${csId}`,
+      {
+        title: 'Renamed Code Session',
+      },
+    );
     expect(patchedCs.codeSession.title).toBe('Renamed Code Session');
     expect(patchedCs.codeSession.checklist?.items).toEqual([
       { title: 'Inspect tests', status: 'completed' },
@@ -2063,7 +2144,8 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
     );
     await waitForWsEvent(
       wsConn.events,
-      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convRes.turnId,
+      (e) =>
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === convRes.turnId,
     );
     expect((await storage.repos.conversations.getById(dm.id))?.checklist?.items).toEqual([
       { title: 'Step A', status: 'completed' },

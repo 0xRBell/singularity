@@ -235,7 +235,11 @@ export interface InstalledPluginResult {
   resolvedSourceUri: string;
 }
 
-async function ensureLocalSymlink(pluginsDir: string, safeDirName: string, targetDir: string): Promise<void> {
+async function ensureLocalSymlink(
+  pluginsDir: string,
+  safeDirName: string,
+  targetDir: string,
+): Promise<void> {
   try {
     await fs.mkdir(pluginsDir, { recursive: true });
     const linkPath = path.join(pluginsDir, safeDirName);
@@ -295,10 +299,7 @@ export async function installPluginSource(
   }
 
   await fs.mkdir(input.pluginsDir, { recursive: true });
-  const stageDir = path.join(
-    input.pluginsDir,
-    `.staging-${crypto.randomBytes(6).toString('hex')}`,
-  );
+  const stageDir = path.join(input.pluginsDir, `.staging-${crypto.randomBytes(6).toString('hex')}`);
   try {
     await cloneGitRepo({
       sourceUri: effectiveUri,
@@ -417,7 +418,10 @@ export class LocalPluginWatcher {
   private readonly debounceMs: number;
 
   constructor(
-    private readonly onReload: (pluginKey: string, changedFile: string | null) => void | Promise<void>,
+    private readonly onReload: (
+      pluginKey: string,
+      changedFile: string | null,
+    ) => void | Promise<void>,
     opts?: { debounceMs?: number },
   ) {
     this.debounceMs = opts?.debounceMs ?? 150;
@@ -448,13 +452,9 @@ export class LocalPluginWatcher {
     };
 
     try {
-      const watcher = fsSync.watch(
-        resolved,
-        { recursive: true },
-        (_eventType, filename) => {
-          schedule(typeof filename === 'string' ? filename : null);
-        },
-      );
+      const watcher = fsSync.watch(resolved, { recursive: true }, (_eventType, filename) => {
+        schedule(typeof filename === 'string' ? filename : null);
+      });
       watcher.on('error', () => {
         // Ignore transient watch errors
       });

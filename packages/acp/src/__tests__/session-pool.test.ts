@@ -4,7 +4,9 @@ import type { AcpSessionHandle, ProviderDriver, SpawnSessionParams } from '../dr
 import { NoopIsolator } from '../isolator.js';
 import { makeSessionKey, SessionPool } from '../session-pool.js';
 
-function makeProfile(overrides: Partial<ProviderProfile> & { id: string; name: string }): ProviderProfile {
+function makeProfile(
+  overrides: Partial<ProviderProfile> & { id: string; name: string },
+): ProviderProfile {
   const now = new Date().toISOString();
   return {
     workspaceId: 'ws_1',

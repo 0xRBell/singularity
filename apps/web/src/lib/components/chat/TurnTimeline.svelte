@@ -87,8 +87,10 @@
   let compactionBlock = $derived(
     [...blocks]
       .reverse()
-      .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction') ??
-      null,
+      .find(
+        (block): block is Extract<MessageBlock, { kind: 'compaction' }> =>
+          block.kind === 'compaction',
+      ) ?? null,
   );
   let compactionBannerText = $derived.by(() => {
     if (!compactionBlock) return null;
@@ -254,7 +256,9 @@
               {#if isThoughtOpen}
                 <div class="mt-2 space-y-2 border-t border-base-content/6 pt-2">
                   {#each step.thoughts as thought, thoughtIdx (thoughtIdx)}
-                    <div class="whitespace-pre-wrap text-[12px] leading-relaxed italic text-base-content/60">
+                    <div
+                      class="whitespace-pre-wrap text-[12px] leading-relaxed italic text-base-content/60"
+                    >
                       {thought.text}
                     </div>
                   {/each}
@@ -295,15 +299,14 @@
               </div>
               {#if call.input !== undefined}
                 <pre
-                  class="font-mono-tabular mt-2 max-h-28 overflow-auto text-[11px] whitespace-pre-wrap break-all text-base-content/55"
-                >{typeof call.input === 'string'
+                  class="font-mono-tabular mt-2 max-h-28 overflow-auto text-[11px] whitespace-pre-wrap break-all text-base-content/55">{typeof call.input ===
+                  'string'
                     ? call.input
                     : JSON.stringify(call.input, null, 2)}</pre>
               {/if}
               {#if call.output}
                 <pre
-                  class="font-mono-tabular mt-2 max-h-36 overflow-auto border-t border-base-content/6 pt-2 text-[11px] whitespace-pre-wrap break-all text-base-content/85"
-                >{call.output}</pre>
+                  class="font-mono-tabular mt-2 max-h-36 overflow-auto border-t border-base-content/6 pt-2 text-[11px] whitespace-pre-wrap break-all text-base-content/85">{call.output}</pre>
               {/if}
             </div>
           {/each}
@@ -317,8 +320,7 @@
                 <span class="truncate">{diff.path}</span>
               </div>
               <pre
-                class="font-mono-tabular mt-2 max-h-52 overflow-auto text-[11px] leading-snug whitespace-pre"
-              >{#each diff.unifiedDiff.split('\n') as line, lineIdx (lineIdx)}<span
+                class="font-mono-tabular mt-2 max-h-52 overflow-auto text-[11px] leading-snug whitespace-pre">{#each diff.unifiedDiff.split('\n') as line, lineIdx (lineIdx)}<span
                     class="block {diffLineClass(line)}">{line}</span
                   >{/each}</pre>
             </div>
@@ -433,10 +435,7 @@
 
   {#if timeline.finalResponseMd}
     <div class={hasWorkRail ? 'mt-3' : 'mt-2'} data-testid="turn-final-response">
-      <MarkdownContent
-        content={timeline.finalResponseMd}
-        streaming={status === 'streaming'}
-      />
+      <MarkdownContent content={timeline.finalResponseMd} streaming={status === 'streaming'} />
     </div>
   {/if}
 

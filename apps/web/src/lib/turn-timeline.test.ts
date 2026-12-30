@@ -129,8 +129,20 @@ describe('buildTurnTimeline', () => {
       { kind: 'tool_call', callId: 's1', name: 'grep', status: 'completed' },
       { kind: 'tool_call', callId: 'e1', name: 'Edit', status: 'completed' },
       { kind: 'tool_call', callId: 'e2', name: 'Write', status: 'completed' },
-      { kind: 'tool_call', callId: 'b1', name: 'Bash', input: { command: 'pnpm build' }, status: 'completed' },
-      { kind: 'tool_call', callId: 'b2', name: 'bash', input: { command: 'pnpm test' }, status: 'completed' },
+      {
+        kind: 'tool_call',
+        callId: 'b1',
+        name: 'Bash',
+        input: { command: 'pnpm build' },
+        status: 'completed',
+      },
+      {
+        kind: 'tool_call',
+        callId: 'b2',
+        name: 'bash',
+        input: { command: 'pnpm test' },
+        status: 'completed',
+      },
       { kind: 'tool_call', callId: 'x1', name: 'custom_mcp_tool', status: 'completed' },
       { kind: 'text', text: 'All checks pass.' },
     ];
@@ -262,7 +274,13 @@ describe('buildTurnTimeline', () => {
     const model = buildTurnTimeline({
       blocks: [
         { kind: 'thought', text: 'Legacy thought' },
-        { kind: 'tool_call', callId: 'c1', name: 'read_file', input: { path: 'a.ts' }, status: 'completed' },
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          input: { path: 'a.ts' },
+          status: 'completed',
+        },
         { kind: 'diff', path: 'a.ts', unifiedDiff: '+line' },
       ],
       contentMd: 'Legacy final response markdown',
@@ -295,7 +313,13 @@ describe('buildTurnTimeline', () => {
   it('extracts legacy Error: suffix from contentMd on failed turns without error blocks', () => {
     const trailing = buildTurnTimeline({
       blocks: [
-        { kind: 'tool_call', callId: 'c1', name: 'read_file', input: { path: 'a.ts' }, status: 'completed' },
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          input: { path: 'a.ts' },
+          status: 'completed',
+        },
       ],
       contentMd: 'Partial progress before crash\n\nError: ACP subprocess exited (code 1)',
       status: 'failed',
@@ -329,7 +353,10 @@ describe('buildTurnTimeline', () => {
           kind: 'tool_call',
           callId: 'c1',
           name: 'run_command',
-          input: { command: 'pnpm --filter @singularity/desktop test -- --run src/renderer/src/lib/turn-timeline.test.ts' },
+          input: {
+            command:
+              'pnpm --filter @singularity/desktop test -- --run src/renderer/src/lib/turn-timeline.test.ts',
+          },
           status: 'running',
         },
       ],

@@ -39,10 +39,7 @@ export async function validateRoutineDefinition(
     const targetSlug = routine.trigger.slug;
     const existing = await storage.repos.routines.list(workspaceId);
     const conflict = existing.find(
-      (r) =>
-        r.id !== routine.id &&
-        r.trigger.kind === 'webhook' &&
-        r.trigger.slug === targetSlug,
+      (r) => r.id !== routine.id && r.trigger.kind === 'webhook' && r.trigger.slug === targetSlug,
     );
     if (conflict) {
       return `Webhook slug "${targetSlug}" is already used by Routine "${conflict.name}"`;
@@ -161,11 +158,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       updatedAt: now,
     };
 
-    const validationError = await validateRoutineDefinition(
-      options.storage,
-      workspaceId,
-      routine,
-    );
+    const validationError = await validateRoutineDefinition(options.storage, workspaceId, routine);
     if (validationError) {
       return c.json({ error: validationError }, 400);
     }
@@ -231,8 +224,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       retryPolicy: body.data.retryPolicy
         ? RoutineRetryPolicySchema.parse(body.data.retryPolicy)
         : existing.retryPolicy,
-      unattendedApprovalMode:
-        body.data.unattendedApprovalMode ?? existing.unattendedApprovalMode,
+      unattendedApprovalMode: body.data.unattendedApprovalMode ?? existing.unattendedApprovalMode,
       approvalTimeoutMs:
         body.data.approvalTimeoutMs !== undefined
           ? body.data.approvalTimeoutMs
@@ -241,11 +233,7 @@ export function createRoutineRoutes(options: RoutineRoutesOptions): Hono<DaemonA
       updatedAt: now,
     };
 
-    const validationError = await validateRoutineDefinition(
-      options.storage,
-      workspaceId,
-      updated,
-    );
+    const validationError = await validateRoutineDefinition(options.storage, workspaceId, updated);
     if (validationError) {
       return c.json({ error: validationError }, 400);
     }

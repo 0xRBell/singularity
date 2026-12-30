@@ -209,13 +209,10 @@ describe('ApprovalGate', () => {
       autonomyPolicy: { mode: 'workspace_auto' as const, rules: [] },
     };
     expect(
-      gate.evaluatePolicy(
-        wsAutoBot,
-        'shell',
-        { command: `cat "${brainNote}"` },
-        'Cat brain note',
-        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
-      ),
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: `cat "${brainNote}"` }, 'Cat brain note', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
     ).toBe('allow');
     expect(
       gate.evaluatePolicy(
@@ -227,13 +224,10 @@ describe('ApprovalGate', () => {
       ),
     ).toBe('allow');
     expect(
-      gate.evaluatePolicy(
-        wsAutoBot,
-        'shell',
-        { command: 'cat ~/.ssh/id_rsa' },
-        'Cat ssh key',
-        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
-      ),
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat ~/.ssh/id_rsa' }, 'Cat ssh key', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
     ).toBe('ask');
 
     // Code Session in both code_default (Supervised) and code_loose (Auto)
@@ -686,7 +680,11 @@ describe('ApprovalGate', () => {
       gate.evaluatePolicy(
         wsAutoBot,
         'mcp_tool',
-        { toolName: 'singularity-harness__read_text_file', readOnly: true, outsideWorkspace: false },
+        {
+          toolName: 'singularity-harness__read_text_file',
+          readOnly: true,
+          outsideWorkspace: false,
+        },
         'read_text_file',
         ctx,
       ),
@@ -775,10 +773,12 @@ describe('ApprovalGate', () => {
     // Safe read-only workspace shell commands auto-approve in workspace_auto
     expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls -la' }, '', ctx)).toBe('allow');
     expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'pwd' }, '', ctx)).toBe('allow');
-    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git status' }, '', ctx)).toBe('allow');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: "bash -lc 'ls -la'" }, '', ctx),
-    ).toBe('allow');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git status' }, '', ctx)).toBe(
+      'allow',
+    );
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: "bash -lc 'ls -la'" }, '', ctx)).toBe(
+      'allow',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat memory/notes.md' }, '', ctx),
     ).toBe('allow');
@@ -787,24 +787,30 @@ describe('ApprovalGate', () => {
     ).toBe('allow');
 
     // Mutating, chained, redirected, or escaping shell commands MUST still ask
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat /etc/passwd' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat /etc/passwd' }, '', ctx),
-    ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat ~/.singularity/daemon.token' }, '', ctx),
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'shell',
+        { command: 'cat ~/.singularity/daemon.token' },
+        '',
+        ctx,
+      ),
     ).toBe('ask');
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls ../other/private' }, '', ctx),
     ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls && rm -rf /' }, '', ctx),
-    ).toBe('ask');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls && rm -rf /' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat notes.md > out.txt' }, '', ctx),
     ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -delete' }, '', ctx),
-    ).toBe('ask');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -delete' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git branch -D main' }, '', ctx),
     ).toBe('ask');
@@ -1165,7 +1171,7 @@ describe('ApprovalGate', () => {
       'text = Path("$WT/apps/daemon/src/code/worktree-name.ts").read_text()',
       'for name in ["WORKTREE_NAME_ADJECTIVES", "WORKTREE_NAME_VERBS", "WORKTREE_NAME_NOUNS"]:',
       '    m = re.search(rf"export const {name} = \\[(.*?)\\] as const;", text, re.S)',
-      '    words = re.findall(r"\'([^\']+)\'", m.group(1))',
+      "    words = re.findall(r\"'([^']+)'\", m.group(1))",
       '    print(name, len(words), "unique", len(set(words)), "dupes", [w for w in words if words.count(w)>1])',
       '    bad = [w for w in words if not re.fullmatch(r"[a-z]+", w)]',
       '    print("  invalid", bad)',

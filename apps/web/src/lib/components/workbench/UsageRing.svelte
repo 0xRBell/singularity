@@ -10,14 +10,7 @@
     showValue?: boolean;
   }
 
-  let {
-    percent,
-    size = 44,
-    strokeWidth = 3.5,
-    tone,
-    label,
-    showValue = true,
-  }: Props = $props();
+  let { percent, size = 44, strokeWidth = 3.5, tone, label, showValue = true }: Props = $props();
 
   const clamped = $derived(Math.min(100, Math.max(0, Number.isFinite(percent) ? percent : 0)));
   const rounded = $derived(Math.round(clamped));

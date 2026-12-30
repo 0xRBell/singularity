@@ -71,9 +71,7 @@ export const botsTable = sqliteTable(
       .notNull()
       .default(false),
     autonomyPolicyJson: text('autonomy_policy_json').notNull(),
-    isolationEnabled: integer('isolation_enabled', { mode: 'boolean' })
-      .notNull()
-      .default(true),
+    isolationEnabled: integer('isolation_enabled', { mode: 'boolean' }).notNull().default(true),
     mcpOverridesJson: text('mcp_overrides_json').notNull(),
     skillOverridesJson: text('skill_overrides_json').notNull(),
     memorySettingsJson: text('memory_settings_json').notNull().default('{}'),
@@ -121,9 +119,7 @@ export const conversationMembersTable = sqliteTable(
     role: text('role').notNull(),
     joinedAt: text('joined_at').notNull(),
   },
-  (table) => [
-    primaryKey({ columns: [table.conversationId, table.actorKind, table.actorId] }),
-  ],
+  (table) => [primaryKey({ columns: [table.conversationId, table.actorKind, table.actorId] })],
 );
 
 export const messagesTable = sqliteTable(
@@ -398,7 +394,11 @@ export const codeSessionsTable = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('idx_code_sessions_workspace_status').on(table.workspaceId, table.status, table.updatedAt),
+    index('idx_code_sessions_workspace_status').on(
+      table.workspaceId,
+      table.status,
+      table.updatedAt,
+    ),
     index('idx_code_sessions_parent').on(table.parentCodeSessionId, table.createdAt),
   ],
 );
@@ -743,11 +743,7 @@ export const memoryGardenRunsTable = sqliteTable(
     finishedAt: text('finished_at'),
   },
   (table) => [
-    index('idx_memory_garden_runs_bot_started').on(
-      table.workspaceId,
-      table.botId,
-      table.startedAt,
-    ),
+    index('idx_memory_garden_runs_bot_started').on(table.workspaceId, table.botId, table.startedAt),
   ],
 );
 

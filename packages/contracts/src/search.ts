@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { RoutineTriggerKindSchema, ServiceRuntimeSchema, ServiceRuntimeStatusSchema } from './automation.js';
+import {
+  RoutineTriggerKindSchema,
+  ServiceRuntimeSchema,
+  ServiceRuntimeStatusSchema,
+} from './automation.js';
 import { BotAvatarSchema } from './bots.js';
 import { CodeSessionStatusSchema } from './code-sessions.js';
 import { ActorRefSchema } from './common.js';

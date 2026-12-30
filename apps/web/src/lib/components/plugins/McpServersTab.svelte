@@ -337,7 +337,9 @@
   {/if}
 
   {#if pluginsStore.userLayer?.enabled === false}
-    <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+    <div
+      class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6"
+    >
       User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled. Toggle it on in the
       header to discover read-only MCP Servers and Hooks.
     </div>
@@ -363,14 +365,14 @@
 
   {#if pendingUserItems.length > 0}
     <section class="space-y-3">
-      <div class="text-[12px] font-semibold text-base-content/80">
-        Pending User Layer Review
-      </div>
+      <div class="text-[12px] font-semibold text-base-content/80">Pending User Layer Review</div>
       {#each pendingUserItems as item (item.itemKey)}
         <CapabilityReviewCard
           review={item.review}
           mode="user_layer"
-          subtitle="Pending User Layer Review · {item.kind === 'hooks' ? 'Hooks' : 'MCP Server'} · {item.sourcePath}"
+          subtitle="Pending User Layer Review · {item.kind === 'hooks'
+            ? 'Hooks'
+            : 'MCP Server'} · {item.sourcePath}"
           installing={Boolean(busyUserItemKeys[item.itemKey])}
           onApprove={() => handleApproveUserItem(item)}
           onCancel={() => handleToggleUserItem(item, false)}
@@ -662,8 +664,9 @@
           User Layer MCP Servers &amp; Hooks (<span class="font-mono-tabular">~/.agents/</span>)
         </h3>
         <p class="mt-0.5 text-[12px] text-base-content/55">
-          Read-in-place definitions discovered from <span class="font-mono-tabular">~/.agents/</span>.
-          Toggle items on or off without modifying files on disk.
+          Read-in-place definitions discovered from <span class="font-mono-tabular">
+            ~/.agents/
+          </span>. Toggle items on or off without modifying files on disk.
         </p>
       </div>
       <div class="space-y-3">
@@ -730,7 +733,9 @@
     </div>
 
     {#if enabledServers.length === 0 || workspaceStore.bots.length === 0}
-      <div class="rounded-2xl bg-base-200/55 p-4 text-[12px] text-base-content/50 ring-1 ring-base-content/6">
+      <div
+        class="rounded-2xl bg-base-200/55 p-4 text-[12px] text-base-content/50 ring-1 ring-base-content/6"
+      >
         {#if enabledServers.length === 0}
           Enable at least one MCP Server above to configure per-Bot tool access.
         {:else}

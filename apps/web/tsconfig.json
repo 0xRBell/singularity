@@ -15,8 +15,5 @@
       "include": ["src/**/*"]
     }
   ],
-  "include": [
-    "src/**/*.ts",
-    "src/**/*.svelte"
-  ]
+  "include": ["src/**/*.ts", "src/**/*.svelte"]
 }

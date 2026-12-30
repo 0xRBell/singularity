@@ -81,14 +81,9 @@ export function parseDaemonCliArgs(
   };
 }
 
-export type ValidateBindHostResult =
-  | { ok: true; warning?: string }
-  | { ok: false; error: string };
+export type ValidateBindHostResult = { ok: true; warning?: string } | { ok: false; error: string };
 
-export function validateBindHost(
-  host: string,
-  allowNonLoopback: boolean,
-): ValidateBindHostResult {
+export function validateBindHost(host: string, allowNonLoopback: boolean): ValidateBindHostResult {
   if (isLoopbackHost(host)) {
     return { ok: true };
   }
@@ -147,8 +142,7 @@ export function openBrowserUrl(
 }
 
 async function main(): Promise<void> {
-  const internalRoot =
-    process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
+  const internalRoot = process.env.SINGULARITY_HOME ?? path.join(os.homedir(), '.singularity');
   await initAppInternalDirectory(internalRoot);
 
   const configPath = path.join(internalRoot, 'config.json');
@@ -243,9 +237,7 @@ async function main(): Promise<void> {
       );
     }
     if (recovery.parkedSessions > 0) {
-      console.log(
-        `[daemon] Parked ${recovery.parkedSessions} prior warm session(s) on boot.`,
-      );
+      console.log(`[daemon] Parked ${recovery.parkedSessions} prior warm session(s) on boot.`);
     }
     if (recovery.interruptedRoutineRuns > 0) {
       console.log(

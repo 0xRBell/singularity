@@ -46,10 +46,7 @@ export interface ResolveBotMcpServersResult {
   missingSecrets: Array<{ serverId: string; serverName: string; refs: string[] }>;
 }
 
-function registerLiteralValues(
-  record: Record<string, string>,
-  redactor?: SecretRedactor,
-): void {
+function registerLiteralValues(record: Record<string, string>, redactor?: SecretRedactor): void {
   if (!redactor) return;
   for (const rawValue of Object.values(record)) {
     if (rawValue.length > 0 && extractSecretRefs(rawValue).length === 0) {
@@ -76,11 +73,9 @@ async function resolveSingleMcpServer(params: {
   missingRefs: string[];
 }> {
   if (params.config.transport === 'stdio') {
-    const envRes = await resolveRecordSecretPlaceholders(
-      params.config.env,
-      params.secretStore,
-      { redactor: params.redactor },
-    );
+    const envRes = await resolveRecordSecretPlaceholders(params.config.env, params.secretStore, {
+      redactor: params.redactor,
+    });
     if (params.redactLiterals) {
       registerLiteralValues(params.config.env, params.redactor);
     }
@@ -151,9 +146,7 @@ async function resolveSingleMcpServer(params: {
 export async function resolveBotMcpServers(
   input: ResolveBotMcpServersInput,
 ): Promise<ResolveBotMcpServersResult> {
-  const enabledPluginIds = new Set(
-    input.plugins.filter((p) => p.enabled).map((p) => p.pluginId),
-  );
+  const enabledPluginIds = new Set(input.plugins.filter((p) => p.enabled).map((p) => p.pluginId));
   const proxyScriptPath = input.proxyScriptPath ?? resolveHttpMcpProxyPath();
 
   const resolvedServers: McpServerConfig[] = [];

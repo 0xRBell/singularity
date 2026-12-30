@@ -87,7 +87,12 @@ function makeSession(overrides: Partial<CodeSession> = {}): CodeSession {
   };
 }
 
-function makeEvent<T>(seq: number, type: WsEventEnvelope['type'], payload: T, ts = NOW): WsEventEnvelope<T> {
+function makeEvent<T>(
+  seq: number,
+  type: WsEventEnvelope['type'],
+  payload: T,
+  ts = NOW,
+): WsEventEnvelope<T> {
   return {
     seq,
     ts,
@@ -214,9 +219,9 @@ describe('applyCodeSessionWsEvent', () => {
 
     expect(next.projects.map((p) => p.id)).toEqual(['proj_2']);
     expect(next.sessions.map((s) => s.id)).toEqual(['cs_multi', 'cs_archived_no_mounts']);
-    expect(next.sessions.find((s) => s.id === 'cs_multi')?.mounts.map((m) => m.worktreeId)).toEqual([
-      'wt_2',
-    ]);
+    expect(next.sessions.find((s) => s.id === 'cs_multi')?.mounts.map((m) => m.worktreeId)).toEqual(
+      ['wt_2'],
+    );
     expect(next.messagesBySession['cs_exclusive']).toBeUndefined();
     expect(next.streamingBySession['cs_exclusive']).toBeUndefined();
     expect(next.prStatusBySession['cs_exclusive']).toBeUndefined();
@@ -515,9 +520,7 @@ describe('applyCodeSessionWsEvent', () => {
     expect(state.sessions[0]?.providerProfileId).toBe('prof_codex');
     expect(
       state.messagesBySession['cs_1']?.some((m) =>
-        m.blocks.some(
-          (b) => b.kind === 'handoff' && b.toProviderProfileName === 'Codex Work',
-        ),
+        m.blocks.some((b) => b.kind === 'handoff' && b.toProviderProfileName === 'Codex Work'),
       ),
     ).toBe(true);
 
@@ -834,7 +837,11 @@ describe('shouldShowApproveAlways', () => {
       shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'file_write' }),
     ).toBe(false);
     expect(
-      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'project_register' }),
+      shouldShowApproveAlways({
+        botId: 'bot_1',
+        codeSessionId: null,
+        category: 'project_register',
+      }),
     ).toBe(false);
     expect(
       shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'code_dispatch' }),
@@ -852,9 +859,9 @@ describe('shouldShowApproveAlways', () => {
   });
 
   it('keeps Approve Always on normal Bot approvals and inline Bot consults inside a Code Session', () => {
-    expect(shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'shell' })).toBe(
-      true,
-    );
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'shell' }),
+    ).toBe(true);
     expect(
       shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'mcp_tool' }),
     ).toBe(true);
@@ -1057,7 +1064,15 @@ describe('mergeCodeMessages', () => {
         id: 'msg_a',
         status: 'completed',
         contentMd: 'Finished output',
-        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'edit_file', status: 'completed', output: 'ok' }],
+        blocks: [
+          {
+            kind: 'tool_call',
+            callId: 'tc_1',
+            name: 'edit_file',
+            status: 'completed',
+            output: 'ok',
+          },
+        ],
       }),
     ];
     const fetched = [
@@ -1100,9 +1115,7 @@ describe('mergeCodeMessages', () => {
         id: 'msg_term',
         status: 'interrupted',
         contentMd: 'Working on it...',
-        blocks: [
-          { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'cancelled' },
-        ],
+        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'cancelled' }],
       }),
     ];
 

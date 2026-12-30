@@ -36,7 +36,11 @@ export interface DaemonLifecycleOptions {
   spawnImpl?: (
     command: string,
     args: string[],
-    options: { detached: boolean; stdio: 'ignore' | ['ignore', number, number]; env: NodeJS.ProcessEnv },
+    options: {
+      detached: boolean;
+      stdio: 'ignore' | ['ignore', number, number];
+      env: NodeJS.ProcessEnv;
+    },
   ) => SpawnedProcessLike;
   sleepImpl?: (ms: number) => Promise<void>;
   startupPollAttempts?: number;
@@ -85,7 +89,11 @@ export function resolveDaemonRuntime(params: {
           '/usr/local/bin',
         ]
       : platform === 'linux'
-        ? [path.join(os.homedir(), '.local', 'share', 'mise', 'shims'), '/usr/local/bin', '/usr/bin']
+        ? [
+            path.join(os.homedir(), '.local', 'share', 'mise', 'shims'),
+            '/usr/local/bin',
+            '/usr/bin',
+          ]
         : [];
 
   const seen = new Set<string>();

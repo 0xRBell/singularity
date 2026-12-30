@@ -129,9 +129,7 @@ const SHARED_PROCEDURE_SECTIONS = [
  * full prompt (Layers 1–4) and the stable prompt (Layers 1–3 + AGENTS.md) for
  * `.singularity-instructions.md` materialization.
  */
-export function composeSystemPromptParts(
-  input: ComposeSystemPromptInput,
-): ComposedSystemPrompt {
+export function composeSystemPromptParts(input: ComposeSystemPromptInput): ComposedSystemPrompt {
   const {
     workspace,
     bot,
@@ -153,21 +151,13 @@ export function composeSystemPromptParts(
 
   // Layer 1: Harness Preamble (non-editable, authoritative)
   const rootPath = workspace?.rootPath ?? '';
-  const botHomePath = rootPath
-    ? path.join(rootPath, 'bots', bot.slug)
-    : `bots/${bot.slug}`;
-  const botMemoryPath = rootPath
-    ? path.join(botHomePath, 'memory')
-    : `bots/${bot.slug}/memory`;
+  const botHomePath = rootPath ? path.join(rootPath, 'bots', bot.slug) : `bots/${bot.slug}`;
+  const botMemoryPath = rootPath ? path.join(botHomePath, 'memory') : `bots/${bot.slug}/memory`;
   const botArtifactsPath = rootPath
     ? path.join(botHomePath, 'artifacts')
     : `bots/${bot.slug}/artifacts`;
-  const botSkillsPath = rootPath
-    ? path.join(botHomePath, 'skills')
-    : `bots/${bot.slug}/skills`;
-  const botPrivatePath = rootPath
-    ? path.join(botHomePath, 'private')
-    : `bots/${bot.slug}/private`;
+  const botSkillsPath = rootPath ? path.join(botHomePath, 'skills') : `bots/${bot.slug}/skills`;
+  const botPrivatePath = rootPath ? path.join(botHomePath, 'private') : `bots/${bot.slug}/private`;
   const sharedPath = rootPath ? path.join(rootPath, 'shared') : 'shared';
   const servicesPath = rootPath ? path.join(rootPath, 'services') : 'services';
 
@@ -245,8 +235,7 @@ export function composeSystemPromptParts(
   }
 
   const allActivePeers = (peerBots ?? []).filter((b) => b.id !== bot.id && !b.archivedAt);
-  const isSharedSurface =
-    conversation?.kind === 'channel' || conversation?.kind === 'thread';
+  const isSharedSurface = conversation?.kind === 'channel' || conversation?.kind === 'thread';
   if (isSharedSurface && channelMemberBots !== undefined) {
     const surfaceLabel = conversation.kind === 'channel' ? 'Channel' : 'Thread';
     const memberPeers = channelMemberBots.filter((b) => b.id !== bot.id && !b.archivedAt);
@@ -281,9 +270,7 @@ export function composeSystemPromptParts(
     .map((f) => f.trim().replace(/^\/+/, ''))
     .filter((f) => f.length > 0 && !(trimmedMemoryIndex.length > 0 && f === 'MEMORY.md'));
   if (normalizedMemoryFiles.length > 0) {
-    dynamicLines.push(
-      `Bot Memory Files (in ${botMemoryPath}; read when relevant):`,
-    );
+    dynamicLines.push(`Bot Memory Files (in ${botMemoryPath}; read when relevant):`);
     for (const relFile of normalizedMemoryFiles) {
       dynamicLines.push(`- memory/${relFile}`);
     }
@@ -324,7 +311,10 @@ export function composeSystemPromptParts(
       }
       if (profile.models.length > 0) {
         const preview = profile.models.slice(0, 12).join(', ');
-        const suffix = profile.models.length > 12 ? `, … (+${profile.models.length - 12} more via list_providers)` : '';
+        const suffix =
+          profile.models.length > 12
+            ? `, … (+${profile.models.length - 12} more via list_providers)`
+            : '';
         details.push(`models: [${preview}${suffix}]`);
       }
       if (profile.reasoningLevels && profile.reasoningLevels.length > 0) {

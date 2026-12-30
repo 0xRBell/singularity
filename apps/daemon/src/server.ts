@@ -173,9 +173,7 @@ function buildDaemonContext(
     path.join(os.homedir(), '.singularity');
   const sessionCookies =
     options.sessionCookies ??
-    new SessionCookieManager(
-      options.auth.deriveSessionSigningKey?.() ?? crypto.randomBytes(32),
-    );
+    new SessionCookieManager(options.auth.deriveSessionSigningKey?.() ?? crypto.randomBytes(32));
   const bootstrapCodes = options.bootstrapCodes ?? new BootstrapCodeStore();
   const authRateLimiter = options.authRateLimiter ?? new AuthRateLimiter();
   const wsHub = new WsHub({ bufferSize: options.wsBufferSize });
@@ -358,13 +356,7 @@ function buildDaemonContext(
     fetchImpl: options.fetchImpl,
     onServiceEvent: async ({ workspaceId, serviceId, serviceSlug, eventType, payload }) => {
       if (!schedulerRef) return [];
-      return schedulerRef.emitServiceEvent(
-        workspaceId,
-        serviceId,
-        serviceSlug,
-        eventType,
-        payload,
-      );
+      return schedulerRef.emitServiceEvent(workspaceId, serviceId, serviceSlug, eventType, payload);
     },
   });
 
@@ -421,8 +413,7 @@ function buildDaemonContext(
 
   const attachmentSweeper = new AttachmentSweeper(options.storage);
 
-  const resolvedWebhookPort =
-    options.webhookPort ?? (options.port === 0 ? 0 : 43020);
+  const resolvedWebhookPort = options.webhookPort ?? (options.port === 0 ? 0 : 43020);
   // Isolated webhook listener strictly binds loopback 127.0.0.1 regardless of control-plane host
   const webhookServer = new WebhookReceiverServer({
     host: '127.0.0.1',
@@ -438,9 +429,7 @@ function buildDaemonContext(
   app.onError((err, c) => {
     const maybeStatus = (err as unknown as { status?: unknown }).status;
     const status =
-      typeof maybeStatus === 'number'
-        ? (maybeStatus as 400 | 401 | 403 | 404 | 409 | 500)
-        : 500;
+      typeof maybeStatus === 'number' ? (maybeStatus as 400 | 401 | 403 | 404 | 409 | 500) : 500;
     const message = err instanceof Error ? err.message : 'Internal Server Error';
     return c.json({ error: message }, status);
   });
@@ -856,9 +845,7 @@ export function createDaemonApp(options: DaemonServerOptions): Hono<DaemonAppEnv
   return createDaemonContext(options).app;
 }
 
-export async function startDaemonServer(
-  options: DaemonServerOptions,
-): Promise<RunningDaemon> {
+export async function startDaemonServer(options: DaemonServerOptions): Promise<RunningDaemon> {
   const host = options.host ?? '127.0.0.1';
   let boundPort = options.port;
   const {

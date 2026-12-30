@@ -15,11 +15,7 @@ import {
   previewPluginSource,
   updateGitPlugin,
 } from './installer.js';
-import {
-  buildCapabilityReview,
-  loadPluginFromDirectory,
-  parseMcpJsonSnippet,
-} from './loader.js';
+import { buildCapabilityReview, loadPluginFromDirectory, parseMcpJsonSnippet } from './loader.js';
 import { probeMcpServer, resolveBotMcpServers } from './mcp.js';
 import { readRulesDocument, resolveRulesPath, writeRulesDocument } from './rules.js';
 import { InMemorySecretStore, SecretRedactor } from './secrets.js';
@@ -203,13 +199,20 @@ describe('@singularity/plugins loader, capability review & installer', () => {
       JSON.stringify({
         mcpServers: {
           fs: { command: 'npx', args: ['-y', '@mcp/fs'], env: { ROOT: '/tmp' } },
-          linear: { url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer ${secret:LIN}' } },
+          linear: {
+            url: 'https://mcp.linear.app/mcp',
+            headers: { Authorization: 'Bearer ${secret:LIN}' },
+          },
         },
       }),
     );
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({ id: 'fs', transport: 'stdio', command: 'npx' });
-    expect(parsed[1]).toMatchObject({ id: 'linear', transport: 'http', url: 'https://mcp.linear.app/mcp' });
+    expect(parsed[1]).toMatchObject({
+      id: 'linear',
+      transport: 'http',
+      url: 'https://mcp.linear.app/mcp',
+    });
   });
 
   it('installs from local, git, and JSON catalog sources, supports explicit git update and local hot-reload watcher', async () => {
@@ -224,7 +227,9 @@ describe('@singularity/plugins loader, capability review & installer', () => {
       JSON.stringify({ id: 'acme.git-pack', name: 'Git Pack', version: '1.0.0' }),
     );
     await execFileAsync('git', ['init'], { cwd: gitSrcDir });
-    await execFileAsync('git', ['config', 'user.email', 'test@singularity.local'], { cwd: gitSrcDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@singularity.local'], {
+      cwd: gitSrcDir,
+    });
     await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: gitSrcDir });
     await execFileAsync('git', ['add', '.'], { cwd: gitSrcDir });
     await execFileAsync('git', ['commit', '-m', 'v1'], { cwd: gitSrcDir });
@@ -689,26 +694,38 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       `process.stdout.write(JSON.stringify({ action: 'deny', reason: 'Blocked by policy' }));`,
     );
 
-    await fs.writeFile(
-      path.join(pluginDir, 'hooks', 'hang.mjs'),
-      `setTimeout(() => {}, 10000);`,
-    );
+    await fs.writeFile(path.join(pluginDir, 'hooks', 'hang.mjs'), `setTimeout(() => {}, 10000);`);
 
     const runner = new HookRunner([
       {
         pluginId: 'p1',
         pluginRoot: pluginDir,
-        config: { event: 'before_turn', matcher: '*', command: './hooks/modify.mjs', timeoutMs: 2000 },
+        config: {
+          event: 'before_turn',
+          matcher: '*',
+          command: './hooks/modify.mjs',
+          timeoutMs: 2000,
+        },
       },
       {
         pluginId: 'p2',
         pluginRoot: pluginDir,
-        config: { event: 'before_tool', matcher: 'github__merge_*', command: './hooks/escalate.mjs', timeoutMs: 2000 },
+        config: {
+          event: 'before_tool',
+          matcher: 'github__merge_*',
+          command: './hooks/escalate.mjs',
+          timeoutMs: 2000,
+        },
       },
       {
         pluginId: 'p3',
         pluginRoot: pluginDir,
-        config: { event: 'before_tool', matcher: 'shell__rm*', command: './hooks/deny.mjs', timeoutMs: 2000 },
+        config: {
+          event: 'before_tool',
+          matcher: 'shell__rm*',
+          command: './hooks/deny.mjs',
+          timeoutMs: 2000,
+        },
       },
     ]);
 
@@ -752,9 +769,9 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
   it('rejects scope "user" in resolveRulesPath and writeRulesDocument as read-only', async () => {
     const wsRoot = await makeTempDir();
     expect(() => resolveRulesPath({ workspaceRoot: wsRoot, scope: 'user' })).toThrow(/read-only/i);
-    await expect(
-      readRulesDocument({ workspaceRoot: wsRoot, scope: 'user' }),
-    ).rejects.toThrow(/read-only/i);
+    await expect(readRulesDocument({ workspaceRoot: wsRoot, scope: 'user' })).rejects.toThrow(
+      /read-only/i,
+    );
     await expect(
       writeRulesDocument({ workspaceRoot: wsRoot, scope: 'user', content: '# Nope\n' }),
     ).rejects.toThrow(/read-only/i);
@@ -828,7 +845,11 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
     const userSkills = [
       { name: 's-bot', description: 'User direct', path: '/u/skills/s-bot/SKILL.md' },
       { name: 's-ws', description: 'User direct', path: '/u/skills/s-ws/SKILL.md' },
-      { name: 's-user-direct', description: 'User direct', path: '/u/skills/s-user-direct/SKILL.md' },
+      {
+        name: 's-user-direct',
+        description: 'User direct',
+        path: '/u/skills/s-user-direct/SKILL.md',
+      },
     ];
     const userPluginSkills = [
       {
@@ -852,7 +873,9 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       userSkills,
       userPluginSkills,
     });
-    expect(active.map((s) => `${s.name}:${s.sourceLayer}:${s.enabled}:${s.pluginId ?? ''}`)).toEqual([
+    expect(
+      active.map((s) => `${s.name}:${s.sourceLayer}:${s.enabled}:${s.pluginId ?? ''}`),
+    ).toEqual([
       's-bot:bot:true:',
       's-ws:workspace:true:',
       's-user-direct:user:false:',
@@ -868,13 +891,9 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       userPluginSkills,
       includeShadowed: true,
     });
-    const shadowedDirectByBot = all.find(
-      (s) => s.name === 's-bot' && s.sourceLayer === 'user',
-    );
+    const shadowedDirectByBot = all.find((s) => s.name === 's-bot' && s.sourceLayer === 'user');
     expect(shadowedDirectByBot?.shadowedBy).toBe('bot');
-    const shadowedDirectByWs = all.find(
-      (s) => s.name === 's-ws' && s.sourceLayer === 'user',
-    );
+    const shadowedDirectByWs = all.find((s) => s.name === 's-ws' && s.sourceLayer === 'user');
     expect(shadowedDirectByWs?.shadowedBy).toBe('workspace');
     const shadowedUserPluginByDirect = all.find(
       (s) => s.name === 's-user-direct' && s.pluginId === 'user.p1',
@@ -932,7 +951,9 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
     ]);
     expect(normal.document.content).toContain('# Global Rules');
     expect(normal.document.content).toContain('### rules/01-first.md\n\nRule one.');
-    expect(normal.document.content).toContain('### rules/04-plain.md\n\nPlain rule without frontmatter.');
+    expect(normal.document.content).toContain(
+      '### rules/04-plain.md\n\nPlain rule without frontmatter.',
+    );
     expect(normal.document.content).not.toContain('Should be skipped');
     expect(normal.document.content).not.toContain('Also skipped');
     expect(normal.document.content).not.toContain('Hidden dotfile');
@@ -1055,7 +1076,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
     const hookBase = computeExecutableDigest({
       kind: 'hooks',
       hooks: [
-        { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+        {
+          event: 'before_tool',
+          matcher: 'gh__*',
+          command: './a.mjs',
+          timeoutMs: 3000,
+          failMode: 'fail_closed',
+        },
         { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
       ],
     });
@@ -1063,7 +1090,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       kind: 'hooks',
       hooks: [
         { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
-        { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+        {
+          event: 'before_tool',
+          matcher: 'gh__*',
+          command: './a.mjs',
+          timeoutMs: 3000,
+          failMode: 'fail_closed',
+        },
       ],
     });
     expect(hookBase).toBe(hookReordered);
@@ -1072,7 +1105,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       computeExecutableDigest({
         kind: 'hooks',
         hooks: [
-          { event: 'before_tool', matcher: 'other__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_closed' },
+          {
+            event: 'before_tool',
+            matcher: 'other__*',
+            command: './a.mjs',
+            timeoutMs: 3000,
+            failMode: 'fail_closed',
+          },
           { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
         ],
       }),
@@ -1081,7 +1120,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       computeExecutableDigest({
         kind: 'hooks',
         hooks: [
-          { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 4000, failMode: 'fail_closed' },
+          {
+            event: 'before_tool',
+            matcher: 'gh__*',
+            command: './a.mjs',
+            timeoutMs: 4000,
+            failMode: 'fail_closed',
+          },
           { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
         ],
       }),
@@ -1090,7 +1135,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       computeExecutableDigest({
         kind: 'hooks',
         hooks: [
-          { event: 'before_tool', matcher: 'gh__*', command: './a.mjs', timeoutMs: 3000, failMode: 'fail_open' },
+          {
+            event: 'before_tool',
+            matcher: 'gh__*',
+            command: './a.mjs',
+            timeoutMs: 3000,
+            failMode: 'fail_open',
+          },
           { event: 'after_turn', command: './b.mjs', timeoutMs: 5000 },
         ],
       }),
@@ -1166,7 +1217,10 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       JSON.stringify({
         mcpServers: {
           shared: { command: 'node', args: ['./secondary.mjs'] },
-          'alt-only': { url: 'https://mcp.alt.example/mcp', headers: { Authorization: 'Bearer tok-alt-999' } },
+          'alt-only': {
+            url: 'https://mcp.alt.example/mcp',
+            headers: { Authorization: 'Bearer tok-alt-999' },
+          },
         },
       }),
     );
@@ -1234,8 +1288,12 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
     expect(serializedSummary).not.toContain('bundle-raw-secret-456');
 
     const sharedItem = pendingScan.summary.executables.find((e) => e.itemKey === 'mcp:shared');
-    const wsShadowItem = pendingScan.summary.executables.find((e) => e.itemKey === 'mcp:wsColliding');
-    const bundleItem = pendingScan.summary.executables.find((e) => e.itemKey === 'plugin:my-bundle');
+    const wsShadowItem = pendingScan.summary.executables.find(
+      (e) => e.itemKey === 'mcp:wsColliding',
+    );
+    const bundleItem = pendingScan.summary.executables.find(
+      (e) => e.itemKey === 'plugin:my-bundle',
+    );
     expect(sharedItem?.status).toBe('pending_review');
     expect(wsShadowItem?.shadowedBy).toBe('workspace');
     expect(bundleItem?.status).toBe('pending_review');
@@ -1246,7 +1304,10 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       JSON.stringify({
         hooks: {
           PreToolUse: [
-            { matcher: 'bash', hooks: [{ type: 'command', command: './hooks/check.mjs', timeout: 2 }] },
+            {
+              matcher: 'bash',
+              hooks: [{ type: 'command', command: './hooks/check.mjs', timeout: 2 }],
+            },
           ],
         },
       }),
@@ -1366,7 +1427,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
         workspaceId: 'ws_1',
         pluginId: 'acme.pack',
         name: 'Installed Linear',
-        config: { id: 'linear', transport: 'stdio', command: 'installed-linear', args: [], env: {} },
+        config: {
+          id: 'linear',
+          transport: 'stdio',
+          command: 'installed-linear',
+          args: [],
+          env: {},
+        },
         enabled: true,
         lastHealth: null,
         createdAt: now,
@@ -1377,7 +1444,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
         workspaceId: 'ws_1',
         pluginId: 'acme.pack',
         name: 'Installed Only',
-        config: { id: 'only-plugin', transport: 'stdio', command: 'only-plugin-cmd', args: [], env: {} },
+        config: {
+          id: 'only-plugin',
+          transport: 'stdio',
+          command: 'only-plugin-cmd',
+          args: [],
+          env: {},
+        },
         enabled: true,
         lastHealth: null,
         createdAt: now,
@@ -1440,7 +1513,13 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
           itemKey: 'plugin:p1',
           sourcePath: '/u/plugins/p1',
           source: 'user_plugin',
-          config: { id: 'slack', transport: 'stdio', command: 'user-plugin-slack', args: [], env: {} },
+          config: {
+            id: 'slack',
+            transport: 'stdio',
+            command: 'user-plugin-slack',
+            args: [],
+            env: {},
+          },
         },
         {
           itemKey: 'plugin:p1',

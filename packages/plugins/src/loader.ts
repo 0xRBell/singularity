@@ -118,8 +118,7 @@ export function parseMcpJsonSnippet(input: string | ImportMcpJsonInput): McpServ
   const configs: McpServerConfig[] = [];
 
   for (const [id, entry] of Object.entries(parsed.mcpServers)) {
-    const inferredTransport =
-      entry.transport ?? (entry.url && !entry.command ? 'http' : 'stdio');
+    const inferredTransport = entry.transport ?? (entry.url && !entry.command ? 'http' : 'stdio');
 
     if (inferredTransport === 'http') {
       if (!entry.url) {
@@ -236,10 +235,7 @@ async function discoverRelativeSkillFolders(
   opts?: LoadPluginOptions,
 ): Promise<string[]> {
   const skillPaths: string[] = [];
-  const candidates = [
-    path.join(pluginDir, 'skills'),
-    path.join(pluginDir, '.agents', 'skills'),
-  ];
+  const candidates = [path.join(pluginDir, 'skills'), path.join(pluginDir, '.agents', 'skills')];
 
   for (const base of candidates) {
     if (!(await dirExists(base, opts))) continue;
@@ -393,8 +389,7 @@ export async function loadPluginFromDirectory(
       typeof rawMeta.version === 'string' && rawMeta.version.trim()
         ? rawMeta.version.trim()
         : '0.1.0';
-    const description =
-      typeof rawMeta.description === 'string' ? rawMeta.description.trim() : '';
+    const description = typeof rawMeta.description === 'string' ? rawMeta.description.trim() : '';
 
     const mcpServers = mcpJsonPath
       ? parseMcpJsonSnippet(await fs.readFile(mcpJsonPath, 'utf8'))
@@ -421,9 +416,7 @@ export async function loadPluginFromDirectory(
     });
 
     const format: PluginFormat =
-      hasAgentsManifest || (hasAgentsDir && !hasClaudeManifest)
-        ? 'agents-compat'
-        : 'claude-compat';
+      hasAgentsManifest || (hasAgentsDir && !hasClaudeManifest) ? 'agents-compat' : 'claude-compat';
 
     return {
       manifest,

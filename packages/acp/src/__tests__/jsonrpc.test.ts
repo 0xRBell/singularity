@@ -1,10 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import {
-  JsonRpcLocalError,
-  JsonRpcRemoteError,
-  JsonRpcStdioTransport,
-} from '../jsonrpc.js';
+import { JsonRpcLocalError, JsonRpcRemoteError, JsonRpcStdioTransport } from '../jsonrpc.js';
 import { JSON_RPC_ERROR_CODES } from '../protocol.js';
 
 function createPair() {
@@ -50,9 +46,7 @@ describe('JsonRpcStdioTransport', () => {
     serverToClient.write(
       `${JSON.stringify({ jsonrpc: '2.0', method: 'log', params: { msg: 'hi' } })}\n`,
     );
-    serverToClient.write(
-      `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } })}\n`,
-    );
+    serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } })}\n`);
 
     await expect(p1).resolves.toEqual({ ok: true });
     expect(diagnostics).toEqual(['not json noise']);
@@ -94,15 +88,9 @@ describe('JsonRpcStdioTransport', () => {
       throw new JsonRpcLocalError(JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND, `nope: ${method}`);
     });
 
-    serverToClient.write(
-      `${JSON.stringify({ jsonrpc: '2.0', id: 'a', method: 'ok' })}\n`,
-    );
-    serverToClient.write(
-      `${JSON.stringify({ jsonrpc: '2.0', id: 'b', method: 'bad_params' })}\n`,
-    );
-    serverToClient.write(
-      `${JSON.stringify({ jsonrpc: '2.0', id: 'c', method: 'missing' })}\n`,
-    );
+    serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'a', method: 'ok' })}\n`);
+    serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'b', method: 'bad_params' })}\n`);
+    serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'c', method: 'missing' })}\n`);
 
     await new Promise((r) => setTimeout(r, 25));
     const responses = sentLines.map((l) => JSON.parse(l));
@@ -118,9 +106,9 @@ describe('JsonRpcStdioTransport', () => {
   it('rejects requests on timeout, abort, and transport close with reason', async () => {
     const { transport } = createPair();
 
-    await expect(
-      transport.request('slow', undefined, { timeoutMs: 25 }),
-    ).rejects.toThrow(/timed out/);
+    await expect(transport.request('slow', undefined, { timeoutMs: 25 })).rejects.toThrow(
+      /timed out/,
+    );
 
     const ac = new AbortController();
     const abortedReq = transport.request('abortable', undefined, { signal: ac.signal });

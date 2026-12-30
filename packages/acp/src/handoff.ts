@@ -14,11 +14,7 @@ export const DEFAULT_ROTATION_HANDOFF_MAX_CHARS = 6_000;
 export const DEFAULT_ROUTINE_CONTEXT_MAX_CHARS = 3_000;
 
 export type HandoffReason =
-  | 'provider_switch'
-  | 'rehydrate'
-  | 'resume'
-  | 'session_rotation'
-  | 'routine_context';
+  'provider_switch' | 'rehydrate' | 'resume' | 'session_rotation' | 'routine_context';
 
 export interface HandoffContextPackInput {
   botSlug: string;
@@ -56,10 +52,7 @@ function truncateLine(text: string, maxLen: number): string {
   return `${singleLine.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
 }
 
-function formatActorLabel(
-  msg: Message,
-  botSlugById?: Record<string, string>,
-): string {
+function formatActorLabel(msg: Message, botSlugById?: Record<string, string>): string {
   if (msg.actor.kind === 'human') return '[Human]';
   if (msg.actor.kind === 'bot') {
     const slug = botSlugById?.[msg.actor.id];
@@ -85,9 +78,7 @@ function summarizeBlocksForHandoff(blocks: MessageBlock[]): string[] {
       notes.push(`tool ${block.name} (${block.status})${outputSnippet}`);
     } else if (block.kind === 'delegation') {
       const summary = block.summary ? `: ${truncateLine(block.summary, 140)}` : '';
-      notes.push(
-        `delegated to @${block.targetBotSlug} (${block.status})${summary}`,
-      );
+      notes.push(`delegated to @${block.targetBotSlug} (${block.status})${summary}`);
     }
   }
 
@@ -98,10 +89,7 @@ function summarizeBlocksForHandoff(blocks: MessageBlock[]): string[] {
   return notes;
 }
 
-function formatMessageEntry(
-  msg: Message,
-  botSlugById?: Record<string, string>,
-): string | null {
+function formatMessageEntry(msg: Message, botSlugById?: Record<string, string>): string | null {
   const label = formatActorLabel(msg, botSlugById);
   const content = msg.contentMd.trim();
   const blockNotes = summarizeBlocksForHandoff(msg.blocks);
@@ -153,9 +141,7 @@ function buildOlderHistorySummary(
   }
 
   const firstMsg = olderMessages.find((m) => m.contentMd.trim().length > 0);
-  const lastOlderMsg = [...olderMessages]
-    .reverse()
-    .find((m) => m.contentMd.trim().length > 0);
+  const lastOlderMsg = [...olderMessages].reverse().find((m) => m.contentMd.trim().length > 0);
 
   const lines: string[] = [
     `Earlier history summary (${olderMessages.length} older message${olderMessages.length === 1 ? '' : 's'}):`,
@@ -223,9 +209,7 @@ function formatChecklistItemLine(item: ChecklistItem): string {
  * Formats an open Checklist compactly for Session Handoff context injection.
  * Returns `null` if the checklist is missing, empty, or already fully resolved.
  */
-export function formatChecklistForHandoff(
-  checklist: Checklist | null | undefined,
-): string | null {
+export function formatChecklistForHandoff(checklist: Checklist | null | undefined): string | null {
   if (!checklist || checklist.items.length === 0 || isChecklistResolved(checklist)) {
     return null;
   }
@@ -253,9 +237,7 @@ export function buildHandoffContextPack(
   const eligible = input.messages.filter((msg) => {
     if (excludeSet.has(msg.id)) return false;
     return (
-      msg.contentMd.trim().length > 0 ||
-      msg.blocks.length > 0 ||
-      (msg.attachments?.length ?? 0) > 0
+      msg.contentMd.trim().length > 0 || msg.blocks.length > 0 || (msg.attachments?.length ?? 0) > 0
     );
   });
 

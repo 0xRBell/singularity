@@ -140,10 +140,7 @@ export function resolveConversationAttachmentPath(
     paths.conversationsDir,
     path.join(paths.conversationsDir, conversationId, 'attachments', attachmentId, filename),
   );
-  const relativePath = path
-    .relative(paths.rootPath, absolutePath)
-    .split(path.sep)
-    .join('/');
+  const relativePath = path.relative(paths.rootPath, absolutePath).split(path.sep).join('/');
   return { absolutePath, relativePath };
 }
 
@@ -164,10 +161,7 @@ export function resolveCodeSessionAttachmentPath(
     paths.codeSessionsDir,
     path.join(paths.codeSessionsDir, codeSessionId, 'attachments', attachmentId, filename),
   );
-  const relativePath = path
-    .relative(paths.rootPath, absolutePath)
-    .split(path.sep)
-    .join('/');
+  const relativePath = path.relative(paths.rootPath, absolutePath).split(path.sep).join('/');
   return { absolutePath, relativePath };
 }
 
@@ -188,10 +182,7 @@ export function resolveCodeSessionDraftAttachmentPath(
     paths.codeSessionsDir,
     path.join(paths.codeSessionsDir, '_drafts', draftKey, 'attachments', attachmentId, filename),
   );
-  const relativePath = path
-    .relative(paths.rootPath, absolutePath)
-    .split(path.sep)
-    .join('/');
+  const relativePath = path.relative(paths.rootPath, absolutePath).split(path.sep).join('/');
   return { absolutePath, relativePath };
 }
 
@@ -210,10 +201,7 @@ export function resolveBotWorkspacePaths(
   }
 
   const wsPaths = resolveWorkspacePaths(workspaceRoot);
-  const botHomeDir = assertPathWithin(
-    wsPaths.botsDir,
-    path.join(wsPaths.botsDir, parsedSlug.data),
-  );
+  const botHomeDir = assertPathWithin(wsPaths.botsDir, path.join(wsPaths.botsDir, parsedSlug.data));
 
   return {
     botHomeDir,
@@ -243,9 +231,7 @@ export function resolveAppInternalPaths(appInternalRoot: string): AppInternalPat
 /**
  * Scaffolds the visible Workspace directory (`~/Singularity/{shared,bots,services}`).
  */
-export async function initWorkspaceFilesystem(
-  rootPath: string,
-): Promise<WorkspaceFilesystemPaths> {
+export async function initWorkspaceFilesystem(rootPath: string): Promise<WorkspaceFilesystemPaths> {
   const paths = resolveWorkspacePaths(rootPath);
 
   await Promise.all([
@@ -282,9 +268,7 @@ export async function initBotHomeDirectory(
 /**
  * Scaffolds the internal daemon directory (`~/.singularity/{logs,plugins,run}`).
  */
-export async function initAppInternalDirectory(
-  appInternalRoot: string,
-): Promise<AppInternalPaths> {
+export async function initAppInternalDirectory(appInternalRoot: string): Promise<AppInternalPaths> {
   const paths = resolveAppInternalPaths(appInternalRoot);
 
   await fs.mkdir(paths.appInternalRoot, { recursive: true, mode: 0o700 });
@@ -405,9 +389,7 @@ export function resolveWorkspaceRelativePath(
   }
 
   const candidate =
-    trimmed === '' || trimmed === '.'
-      ? resolvedRoot
-      : path.resolve(resolvedRoot, trimmed);
+    trimmed === '' || trimmed === '.' ? resolvedRoot : path.resolve(resolvedRoot, trimmed);
   const canonicalCandidate = resolveCanonicalPath(candidate);
 
   if (!isWithinOrEqual(resolvedRoot, canonicalCandidate)) {
@@ -443,11 +425,7 @@ export async function listWorkspaceTree(
     throw new Error(`Path "${relativePath}" is not a directory`);
   }
 
-  const walk = async (
-    dirAbs: string,
-    dirRel: string,
-    depth: number,
-  ): Promise<FileTreeEntry[]> => {
+  const walk = async (dirAbs: string, dirRel: string, depth: number): Promise<FileTreeEntry[]> => {
     const dirents = await fs.readdir(dirAbs, { withFileTypes: true });
     const entries: FileTreeEntry[] = [];
 
@@ -481,8 +459,7 @@ export async function listWorkspaceTree(
       const isPrivate = apparentClass.isPrivate || canonicalClass.isPrivate;
 
       if (entryStat.isDirectory()) {
-        const children =
-          depth < maxDepth ? await walk(entryReal, entryRel, depth + 1) : undefined;
+        const children = depth < maxDepth ? await walk(entryReal, entryRel, depth + 1) : undefined;
         entries.push({
           name: dirent.name,
           path: entryRel,
@@ -595,14 +572,12 @@ export async function writeWorkspaceFile(
       throw new Error(`Path "${relativePath}" is a directory`);
     }
   } catch (err) {
-    if (
-      !(
-        err &&
-        typeof err === 'object' &&
-        'code' in err &&
-        (err as { code?: string }).code === 'ENOENT'
-      )
-    ) {
+    if (!(
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: string }).code === 'ENOENT'
+    )) {
       throw err;
     }
   }
@@ -619,7 +594,13 @@ export async function writeWorkspaceFile(
   };
 }
 
-const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', '.pnpm-store', '.venv', '__pycache__']);
+const IGNORED_SEARCH_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.pnpm-store',
+  '.venv',
+  '__pycache__',
+]);
 
 /**
  * Safely walks the visible Workspace directory to find files matching `query`
@@ -705,7 +686,7 @@ export async function searchWorkspaceFiles(
         const firstSeg = entryRel.split('/')[0];
         const badge: FileBadge | undefined = isPrivate
           ? 'private'
-          : apparentClass.badge ??
+          : (apparentClass.badge ??
             canonicalClass.badge ??
             (firstSeg === 'shared'
               ? 'shared'
@@ -713,7 +694,7 @@ export async function searchWorkspaceFiles(
                 ? 'services'
                 : firstSeg === 'bots'
                   ? 'bot_home'
-                  : undefined);
+                  : undefined));
 
         scored.push({
           score,

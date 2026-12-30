@@ -1,12 +1,6 @@
 import { z } from 'zod';
 
-export const ActorKindSchema = z.enum([
-  'human',
-  'bot',
-  'routine',
-  'service',
-  'connector',
-]);
+export const ActorKindSchema = z.enum(['human', 'bot', 'routine', 'service', 'connector']);
 export type ActorKind = z.infer<typeof ActorKindSchema>;
 
 export const ActorRefSchema = z.object({

@@ -14,8 +14,7 @@
   let valueInputEl = $state<HTMLInputElement | null>(null);
 
   function usageLabel(usage: SecretUsage): string {
-    const prefix =
-      usage.kind === 'plugin' ? 'Plugin' : usage.kind === 'mcp' ? 'MCP' : 'Provider';
+    const prefix = usage.kind === 'plugin' ? 'Plugin' : usage.kind === 'mcp' ? 'MCP' : 'Provider';
     return `${prefix}: ${usage.name}`;
   }
 
@@ -77,8 +76,8 @@
     <h3 class="text-[13px] font-semibold text-base-content">Secrets (SecretStore)</h3>
     <p class="mt-0.5 text-[12px] text-base-content/55">
       Credentials are stored in your OS Keychain and injected exclusively into the scoped MCP
-      Server, Connector, or Provider Profile that requests them — never stored in SQLite or
-      returned to the UI.
+      Server, Connector, or Provider Profile that requests them — never stored in SQLite or returned
+      to the UI.
     </p>
   </div>
 

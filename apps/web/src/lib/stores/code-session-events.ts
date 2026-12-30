@@ -190,8 +190,7 @@ function mergeTwoCodeMessages(existing: CodeMessage, fetched: CodeMessage): Code
     blocks,
     turnId: base.turnId ?? other.turnId,
     authorId: base.authorId ?? other.authorId,
-    counterpartCodeSessionId:
-      base.counterpartCodeSessionId ?? other.counterpartCodeSessionId,
+    counterpartCodeSessionId: base.counterpartCodeSessionId ?? other.counterpartCodeSessionId,
   };
 }
 
@@ -200,10 +199,7 @@ function mergeTwoCodeMessages(existing: CodeMessage, fetched: CodeMessage): Code
  * preserving newer WS messages not yet present in `fetched` and keeping the
  * richer/non-empty status, content, and blocks when both exist.
  */
-export function mergeCodeMessages(
-  existing: CodeMessage[],
-  fetched: CodeMessage[],
-): CodeMessage[] {
+export function mergeCodeMessages(existing: CodeMessage[], fetched: CodeMessage[]): CodeMessage[] {
   const byId = new Map<string, CodeMessage>();
   for (const msg of existing) {
     byId.set(msg.id, msg);
@@ -226,15 +222,12 @@ export function pruneDeletedProjectFromState(
 
   for (const session of state.sessions) {
     const isExclusivelyDeletedProject =
-      session.mounts.length > 0 &&
-      session.mounts.every((m) => m.worktree.projectId === projectId);
+      session.mounts.length > 0 && session.mounts.every((m) => m.worktree.projectId === projectId);
     if (isExclusivelyDeletedProject) {
       prunedSessionIds.push(session.id);
       continue;
     }
-    const hasMountInDeletedProject = session.mounts.some(
-      (m) => m.worktree.projectId === projectId,
-    );
+    const hasMountInDeletedProject = session.mounts.some((m) => m.worktree.projectId === projectId);
     remainingSessions.push(
       hasMountInDeletedProject
         ? {
@@ -328,8 +321,7 @@ function mergeCodeSessionPatch(
         ? overrides.lastTurnStatus
         : (existing?.lastTurnStatus ?? null),
     pendingApprovalCount: overrides?.pendingApprovalCount ?? existing?.pendingApprovalCount ?? 0,
-    pullRequestBindings:
-      overrides?.pullRequestBindings ?? existing?.pullRequestBindings ?? [],
+    pullRequestBindings: overrides?.pullRequestBindings ?? existing?.pullRequestBindings ?? [],
     pinnedPullRequest:
       overrides?.pinnedPullRequest !== undefined
         ? overrides.pinnedPullRequest
@@ -408,9 +400,7 @@ export function applyCodeSessionWsEvent(
             ...s,
             pendingApprovalCount: nextCount,
             runtimeState:
-              nextCount === 0 && s.runtimeState === 'waiting_approval'
-                ? 'running'
-                : s.runtimeState,
+              nextCount === 0 && s.runtimeState === 'waiting_approval' ? 'running' : s.runtimeState,
           };
         }),
       };
@@ -451,9 +441,7 @@ export function applyCodeSessionWsEvent(
       if (!p?.codeSession) return state;
       const existing = state.sessions.find((s) => s.id === p.codeSession.id);
       const removed = new Set(p.removedWorktreeIds ?? []);
-      const remainingMounts = (existing?.mounts ?? []).filter(
-        (m) => !removed.has(m.worktreeId),
-      );
+      const remainingMounts = (existing?.mounts ?? []).filter((m) => !removed.has(m.worktreeId));
       const summary = mergeCodeSessionPatch(existing, p.codeSession, {
         mounts: remainingMounts,
         runtimeState: 'idle',
@@ -537,11 +525,7 @@ export function applyCodeSessionWsEvent(
           blocks: [],
           createdAt: event.ts,
         };
-        messagesBySession = upsertCodeMessageInMap(
-          messagesBySession,
-          p.codeSessionId,
-          placeholder,
-        );
+        messagesBySession = upsertCodeMessageInMap(messagesBySession, p.codeSessionId, placeholder);
       } else {
         messagesBySession = updateCodeMessageInMap(
           messagesBySession,
@@ -692,15 +676,10 @@ export function applyCodeSessionWsEvent(
       if (!p?.codeSessionId) return state;
       const messagesBySession = p.message
         ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
-        : updateCodeMessageInMap(
-            state.messagesBySession,
-            p.codeSessionId,
-            p.messageId,
-            (m) => ({
-              ...m,
-              status: p.status ?? 'completed',
-            }),
-          );
+        : updateCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.messageId, (m) => ({
+            ...m,
+            status: p.status ?? 'completed',
+          }));
       const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
         (m) => m.status === 'streaming',
       );
@@ -712,8 +691,7 @@ export function applyCodeSessionWsEvent(
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]:
-            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
+          [p.codeSessionId]: prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
@@ -729,16 +707,11 @@ export function applyCodeSessionWsEvent(
       if (!p?.codeSessionId) return state;
       const messagesBySession = p.message
         ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
-        : updateCodeMessageInMap(
-            state.messagesBySession,
-            p.codeSessionId,
-            p.messageId,
-            (m) => ({
-              ...m,
-              status: 'interrupted',
-              blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
-            }),
-          );
+        : updateCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.messageId, (m) => ({
+            ...m,
+            status: 'interrupted',
+            blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
+          }));
       const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
         (m) => m.status === 'streaming',
       );
@@ -748,8 +721,7 @@ export function applyCodeSessionWsEvent(
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]:
-            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
+          [p.codeSessionId]: prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
@@ -765,24 +737,19 @@ export function applyCodeSessionWsEvent(
       if (!p?.codeSessionId) return state;
       const messagesBySession = p.message
         ? upsertCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.message)
-        : updateCodeMessageInMap(
-            state.messagesBySession,
-            p.codeSessionId,
-            p.messageId,
-            (m) => {
-              const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
-              const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
-              const nextBlocks: MessageBlock[] =
-                lastBlock && lastBlock.kind === 'error'
-                  ? finalizedBlocks
-                  : [...finalizedBlocks, { kind: 'error', message: p.error }];
-              return {
-                ...m,
-                status: 'failed',
-                blocks: nextBlocks,
-              };
-            },
-          );
+        : updateCodeMessageInMap(state.messagesBySession, p.codeSessionId, p.messageId, (m) => {
+            const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
+            const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
+            const nextBlocks: MessageBlock[] =
+              lastBlock && lastBlock.kind === 'error'
+                ? finalizedBlocks
+                : [...finalizedBlocks, { kind: 'error', message: p.error }];
+            return {
+              ...m,
+              status: 'failed',
+              blocks: nextBlocks,
+            };
+          });
       const stillStreaming = (messagesBySession[p.codeSessionId] ?? []).some(
         (m) => m.status === 'streaming',
       );
@@ -792,8 +759,7 @@ export function applyCodeSessionWsEvent(
         messagesBySession,
         streamingBySession: {
           ...state.streamingBySession,
-          [p.codeSessionId]:
-            prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
+          [p.codeSessionId]: prevStream && prevStream.messageId !== p.messageId ? prevStream : null,
         },
         sessions: updateSessionSummary(state.sessions, p.codeSessionId, (s) => ({
           ...s,
@@ -841,11 +807,7 @@ export function applyCodeSessionWsEvent(
           blocks: [handoffBlock],
           createdAt: event.ts,
         };
-        messagesBySession = upsertCodeMessageInMap(
-          messagesBySession,
-          p.codeSessionId,
-          marker,
-        );
+        messagesBySession = upsertCodeMessageInMap(messagesBySession, p.codeSessionId, marker);
       }
 
       return {
@@ -934,11 +896,7 @@ export function applyCodeSessionWsEvent(
         p.fromCodeSessionId,
         p.message,
       );
-      messagesBySession = upsertCodeMessageInMap(
-        messagesBySession,
-        p.toCodeSessionId,
-        p.message,
-      );
+      messagesBySession = upsertCodeMessageInMap(messagesBySession, p.toCodeSessionId, p.message);
       return { ...state, messagesBySession };
     }
 

@@ -39,10 +39,14 @@ describe('shell-helpers', () => {
         'Set-Cookie':
           'singularity_session=eyJ2IjoxfQ.deadbeef; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000',
       });
-      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ ok: true, expiresAt }), { status: 200, headers }),
-      );
-      const setCookie = vi.fn<(details: ElectronCookieDetails) => Promise<void>>().mockResolvedValue();
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ ok: true, expiresAt }), { status: 200, headers }),
+        );
+      const setCookie = vi
+        .fn<(details: ElectronCookieDetails) => Promise<void>>()
+        .mockResolvedValue();
 
       const result = await seedWindowSessionCookie({
         daemonUrl: 'http://127.0.0.1:43010',
@@ -106,10 +110,12 @@ describe('shell-helpers', () => {
         'Content-Type': 'application/json',
         'Set-Cookie': 'singularity_session=abc.def; HttpOnly; SameSite=Strict; Path=/',
       });
-      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ ok: true }), { status: 200, headers }),
-      );
-      const setCookie = vi.fn<(details: ElectronCookieDetails) => Promise<void>>().mockResolvedValue();
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200, headers }));
+      const setCookie = vi
+        .fn<(details: ElectronCookieDetails) => Promise<void>>()
+        .mockResolvedValue();
 
       const res = await seedWindowSessionCookie({
         daemonUrl: 'http://127.0.0.1:43010',
@@ -136,9 +142,7 @@ describe('shell-helpers', () => {
       );
       expect(resolveTargetWorkbenchUrl(43010)).toBe('http://127.0.0.1:43010');
       expect(resolveTargetWorkbenchUrl(44000, '')).toBe('http://127.0.0.1:44000');
-      expect(resolveTargetWorkbenchUrl(43010, 'file:///etc/passwd')).toBe(
-        'http://127.0.0.1:43010',
-      );
+      expect(resolveTargetWorkbenchUrl(43010, 'file:///etc/passwd')).toBe('http://127.0.0.1:43010');
       expect(resolveTargetWorkbenchUrl(43010, 'not-a-url')).toBe('http://127.0.0.1:43010');
     });
   });

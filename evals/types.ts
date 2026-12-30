@@ -17,8 +17,7 @@ export const CHANNEL_REPLY = 'pong';
 export const CODE_ANSWER = 'right';
 
 export type DriverResolution =
-  | { ok: true; driverId: string }
-  | { ok: false; skipped: true; reason: string };
+  { ok: true; driverId: string } | { ok: false; skipped: true; reason: string };
 
 export interface TaskScore {
   id: ScorecardTaskId;

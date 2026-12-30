@@ -133,9 +133,13 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         },
         autonomyPolicy: {
           type: 'object',
-          description: 'Optional AutonomyPolicy ({ mode: "ask" | "workspace_auto" | "full_auto", rules?: [...] }).',
+          description:
+            'Optional AutonomyPolicy ({ mode: "ask" | "workspace_auto" | "full_auto", rules?: [...] }).',
         },
-        isolationEnabled: { type: 'boolean', description: 'Whether filesystem isolation is enabled (default true).' },
+        isolationEnabled: {
+          type: 'boolean',
+          description: 'Whether filesystem isolation is enabled (default true).',
+        },
       },
       required: ['slug', 'name'],
       additionalProperties: false,
@@ -144,7 +148,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'update_bot',
     description:
-      'Update a Bot\'s configuration (defaults to yourself if botId and botSlug are omitted). Updating your own instructions, name, description, model, avatar, or overrides follows your AutonomyPolicy; editing a peer Bot or changing autonomyPolicy, isolationEnabled, overrideBasePrompt, or archived always requires human approval.',
+      "Update a Bot's configuration (defaults to yourself if botId and botSlug are omitted). Updating your own instructions, name, description, model, avatar, or overrides follows your AutonomyPolicy; editing a peer Bot or changing autonomyPolicy, isolationEnabled, overrideBasePrompt, or archived always requires human approval.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -153,14 +157,27 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         slug: { type: 'string', description: 'New handle/slug.' },
         name: { type: 'string', description: 'New display name.' },
         description: { type: 'string', description: 'New short role description.' },
-        instructions: { type: 'string', description: 'New Bot instructions (Layer 3 system prompt).' },
-        overrideBasePrompt: { type: 'boolean', description: 'Whether to omit Workspace Base Instructions (approval-gated).' },
-        defaultProviderProfileId: { type: 'string', description: 'New default Provider Profile ID.' },
+        instructions: {
+          type: 'string',
+          description: 'New Bot instructions (Layer 3 system prompt).',
+        },
+        overrideBasePrompt: {
+          type: 'boolean',
+          description: 'Whether to omit Workspace Base Instructions (approval-gated).',
+        },
+        defaultProviderProfileId: {
+          type: 'string',
+          description: 'New default Provider Profile ID.',
+        },
         defaultModel: { type: ['string', 'null'], description: 'New default model ID (or null).' },
-        defaultReasoningLevel: { type: ['string', 'null'], description: 'New default reasoning level (or null).' },
+        defaultReasoningLevel: {
+          type: ['string', 'null'],
+          description: 'New default reasoning level (or null).',
+        },
         defaultCodeProviderProfileId: {
           type: ['string', 'null'],
-          description: 'Optional default Provider Profile ID for dispatched Code Sessions (or null).',
+          description:
+            'Optional default Provider Profile ID for dispatched Code Sessions (or null).',
         },
         defaultCodeModel: {
           type: ['string', 'null'],
@@ -171,19 +188,33 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
           description: 'Optional default reasoning level for dispatched Code Sessions (or null).',
         },
         avatar: { type: 'object', description: 'New avatar object.' },
-        autonomyPolicy: { type: 'object', description: 'New AutonomyPolicy (always approval-gated).' },
-        isolationEnabled: { type: 'boolean', description: 'Enable/disable isolation (always approval-gated).' },
-        mcpOverrides: { type: 'object', description: 'Map of MCP server ID to boolean enabled override.' },
-        skillOverrides: { type: 'object', description: 'Map of skill name to boolean enabled override.' },
-        archived: { type: 'boolean', description: 'Archive or unarchive the Bot (always approval-gated).' },
+        autonomyPolicy: {
+          type: 'object',
+          description: 'New AutonomyPolicy (always approval-gated).',
+        },
+        isolationEnabled: {
+          type: 'boolean',
+          description: 'Enable/disable isolation (always approval-gated).',
+        },
+        mcpOverrides: {
+          type: 'object',
+          description: 'Map of MCP server ID to boolean enabled override.',
+        },
+        skillOverrides: {
+          type: 'object',
+          description: 'Map of skill name to boolean enabled override.',
+        },
+        archived: {
+          type: 'boolean',
+          description: 'Archive or unarchive the Bot (always approval-gated).',
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'delete_bot',
-    description:
-      'Delete (or archive) a Bot in the Workspace (always requires human approval).',
+    description: 'Delete (or archive) a Bot in the Workspace (always requires human approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -217,19 +248,24 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Optional parent Channel ID when listing Threads.',
         },
-        includeArchived: { type: 'boolean', description: 'Include archived conversations (default false).' },
+        includeArchived: {
+          type: 'boolean',
+          description: 'Include archived conversations (default false).',
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'get_messages',
-    description:
-      'Read recent messages in a Channel, Thread, or your own Direct Chat.',
+    description: 'Read recent messages in a Channel, Thread, or your own Direct Chat.',
     inputSchema: {
       type: 'object',
       properties: {
-        conversationId: { type: 'string', description: 'Conversation ID (defaults to current conversation).' },
+        conversationId: {
+          type: 'string',
+          description: 'Conversation ID (defaults to current conversation).',
+        },
         limit: { type: 'number', description: 'Max messages to return (1-200, default 50).' },
         beforeId: { type: 'string', description: 'Optional pagination cursor message ID.' },
       },
@@ -238,8 +274,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   },
   {
     name: 'create_conversation',
-    description:
-      'Create a new Channel or Thread in the Workspace.',
+    description: 'Create a new Channel or Thread in the Workspace.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -304,8 +339,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   },
   {
     name: 'delete_conversation',
-    description:
-      'Permanently delete a Channel or Thread (always requires human approval).',
+    description: 'Permanently delete a Channel or Thread (always requires human approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -378,7 +412,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'search_conversations',
     description:
-      'Full-text search across past messages in conversations you belong to (your Direct Chat, joined Channels/Threads, and your own Routine run logs). Never returns messages from other Bots\' Direct Chats or unjoined Channels.',
+      "Full-text search across past messages in conversations you belong to (your Direct Chat, joined Channels/Threads, and your own Routine run logs). Never returns messages from other Bots' Direct Chats or unjoined Channels.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -414,7 +448,10 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         routineId: { type: 'string', description: 'Optional Routine ID to inspect in detail.' },
-        includeRuns: { type: 'boolean', description: 'When routineId is provided, include recent runs.' },
+        includeRuns: {
+          type: 'boolean',
+          description: 'When routineId is provided, include recent runs.',
+        },
         runLimit: { type: 'number', description: 'Max runs to return (1-200, default 20).' },
       },
       additionalProperties: false,
@@ -476,12 +513,15 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'get_service_logs',
     description:
-      'Inspect a registered Service\'s status, manifest metadata, and recent stdout/stderr logs.',
+      "Inspect a registered Service's status, manifest metadata, and recent stdout/stderr logs.",
     inputSchema: {
       type: 'object',
       properties: {
         service: { type: 'string', description: 'Service slug or ID.' },
-        tail: { type: 'number', description: 'Number of log lines to return (1-1000, default 200).' },
+        tail: {
+          type: 'number',
+          description: 'Number of log lines to return (1-1000, default 200).',
+        },
       },
       required: ['service'],
       additionalProperties: false,
@@ -570,7 +610,8 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         sourceKind: {
           type: 'string',
           enum: ['local', 'git', 'marketplace'],
-          description: 'Plugin source kind (default: "local" if sourceUri starts with / or ., else "git").',
+          description:
+            'Plugin source kind (default: "local" if sourceUri starts with / or ., else "git").',
         },
         sourceUri: {
           type: 'string',
@@ -609,7 +650,8 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         enabled: { type: 'boolean', description: 'Whether the MCP server is enabled.' },
         config: {
           type: 'object',
-          description: 'MCP server configuration object ({ id, transport, command?, args?, url?, envSecretRefs?, ... }).',
+          description:
+            'MCP server configuration object ({ id, transport, command?, args?, url?, envSecretRefs?, ... }).',
         },
       },
       required: ['action'],
@@ -656,7 +698,10 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
         commandOverride: { type: ['string', 'null'], description: 'Optional binary override.' },
         args: { type: 'array', items: { type: 'string' }, description: 'Optional CLI arguments.' },
         defaultModel: { type: ['string', 'null'], description: 'Optional default model ID.' },
-        defaultReasoningLevel: { type: ['string', 'null'], description: 'Optional default reasoning level.' },
+        defaultReasoningLevel: {
+          type: ['string', 'null'],
+          description: 'Optional default reasoning level.',
+        },
         providerDirs: {
           type: ['array', 'null'],
           items: { type: 'string' },
@@ -694,9 +739,18 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Workspace name.' },
-        baseSystemPrompt: { type: 'string', description: 'Workspace Base Instructions (Layer 2 system prompt).' },
-        maxAutonomousHops: { type: 'number', description: 'Max autonomous Bot-to-Bot hops (1-50).' },
-        isolationGlobalEnabled: { type: 'boolean', description: 'Global filesystem isolation toggle.' },
+        baseSystemPrompt: {
+          type: 'string',
+          description: 'Workspace Base Instructions (Layer 2 system prompt).',
+        },
+        maxAutonomousHops: {
+          type: 'number',
+          description: 'Max autonomous Bot-to-Bot hops (1-50).',
+        },
+        isolationGlobalEnabled: {
+          type: 'boolean',
+          description: 'Global filesystem isolation toggle.',
+        },
         settings: { type: 'object', description: 'Partial Workspace settings object.' },
       },
       additionalProperties: false,
@@ -732,8 +786,7 @@ async function resolveTargetBot(
   opts: { botId?: unknown; botSlug?: unknown; defaultBotId?: string },
 ): Promise<Bot> {
   const rawId = typeof opts.botId === 'string' ? opts.botId.trim() : '';
-  const rawSlug =
-    typeof opts.botSlug === 'string' ? opts.botSlug.trim().replace(/^@+/, '') : '';
+  const rawSlug = typeof opts.botSlug === 'string' ? opts.botSlug.trim().replace(/^@+/, '') : '';
 
   if (rawId) {
     const bot = await deps.storage.repos.bots.getById(rawId);
@@ -829,7 +882,7 @@ function assertConversationAccessible(conv: Conversation, session: HarnessSessio
     throw new Error('Conversation not found');
   }
   if (conv.kind === 'direct_chat' && conv.defaultResponderBotId !== session.botId) {
-    throw new Error('Access denied: cannot access another Bot\'s Direct Chat');
+    throw new Error("Access denied: cannot access another Bot's Direct Chat");
   }
 }
 
@@ -886,12 +939,7 @@ async function execSearchMemory(
     throw new Error('search_memory requires a non-empty query');
   }
   const rawScope = args.scope;
-  if (
-    rawScope !== undefined &&
-    rawScope !== 'bot' &&
-    rawScope !== 'shared' &&
-    rawScope !== 'all'
-  ) {
+  if (rawScope !== undefined && rawScope !== 'bot' && rawScope !== 'shared' && rawScope !== 'all') {
     throw new Error('search_memory scope must be "bot", "shared", or "all"');
   }
   const scope: 'bot' | 'shared' | 'all' = rawScope ?? 'all';
@@ -969,8 +1017,7 @@ async function execSearchMemory(
 
         const relFromRoot = path.relative(root.realRoot, realCandidate).split(path.sep).join('/');
         const isArchive =
-          root.kind === 'bot' &&
-          (relFromRoot === 'archive' || relFromRoot.startsWith('archive/'));
+          root.kind === 'bot' && (relFromRoot === 'archive' || relFromRoot.startsWith('archive/'));
         if (isArchive && !includeArchive) {
           continue;
         }
@@ -1001,10 +1048,7 @@ async function execSearchMemory(
           continue;
         }
 
-        const workspaceRelPath = path
-          .relative(realWsRoot, realCandidate)
-          .split(path.sep)
-          .join('/');
+        const workspaceRelPath = path.relative(realWsRoot, realCandidate).split(path.sep).join('/');
         const hitScope: 'bot' | 'archive' | 'shared' =
           root.kind === 'shared' ? 'shared' : isArchive ? 'archive' : 'bot';
 
@@ -1110,12 +1154,9 @@ async function execSearchConversations(
     targetConversationIds = [requestedConversationId];
   }
 
-  const rawHits = await deps.storage.repos.messages.search(
-    session.workspaceId,
-    query,
-    limit,
-    { conversationIds: targetConversationIds },
-  );
+  const rawHits = await deps.storage.repos.messages.search(session.workspaceId, query, limit, {
+    conversationIds: targetConversationIds,
+  });
 
   return {
     hits: rawHits.map((hit) => ({
@@ -1266,12 +1307,7 @@ export async function executeControlPlaneTool(
         defaultBotId: session.botId,
       });
 
-      const {
-        botId: _botId,
-        botSlug: _botSlug,
-        archived,
-        ...patchCandidate
-      } = args;
+      const { botId: _botId, botSlug: _botSlug, archived, ...patchCandidate } = args;
       const parsed = UpdateBotInputSchema.safeParse(patchCandidate);
       if (!parsed.success) {
         throw new Error(
@@ -1351,9 +1387,7 @@ export async function executeControlPlaneTool(
         defaultProviderProfileId:
           parsed.data.defaultProviderProfileId ?? target.defaultProviderProfileId,
         defaultModel:
-          parsed.data.defaultModel !== undefined
-            ? parsed.data.defaultModel
-            : target.defaultModel,
+          parsed.data.defaultModel !== undefined ? parsed.data.defaultModel : target.defaultModel,
         defaultReasoningLevel:
           parsed.data.defaultReasoningLevel !== undefined
             ? parsed.data.defaultReasoningLevel
@@ -1376,8 +1410,7 @@ export async function executeControlPlaneTool(
         isolationEnabled: parsed.data.isolationEnabled ?? target.isolationEnabled,
         mcpOverrides: parsed.data.mcpOverrides ?? target.mcpOverrides,
         skillOverrides: parsed.data.skillOverrides ?? target.skillOverrides,
-        archivedAt:
-          archived === true ? now : archived === false ? null : target.archivedAt,
+        archivedAt: archived === true ? now : archived === false ? null : target.archivedAt,
         updatedAt: now,
       };
 
@@ -1552,10 +1585,7 @@ export async function executeControlPlaneTool(
           : null;
 
       let responderBotId: string | null = null;
-      if (
-        typeof args.defaultResponderBotSlug === 'string' &&
-        args.defaultResponderBotSlug.trim()
-      ) {
+      if (typeof args.defaultResponderBotSlug === 'string' && args.defaultResponderBotSlug.trim()) {
         const responder = await resolveTargetBot(deps, session.workspaceId, {
           botSlug: args.defaultResponderBotSlug,
         });
@@ -1644,8 +1674,7 @@ export async function executeControlPlaneTool(
 
     case 'update_conversation': {
       const { bot: requester, actor } = await getRequestingBot(deps, session);
-      const convId =
-        typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+      const convId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
       if (!convId) {
         throw new Error('update_conversation requires conversationId');
       }
@@ -1710,17 +1739,11 @@ export async function executeControlPlaneTool(
       const updated: Conversation = {
         ...existing,
         title:
-          typeof args.title === 'string' && args.title.trim()
-            ? args.title.trim()
-            : existing.title,
+          typeof args.title === 'string' && args.title.trim() ? args.title.trim() : existing.title,
         topic: typeof args.topic === 'string' ? args.topic : existing.topic,
         defaultResponderBotId: nextResponderBotId,
         archivedAt:
-          args.archived === true
-            ? now
-            : args.archived === false
-              ? null
-              : existing.archivedAt,
+          args.archived === true ? now : args.archived === false ? null : existing.archivedAt,
         updatedAt: now,
       };
       const saved = await deps.storage.repos.conversations.upsert(updated);
@@ -1756,8 +1779,7 @@ export async function executeControlPlaneTool(
 
     case 'delete_conversation': {
       const { bot: requester, actor } = await getRequestingBot(deps, session);
-      const convId =
-        typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+      const convId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
       if (!convId) {
         throw new Error('delete_conversation requires conversationId');
       }
@@ -1803,10 +1825,8 @@ export async function executeControlPlaneTool(
 
     case 'post_message': {
       const { bot: requester, actor } = await getRequestingBot(deps, session);
-      const convId =
-        typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
-      const contentMd =
-        typeof args.contentMd === 'string' ? args.contentMd.trim() : '';
+      const convId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+      const contentMd = typeof args.contentMd === 'string' ? args.contentMd.trim() : '';
       if (!convId || !contentMd) {
         throw new Error('post_message requires non-empty conversationId and contentMd');
       }
@@ -1865,8 +1885,8 @@ export async function executeControlPlaneTool(
       const limit = Math.min(Math.max(Math.floor(rawLimit) || 12, 1), 50);
       const ws = await deps.storage.repos.workspaces.getById(session.workspaceId);
 
-      const [rawMessages, bots, allConversations, routines, services, rawFiles] =
-        await Promise.all([
+      const [rawMessages, bots, allConversations, routines, services, rawFiles] = await Promise.all(
+        [
           deps.storage.repos.messages.search(session.workspaceId, query, limit * 2),
           deps.storage.repos.bots.list(session.workspaceId),
           deps.storage.repos.conversations.list(session.workspaceId),
@@ -1875,13 +1895,12 @@ export async function executeControlPlaneTool(
           ws?.rootPath
             ? searchWorkspaceFiles(ws.rootPath, query, { limit: limit * 2 })
             : Promise.resolve([]),
-        ]);
+        ],
+      );
 
       const accessibleConvIds = new Set(
         allConversations
-          .filter(
-            (c) => c.kind !== 'direct_chat' || c.defaultResponderBotId === session.botId,
-          )
+          .filter((c) => c.kind !== 'direct_chat' || c.defaultResponderBotId === session.botId)
           .map((c) => c.id),
       );
 
@@ -1892,14 +1911,11 @@ export async function executeControlPlaneTool(
       const conversations = allConversations
         .filter(
           (c) =>
-            accessibleConvIds.has(c.id) &&
-            (`${c.title} ${c.topic}`.toLowerCase().includes(qLower)),
+            accessibleConvIds.has(c.id) && `${c.title} ${c.topic}`.toLowerCase().includes(qLower),
         )
         .slice(0, limit);
       const botHits = bots
-        .filter((b) =>
-          `${b.slug} ${b.name} ${b.description}`.toLowerCase().includes(qLower),
-        )
+        .filter((b) => `${b.slug} ${b.name} ${b.description}`.toLowerCase().includes(qLower))
         .slice(0, limit)
         .map((b) => ({
           id: b.id,
@@ -1912,9 +1928,7 @@ export async function executeControlPlaneTool(
         .slice(0, limit)
         .map((r) => ({ id: r.id, name: r.name, enabled: r.enabled, triggerKind: r.trigger.kind }));
       const serviceHits = services
-        .filter((s) =>
-          `${s.slug} ${s.name} ${s.description}`.toLowerCase().includes(qLower),
-        )
+        .filter((s) => `${s.slug} ${s.name} ${s.description}`.toLowerCase().includes(qLower))
         .slice(0, limit)
         .map((s) => ({
           id: s.id,
@@ -1957,9 +1971,7 @@ export async function executeControlPlaneTool(
     // -------------------------------------------------------------------------
     case 'list_routines': {
       const routineId =
-        typeof args.routineId === 'string' && args.routineId.trim()
-          ? args.routineId.trim()
-          : null;
+        typeof args.routineId === 'string' && args.routineId.trim() ? args.routineId.trim() : null;
       if (routineId) {
         const routine = await deps.storage.repos.routines.getById(routineId);
         if (!routine || routine.workspaceId !== session.workspaceId) {
@@ -1992,7 +2004,9 @@ export async function executeControlPlaneTool(
           ? args.action
           : null;
       if (!action) {
-        throw new Error('manage_routine requires action: "create" | "update" | "delete" | "trigger"');
+        throw new Error(
+          'manage_routine requires action: "create" | "update" | "delete" | "trigger"',
+        );
       }
 
       if (action === 'trigger') {
@@ -2711,9 +2725,7 @@ export async function executeControlPlaneTool(
         const mergedCapabilities: DriverCapabilities = {
           ...(probe.capabilities ?? profile.capabilities),
           ...(nextCatalog.models.length > 0 ? { supportsModelSelection: true } : {}),
-          ...(nextCatalog.reasoningLevels.length > 0
-            ? { supportsReasoningSelection: true }
-            : {}),
+          ...(nextCatalog.reasoningLevels.length > 0 ? { supportsReasoningSelection: true } : {}),
         };
         const updated = await deps.storage.repos.providerProfiles.upsert({
           ...profile,
@@ -2840,9 +2852,9 @@ export async function executeControlPlaneTool(
             const seen = new Set<string>();
             for (const rawDir of parsed.data.providerDirs) {
               const check = validateProviderDirPath(rawDir, {
-              appInternalRoot: deps.appInternalRoot,
-              workspaceRoot: ws?.rootPath,
-            });
+                appInternalRoot: deps.appInternalRoot,
+                workspaceRoot: ws?.rootPath,
+              });
               if (!check.valid) {
                 throw new Error(check.reason);
               }
@@ -2982,8 +2994,7 @@ export async function executeControlPlaneTool(
         name: parsed.data.name ?? ws.name,
         baseSystemPrompt: parsed.data.baseSystemPrompt ?? ws.baseSystemPrompt,
         maxAutonomousHops: parsed.data.maxAutonomousHops ?? ws.maxAutonomousHops,
-        isolationGlobalEnabled:
-          parsed.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
+        isolationGlobalEnabled: parsed.data.isolationGlobalEnabled ?? ws.isolationGlobalEnabled,
         settings: parsed.data.settings
           ? WorkspaceSettingsSchema.parse({ ...ws.settings, ...parsed.data.settings })
           : ws.settings,

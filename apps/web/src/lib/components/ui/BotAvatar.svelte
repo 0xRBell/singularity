@@ -24,7 +24,7 @@
     status = 'idle',
     working = false,
     size = 'md',
-    framed = false,
+    framed: _framed = false,
     showStatusBadge = true,
     class: className = '',
   }: Props = $props();
@@ -57,10 +57,7 @@
           : 'idle',
   );
 
-  const sizeStyles: Record<
-    AvatarSize,
-    { box: string; radius: string; badge: string }
-  > = {
+  const sizeStyles: Record<AvatarSize, { box: string; radius: string; badge: string }> = {
     xs: {
       box: 'h-5 w-5',
       radius: 'rounded-[6px]',
