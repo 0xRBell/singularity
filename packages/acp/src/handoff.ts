@@ -306,7 +306,7 @@ export function buildHandoffContextPack(
     );
   } else if (reason === 'session_rotation') {
     sections.push(
-      `Session rotated for context hygiene. You are @${input.botSlug} continuing "${input.conversationTitle}" (${input.conversationKind}) using "${input.toProviderProfileName}". Durable notes live in your memory/ files; only the most recent tail is shown below.`,
+      `Session rotated for context hygiene. You are @${input.botSlug} continuing "${input.conversationTitle}" (${input.conversationKind}) using "${input.toProviderProfileName}". The tail below is Working Memory for this fresh Session. Durable Semantic, Procedural, and Episodic notes live in memory/; do not treat this transcript tail as long-term memory.`,
     );
   } else if (reason === 'routine_context') {
     sections.push(

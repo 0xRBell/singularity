@@ -151,6 +151,27 @@ describe('Deterministic Session Handoff Context Pack', () => {
     expect(archive).toContain('Turn number 16 discussing module 16.');
   });
 
+  it('labels a session-rotation tail as Working Memory and points durable recall at typed memory files', () => {
+    const pack = buildHandoffContextPack({
+      botSlug: 'architect',
+      conversationKind: 'direct_chat',
+      conversationTitle: 'Architect',
+      toProviderProfileName: 'Claude Work',
+      reason: 'session_rotation',
+      messages: [makeMessage({ id: 'm1', contentMd: 'Keep the last turn visible.' })],
+    });
+
+    expect(pack).not.toBeNull();
+    expect(pack!.promptPrefix).toContain('reason="session_rotation"');
+    expect(pack!.promptPrefix).toContain('The tail below is Working Memory');
+    expect(pack!.promptPrefix).toContain(
+      'Durable Semantic, Procedural, and Episodic notes live in memory/',
+    );
+    expect(pack!.promptPrefix).toContain(
+      'do not treat this transcript tail as long-term memory',
+    );
+  });
+
   it('respects maxChars bound while preserving the newest messages', () => {
     const messages = [
       makeMessage({ id: 'm1', contentMd: 'A'.repeat(200) }),

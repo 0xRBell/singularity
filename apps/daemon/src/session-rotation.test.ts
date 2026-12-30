@@ -728,7 +728,15 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     // End-to-end distillation turn through orchestrator
     const permissionDecisions: Record<string, PermissionResolution['decision']> = {};
     const { driver, closedSessionIds } = createScriptedDriver({
-      onPrompt: async ({ params, turnId }) => {
+      onPrompt: async ({ params, turnId, text }) => {
+        permissionDecisions.promptHasCognitiveGate = text.includes('Salience gate')
+          ? 'approve_once'
+          : 'deny';
+        permissionDecisions.promptForbidsChatSummary = text.includes(
+          'Do NOT store chat summaries',
+        )
+          ? 'approve_once'
+          : 'deny';
         const perm = params.onPermissionRequest!;
         permissionDecisions.shell = (
           await perm(mkReq('shell', 'Run ls', { command: 'ls' }))
@@ -805,6 +813,8 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     expect(res.rotated[0]?.skippedReason).toBeUndefined();
     expect(res.rotated[0]?.archivePath).toMatch(/^bots\/alpha\/memory\/archive\/handoff-/);
     expect(permissionDecisions).toEqual({
+      promptHasCognitiveGate: 'approve_once',
+      promptForbidsChatSummary: 'approve_once',
       shell: 'deny',
       private: 'deny',
       shared: 'deny',
@@ -1136,14 +1146,24 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
     await fs.writeFile(path.join(memoryDir, 'handoff-legacy.md'), 'legacy handoff', 'utf8');
     await fs.writeFile(path.join(memoryDir, 'MEMORY.md'), 'Short index.', 'utf8');
     await fs.writeFile(path.join(memoryDir, 'topic-a.md'), 'Topic A', 'utf8');
+    await fs.mkdir(path.join(memoryDir, 'semantic'), { recursive: true });
+    await fs.writeFile(
+      path.join(memoryDir, 'semantic', 'preferences.md'),
+      'Prefers TypeScript',
+      'utf8',
+    );
 
     const baseline = await orchestrator.buildBotMemoryContext(workspace, botA);
-    expect(baseline.memoryFiles).toEqual(['MEMORY.md', 'topic-a.md']);
+    expect(baseline.memoryFiles).toEqual([
+      'MEMORY.md',
+      'semantic/preferences.md',
+      'topic-a.md',
+    ]);
     expect(baseline.memoryFiles.some((f) => f.includes('archive'))).toBe(false);
     expect(baseline.memoryFiles.some((f) => f.startsWith('handoff-'))).toBe(false);
     expect(baseline.memoryBudgetPressure).toBeNull();
     expect(baseline.indexChars).toBe('Short index.'.length);
-    expect(baseline.totalActiveFiles).toBe(2);
+    expect(baseline.totalActiveFiles).toBe(3);
 
     // Exceed 80% of 6,000 chars (4,800) and > 6,000 chars for truncation check
     const bigIndex = 'A'.repeat(MAX_MEMORY_INDEX_CHARS + 500);
@@ -1170,9 +1190,9 @@ describe('Milestone 3 — Ephemeral Routine Sessions, Session Rotation & Memory 
 
     const overFiles = await orchestrator.buildBotMemoryContext(workspace, botA);
     expect(overFiles.memoryFiles).toHaveLength(MAX_MEMORY_INDEX_FILES);
-    expect(overFiles.totalActiveFiles).toBe(33); // MEMORY.md + topic-a.md + 31 notes
+    expect(overFiles.totalActiveFiles).toBe(34); // MEMORY.md + topic-a.md + semantic/preferences.md + 31 notes
     expect(overFiles.memoryBudgetPressure).not.toBeNull();
-    expect(overFiles.memoryBudgetPressure).toContain('33 active memory files');
+    expect(overFiles.memoryBudgetPressure).toContain('34 active memory files');
     expect(overFiles.memoryBudgetPressure).toContain('memory/archive/');
 
     await orchestrator.closeAllSessions();

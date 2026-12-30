@@ -620,6 +620,12 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
       `# Decisions\nWe chose ${token} for warm search.\n`,
       'utf8',
     );
+    await fs.mkdir(path.join(botMemDir, 'semantic'), { recursive: true });
+    await fs.writeFile(
+      path.join(botMemDir, 'semantic', 'preferences.md'),
+      `# Preferences\nTyped semantic note ${token}.\n`,
+      'utf8',
+    );
     await fs.writeFile(
       path.join(botArchiveDir, 'old-plan.md'),
       `Archived note mentioning ${token} from Q1.\n`,
@@ -676,6 +682,7 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     ).hits;
     expect(defaultHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
       { path: 'bots/builder/memory/decisions.md', scope: 'bot' },
+      { path: 'bots/builder/memory/semantic/preferences.md', scope: 'bot' },
       { path: 'shared/playbook.md', scope: 'shared' },
     ]);
     expect(defaultHits[0]?.lineNumber).toBe(2);
@@ -695,6 +702,7 @@ describe('Harness MCP Control Plane (Tiered UI Parity)', () => {
     expect(archiveHits.map((h) => ({ path: h.path, scope: h.scope }))).toEqual([
       { path: 'bots/builder/memory/archive/old-plan.md', scope: 'archive' },
       { path: 'bots/builder/memory/decisions.md', scope: 'bot' },
+      { path: 'bots/builder/memory/semantic/preferences.md', scope: 'bot' },
     ]);
 
     // scope: 'shared' searches only shared/

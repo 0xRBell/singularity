@@ -387,12 +387,24 @@ describe('4-layer System Prompt Composition', () => {
 
     // Layer 1 memory hygiene & Warm retrieval tools
     expect(withPressure.stableText).toContain('Overwrite-in-place rule');
-    expect(withPressure.stableText).toContain('update or delete stale lines in place');
+    expect(withPressure.stableText).toContain('update stale lines in place');
     expect(withPressure.stableText).toContain('/tmp/Singularity/bots/architect/memory/archive/');
     expect(withPressure.stableText).toContain('capped at 6,000 chars');
     expect(withPressure.stableText).toContain(
-      'Standing Preferences, Active Priorities, Key Decisions, Topic Index',
+      'Semantic, Procedural, Working Priorities, Topic Index',
     );
+    expect(withPressure.stableText).toContain('Cognitive memory types');
+    expect(withPressure.stableText).toContain('Semantic Memory');
+    expect(withPressure.stableText).toContain('Procedural Memory');
+    expect(withPressure.stableText).toContain('Episodic Memory');
+    expect(withPressure.stableText).toContain('Working Memory');
+    expect(withPressure.stableText).toContain('Salience gate');
+    expect(withPressure.stableText).toContain(
+      'Do NOT store chat summaries, Pull Request changelogs, CSS tokens, stale status snapshots, or raw transcripts',
+    );
+    expect(withPressure.stableText).toContain('semantic/<topic>.md');
+    expect(withPressure.stableText).toContain('procedural/<topic>.md');
+    expect(withPressure.stableText).toContain('episodic/YYYY-MM-DD-<slug>.md');
     expect(withPressure.stableText).toContain('`search_memory`');
     expect(withPressure.stableText).toContain('`search_conversations`');
 

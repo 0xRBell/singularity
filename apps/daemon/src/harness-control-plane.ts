@@ -380,7 +380,7 @@ export const CONTROL_PLANE_TOOL_DEFINITIONS = [
   {
     name: 'search_memory',
     description:
-      'Search Warm/Cold markdown notes inside your Bot memory/ directory (excluding memory/archive/ unless includeArchive is true) and/or shared/. Never searches private/, ~/.singularity/, peer Bot homes, or binary/oversized files.',
+      'Search Warm/Cold Semantic, Procedural, and Episodic markdown notes inside your Bot memory/ directory (including semantic/, procedural/, and episodic/; excluding memory/archive/ unless includeArchive is true) and/or shared/. Never searches private/, ~/.singularity/, peer Bot homes, or binary/oversized files. Conversation transcripts are Working Memory; use search_conversations for those.',
     inputSchema: {
       type: 'object',
       properties: {
