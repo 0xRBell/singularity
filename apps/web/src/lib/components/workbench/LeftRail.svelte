@@ -23,6 +23,7 @@
   } from '@lucide/svelte';
   import {
     computeCollapsedTeamIndicator,
+    computePendingApprovalCountsForRail,
     resolveBotDisplayStatus,
     resolveChannelDisplayStatus,
   } from '$lib/workbench-state';
@@ -64,26 +65,17 @@
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
 
-  let pendingApprovalCountByBot = $derived.by(() => {
-    const counts: Record<string, number> = {};
-    for (const approval of approvalsStore.pendingApprovals) {
-      if (approval.botId) {
-        counts[approval.botId] = (counts[approval.botId] ?? 0) + 1;
-      }
-    }
-    return counts;
-  });
+  let railPendingApprovalCounts = $derived(
+    computePendingApprovalCountsForRail({
+      approvals: approvalsStore.pendingApprovals,
+      approvalsHydrated: approvalsStore.hydrated,
+      codeSessions: codeSessionsStore.sessions,
+      channels: conversationsStore.channels,
+    }),
+  );
 
-  let pendingApprovalCountByChannel = $derived.by(() => {
-    const counts: Record<string, number> = {};
-    for (const channel of conversationsStore.channels) {
-      const count = approvalsStore.pendingForConversation(channel.id).length;
-      if (count > 0) {
-        counts[channel.id] = count;
-      }
-    }
-    return counts;
-  });
+  let pendingApprovalCountByBot = $derived(railPendingApprovalCounts.byBot);
+  let pendingApprovalCountByChannel = $derived(railPendingApprovalCounts.byChannel);
 
   let collapsedTeamIndicator = $derived(
     computeCollapsedTeamIndicator({

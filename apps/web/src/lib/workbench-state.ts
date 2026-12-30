@@ -1,4 +1,11 @@
-import type { Bot, BotRuntimeStatus, CodeSession, Conversation } from '@singularity/contracts';
+import type {
+  Approval,
+  Bot,
+  BotRuntimeStatus,
+  CodeSession,
+  CodeSessionSummary,
+  Conversation,
+} from '@singularity/contracts';
 
 export const TEAM_COLLAPSED_STORAGE_KEY = 'singularity.leftRail.teamCollapsed';
 
@@ -166,6 +173,139 @@ export function resolveChannelDisplayStatus(
   if (pendingApprovalCount > 0) return 'waiting_approval';
   if (activeTurnCount > 0) return 'working';
   return 'idle';
+}
+
+export interface RailPendingApprovalCounts {
+  byBot: Record<string, number>;
+  byChannel: Record<string, number>;
+}
+
+export type RailApprovalInput = Pick<
+  Approval,
+  'id' | 'status' | 'botId' | 'conversationId' | 'codeSessionId'
+>;
+
+export type RailCodeSessionInput = Pick<
+  CodeSessionSummary,
+  | 'id'
+  | 'status'
+  | 'parentCodeSessionId'
+  | 'linkedBotId'
+  | 'linkedConversationId'
+  | 'pendingApprovalCount'
+>;
+
+function resolveCodeSessionRailOwnership(
+  session: RailCodeSessionInput,
+  sessionsById: ReadonlyMap<string, RailCodeSessionInput>,
+): { botId: string | null; conversationId: string | null } {
+  let botId: string | null = null;
+  let conversationId: string | null = null;
+  let cursor: RailCodeSessionInput | undefined = session;
+  const visited = new Set<string>();
+
+  while (cursor && (!botId || !conversationId)) {
+    if (visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    if (!botId && cursor.linkedBotId) {
+      botId = cursor.linkedBotId;
+    }
+    if (!conversationId && cursor.linkedConversationId) {
+      conversationId = cursor.linkedConversationId;
+    }
+    if (!cursor.parentCodeSessionId) break;
+    cursor = sessionsById.get(cursor.parentCodeSessionId);
+  }
+
+  return { botId, conversationId };
+}
+
+export function computePendingApprovalCountsForRail(params: {
+  approvals: readonly RailApprovalInput[];
+  approvalsHydrated?: boolean;
+  codeSessions: readonly RailCodeSessionInput[];
+  channels: readonly Pick<Conversation, 'id'>[];
+}): RailPendingApprovalCounts {
+  const approvalsHydrated = params.approvalsHydrated ?? true;
+  const channelIds = new Set(params.channels.map((channel) => channel.id));
+  const sessionsById = new Map(params.codeSessions.map((session) => [session.id, session]));
+
+  const botApprovalIds = new Map<string, Set<string>>();
+  const channelApprovalIds = new Map<string, Set<string>>();
+  const livePendingApprovalIdsBySession = new Map<string, Set<string>>();
+
+  const addApprovalId = (map: Map<string, Set<string>>, key: string, approvalId: string) => {
+    let ids = map.get(key);
+    if (!ids) {
+      ids = new Set<string>();
+      map.set(key, ids);
+    }
+    ids.add(approvalId);
+  };
+
+  for (const approval of params.approvals) {
+    if (approval.status !== 'pending') continue;
+
+    if (approval.botId) {
+      addApprovalId(botApprovalIds, approval.botId, approval.id);
+    }
+
+    if (approval.conversationId && channelIds.has(approval.conversationId)) {
+      addApprovalId(channelApprovalIds, approval.conversationId, approval.id);
+    }
+
+    if (approval.codeSessionId) {
+      const session = sessionsById.get(approval.codeSessionId);
+      if (session && session.status === 'active') {
+        addApprovalId(livePendingApprovalIdsBySession, session.id, approval.id);
+        const owner = resolveCodeSessionRailOwnership(session, sessionsById);
+        if (owner.botId) {
+          addApprovalId(botApprovalIds, owner.botId, approval.id);
+        }
+        if (owner.conversationId && channelIds.has(owner.conversationId)) {
+          addApprovalId(channelApprovalIds, owner.conversationId, approval.id);
+        }
+      }
+    }
+  }
+
+  const byBot: Record<string, number> = {};
+  for (const [botId, ids] of botApprovalIds) {
+    if (ids.size > 0) {
+      byBot[botId] = ids.size;
+    }
+  }
+
+  const byChannel: Record<string, number> = {};
+  for (const [channelId, ids] of channelApprovalIds) {
+    if (ids.size > 0) {
+      byChannel[channelId] = ids.size;
+    }
+  }
+
+  if (!approvalsHydrated) {
+    for (const session of params.codeSessions) {
+      if (session.status !== 'active') continue;
+      const summaryPending = Number.isFinite(session.pendingApprovalCount)
+        ? Math.max(0, session.pendingApprovalCount)
+        : 0;
+      if (summaryPending <= 0) continue;
+
+      const liveCount = livePendingApprovalIdsBySession.get(session.id)?.size ?? 0;
+      const fallbackExtra = Math.max(0, summaryPending - liveCount);
+      if (fallbackExtra <= 0) continue;
+
+      const owner = resolveCodeSessionRailOwnership(session, sessionsById);
+      if (owner.botId) {
+        byBot[owner.botId] = (byBot[owner.botId] ?? 0) + fallbackExtra;
+      }
+      if (owner.conversationId && channelIds.has(owner.conversationId)) {
+        byChannel[owner.conversationId] = (byChannel[owner.conversationId] ?? 0) + fallbackExtra;
+      }
+    }
+  }
+
+  return { byBot, byChannel };
 }
 
 export function computeCollapsedTeamIndicator(params: {
