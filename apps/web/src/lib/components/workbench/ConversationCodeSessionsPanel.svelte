@@ -488,10 +488,10 @@
         </div>
       {/if}
 
-      <!-- Line 3: branch + status + Bot attribution -->
-      {#if branchLabel || (!isArchived && row.statusLabel) || linkedBot}
+      <!-- Line 3: branch + Bot attribution -->
+      {#if branchLabel || linkedBot}
         <div
-          class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-3.5 text-[11px] leading-tight text-base-content/50"
+          class="mt-1 flex min-w-0 items-center gap-x-1.5 pl-3.5 text-[11px] leading-tight text-base-content/50"
         >
           {#if branchLabel}
             <span
@@ -507,27 +507,8 @@
             </span>
           {/if}
 
-          {#if !isArchived && row.attentionState === 'running'}
-            {#if branchLabel}
-              <span class="text-base-content/25" aria-hidden="true">·</span>
-            {/if}
-            <WorkingIndicator
-              status={rowWorking}
-              variant="inline"
-              size="xs"
-              class="max-w-[168px] shrink"
-            />
-          {:else if !isArchived && row.statusLabel && row.attentionState !== 'waiting_approval'}
-            {#if branchLabel}
-              <span class="text-base-content/25" aria-hidden="true">·</span>
-            {/if}
-            <span class="shrink-0 font-medium {statusTextClass(row.attentionState)}">
-              {row.statusLabel}
-            </span>
-          {/if}
-
           {#if linkedBot}
-            {#if branchLabel || (!isArchived && row.statusLabel && row.attentionState !== 'waiting_approval')}
+            {#if branchLabel}
               <span class="text-base-content/25" aria-hidden="true">·</span>
             {/if}
             <span class="inline-flex min-w-0 items-center gap-1 text-base-content/60">
@@ -542,6 +523,24 @@
               <span class="font-mono-tabular truncate text-[10.5px]">@{linkedBot.slug}</span>
             </span>
           {/if}
+        </div>
+      {/if}
+
+      <!-- Line 3b: running WorkingIndicator or non-approval status -->
+      {#if !isArchived && row.attentionState === 'running'}
+        <div class="mt-1 flex min-w-0 items-center pl-3.5 text-[11px] leading-snug">
+          <WorkingIndicator
+            status={rowWorking}
+            variant="inline"
+            size="xs"
+            class="min-w-0 max-w-full"
+          />
+        </div>
+      {:else if !isArchived && row.statusLabel && row.attentionState !== 'waiting_approval'}
+        <div class="mt-1 flex min-w-0 items-center pl-3.5 text-[11px] leading-snug">
+          <span class="truncate font-medium {statusTextClass(row.attentionState)}">
+            {row.statusLabel}
+          </span>
         </div>
       {/if}
 
