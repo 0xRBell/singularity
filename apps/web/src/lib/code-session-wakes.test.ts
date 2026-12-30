@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   isAgentWakeMessage,
+  isWakePromptContent,
   normalizeWakeSummaryMarkdown,
   parseAgentWakeMessage,
+  parseWakePromptContent,
+  resolveWakeSessionIds,
   shouldCollapseWakeSummary,
+  uniqueSessionIdForTitle,
 } from './code-session-wakes';
 
 describe('code-session-wakes', () => {
@@ -353,6 +357,137 @@ describe('code-session-wakes', () => {
         summary: 'Shipped patch `a1b2c3d`.',
       });
       expect(parsed?.stillRunning).toEqual([]);
+    });
+  });
+
+  describe('parseWakePromptContent (Bot Agent Updates)', () => {
+    it('detects Agent Updates headers without requiring a Code Session author', () => {
+      expect(isWakePromptContent('## Agent Updates for @em\n- [Completed] API')).toBe(true);
+      expect(isWakePromptContent('## Queued Agent Wakes\n\n### API — Completed')).toBe(true);
+      expect(isWakePromptContent('Here is a summary.\n\n## Agent Updates for @em')).toBe(false);
+    });
+
+    it('parses title-only Bot wake lines and still-running titles without embedding ids', () => {
+      const contentMd = [
+        '## Agent Updates for @em',
+        'The following managed root Agent update(s) settled since your last turn (compact summaries only; use `read_code_session` or inspect branches read-only if you need deeper details):',
+        '- [Completed] API (branch: singularity/api · 1 commit ahead of main · Pull Request #12 (ready) https://github.com/acme/repo/pull/12 · checklist: 2/2)',
+        '  Summary: Shipped the API slice.',
+        '- [Failed] UI (branch: singularity/ui · 1 uncommitted file (+3/-1))',
+        '  Error: Typecheck failed.',
+        '- [Escalation] Tests',
+        '  Message: Need a fixture decision.',
+        'Still running managed roots: Docs (running), Polish (waiting_approval)',
+        'Review what landed, coordinate next steps or steer if needed (remember ~2-retry cap before escalating), and give the human a concise update.',
+      ].join('\n');
+
+      const parsed = parseWakePromptContent(contentMd);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.rawFallback).toBeNull();
+      expect(parsed?.entries).toEqual([
+        {
+          kind: 'completed',
+          sourceSessionId: null,
+          title: 'API',
+          isFallbackId: false,
+          branch: 'singularity/api',
+          commitSummary: '1 commit ahead of main',
+          diffStat: null,
+          checklistProgress: '2/2',
+          pullRequest: {
+            url: 'https://github.com/acme/repo/pull/12',
+            number: 12,
+            label: '#12',
+          },
+          pullRequests: [
+            {
+              url: 'https://github.com/acme/repo/pull/12',
+              number: 12,
+              label: '#12',
+            },
+          ],
+          summary: 'Shipped the API slice.',
+        },
+        {
+          kind: 'failed',
+          sourceSessionId: null,
+          title: 'UI',
+          isFallbackId: false,
+          branch: 'singularity/ui',
+          commitSummary: null,
+          diffStat: '1 uncommitted file (+3/-1)',
+          checklistProgress: null,
+          pullRequest: null,
+          pullRequests: [],
+          summary: 'Typecheck failed.',
+        },
+        {
+          kind: 'message',
+          sourceSessionId: null,
+          title: 'Tests',
+          isFallbackId: false,
+          branch: null,
+          commitSummary: null,
+          diffStat: null,
+          checklistProgress: null,
+          pullRequest: null,
+          pullRequests: [],
+          summary: 'Need a fixture decision.',
+        },
+      ]);
+      expect(parsed?.stillRunning).toEqual([
+        { sessionId: null, title: 'Docs' },
+        { sessionId: null, title: 'Polish' },
+      ]);
+    });
+
+    it('still parses legacy Bot wake lines that include id: cs_* metadata', () => {
+      const contentMd = [
+        '## Agent Updates for @em',
+        '- [Completed] API (id: cs_api-1 · branch: singularity/api)',
+        '  Summary: Done.',
+        'Still running managed roots: Docs (cs_docs-2, running)',
+      ].join('\n');
+
+      const parsed = parseWakePromptContent(contentMd);
+      expect(parsed?.entries[0]).toMatchObject({
+        kind: 'completed',
+        sourceSessionId: 'cs_api-1',
+        title: 'API',
+        branch: 'singularity/api',
+        summary: 'Done.',
+      });
+      expect(parsed?.stillRunning).toEqual([{ sessionId: 'cs_docs-2', title: 'Docs' }]);
+    });
+
+    it('hydrates missing session ids from unique titles for open-session actions', () => {
+      const parsed = parseWakePromptContent(
+        ['## Agent Updates for @em', '- [Completed] API', '  Summary: Done.'].join('\n'),
+      );
+      expect(parsed).not.toBeNull();
+      const hydrated = resolveWakeSessionIds(
+        parsed!,
+        (title) =>
+          uniqueSessionIdForTitle(
+            [
+              { id: 'cs_api-1', title: 'API' },
+              { id: 'cs_ui-2', title: 'UI' },
+            ],
+            title,
+          ),
+        (id) => (id === 'cs_api-1' ? 'API' : null),
+      );
+      expect(hydrated.entries[0]?.sourceSessionId).toBe('cs_api-1');
+      expect(hydrated.entries[0]?.title).toBe('API');
+      expect(
+        uniqueSessionIdForTitle(
+          [
+            { id: 'cs_a', title: 'API' },
+            { id: 'cs_b', title: 'API' },
+          ],
+          'API',
+        ),
+      ).toBeNull();
     });
   });
 

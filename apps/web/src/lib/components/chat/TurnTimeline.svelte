@@ -22,6 +22,8 @@
     deriveTurnWorkingStatus,
     type WorkingPhase,
   } from '$lib/working-status';
+  import { summarizeHarnessToolCall } from '$lib/harness-tool-display';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
   import MarkdownContent from './MarkdownContent.svelte';
 
@@ -269,6 +271,12 @@
 
           {#each step.toolCalls as call (call.callId)}
             {@const displayStatus = effectiveToolStatus(call.status)}
+            {@const harnessSummary = summarizeHarnessToolCall({
+              name: call.name,
+              input: call.input,
+              output: call.output,
+              resolveTitle: (id) => codeSessionsStore.getSession(id)?.title,
+            })}
             <div class="rounded-lg bg-base-100/75 p-2.5 ring-1 ring-base-content/6">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-mono-tabular truncate font-medium text-base-content">
@@ -297,6 +305,14 @@
                     : ''}
                 </span>
               </div>
+              {#if harnessSummary}
+                <p
+                  class="mt-2 text-[12px] leading-snug text-base-content/80"
+                  data-testid="harness-tool-summary"
+                >
+                  {harnessSummary}
+                </p>
+              {/if}
               {#if call.input !== undefined}
                 <pre
                   class="font-mono-tabular mt-2 max-h-28 overflow-auto text-[11px] whitespace-pre-wrap break-all text-base-content/55">{typeof call.input ===

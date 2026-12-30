@@ -787,6 +787,20 @@ describe('BotSdlcOrchestrator & Bot read-only repo isolation (Milestone 2)', () 
     expect(latestWakePrompt).toContain('API');
     expect(latestWakePrompt).toContain('UI');
     expect(latestWakePrompt).toContain('Tests');
+    expect(latestWakePrompt).toContain('## Agent Updates for @');
+    expect(latestWakePrompt).not.toMatch(/\bid:\s*cs_/);
+    expect(latestWakePrompt).not.toMatch(/Still running managed roots:.*\bcs_/);
+    const wakeNotes = await storage.repos.messages.listByConversation(emDirectChat.id, {
+      limit: 80,
+    });
+    expect(
+      wakeNotes.some(
+        (message) =>
+          message.contentMd.includes('## Agent Updates for @') &&
+          message.contentMd.includes('API') &&
+          !/\bid:\s*cs_/.test(message.contentMd),
+      ),
+    ).toBe(true);
 
     // Human takeover on a Bot-managed Code Session MUST NOT wake EM
     const targetId = batch.sessions[0]!.id;
