@@ -355,6 +355,16 @@ describe('4-layer System Prompt Composition', () => {
 
     expect(parts.stableText).toContain('## Agent Management');
     expect(parts.stableText).toContain(
+      'Always delegate all coding work to task-scoped Agents via `launch_code_session`',
+    );
+    expect(parts.stableText).toContain(
+      'standalone/non-repo coding such as HTML docs, scripts, stylesheets, or prototypes',
+    );
+    expect(parts.stableText).toContain('main thread stays responsive and unblocked');
+    expect(parts.stableText).toContain(
+      'reply concisely and wait for auto-wake rather than doing the coding inline',
+    );
+    expect(parts.stableText).toContain(
       'Do NOT call `archive_code_session` while an Agent has an open Pull Request',
     );
     expect(parts.stableText).not.toContain('prof_claude');
