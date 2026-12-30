@@ -25,7 +25,6 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
-  import RoutinesView from '$lib/components/automation/RoutinesView.svelte';
   import ServicesView from '$lib/components/automation/ServicesView.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import CodeSessionCanvas from '$lib/components/code/CodeSessionCanvas.svelte';
@@ -38,11 +37,10 @@
   import LeftRail from '$lib/components/workbench/LeftRail.svelte';
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
   import NewChannelModal from '$lib/components/workbench/NewChannelModal.svelte';
-  import ProvidersView from '$lib/components/workbench/ProvidersView.svelte';
   import UsageView from '$lib/components/workbench/UsageView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
-  import SettingsView from '$lib/components/workbench/SettingsView.svelte';
   import UnlockScreen from '$lib/components/workbench/UnlockScreen.svelte';
+  import WorkbenchModals from '$lib/components/workbench/WorkbenchModals.svelte';
   import WorkspaceTabBar from '$lib/components/workbench/WorkspaceTabBar.svelte';
 
   let selectedConversation = $derived(
@@ -417,7 +415,13 @@
     });
     const offTrayAction = desktopBridge.onTrayAction((action) => {
       if (action.type === 'navigate') {
-        uiStore.setView(action.view);
+        if (action.view === 'settings') {
+          uiStore.openSettings();
+        } else if (action.view === 'routines') {
+          uiStore.openRoutines();
+        } else {
+          uiStore.setView(action.view);
+        }
       }
     });
     const handleHashChange = () => {
@@ -455,7 +459,12 @@
     const canUseWorkbench = uiStore.connectionState === 'online' && !needsOnboarding;
 
     if (lowerKey === 'k' && !e.shiftKey && !e.altKey) {
-      if (canUseWorkbench && !uiStore.newBotModalOpen && !uiStore.newChannelModalOpen) {
+      if (
+        canUseWorkbench &&
+        !uiStore.newBotModalOpen &&
+        !uiStore.newChannelModalOpen &&
+        !uiStore.workbenchModal
+      ) {
         e.preventDefault();
         uiStore.toggleCommandPalette();
       }
@@ -476,6 +485,7 @@
         !uiStore.commandPaletteOpen &&
         !uiStore.newBotModalOpen &&
         !uiStore.newChannelModalOpen &&
+        !uiStore.workbenchModal &&
         codeSessionsStore.projects.length > 0
       ) {
         e.preventDefault();
@@ -507,6 +517,7 @@
       !uiStore.commandPaletteOpen &&
       !uiStore.newBotModalOpen &&
       !uiStore.newChannelModalOpen &&
+      !uiStore.workbenchModal &&
       e.key >= '1' &&
       e.key <= '9'
     ) {
@@ -693,18 +704,12 @@
         <ApprovalsInbox />
       {:else if uiStore.activeView === 'harnesses'}
         <HarnessesView />
-      {:else if uiStore.activeView === 'routines'}
-        <RoutinesView />
       {:else if uiStore.activeView === 'services'}
         <ServicesView />
       {:else if uiStore.activeView === 'plugins'}
         <PluginsView />
-      {:else if uiStore.activeView === 'providers'}
-        <ProvidersView />
       {:else if uiStore.activeView === 'usage'}
         <UsageView />
-      {:else if uiStore.activeView === 'settings'}
-        <SettingsView />
       {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
           <CodeSessionCanvas session={selectedCodeSession} embeddedInTabBar={hasWorkspaceTabBar} />
@@ -764,4 +769,6 @@
   {#if uiStore.newChannelModalOpen}
     <NewChannelModal />
   {/if}
+
+  <WorkbenchModals />
 </div>

@@ -15,6 +15,7 @@
     Terminal,
     Trash2,
     Webhook,
+    X,
   } from '@lucide/svelte';
   import type { Routine, RoutineRun, RoutineRunStatus } from '$lib/api/types';
   import {
@@ -200,12 +201,15 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header
-    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3"
-  >
+<div class="flex min-h-0 min-w-0 flex-1 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-5 pb-3">
     <div class="flex min-w-0 items-center gap-2.5">
-      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Routines</h2>
+      <h2
+        id="routines-modal-title"
+        class="min-w-0 truncate text-[18px] font-semibold tracking-tight"
+      >
+        Routines
+      </h2>
       <Badge tone={routinesStore.enabledCount > 0 ? 'accent' : 'neutral'}>
         <span class="font-mono-tabular">{routinesStore.enabledCount}</span> active
       </Badge>
@@ -220,6 +224,14 @@
         <Plus class="h-3.5 w-3.5" />
         New Routine
       </Button>
+      <button
+        type="button"
+        onclick={() => uiStore.closeWorkbenchModal()}
+        aria-label="Close"
+        class="btn btn-ghost btn-sm btn-circle text-base-content/55 hover:text-base-content"
+      >
+        <X class="h-4 w-4" />
+      </button>
     </div>
   </header>
 

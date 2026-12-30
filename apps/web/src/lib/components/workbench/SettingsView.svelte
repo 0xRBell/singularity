@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CodeAutonomyPolicy } from '@singularity/contracts';
-  import { Check, LogOut, Power, RotateCw } from '@lucide/svelte';
+  import { Check, LogOut, Power, RotateCw, X } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
   import {
     clampAgentIdleVacuumHours,
@@ -194,15 +194,27 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 flex-col">
-  <header class="flex shrink-0 items-center justify-between px-6 pt-16 pb-3">
-    <h2 class="text-[18px] font-semibold tracking-tight">Workspace Settings</h2>
-    {#if savedFlash}
-      <Badge tone="ok">
-        <Check class="h-3 w-3" />
-        Saved
-      </Badge>
-    {/if}
+<div class="flex min-h-0 flex-1 flex-col">
+  <header class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
+    <h2 id="settings-modal-title" class="text-[18px] font-semibold tracking-tight">
+      Workspace Settings
+    </h2>
+    <div class="flex items-center gap-2">
+      {#if savedFlash}
+        <Badge tone="ok">
+          <Check class="h-3 w-3" />
+          Saved
+        </Badge>
+      {/if}
+      <button
+        type="button"
+        onclick={() => uiStore.closeWorkbenchModal()}
+        aria-label="Close"
+        class="btn btn-ghost btn-sm btn-circle text-base-content/55 hover:text-base-content"
+      >
+        <X class="h-4 w-4" />
+      </button>
+    </div>
   </header>
 
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">

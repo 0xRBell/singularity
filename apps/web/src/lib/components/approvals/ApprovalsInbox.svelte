@@ -26,7 +26,12 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (uiStore.commandPaletteOpen || uiStore.newBotModalOpen || uiStore.newChannelModalOpen) {
+    if (
+      uiStore.commandPaletteOpen ||
+      uiStore.newBotModalOpen ||
+      uiStore.newChannelModalOpen ||
+      uiStore.workbenchModal
+    ) {
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
