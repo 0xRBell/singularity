@@ -242,11 +242,7 @@ export class AgentVacuumService {
     if (!prState.allTerminal) {
       return null;
     }
-    const outcome = await this.tryArchiveClean(
-      workspaceId,
-      session.id,
-      'pull_request_completed',
-    );
+    const outcome = await this.tryArchiveClean(workspaceId, session.id, 'pull_request_completed');
     return outcome.kind === 'archived' ? outcome.entry : null;
   }
 
@@ -318,9 +314,7 @@ export class AgentVacuumService {
     codeSessionId: string,
     reason: AgentVacuumReason,
   ): Promise<
-    | { kind: 'archived'; entry: AgentVacuumEntry }
-    | { kind: 'dirty' }
-    | { kind: 'skipped' }
+    { kind: 'archived'; entry: AgentVacuumEntry } | { kind: 'dirty' } | { kind: 'skipped' }
   > {
     try {
       const res = await this.options.codeSessionOrchestrator.archiveCodeSession(

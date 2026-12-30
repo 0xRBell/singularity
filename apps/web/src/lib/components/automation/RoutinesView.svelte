@@ -119,7 +119,10 @@
     }
     try {
       uiStore.selectedRoutineId = routine.id;
-      await routinesStore.triggerRoutine(routine.id, payload !== undefined ? { payload } : undefined);
+      await routinesStore.triggerRoutine(
+        routine.id,
+        payload !== undefined ? { payload } : undefined,
+      );
       await routinesStore.loadRuns(routine.id);
     } catch (err) {
       actionError = err instanceof Error ? err.message : 'Failed to trigger Routine';
@@ -198,7 +201,9 @@
 </script>
 
 <div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3">
+  <header
+    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3"
+  >
     <div class="flex min-w-0 items-center gap-2.5">
       <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Routines</h2>
       <Badge tone={routinesStore.enabledCount > 0 ? 'accent' : 'neutral'}>
@@ -230,12 +235,15 @@
         <div
           class="floating-panel flex flex-col items-center justify-center rounded-2xl border border-base-content/8 bg-base-200/85 py-14 text-center"
         >
-          <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50">
+          <div
+            class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50"
+          >
             <Clock class="h-6 w-6" />
           </div>
           <p class="mt-3.5 text-[14px] font-semibold">No Routines configured</p>
           <p class="mt-1 max-w-md text-[12px] leading-relaxed text-base-content/55">
-            Create scheduled cron/interval checks, webhooks, or event triggers. Pair with a deterministic pre-check script so polling spends zero LLM turns when nothing changed.
+            Create scheduled cron/interval checks, webhooks, or event triggers. Pair with a
+            deterministic pre-check script so polling spends zero LLM turns when nothing changed.
           </p>
           <div class="mt-4">
             <Button variant="primary" size="sm" onclick={openCreate}>
@@ -246,7 +254,9 @@
         </div>
       {:else}
         <!-- Routines List -->
-        <div class="floating-panel overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/85">
+        <div
+          class="floating-panel overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/85"
+        >
           <div class="divide-y divide-base-content/6">
             {#each routinesStore.routines as routine (routine.id)}
               {@const isSelected = selectedRoutine?.id === routine.id}
@@ -279,7 +289,9 @@
                       </Badge>
                     {/if}
                   </div>
-                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-base-content/60">
+                  <div
+                    class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-base-content/60"
+                  >
                     <span class="font-mono-tabular">{describeRoutineTrigger(routine.trigger)}</span>
                     <span class="opacity-40">·</span>
                     <span>
@@ -358,12 +370,18 @@
                     {selectedRoutine.enabled ? 'Enabled' : 'Paused'}
                   </Badge>
                 </div>
-                <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-base-content/60">
+                <div
+                  class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-base-content/60"
+                >
                   <span>
-                    Overlap: <span class="font-mono-tabular text-base-content/80">{selectedRoutine.overlapPolicy}</span>
+                    Overlap: <span class="font-mono-tabular text-base-content/80">
+                      {selectedRoutine.overlapPolicy}
+                    </span>
                   </span>
                   <span>
-                    Approvals: <span class="font-mono-tabular text-base-content/80">{selectedRoutine.unattendedApprovalMode}</span>
+                    Approvals: <span class="font-mono-tabular text-base-content/80">
+                      {selectedRoutine.unattendedApprovalMode}
+                    </span>
                   </span>
                   {#if selectedRoutine.nextRunAt}
                     <span class="font-mono-tabular">
@@ -391,7 +409,9 @@
             </div>
 
             {#if selectedRoutine.preCheck}
-              <div class="rounded-2xl bg-base-100/80 px-4 py-3 text-[12px] ring-1 ring-base-content/6">
+              <div
+                class="rounded-2xl bg-base-100/80 px-4 py-3 text-[12px] ring-1 ring-base-content/6"
+              >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="flex items-center gap-1.5 font-medium text-base-content">
                     <Terminal class="h-3.5 w-3.5 text-primary" />
@@ -408,14 +428,17 @@
             {/if}
 
             {#if selectedRoutine.trigger.kind === 'webhook'}
-              {@const localBase = routinesStore.webhookStatus?.localBaseUrl ?? 'http://127.0.0.1:43020'}
+              {@const localBase =
+                routinesStore.webhookStatus?.localBaseUrl ?? 'http://127.0.0.1:43020'}
               {@const localHookUrl = `${localBase}/hooks/${selectedRoutine.trigger.slug}`}
               {@const publicHookUrl = routinesStore.webhookStatus?.publicBaseUrl
                 ? `${routinesStore.webhookStatus.publicBaseUrl}/hooks/${selectedRoutine.trigger.slug}`
                 : null}
               <div class="space-y-3 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="flex items-center gap-1.5 text-[12px] font-semibold text-base-content">
+                  <span
+                    class="flex items-center gap-1.5 text-[12px] font-semibold text-base-content"
+                  >
                     <Webhook class="h-3.5 w-3.5 text-primary" />
                     Webhook Endpoint (Isolated Port)
                   </span>
@@ -425,8 +448,12 @@
                   </div>
                 </div>
 
-                <div class="flex items-center justify-between gap-2 rounded-xl bg-base-200/80 px-3 py-2">
-                  <span class="font-mono-tabular min-w-0 truncate text-[11.5px] text-base-content/85">
+                <div
+                  class="flex items-center justify-between gap-2 rounded-xl bg-base-200/80 px-3 py-2"
+                >
+                  <span
+                    class="font-mono-tabular min-w-0 truncate text-[11.5px] text-base-content/85"
+                  >
                     {publicHookUrl ?? localHookUrl}
                   </span>
                   <button
@@ -475,7 +502,9 @@
             <!-- Run History -->
             <div class="space-y-2.5">
               <div class="flex items-center justify-between">
-                <span class="text-[11px] font-semibold tracking-wider text-base-content/50 uppercase">
+                <span
+                  class="text-[11px] font-semibold tracking-wider text-base-content/50 uppercase"
+                >
                   Run History ({selectedRuns.length})
                 </span>
                 {#if routinesStore.loadingRuns[selectedRoutine.id]}
@@ -484,14 +513,20 @@
               </div>
 
               {#if selectedRuns.length === 0}
-                <div class="rounded-2xl bg-base-100/70 px-4 py-8 text-center text-[12px] text-base-content/50 ring-1 ring-base-content/6">
-                  No runs recorded yet. Click <span class="font-medium text-base-content/75">Run Now</span> to execute immediately.
+                <div
+                  class="rounded-2xl bg-base-100/70 px-4 py-8 text-center text-[12px] text-base-content/50 ring-1 ring-base-content/6"
+                >
+                  No runs recorded yet. Click <span class="font-medium text-base-content/75">
+                    Run Now
+                  </span> to execute immediately.
                 </div>
               {:else}
                 <div class="space-y-2">
                   {#each selectedRuns as run (run.id)}
                     {@const isExpanded = Boolean(expandedRunIds[run.id])}
-                    {@const hasDetails = Boolean(run.preCheckOutput || run.error || run.triggerPayload !== undefined)}
+                    {@const hasDetails = Boolean(
+                      run.preCheckOutput || run.error || run.triggerPayload !== undefined,
+                    )}
                     <div class="rounded-2xl bg-base-100/85 p-3.5 ring-1 ring-base-content/6">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -545,25 +580,35 @@
                       </div>
 
                       {#if run.error}
-                        <p class="font-mono-tabular mt-2 rounded-xl bg-error/10 px-3 py-2 text-[11.5px] text-error">
+                        <p
+                          class="font-mono-tabular mt-2 rounded-xl bg-error/10 px-3 py-2 text-[11.5px] text-error"
+                        >
                           {run.error}
                         </p>
                       {/if}
 
                       {#if isExpanded && run.preCheckOutput}
                         <div class="mt-3 space-y-2 rounded-xl bg-base-200/80 p-3 text-[11.5px]">
-                          <div class="flex flex-wrap items-center justify-between gap-2 text-base-content/65">
+                          <div
+                            class="flex flex-wrap items-center justify-between gap-2 text-base-content/65"
+                          >
                             <span class="font-medium text-base-content/85">Pre-Check Output</span>
                             <span class="font-mono-tabular">
-                              exit={run.preCheckOutput.exitCode ?? 'null'} · {formatDurationMs(run.preCheckOutput.durationMs)}
+                              exit={run.preCheckOutput.exitCode ?? 'null'} · {formatDurationMs(
+                                run.preCheckOutput.durationMs,
+                              )}
                               {run.preCheckOutput.timedOut ? ' · timed out' : ''}
                             </span>
                           </div>
                           {#if run.preCheckOutput.stdout}
-                            <pre class="font-mono-tabular max-h-40 overflow-auto rounded-lg bg-base-100 p-2.5 text-[11px] break-all whitespace-pre-wrap text-base-content/85 select-text">{run.preCheckOutput.stdout}</pre>
+                            <pre
+                              class="font-mono-tabular max-h-40 overflow-auto rounded-lg bg-base-100 p-2.5 text-[11px] break-all whitespace-pre-wrap text-base-content/85 select-text">{run
+                                .preCheckOutput.stdout}</pre>
                           {/if}
                           {#if run.preCheckOutput.stderr}
-                            <pre class="font-mono-tabular max-h-32 overflow-auto rounded-lg bg-error/10 p-2.5 text-[11px] break-all whitespace-pre-wrap text-error select-text">{run.preCheckOutput.stderr}</pre>
+                            <pre
+                              class="font-mono-tabular max-h-32 overflow-auto rounded-lg bg-error/10 p-2.5 text-[11px] break-all whitespace-pre-wrap text-error select-text">{run
+                                .preCheckOutput.stderr}</pre>
                           {/if}
                         </div>
                       {/if}

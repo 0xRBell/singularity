@@ -45,7 +45,9 @@ describe('resolveModelBrand', () => {
 
     expect(resolveModelBrand({ modelId: 'deepseek-r1', driverId: 'opencode' })).toBe('deepseek');
     expect(resolveModelBrand({ modelId: 'llama-3.3-70b', driverId: 'opencode' })).toBe('meta');
-    expect(resolveModelBrand({ modelId: 'codestral-latest', driverId: 'opencode' })).toBe('mistral');
+    expect(resolveModelBrand({ modelId: 'codestral-latest', driverId: 'opencode' })).toBe(
+      'mistral',
+    );
     expect(resolveModelBrand({ modelId: 'qwen-2.5-coder', driverId: 'opencode' })).toBe('qwen');
     expect(resolveModelBrand({ modelId: 'kimi-k2', driverId: 'opencode' })).toBe('kimi');
     expect(resolveModelBrand({ modelId: 'glm-4.5', driverId: 'opencode' })).toBe('glm');
@@ -53,7 +55,9 @@ describe('resolveModelBrand', () => {
   });
 
   it('falls back to driverId for router/auto or default selections', () => {
-    expect(resolveModelBrand({ modelId: 'auto', modelName: 'Auto', driverId: 'grok' })).toBe('grok');
+    expect(resolveModelBrand({ modelId: 'auto', modelName: 'Auto', driverId: 'grok' })).toBe(
+      'grok',
+    );
     expect(resolveModelBrand({ modelId: 'auto', modelName: 'Auto', driverId: 'agy' })).toBe(
       'antigravity',
     );

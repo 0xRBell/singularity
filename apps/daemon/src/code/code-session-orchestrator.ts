@@ -8,8 +8,10 @@ import {
   finalizeInFlightBlocks,
   isChecklistResolved,
   upsertCompactionBlock,
+  type ActorKind,
   type AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
+  type Approval,
   ArchiveCodeSessionResponse,
   Bot,
   type Checklist,
@@ -63,6 +65,7 @@ import {
 import { applyTurnUsage, persistContextFromEvent } from '../provider-usage.js';
 import {
   buildCodeSessionIsolationPolicy,
+  checkSandboxRootSafety,
   createExecutionIsolator,
   DEFAULT_HANDOFF_MAX_CHARS,
   DEFAULT_HANDOFF_MAX_MESSAGES,
@@ -79,7 +82,6 @@ import {
   type PermissionRequest,
   type PermissionResolution,
   type PromptContentBlock,
-  type ProviderDriver,
 } from '@singularity/acp';
 import { resolveHttpMcpProxyPath } from '@singularity/plugins';
 import {
@@ -103,18 +105,9 @@ import type { PluginManager } from '../plugin-manager.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import { PROVIDER_MEMORY_DENY_RULE } from '../system-prompt.js';
 import type { WsHub } from '../ws-hub.js';
-import {
-  CODE_GIT_MCP_SERVER_NAME,
-  type CodeGitMcpServer,
-} from './code-git-mcp.js';
-import {
-  CODE_SESSION_MCP_SERVER_NAME,
-  type CodeSessionMcpServer,
-} from './code-session-mcp.js';
-import {
-  CodeSessionError,
-  type CodeSessionErrorCode,
-} from './code-session-error.js';
+import { CODE_GIT_MCP_SERVER_NAME, type CodeGitMcpServer } from './code-git-mcp.js';
+import { CODE_SESSION_MCP_SERVER_NAME, type CodeSessionMcpServer } from './code-session-mcp.js';
+import { CodeSessionError } from './code-session-error.js';
 import { CodeTreeOrchestrator } from './code-tree-orchestrator.js';
 import {
   deriveCodeSessionSlug,
@@ -154,13 +147,12 @@ function appendDeltaToContentMd(
     lastBlock.kind !== 'text' &&
     !/\s$/.test(currentContentMd) &&
     !/^\s/.test(safeDelta);
-  return needsSeparator
-    ? `${currentContentMd}\n\n${safeDelta}`
-    : currentContentMd + safeDelta;
+  return needsSeparator ? `${currentContentMd}\n\n${safeDelta}` : currentContentMd + safeDelta;
 }
 const REPO_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 const MAX_INSTRUCTION_FILE_BYTES = 64 * 1024;
-const PR_TRIGGER_COMMAND_RE = /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
+const PR_TRIGGER_COMMAND_RE =
+  /\bgit\s+(?:-\S+\s+)*push\b|\bgh\s+pr\s+(?:create|edit|ready|reopen|close|merge)\b/i;
 
 function autonomyPolicyToAcpPermissionMode(
   policy: CodeSession['autonomyPolicy'],
@@ -168,7 +160,63 @@ function autonomyPolicyToAcpPermissionMode(
   return policy === 'code_loose' ? 'auto' : 'supervised';
 }
 
-export { CodeSessionError, type CodeSessionErrorCode };
+function isWriterMountUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; message?: unknown };
+  const code = typeof rec.code === 'string' ? rec.code : '';
+  const msg = typeof rec.message === 'string' ? rec.message : String(err);
+  const isUnique =
+    code.startsWith('SQLITE_CONSTRAINT_UNIQUE') || /UNIQUE constraint failed/i.test(msg);
+  if (!isUnique) return false;
+  return /code_session_mounts/i.test(msg) || /uq_code_session_mounts_single_writer/i.test(msg);
+}
+
+function isPathInsideAnyRoot(candidate: string, roots: readonly string[]): boolean {
+  let realCandidate: string;
+  try {
+    realCandidate = resolveRealPathSafe(candidate);
+  } catch {
+    return false;
+  }
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const norm = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
+  const normCandidate = norm(realCandidate);
+  for (const root of roots) {
+    let realRoot: string;
+    try {
+      realRoot = resolveRealPathSafe(root);
+    } catch {
+      continue;
+    }
+    const normRoot = norm(realRoot);
+    if (normCandidate === normRoot) return true;
+    const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+    if (normCandidate.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+export interface CodeSessionTurnLifecycleListener {
+  onApprovalWaitStateChange?(event: {
+    workspaceId: string;
+    codeSessionId: string;
+    turnId: string;
+    state: 'waiting_approval' | 'running';
+    approval?: Approval;
+  }): void | Promise<void>;
+  onTurnSettled?(event: {
+    workspaceId: string;
+    codeSessionId: string;
+    turnId: string;
+    outcome: 'completed' | 'failed' | 'interrupted';
+    cancelled: boolean;
+    reason?: string;
+    error?: string | null;
+    message: CodeMessage;
+  }): void | Promise<void>;
+}
+
+export { CodeSessionError };
 
 export interface CodeSessionOrchestratorOptions {
   storage: StorageProvider;
@@ -261,6 +309,8 @@ interface ActiveCodeTurn {
   sessionKey: string;
   handle: AcpSessionHandle | null;
   cancelHandlers?: Array<() => Promise<void>>;
+  approvalTimeoutMs?: number | null;
+  interruptedReason?: string;
   cancelled: boolean;
   sawPrTriggerCommand: boolean;
   settledPromise: Promise<void>;
@@ -415,7 +465,10 @@ export function buildCodeSessionHandoffContext(params: {
     const formatted = formatCodeMessageEntry(msg);
     if (!formatted) continue;
 
-    if (selectedReversed.length > 0 && charBudgetUsed + formatted.length > DEFAULT_HANDOFF_MAX_CHARS) {
+    if (
+      selectedReversed.length > 0 &&
+      charBudgetUsed + formatted.length > DEFAULT_HANDOFF_MAX_CHARS
+    ) {
       overflowCount = i + 1;
       break;
     }
@@ -458,7 +511,9 @@ export function buildCodeSessionHandoffContext(params: {
 
   const olderCount = candidateOlder.length + overflowCount;
   if (olderCount > 0) {
-    lines.push(`(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`);
+    lines.push(
+      `(${olderCount} earlier message${olderCount === 1 ? '' : 's'} omitted for brevity.)`,
+    );
   }
 
   if (selectedReversed.length > 0) {
@@ -553,6 +608,7 @@ export class CodeSessionOrchestrator {
   private daemonBaseUrl: string | null = null;
   private botConsultRunner?: BotConsultRunner;
   private botSdlcOrchestrator?: BotSdlcOrchestrator;
+  private turnLifecycleListener?: CodeSessionTurnLifecycleListener;
   private readonly tree: CodeTreeOrchestrator;
 
   constructor(private readonly options: CodeSessionOrchestratorOptions) {
@@ -619,8 +675,57 @@ export class CodeSessionOrchestrator {
     return this.options.pluginManager ? this.options.pluginManager.redactUnknown(value) : value;
   }
 
+  public getAppInternalRoot(): string {
+    return this.appInternalRoot;
+  }
+
   public getRuntimeState(codeSessionId: string): CodeSessionRuntimeState {
     return this.runtimeStates.get(codeSessionId) ?? 'idle';
+  }
+
+  private async throwWorktreeLockedForWorktrees(worktreeIds: readonly string[]): Promise<never> {
+    for (const worktreeId of worktreeIds) {
+      const existingMounts =
+        await this.options.storage.repos.codeSessions.listMountsByWorktree(worktreeId);
+      const writerMount = existingMounts.find((m) => m.role === 'writer');
+      if (writerMount) {
+        const locker = await this.options.storage.repos.codeSessions.getById(
+          writerMount.codeSessionId,
+        );
+        const lockerTitle = locker?.title ?? writerMount.codeSessionId;
+        throw new CodeSessionError(
+          409,
+          'WORKTREE_LOCKED',
+          `Worktree is currently locked for writing by "${lockerTitle}"`,
+          {
+            worktreeId,
+            lockedByCodeSessionId: writerMount.codeSessionId,
+            lockingCodeSessionId: writerMount.codeSessionId,
+            lockedByTitle: lockerTitle,
+          },
+        );
+      }
+    }
+    const fallbackWorktreeId = worktreeIds[0];
+    throw new CodeSessionError(
+      409,
+      'WORKTREE_LOCKED',
+      'Worktree is currently locked for writing by another Code Session',
+      {
+        ...(fallbackWorktreeId ? { worktreeId: fallbackWorktreeId } : {}),
+        lockedByCodeSessionId: 'unknown',
+        lockingCodeSessionId: 'unknown',
+        lockedByTitle: 'unknown',
+      },
+    );
+  }
+
+  public isTurnActive(codeSessionId: string): boolean {
+    return this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId);
+  }
+
+  public setTurnLifecycleListener(listener: CodeSessionTurnLifecycleListener): void {
+    this.turnLifecycleListener = listener;
   }
 
   public setBotConsultRunner(runner: BotConsultRunner): void {
@@ -796,9 +901,7 @@ export class CodeSessionOrchestrator {
       await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
 
-    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode
-      ? 'off'
-      : 'unsupported';
+    const initialCodeMode: CodeMode = profile.capabilities.supportsCodeMode ? 'off' : 'unsupported';
 
     const codeSession: CodeSession = {
       id: codeSessionId,
@@ -816,6 +919,9 @@ export class CodeSessionOrchestrator {
       briefJson: JSON.stringify(params.brief),
       linkedConversationId: params.linkedConversationId,
       linkedBotId: params.linkedBotId,
+      createdByActorKind: 'bot',
+      createdByActorId: params.linkedBotId,
+      externalCwd: null,
       lastTurnInitiator: 'bot',
       unattendedSpawnCount: 0,
       childCount: 0,
@@ -1009,8 +1115,8 @@ export class CodeSessionOrchestrator {
     const storedBrief = parseStoredBrief(detail.codeSession.briefJson);
     const worktrees = await Promise.all(
       detail.mounts.map(async (mount) => {
-        let diffSummary: CodeSessionDiffSummary | null = null;
-        let branchCommitSummary: BranchCommitSummary | null = null;
+        let diffSummary: CodeSessionDiffSummary | null;
+        let branchCommitSummary: BranchCommitSummary | null;
         try {
           const diff = await this.options.gitWorktree.getWorktreeDiff(mount.worktree.path);
           diffSummary = {
@@ -1068,9 +1174,7 @@ export class CodeSessionOrchestrator {
     }));
 
     const latest = nonEmpty[nonEmpty.length - 1];
-    const lastMessageSummary = latest
-      ? extractFinalTurnSummary(latest, 2000) || null
-      : null;
+    const lastMessageSummary = latest ? extractFinalTurnSummary(latest, 2000) || null : null;
 
     return {
       codeSession: detail.codeSession,
@@ -1245,7 +1349,9 @@ export class CodeSessionOrchestrator {
     });
   }
 
-  private async getDefaultHeadRefName(mounts: readonly CodeSessionMountDetail[]): Promise<string | null> {
+  private async getDefaultHeadRefName(
+    mounts: readonly CodeSessionMountDetail[],
+  ): Promise<string | null> {
     const defaultWorktree = selectDefaultWorktree(mounts);
     if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
       return null;
@@ -1253,7 +1359,9 @@ export class CodeSessionOrchestrator {
     return this.options.gitWorktree.getCurrentBranch(defaultWorktree.path);
   }
 
-  private async resolveDefaultHostForMounts(mounts: readonly CodeSessionMountDetail[]): Promise<string> {
+  private async resolveDefaultHostForMounts(
+    mounts: readonly CodeSessionMountDetail[],
+  ): Promise<string> {
     const defaultWorktree = selectDefaultWorktree(mounts);
     if (!defaultWorktree || !fs.existsSync(defaultWorktree.path)) {
       return 'github.com';
@@ -1348,7 +1456,12 @@ export class CodeSessionOrchestrator {
 
   public async listCodeSessions(
     workspaceId: string,
-    opts?: { status?: CodeSessionStatus | 'all'; projectId?: string; linkedBotId?: string },
+    opts?: {
+      status?: CodeSessionStatus | 'all';
+      projectId?: string;
+      linkedBotId?: string;
+      createdByActorKind?: ActorKind;
+    },
   ): Promise<CodeSessionSummary[]> {
     const [sessions, allWorkspaceSessions, allBindings, allPins, latestProviderStatuses] =
       await Promise.all([
@@ -1356,6 +1469,7 @@ export class CodeSessionOrchestrator {
           status: opts?.status,
           projectId: opts?.projectId,
           linkedBotId: opts?.linkedBotId,
+          createdByActorKind: opts?.createdByActorKind,
         }),
         this.options.storage.repos.codeSessions.list(workspaceId, { status: 'all' }),
         this.options.storage.repos.pullRequestBindings.listByWorkspace(workspaceId),
@@ -1415,11 +1529,7 @@ export class CodeSessionOrchestrator {
                 defaultHeadRefName,
                 descendantBindings,
               )
-            : selectPrimaryPullRequest(
-                pullRequestBindings,
-                pinnedPullRequest,
-                defaultHeadRefName,
-              );
+            : selectPrimaryPullRequest(pullRequestBindings, pinnedPullRequest, defaultHeadRefName);
         return {
           ...session,
           mounts,
@@ -1493,7 +1603,8 @@ export class CodeSessionOrchestrator {
     if (!session || session.workspaceId !== workspaceId) {
       return null;
     }
-    const rootSession = (await this.options.storage.repos.codeSessions.getRoot(session.id)) ?? session;
+    const rootSession =
+      (await this.options.storage.repos.codeSessions.getRoot(session.id)) ?? session;
     const subtree = await this.options.storage.repos.codeSessions.listSubtree(rootSession.id, {
       includeArchived: Boolean(opts?.includeArchived),
     });
@@ -1578,10 +1689,22 @@ export class CodeSessionOrchestrator {
     workspaceId: string,
     input: CreateCodeSessionInput,
     opts?: {
-      actorKind?: 'human' | 'bot';
+      actorKind?: 'human' | 'bot' | 'harness';
       actorId?: string | null;
       linkedBotId?: string | null;
       linkedConversationId?: string | null;
+      externalCwd?: string | null;
+      externalCwdSubdir?: string | null;
+      mountRole?: 'writer' | 'reader';
+      readOnly?: boolean;
+      allowCodeLooseForHarness?: boolean;
+      approvalTimeoutMs?: number | null;
+      failFastOnWriterLockConflict?: boolean;
+      beforeLaunchTurn?: (info: {
+        codeSessionId: string;
+        turnId: string;
+        messageId: string;
+      }) => void | Promise<void>;
     },
   ): Promise<CreateCodeSessionResponse> {
     const project = input.projectId
@@ -1591,11 +1714,7 @@ export class CodeSessionOrchestrator {
       throw new CodeSessionError(404, 'NOT_FOUND', `Project not found: ${input.projectId}`);
     }
     if (!project && !input.worktreeId && (input.baseBranch || input.branch)) {
-      throw new CodeSessionError(
-        400,
-        'INVALID_STATE',
-        'baseBranch and branch require a projectId',
-      );
+      throw new CodeSessionError(400, 'INVALID_STATE', 'baseBranch and branch require a projectId');
     }
 
     const requestedLinkedConvId =
@@ -1603,9 +1722,8 @@ export class CodeSessionOrchestrator {
         ? opts.linkedConversationId
         : (input.linkedConversationId ?? null);
     if (requestedLinkedConvId) {
-      const linkedConv = await this.options.storage.repos.conversations.getById(
-        requestedLinkedConvId,
-      );
+      const linkedConv =
+        await this.options.storage.repos.conversations.getById(requestedLinkedConvId);
       if (!linkedConv || linkedConv.workspaceId !== workspaceId) {
         throw new CodeSessionError(
           404,
@@ -1615,7 +1733,7 @@ export class CodeSessionOrchestrator {
       }
     }
 
-    let profile: ProviderProfile | null = null;
+    let profile: ProviderProfile | null;
     if (input.providerProfileId) {
       profile = await this.options.storage.repos.providerProfiles.getById(input.providerProfileId);
       if (!profile || profile.workspaceId !== workspaceId) {
@@ -1639,7 +1757,11 @@ export class CodeSessionOrchestrator {
     }
 
     const actorKind = opts?.actorKind ?? 'human';
-    if (input.autonomyPolicy === 'code_loose' && actorKind !== 'human') {
+    if (
+      input.autonomyPolicy === 'code_loose' &&
+      actorKind !== 'human' &&
+      !(actorKind === 'harness' && opts?.allowCodeLooseForHarness)
+    ) {
       throw new CodeSessionError(
         403,
         'FORBIDDEN',
@@ -1734,9 +1856,51 @@ export class CodeSessionOrchestrator {
             createdAt: now,
           } satisfies Worktree);
       }
-    } else {
+    } else if (!opts?.externalCwd) {
       await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
+
+    let resolvedExternalCwd: string | null = opts?.externalCwd ?? null;
+    if (opts?.externalCwdSubdir && initialWorktree) {
+      const candidateSubdir = path.join(initialWorktree.path, opts.externalCwdSubdir);
+      try {
+        const subStat = await fs.promises.stat(candidateSubdir);
+        if (subStat.isDirectory()) {
+          resolvedExternalCwd = await fs.promises.realpath(candidateSubdir);
+        }
+      } catch {
+        resolvedExternalCwd = null;
+      }
+    }
+
+    const wsForSafety =
+      (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
+      (await this.options.storage.repos.workspaces.getDefault());
+    const safetyOpts = {
+      appInternalRoot: this.appInternalRoot,
+      workspaceRoot: wsForSafety?.rootPath,
+    };
+    if (resolvedExternalCwd) {
+      const cwdCheck = checkSandboxRootSafety(resolvedExternalCwd, {
+        ...safetyOpts,
+        allowManagedAppInternalSubdirs: Boolean(initialWorktree),
+      });
+      if (!cwdCheck.safe) {
+        throw new CodeSessionError(400, 'INVALID_CWD', cwdCheck.reason);
+      }
+    }
+    if (initialWorktree) {
+      const wtCheck = checkSandboxRootSafety(initialWorktree.path, {
+        ...safetyOpts,
+        allowManagedAppInternalSubdirs: true,
+      });
+      if (!wtCheck.safe) {
+        throw new CodeSessionError(400, 'INVALID_CWD', wtCheck.reason);
+      }
+    }
+
+    const desiredMountRole = opts?.mountRole ?? 'writer';
+    const isReadOnly = opts?.readOnly ?? desiredMountRole === 'reader';
 
     const codeSession: CodeSession = {
       id: codeSessionId,
@@ -1754,27 +1918,75 @@ export class CodeSessionOrchestrator {
       briefJson: null,
       linkedConversationId: requestedLinkedConvId,
       linkedBotId: opts?.linkedBotId ?? null,
+      createdByActorKind: actorKind,
+      createdByActorId: opts?.actorId ?? null,
+      externalCwd: resolvedExternalCwd,
+      readOnly: isReadOnly,
       createdAt: now,
       updatedAt: now,
     };
 
-    await this.options.storage.repos.codeSessions.upsert(codeSession);
-
-    if (initialWorktree) {
-      // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
-      const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
-      if (!persistedWt) {
-        initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
+    if (opts?.failFastOnWriterLockConflict && initialWorktree && desiredMountRole === 'writer') {
+      try {
+        await this.options.storage.transaction(async (repos) => {
+          const persistedWt = await repos.worktrees.getById(initialWorktree!.id);
+          if (persistedWt) {
+            const existingMounts = await repos.codeSessions.listMountsByWorktree(
+              initialWorktree!.id,
+            );
+            const writerMount = existingMounts.find((m) => m.role === 'writer');
+            if (writerMount) {
+              const locker = await repos.codeSessions.getById(writerMount.codeSessionId);
+              throw new CodeSessionError(
+                409,
+                'WORKTREE_LOCKED',
+                `Worktree is currently locked for writing by "${locker?.title ?? writerMount.codeSessionId}"`,
+                {
+                  worktreeId: initialWorktree!.id,
+                  lockedByCodeSessionId: writerMount.codeSessionId,
+                  lockingCodeSessionId: writerMount.codeSessionId,
+                  lockedByTitle: locker?.title ?? writerMount.codeSessionId,
+                },
+              );
+            }
+          }
+          await repos.codeSessions.upsert(codeSession);
+          if (!persistedWt) {
+            initialWorktree = await repos.worktrees.upsert(initialWorktree!);
+          }
+          await repos.codeSessions.upsertMount({
+            workspaceId,
+            codeSessionId: codeSession.id,
+            worktreeId: initialWorktree!.id,
+            role: 'writer',
+            mountedAt: now,
+          });
+        });
+      } catch (err) {
+        if (isWriterMountUniqueConstraintError(err)) {
+          await this.throwWorktreeLockedForWorktrees([initialWorktree.id]);
+        }
+        throw err;
       }
+    } else {
+      await this.options.storage.repos.codeSessions.upsert(codeSession);
 
-      const mount: CodeSessionMount = {
-        workspaceId,
-        codeSessionId: codeSession.id,
-        worktreeId: initialWorktree.id,
-        role: 'reader',
-        mountedAt: now,
-      };
-      await this.options.storage.repos.codeSessions.upsertMount(mount);
+      if (initialWorktree) {
+        // Ensure managed worktree row exists (upsert after codeSession row for FK safety)
+        const persistedWt = await this.options.storage.repos.worktrees.getById(initialWorktree.id);
+        if (!persistedWt) {
+          initialWorktree = await this.options.storage.repos.worktrees.upsert(initialWorktree);
+        }
+
+        const mount: CodeSessionMount = {
+          workspaceId,
+          codeSessionId: codeSession.id,
+          worktreeId: initialWorktree.id,
+          role: 'reader',
+          mountedAt: now,
+        };
+        await this.options.storage.repos.codeSessions.upsertMount(mount);
+      }
     }
 
     const mounts = await this.hydrateMounts(codeSession.id);
@@ -1817,17 +2029,27 @@ export class CodeSessionOrchestrator {
     }
 
     // Trigger opening turn; if locked by another session, throws 409 leaving session created with 'reader' mount.
+    const openingWriteWorktreeIds =
+      initialWorktree && desiredMountRole === 'writer' ? [initialWorktree.id] : [];
+    const openingAuthorKind: 'human' | 'bot' = actorKind === 'bot' ? 'bot' : 'human';
+    const openingInitiator: CodeSessionTurnInitiator =
+      actorKind === 'harness' ? 'harness' : actorKind === 'bot' ? 'bot' : 'human';
     const sent = await this.sendMessage(
       workspaceId,
       codeSession.id,
       {
         contentMd: input.prompt,
         attachmentIds: requestedAttachmentIds,
-        writeWorktreeIds: initialWorktree ? [initialWorktree.id] : [],
+        writeWorktreeIds: openingWriteWorktreeIds,
       },
       {
-        authorKind: opts?.actorKind ?? 'human',
+        authorKind: openingAuthorKind,
         authorId: opts?.actorId ?? null,
+        initiator: openingInitiator,
+        ...(opts?.approvalTimeoutMs !== undefined
+          ? { approvalTimeoutMs: opts.approvalTimeoutMs }
+          : {}),
+        ...(opts?.beforeLaunchTurn ? { beforeLaunchTurn: opts.beforeLaunchTurn } : {}),
         ...(input.attachmentDraftId ? { draftKey: input.attachmentDraftId } : {}),
         ...(Object.keys(attachmentRelativePathsById).length > 0
           ? { attachmentRelativePathsById }
@@ -1859,11 +2081,7 @@ export class CodeSessionOrchestrator {
 
     const targetProfile = await this.options.storage.repos.providerProfiles.getById(nextProfileId);
     if (!targetProfile || targetProfile.workspaceId !== workspaceId) {
-      throw new CodeSessionError(
-        404,
-        'NOT_FOUND',
-        `Provider profile not found: ${nextProfileId}`,
-      );
+      throw new CodeSessionError(404, 'NOT_FOUND', `Provider profile not found: ${nextProfileId}`);
     }
 
     let nextCodeMode = patch.codeMode ?? existing.codeMode;
@@ -1997,6 +2215,14 @@ export class CodeSessionOrchestrator {
     opts?: {
       authorKind?: 'human' | 'bot';
       authorId?: string | null;
+      initiator?: CodeSessionTurnInitiator;
+      approvalTimeoutMs?: number | null;
+      sessionPatch?: Pick<UpdateCodeSessionInput, 'model' | 'effort' | 'autonomyPolicy'>;
+      beforeLaunchTurn?: (info: {
+        codeSessionId: string;
+        turnId: string;
+        messageId: string;
+      }) => void | Promise<void>;
       draftKey?: string;
       attachmentRelativePathsById?: Record<string, string>;
     },
@@ -2032,15 +2258,14 @@ export class CodeSessionOrchestrator {
 
       const attachmentIds = input.attachmentIds ?? [];
       if (attachmentIds.length > 0) {
-        const validation = await this.options.storage.repos.attachments.validateStagedForCodeSession(
-          {
+        const validation =
+          await this.options.storage.repos.attachments.validateStagedForCodeSession({
             workspaceId,
             codeSessionId: opts?.draftKey ? null : codeSessionId,
             draftKey: opts?.draftKey ?? null,
             attachmentIds,
             nowIso: new Date().toISOString(),
-          },
-        );
+          });
         if (!validation.ok) {
           throw new CodeSessionError(validation.status, 'INVALID_ATTACHMENT', validation.error);
         }
@@ -2049,14 +2274,16 @@ export class CodeSessionOrchestrator {
       // Human @bot mentions inside an active Code Session route to mentioned Workspace Bot(s)
       // in their own Bot sandboxes without locking Worktrees or waking the coding provider.
       const effectiveAuthorKind = opts?.authorKind ?? 'human';
-      if (effectiveAuthorKind === 'human') {
+      const effectiveInitiator: CodeSessionTurnInitiator =
+        opts?.initiator ?? (effectiveAuthorKind === 'bot' ? 'bot' : 'human');
+      if (effectiveInitiator === 'human') {
         await this.tree.resetUnattendedCount(codeSessionId);
         const refreshed = await this.options.storage.repos.codeSessions.getById(codeSessionId);
         if (refreshed) {
           Object.assign(codeSession, refreshed);
         }
       }
-      if (effectiveAuthorKind === 'human' && this.botConsultRunner) {
+      if (effectiveInitiator === 'human' && this.botConsultRunner) {
         const parsedMentions = parseBotMentions(input.contentMd);
         if (parsedMentions.mentions.length > 0) {
           const allBots = await this.options.storage.repos.bots.list(workspaceId);
@@ -2096,14 +2323,24 @@ export class CodeSessionOrchestrator {
           }
         }
         targetWriteIds = [...new Set(input.writeWorktreeIds)];
+      } else if (codeSession.readOnly) {
+        targetWriteIds = [];
       } else {
         targetWriteIds = mounts.map((m) => m.worktreeId);
       }
 
-      const lockResult = await this.options.storage.repos.codeSessions.claimWriterLocks(
-        codeSessionId,
-        targetWriteIds,
-      );
+      let lockResult;
+      try {
+        lockResult = await this.options.storage.repos.codeSessions.claimWriterLocks(
+          codeSessionId,
+          targetWriteIds,
+        );
+      } catch (err) {
+        if (isWriterMountUniqueConstraintError(err)) {
+          await this.throwWorktreeLockedForWorktrees(targetWriteIds);
+        }
+        throw err;
+      }
       if (!lockResult.ok) {
         throw new CodeSessionError(
           409,
@@ -2112,6 +2349,7 @@ export class CodeSessionOrchestrator {
           {
             worktreeId: lockResult.conflict.worktreeId,
             lockedByCodeSessionId: lockResult.conflict.lockedByCodeSessionId,
+            lockingCodeSessionId: lockResult.conflict.lockedByCodeSessionId,
             lockedByTitle: lockResult.conflict.lockedByTitle,
           },
         );
@@ -2119,8 +2357,22 @@ export class CodeSessionOrchestrator {
 
       let turnLaunched = false;
       try {
-        const initiator: CodeSessionTurnInitiator =
-          opts?.authorKind === 'bot' ? 'bot' : 'human';
+        if (
+          opts?.sessionPatch &&
+          (opts.sessionPatch.model !== undefined ||
+            opts.sessionPatch.effort !== undefined ||
+            (opts.sessionPatch.autonomyPolicy !== undefined &&
+              opts.sessionPatch.autonomyPolicy !== codeSession.autonomyPolicy))
+        ) {
+          const updatedPatch = await this.updateCodeSession(
+            workspaceId,
+            codeSessionId,
+            opts.sessionPatch,
+          );
+          Object.assign(codeSession, updatedPatch.codeSession);
+        }
+
+        const initiator: CodeSessionTurnInitiator = effectiveInitiator;
         await this.options.storage.repos.codeSessions.setLastTurnInitiator(
           codeSessionId,
           initiator,
@@ -2191,6 +2443,7 @@ export class CodeSessionOrchestrator {
           messageId: providerMessage.id,
           sessionKey: this.makePoolKey(workspaceId, codeSessionId),
           handle: null,
+          approvalTimeoutMs: opts?.approvalTimeoutMs ?? null,
           cancelled: false,
           sawPrTriggerCommand: false,
           settledPromise,
@@ -2205,6 +2458,14 @@ export class CodeSessionOrchestrator {
           updatedAt: new Date(nowMs + 1).toISOString(),
         });
         await this.broadcastUpdated(workspaceId, updatedSession, { includeMounts: true });
+
+        if (opts?.beforeLaunchTurn) {
+          await opts.beforeLaunchTurn({
+            codeSessionId,
+            turnId,
+            messageId: providerMessage.id,
+          });
+        }
 
         turnLaunched = true;
         void this.runTurnInBackground({
@@ -2267,11 +2528,19 @@ export class CodeSessionOrchestrator {
       }
 
       const mounts = await this.options.storage.repos.codeSessions.listMounts(codeSessionId);
-      const targetWriteIds = mounts.map((m) => m.worktreeId);
-      const lockResult = await this.options.storage.repos.codeSessions.claimWriterLocks(
-        codeSessionId,
-        targetWriteIds,
-      );
+      const targetWriteIds = codeSession.readOnly ? [] : mounts.map((m) => m.worktreeId);
+      let lockResult;
+      try {
+        lockResult = await this.options.storage.repos.codeSessions.claimWriterLocks(
+          codeSessionId,
+          targetWriteIds,
+        );
+      } catch (err) {
+        if (isWriterMountUniqueConstraintError(err)) {
+          await this.throwWorktreeLockedForWorktrees(targetWriteIds);
+        }
+        throw err;
+      }
       if (!lockResult.ok) {
         throw new CodeSessionError(
           409,
@@ -2280,6 +2549,7 @@ export class CodeSessionOrchestrator {
           {
             worktreeId: lockResult.conflict.worktreeId,
             lockedByCodeSessionId: lockResult.conflict.lockedByCodeSessionId,
+            lockingCodeSessionId: lockResult.conflict.lockedByCodeSessionId,
             lockedByTitle: lockResult.conflict.lockedByTitle,
           },
         );
@@ -2460,7 +2730,11 @@ export class CodeSessionOrchestrator {
   }> {
     const parent = await this.options.storage.repos.codeSessions.getById(parentCodeSessionId);
     if (!parent || parent.workspaceId !== workspaceId) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${parentCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${parentCodeSessionId}`,
+      );
     }
     const children = await this.options.storage.repos.codeSessions.listChildren(parent.id, {
       includeArchived: Boolean(opts?.includeArchived),
@@ -2522,7 +2796,11 @@ export class CodeSessionOrchestrator {
   }> {
     const target = await this.options.storage.repos.codeSessions.getById(targetCodeSessionId);
     if (!target || target.workspaceId !== workspaceId) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${targetCodeSessionId}`,
+      );
     }
     if (target.parentCodeSessionId !== parentCodeSessionId) {
       throw new CodeSessionError(
@@ -2536,7 +2814,11 @@ export class CodeSessionOrchestrator {
       this.getCodeSession(workspaceId, target.id),
     ]);
     if (!snapshot) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${targetCodeSessionId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${targetCodeSessionId}`,
+      );
     }
     return {
       codeSessionId: snapshot.codeSession.id,
@@ -2591,8 +2873,7 @@ export class CodeSessionOrchestrator {
       );
       if (activeProfile) {
         const modelLabel = codeSession.model ?? activeProfile.defaultModel ?? 'provider default';
-        const effortLabel =
-          codeSession.effort ?? activeProfile.defaultReasoningLevel ?? 'default';
+        const effortLabel = codeSession.effort ?? activeProfile.defaultReasoningLevel ?? 'default';
         ctxLines.push(
           `Provider Profile: ${activeProfile.name} (id: ${activeProfile.id}, driver: ${activeProfile.driverId}, model: ${modelLabel}, effort: ${effortLabel})`,
         );
@@ -2624,7 +2905,9 @@ export class CodeSessionOrchestrator {
       const enabledSkills = skills.filter((s) => s.enabled);
       if (enabledSkills.length > 0) {
         const skillLines = enabledSkills.map((s) =>
-          s.description ? `- **${s.name}**: ${s.description} (${s.path})` : `- **${s.name}** (${s.path})`,
+          s.description
+            ? `- **${s.name}**: ${s.description} (${s.path})`
+            : `- **${s.name}** (${s.path})`,
         );
         sections.push(['## Available Skills', ...skillLines].join('\n'));
       }
@@ -2664,9 +2947,7 @@ export class CodeSessionOrchestrator {
           if (!norm(realCandidate).startsWith(rootPrefix)) {
             continue;
           }
-          const stat = lstat.isSymbolicLink()
-            ? await fs.promises.stat(realCandidate)
-            : lstat;
+          const stat = lstat.isSymbolicLink() ? await fs.promises.stat(realCandidate) : lstat;
           if (!stat.isFile()) continue;
           const fh = await fs.promises.open(realCandidate, 'r');
           try {
@@ -2675,9 +2956,7 @@ export class CodeSessionOrchestrator {
             const text = buf.subarray(0, bytesRead).toString('utf8').trim();
             if (!text) continue;
             const truncated =
-              stat.size > MAX_INSTRUCTION_FILE_BYTES
-                ? `${text}\n… (truncated)`
-                : text;
+              stat.size > MAX_INSTRUCTION_FILE_BYTES ? `${text}\n… (truncated)` : text;
             foundFiles.push(`#### ${fileName}\n${truncated}`);
           } finally {
             await fh.close();
@@ -2712,6 +2991,18 @@ export class CodeSessionOrchestrator {
         }
       }
       sections.push(envLines.join('\n'));
+    } else if (
+      writableWorktrees.length === 0 &&
+      readOnlyWorktrees.length === 0 &&
+      codeSession?.externalCwd
+    ) {
+      sections.push(
+        [
+          '## Agent Environment',
+          'You are running as a directory-scoped Agent (no git Worktree mounted).',
+          `- Working directory (read-write): "${codeSession.externalCwd}"`,
+        ].join('\n'),
+      );
     }
 
     sections.push(ORCHESTRATION_PROTOCOL);
@@ -2824,10 +3115,13 @@ export class CodeSessionOrchestrator {
       }
       if (!pendingFlush) {
         pendingFlush = true;
-        checkpointTimer = setTimeout(() => {
-          checkpointTimer = null;
-          void flushMessage().catch(() => undefined);
-        }, Math.max(10, DELTA_CHECKPOINT_INTERVAL_MS - elapsed));
+        checkpointTimer = setTimeout(
+          () => {
+            checkpointTimer = null;
+            void flushMessage().catch(() => undefined);
+          },
+          Math.max(10, DELTA_CHECKPOINT_INTERVAL_MS - elapsed),
+        );
         checkpointTimer.unref?.();
       }
     };
@@ -2893,17 +3187,37 @@ export class CodeSessionOrchestrator {
       const ws =
         (await this.options.storage.repos.workspaces.getById(workspaceId)) ??
         (await this.options.storage.repos.workspaces.getDefault());
+      const sandboxSafetyOpts = {
+        appInternalRoot: this.appInternalRoot,
+        workspaceRoot: ws?.rootPath,
+      };
 
       const isRepoLess = writableWorktrees.length === 0 && readOnlyWorktrees.length === 0;
+      const trimmedExternalCwd = codeSession.externalCwd?.trim() || null;
       let primaryCwd: string;
       let effectiveWritablePaths: string[];
       let effectiveReadOnlyPaths: string[];
       let effectivePolicyReadOnlyPaths: string[];
       let repoLessContext:
-        | { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] }
-        | undefined;
+        { scratchDir: string; sharedDir: string | null; registeredProjects: Project[] } | undefined;
 
-      if (isRepoLess) {
+      if (isRepoLess && trimmedExternalCwd) {
+        const cwdCheck = checkSandboxRootSafety(trimmedExternalCwd, sandboxSafetyOpts);
+        if (!cwdCheck.safe) {
+          throw new CodeSessionError(400, 'INVALID_CWD', cwdCheck.reason);
+        }
+        // Non-git directory Agent: strictly confined to [externalCwd] (read-only when readOnly is set)
+        primaryCwd = trimmedExternalCwd;
+        if (codeSession.readOnly) {
+          effectiveWritablePaths = [];
+          effectiveReadOnlyPaths = [trimmedExternalCwd];
+          effectivePolicyReadOnlyPaths = [trimmedExternalCwd];
+        } else {
+          effectiveWritablePaths = [trimmedExternalCwd];
+          effectiveReadOnlyPaths = [];
+          effectivePolicyReadOnlyPaths = [];
+        }
+      } else if (isRepoLess) {
         const scratchDir = this.getAgentScratchDir(codeSessionId);
         await fs.promises.mkdir(scratchDir, { recursive: true });
         let sharedDir: string | null = null;
@@ -2913,15 +3227,49 @@ export class CodeSessionOrchestrator {
         }
         const registeredProjects = await this.options.storage.repos.projects.list(workspaceId);
         primaryCwd = scratchDir;
-        effectiveWritablePaths = [scratchDir, ...(sharedDir ? [sharedDir] : [])];
-        effectiveReadOnlyPaths = registeredProjects.map((p) => p.rootPath);
+        if (codeSession.readOnly) {
+          effectiveWritablePaths = [];
+          effectiveReadOnlyPaths = [
+            scratchDir,
+            ...(sharedDir ? [sharedDir] : []),
+            ...registeredProjects.map((p) => p.rootPath),
+          ];
+        } else {
+          effectiveWritablePaths = [scratchDir, ...(sharedDir ? [sharedDir] : [])];
+          effectiveReadOnlyPaths = registeredProjects.map((p) => p.rootPath);
+        }
         effectivePolicyReadOnlyPaths = effectiveReadOnlyPaths;
         repoLessContext = { scratchDir, sharedDir, registeredProjects };
       } else {
-        primaryCwd = (writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path)!;
+        for (const wt of [...writableWorktrees, ...readOnlyWorktrees]) {
+          const wtCheck = checkSandboxRootSafety(wt.path, {
+            ...sandboxSafetyOpts,
+            allowManagedAppInternalSubdirs: true,
+          });
+          if (!wtCheck.safe) {
+            throw new CodeSessionError(400, 'INVALID_CWD', wtCheck.reason);
+          }
+        }
+        const fallbackMountCwd = (writableWorktrees[0]?.path ?? readOnlyWorktrees[0]?.path)!;
         effectiveWritablePaths = writableWorktrees.map((wt) => wt.path);
         effectiveReadOnlyPaths = readOnlyWorktrees.map((wt) => wt.path);
         effectivePolicyReadOnlyPaths = policyReadOnlyWorktreePaths;
+        if (
+          trimmedExternalCwd &&
+          fs.existsSync(trimmedExternalCwd) &&
+          checkSandboxRootSafety(trimmedExternalCwd, {
+            ...sandboxSafetyOpts,
+            allowManagedAppInternalSubdirs: true,
+          }).safe &&
+          isPathInsideAnyRoot(trimmedExternalCwd, [
+            ...effectiveWritablePaths,
+            ...effectiveReadOnlyPaths,
+          ])
+        ) {
+          primaryCwd = trimmedExternalCwd;
+        } else {
+          primaryCwd = fallbackMountCwd;
+        }
       }
 
       const [
@@ -2968,11 +3316,7 @@ export class CodeSessionOrchestrator {
       ).sort();
 
       const gitMetadataWritePaths = Array.from(
-        new Set(
-          gitDirLists.flatMap((entry) =>
-            entry ? [entry.gitDir, entry.gitCommonDir] : [],
-          ),
-        ),
+        new Set(gitDirLists.flatMap((entry) => (entry ? [entry.gitDir, entry.gitCommonDir] : []))),
       );
       const codeSessionToken = this.getOrIssueCodeSessionToken(workspaceId, codeSessionId);
       const mcpServers = [
@@ -2986,11 +3330,7 @@ export class CodeSessionOrchestrator {
         ...workspaceMcpServers,
       ];
 
-      const providerReadWritePaths = resolveEffectiveProviderDirs(
-        driver,
-        profile,
-        providerEnv,
-      );
+      const providerReadWritePaths = resolveEffectiveProviderDirs(driver, profile, providerEnv);
       const sessionAttachmentReadPaths = ws?.rootPath
         ? [path.join(ws.rootPath, 'code-sessions', codeSessionId, 'attachments')]
         : [];
@@ -3101,7 +3441,11 @@ export class CodeSessionOrchestrator {
           return { decision: 'deny' };
         }
         const extracted = extractApprovalFields(request.category, request.payload, request.title);
-        if (request.category === 'shell' && extracted.command && PR_TRIGGER_COMMAND_RE.test(extracted.command)) {
+        if (
+          request.category === 'shell' &&
+          extracted.command &&
+          PR_TRIGGER_COMMAND_RE.test(extracted.command)
+        ) {
           activeTurn.sawPrTriggerCommand = true;
         }
         const latestSession =
@@ -3127,13 +3471,23 @@ export class CodeSessionOrchestrator {
             : {}),
           workspaceRoot: ws?.rootPath ?? '',
           appInternalRoot: this.appInternalRoot,
-          onWaitStateChange: async (state) => {
-            if (!this.activeTurns.has(codeSessionId)) return;
+          ...(activeTurn.approvalTimeoutMs
+            ? { approvalTimeoutMs: activeTurn.approvalTimeoutMs }
+            : {}),
+          onWaitStateChange: async (state, approval) => {
+            if (!this.activeTurns.has(codeSessionId) || activeTurn.cancelled) return;
             this.runtimeStates.set(codeSessionId, state);
             const currentSession =
               (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ??
               latestSession;
             await this.broadcastUpdated(workspaceId, currentSession);
+            await this.turnLifecycleListener?.onApprovalWaitStateChange?.({
+              workspaceId,
+              codeSessionId,
+              turnId,
+              state,
+              approval,
+            });
           },
         });
         return { decision };
@@ -3250,7 +3604,12 @@ export class CodeSessionOrchestrator {
       if (activeTurn.cancelled) {
         await flushChecklistUpdates();
         settledOutcome = 'interrupted';
-        await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
+        activeTurn.interruptedReason = 'cancelled';
+        mutableMessage = await this.finalizeTurnInterrupted(
+          activeTurn,
+          mutableMessage,
+          'cancelled',
+        );
         return;
       }
 
@@ -3265,7 +3624,8 @@ export class CodeSessionOrchestrator {
       let fromProfileName =
         pendingHandoff?.fromProviderProfileName ?? acquired.handoffFromProfileName ?? null;
       if (!fromProfileName && fromProfileId) {
-        const prevProfile = await this.options.storage.repos.providerProfiles.getById(fromProfileId);
+        const prevProfile =
+          await this.options.storage.repos.providerProfiles.getById(fromProfileId);
         fromProfileName = prevProfile?.name ?? null;
       }
 
@@ -3322,9 +3682,7 @@ export class CodeSessionOrchestrator {
           imageProcessor: this.imageProcessor,
         });
         const promptBlocks: PromptContentBlock[] = [
-          ...(promptText.trim().length > 0
-            ? [{ type: 'text' as const, text: promptText }]
-            : []),
+          ...(promptText.trim().length > 0 ? [{ type: 'text' as const, text: promptText }] : []),
           ...attachmentBlocks,
         ];
         await acquired.handle.prompt(promptBlocks, turnId);
@@ -3337,27 +3695,20 @@ export class CodeSessionOrchestrator {
       const terminal = driverTerminal as DriverTerminalState;
       if (activeTurn.cancelled || terminal?.kind === 'interrupted') {
         settledOutcome = 'interrupted';
-        await this.finalizeTurnInterrupted(
-          activeTurn,
-          mutableMessage,
-          terminal?.kind === 'interrupted' ? terminal.reason : 'cancelled',
-        );
+        const reason = terminal?.kind === 'interrupted' ? terminal.reason : 'cancelled';
+        activeTurn.interruptedReason = reason;
+        mutableMessage = await this.finalizeTurnInterrupted(activeTurn, mutableMessage, reason);
         return;
       }
 
       if (terminal?.kind === 'failed') {
         settledOutcome = 'failed';
         failureError = terminal.error;
-        await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
+        mutableMessage = await this.finalizeTurnFailed(activeTurn, mutableMessage, terminal.error);
         return;
       }
 
-      await this.finalizeCodeSessionChecklistForTurn(
-        workspaceId,
-        codeSessionId,
-        turnId,
-        'pending',
-      );
+      await this.finalizeCodeSessionChecklistForTurn(workspaceId, codeSessionId, turnId, 'pending');
 
       const completed: CodeMessage = {
         ...mutableMessage,
@@ -3376,7 +3727,11 @@ export class CodeSessionOrchestrator {
       });
 
       if (activeTurn.sawPrTriggerCommand) {
-        void this.refreshPrStatusesAndBroadcast(workspaceId, codeSessionId, mountDetails.map((d) => d.worktree)).catch(() => undefined);
+        void this.refreshPrStatusesAndBroadcast(
+          workspaceId,
+          codeSessionId,
+          mountDetails.map((d) => d.worktree),
+        ).catch(() => undefined);
         // Bound the lookup wait so shell-created PRs are persisted before wake payloads are assembled.
         await Promise.race([
           this.lookupAndBindPullRequestsForSession(workspaceId, codeSessionId, mountDetails).catch(
@@ -3393,12 +3748,17 @@ export class CodeSessionOrchestrator {
       await flushChecklistUpdates();
       if (activeTurn.cancelled) {
         settledOutcome = 'interrupted';
-        await this.finalizeTurnInterrupted(activeTurn, mutableMessage, 'cancelled');
+        activeTurn.interruptedReason = 'cancelled';
+        mutableMessage = await this.finalizeTurnInterrupted(
+          activeTurn,
+          mutableMessage,
+          'cancelled',
+        );
       } else {
         const message = this.redactText(err instanceof Error ? err.message : String(err));
         settledOutcome = 'failed';
         failureError = message;
-        await this.finalizeTurnFailed(activeTurn, mutableMessage, message);
+        mutableMessage = await this.finalizeTurnFailed(activeTurn, mutableMessage, message);
       }
     } finally {
       clearCheckpointTimer();
@@ -3455,6 +3815,20 @@ export class CodeSessionOrchestrator {
       this.runtimeStates.set(codeSessionId, 'idle');
       if (latest) {
         await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
+      }
+      try {
+        await this.turnLifecycleListener?.onTurnSettled?.({
+          workspaceId,
+          codeSessionId,
+          turnId,
+          outcome,
+          cancelled: activeTurn.cancelled,
+          ...(activeTurn.interruptedReason ? { reason: activeTurn.interruptedReason } : {}),
+          error: failureError,
+          message: mutableMessage,
+        });
+      } catch {
+        // Run lifecycle listener must not block turn settlement.
       }
 
       // Phase C: Trigger wake delivery now that this Agent is idle and all its
@@ -3539,11 +3913,7 @@ export class CodeSessionOrchestrator {
     return this.enqueueCodeSessionChecklistOp(codeSessionId, async () => {
       const session = await this.options.storage.repos.codeSessions.getById(codeSessionId);
       if (!session || session.workspaceId !== workspaceId) {
-        throw new CodeSessionError(
-          404,
-          'NOT_FOUND',
-          `Code Session not found: ${codeSessionId}`,
-        );
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
       }
       if (this.activeTurns.has(codeSessionId) || this.startingTurns.has(codeSessionId)) {
         throw new CodeSessionError(
@@ -3569,10 +3939,7 @@ export class CodeSessionOrchestrator {
   }): Promise<void> {
     return this.enqueueCodeSessionChecklistOp(params.codeSessionId, async () => {
       if (params.steps.length === 0) {
-        await this.options.storage.repos.codeSessions.setChecklist(
-          params.codeSessionId,
-          null,
-        );
+        await this.options.storage.repos.codeSessions.setChecklist(params.codeSessionId, null);
         this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
           codeSessionId: params.codeSessionId,
           checklist: null,
@@ -3597,10 +3964,7 @@ export class CodeSessionOrchestrator {
         turnId: params.turnId,
         updatedAt: new Date().toISOString(),
       };
-      await this.options.storage.repos.codeSessions.setChecklist(
-        params.codeSessionId,
-        checklist,
-      );
+      await this.options.storage.repos.codeSessions.setChecklist(params.codeSessionId, checklist);
       this.options.wsHub.broadcast(params.workspaceId, 'code_session.checklist_updated', {
         codeSessionId: params.codeSessionId,
         checklist,
@@ -3619,11 +3983,7 @@ export class CodeSessionOrchestrator {
       if (!session?.checklist || session.checklist.turnId !== turnId) {
         return;
       }
-      const next = finalizeChecklistInFlight(
-        session.checklist,
-        terminal,
-        new Date().toISOString(),
-      );
+      const next = finalizeChecklistInFlight(session.checklist, terminal, new Date().toISOString());
       if (!next) {
         return;
       }
@@ -3639,7 +3999,7 @@ export class CodeSessionOrchestrator {
     activeTurn: ActiveCodeTurn,
     mutableMessage: CodeMessage,
     reason?: string,
-  ): Promise<void> {
+  ): Promise<CodeMessage> {
     await this.finalizeCodeSessionChecklistForTurn(
       activeTurn.workspaceId,
       activeTurn.codeSessionId,
@@ -3659,13 +4019,14 @@ export class CodeSessionOrchestrator {
       ...(reason ? { reason } : {}),
       message: interrupted,
     });
+    return interrupted;
   }
 
   private async finalizeTurnFailed(
     activeTurn: ActiveCodeTurn,
     mutableMessage: CodeMessage,
     error: string,
-  ): Promise<void> {
+  ): Promise<CodeMessage> {
     await this.finalizeCodeSessionChecklistForTurn(
       activeTurn.workspaceId,
       activeTurn.codeSessionId,
@@ -3689,6 +4050,7 @@ export class CodeSessionOrchestrator {
       error: safeError,
       message: failed,
     });
+    return failed;
   }
 
   private async refreshPrStatusesAndBroadcast(
@@ -3802,7 +4164,10 @@ export class CodeSessionOrchestrator {
     ) {
       const previous = [...blocks]
         .reverse()
-        .find((block): block is Extract<MessageBlock, { kind: 'compaction' }> => block.kind === 'compaction');
+        .find(
+          (block): block is Extract<MessageBlock, { kind: 'compaction' }> =>
+            block.kind === 'compaction',
+        );
       return upsertCompactionBlock(blocks, {
         kind: 'compaction',
         status:
@@ -3851,9 +4216,7 @@ export class CodeSessionOrchestrator {
       // Ignore cancel errors on closing handles
     }
     if (active.cancelHandlers && active.cancelHandlers.length > 0) {
-      await Promise.all(
-        active.cancelHandlers.map((fn) => fn().catch(() => undefined)),
-      );
+      await Promise.all(active.cancelHandlers.map((fn) => fn().catch(() => undefined)));
     }
     await active.settledPromise;
     return { stopped: true, turnId: active.turnId };
@@ -4144,8 +4507,7 @@ export class CodeSessionOrchestrator {
               clearCheckpoint();
 
               if (activeTurn.cancelled || result.status === 'interrupted') {
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const interrupted: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4162,8 +4524,7 @@ export class CodeSessionOrchestrator {
                 });
               } else if (result.status === 'failed') {
                 const errText = this.redactText(result.error ?? 'Bot consult failed');
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const failed: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4182,8 +4543,7 @@ export class CodeSessionOrchestrator {
                   message: failed,
                 });
               } else {
-                const baseBlocks =
-                  result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
+                const baseBlocks = result.blocks.length > 0 ? result.blocks : mutableMessage.blocks;
                 const completed: CodeMessage = {
                   ...mutableMessage,
                   contentMd: result.contentMd || mutableMessage.contentMd,
@@ -4272,9 +4632,7 @@ export class CodeSessionOrchestrator {
             // Ignore cancel errors
           }
           if (turn.cancelHandlers && turn.cancelHandlers.length > 0) {
-            await Promise.all(
-              turn.cancelHandlers.map((fn) => fn().catch(() => undefined)),
-            );
+            await Promise.all(turn.cancelHandlers.map((fn) => fn().catch(() => undefined)));
           }
         }),
       );
@@ -4654,11 +5012,7 @@ export class CodeSessionOrchestrator {
 
       // 2. Refuse archiving if a removable managed Worktree has local commits not
       // pushed to origin and not merged into the Project default branch (or parent branch).
-      const removable = await this.inspectRemovableManagedWorktrees(
-        workspaceId,
-        member.id,
-        true,
-      );
+      const removable = await this.inspectRemovableManagedWorktrees(workspaceId, member.id, true);
       for (const entry of removable) {
         const liveBranch =
           (await this.options.gitWorktree.getCurrentBranch(entry.worktree.path)) ??
@@ -5388,12 +5742,12 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
-      throw new CodeSessionError(
-        403,
-        'FORBIDDEN',
-        'Cannot push a read-only mounted Worktree',
-      );
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
+      throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot push a read-only mounted Worktree');
     }
 
     const project = await this.options.storage.repos.projects.getById(mount.worktree.projectId);
@@ -5446,16 +5800,32 @@ export class CodeSessionOrchestrator {
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
         currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
-        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
-        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        writableWorktreePaths: mounts
+          .filter((m) => m.role === 'writer')
+          .map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts
+          .filter((m) => m.role !== 'writer')
+          .map((m) => m.worktree.path),
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
-        onWaitStateChange: async (state) => {
-          if (!this.activeTurns.has(codeSessionId)) return;
+        ...(activeTurn?.approvalTimeoutMs
+          ? { approvalTimeoutMs: activeTurn.approvalTimeoutMs }
+          : {}),
+        onWaitStateChange: async (state, approval) => {
+          if (!this.activeTurns.has(codeSessionId) || activeTurn?.cancelled) return;
           this.runtimeStates.set(codeSessionId, state);
           const latestSession =
             (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
           await this.broadcastUpdated(workspaceId, latestSession);
+          if (activeTurn) {
+            await this.turnLifecycleListener?.onApprovalWaitStateChange?.({
+              workspaceId,
+              codeSessionId,
+              turnId: activeTurn.turnId,
+              state,
+              approval,
+            });
+          }
         },
       });
       if (decision === 'deny') {
@@ -5484,11 +5854,7 @@ export class CodeSessionOrchestrator {
     opts?: { actorKind?: 'human' | 'provider' },
   ): Promise<OpenPullRequestResponse> {
     if (input.forcePush && !input.pushFirst) {
-      throw new GitWorktreeError(
-        'WORKTREE_ERROR',
-        'forcePush requires pushFirst: true.',
-        400,
-      );
+      throw new GitWorktreeError('WORKTREE_ERROR', 'forcePush requires pushFirst: true.', 400);
     }
 
     const codeSession = await this.options.storage.repos.codeSessions.getById(codeSessionId);
@@ -5505,7 +5871,11 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (actorKind === 'provider' && this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+    if (
+      actorKind === 'provider' &&
+      this.activeTurns.has(codeSessionId) &&
+      mount.role !== 'writer'
+    ) {
       throw new CodeSessionError(
         403,
         'FORBIDDEN',
@@ -5567,20 +5937,40 @@ export class CodeSessionOrchestrator {
         cwd: mount.worktree.path,
         defaultBranchesByWorktree: new Map([[mount.worktree.path, defaultBranch]]),
         currentBranchesByWorktree: new Map([[mount.worktree.path, liveBranch]]),
-        writableWorktreePaths: mounts.filter((m) => m.role === 'writer').map((m) => m.worktree.path),
-        readOnlyWorktreePaths: mounts.filter((m) => m.role !== 'writer').map((m) => m.worktree.path),
+        writableWorktreePaths: mounts
+          .filter((m) => m.role === 'writer')
+          .map((m) => m.worktree.path),
+        readOnlyWorktreePaths: mounts
+          .filter((m) => m.role !== 'writer')
+          .map((m) => m.worktree.path),
         workspaceRoot: ws?.rootPath ?? '',
         appInternalRoot: this.appInternalRoot,
-        onWaitStateChange: async (state) => {
-          if (!this.activeTurns.has(codeSessionId)) return;
+        ...(activeTurn?.approvalTimeoutMs
+          ? { approvalTimeoutMs: activeTurn.approvalTimeoutMs }
+          : {}),
+        onWaitStateChange: async (state, approval) => {
+          if (!this.activeTurns.has(codeSessionId) || activeTurn?.cancelled) return;
           this.runtimeStates.set(codeSessionId, state);
           const latestSession =
             (await this.options.storage.repos.codeSessions.getById(codeSessionId)) ?? codeSession;
           await this.broadcastUpdated(workspaceId, latestSession);
+          if (activeTurn) {
+            await this.turnLifecycleListener?.onApprovalWaitStateChange?.({
+              workspaceId,
+              codeSessionId,
+              turnId: activeTurn.turnId,
+              state,
+              approval,
+            });
+          }
         },
       });
       if (decision === 'deny') {
-        throw new CodeSessionError(403, 'FORBIDDEN', 'Pull request creation denied by human approval');
+        throw new CodeSessionError(
+          403,
+          'FORBIDDEN',
+          'Pull request creation denied by human approval',
+        );
       }
     }
 

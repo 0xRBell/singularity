@@ -1,9 +1,4 @@
-import type {
-  Bot,
-  BotRuntimeStatus,
-  CodeSession,
-  Conversation,
-} from '@singularity/contracts';
+import type { Bot, BotRuntimeStatus, CodeSession, Conversation } from '@singularity/contracts';
 
 export const TEAM_COLLAPSED_STORAGE_KEY = 'singularity.leftRail.teamCollapsed';
 
@@ -17,6 +12,7 @@ export type MainView =
   | 'code_session'
   | 'new_code_session'
   | 'approvals'
+  | 'harnesses'
   | 'routines'
   | 'services'
   | 'plugins'
@@ -54,8 +50,7 @@ export function closeTabInList(
   if (activeSessionId !== sessionId) {
     return { nextTabs, nextActiveSessionId: activeSessionId };
   }
-  const nextActiveSessionId =
-    index > 0 ? (nextTabs[index - 1] ?? null) : (nextTabs[0] ?? null);
+  const nextActiveSessionId = index > 0 ? (nextTabs[index - 1] ?? null) : (nextTabs[0] ?? null);
   return { nextTabs, nextActiveSessionId };
 }
 
@@ -112,11 +107,18 @@ export function resolveStandaloneTreeRootId(
 }
 
 export interface ReturnContext {
-  kind: 'bot' | 'channel' | 'thread';
+  kind: 'bot' | 'channel' | 'thread' | 'harnesses';
   botId?: string | null;
   conversationId?: string | null;
   threadId?: string | null;
   label: string;
+}
+
+export function buildReturnContextForHarnesses(): ReturnContext {
+  return {
+    kind: 'harnesses',
+    label: 'Harnesses',
+  };
 }
 
 export interface CollapsedTeamIndicator {
@@ -135,7 +137,10 @@ export function loadTeamCollapsed(storage?: StorageLike | null): boolean {
   }
 }
 
-export function saveTeamCollapsed(storage: StorageLike | null | undefined, collapsed: boolean): void {
+export function saveTeamCollapsed(
+  storage: StorageLike | null | undefined,
+  collapsed: boolean,
+): void {
   if (!storage) return;
   try {
     storage.setItem(TEAM_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
@@ -240,10 +245,7 @@ export function buildReturnContextForConversation(params: {
     'id' | 'kind' | 'title' | 'parentConversationId' | 'defaultResponderBotId'
   > | null;
   bot?: Pick<Bot, 'id' | 'slug' | 'name'> | null;
-  parentConversation?: Pick<
-    Conversation,
-    'id' | 'kind' | 'title' | 'defaultResponderBotId'
-  > | null;
+  parentConversation?: Pick<Conversation, 'id' | 'kind' | 'title' | 'defaultResponderBotId'> | null;
 }): ReturnContext | null {
   const { conversation, bot, parentConversation } = params;
   if (!conversation) {

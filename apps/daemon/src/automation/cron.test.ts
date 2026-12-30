@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  computeNextCronRun,
-  parseCronExpression,
-  validateCronExpression,
-} from './cron.js';
+import { computeNextCronRun, parseCronExpression, validateCronExpression } from './cron.js';
 
 describe('Cron parser & next-run calculator', () => {
   it('parses standard 5-field expressions, ranges, steps, lists, and shortcuts', () => {
@@ -29,7 +25,11 @@ describe('Cron parser & next-run calculator', () => {
     const nextEvery15 = computeNextCronRun('*/15 * * * *', 'UTC', from);
     expect(nextEvery15.toISOString()).toBe('2026-06-15T10:15:00.000Z');
 
-    const exactMinute = computeNextCronRun('0 10 * * *', 'UTC', new Date('2026-06-15T10:00:00.000Z'));
+    const exactMinute = computeNextCronRun(
+      '0 10 * * *',
+      'UTC',
+      new Date('2026-06-15T10:00:00.000Z'),
+    );
     expect(exactMinute.toISOString()).toBe('2026-06-16T10:00:00.000Z');
 
     const leapDay = computeNextCronRun('0 0 29 2 *', 'UTC', new Date('2026-03-01T00:00:00.000Z'));

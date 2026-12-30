@@ -13,6 +13,7 @@
   let { attachments }: Props = $props();
   let blobUrls = $state<Record<string, string>>({});
   let lightbox = $state<{ src: string; filename: string } | null>(null);
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive blob URL cleanup cache; UI reactivity uses blobUrls $state
   const objectUrls = new Map<string, string>();
 
   $effect(() => {
@@ -54,7 +55,10 @@
 </script>
 
 {#if attachments.length > 0}
-  <div class="mt-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5" data-testid="message-attachments">
+  <div
+    class="mt-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5"
+    data-testid="message-attachments"
+  >
     {#each attachments as attachment (attachment.id)}
       {#if attachment.kind === 'image'}
         <button
@@ -72,7 +76,9 @@
               class="max-h-40 max-w-[220px] object-cover"
             />
           {:else}
-            <span class="block px-3 py-6 text-[11px] text-base-content/50">{attachment.filename}</span>
+            <span class="block px-3 py-6 text-[11px] text-base-content/50">
+              {attachment.filename}
+            </span>
           {/if}
         </button>
       {:else}
@@ -92,5 +98,9 @@
 {/if}
 
 {#if lightbox}
-  <AttachmentLightbox src={lightbox.src} filename={lightbox.filename} onClose={() => (lightbox = null)} />
+  <AttachmentLightbox
+    src={lightbox.src}
+    filename={lightbox.filename}
+    onClose={() => (lightbox = null)}
+  />
 {/if}

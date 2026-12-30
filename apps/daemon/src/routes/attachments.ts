@@ -35,7 +35,9 @@ export interface AttachmentRoutesOptions {
 const DRAFT_KEY_RE = /^[A-Za-z0-9_-]{4,128}$/;
 
 async function resolveWorkspace(storage: StorageProvider, workspaceId: string) {
-  const ws = (await storage.repos.workspaces.getDefault()) ?? (await storage.repos.workspaces.getById(workspaceId));
+  const ws =
+    (await storage.repos.workspaces.getDefault()) ??
+    (await storage.repos.workspaces.getById(workspaceId));
   return ws;
 }
 
@@ -44,9 +46,7 @@ function toPublicAttachmentJson(attachment: StoredAttachment) {
     id: attachment.id,
     workspaceId: attachment.workspaceId,
     conversationId: attachment.conversationId,
-    ...(attachment.codeSessionId !== undefined
-      ? { codeSessionId: attachment.codeSessionId }
-      : {}),
+    ...(attachment.codeSessionId !== undefined ? { codeSessionId: attachment.codeSessionId } : {}),
     messageId: attachment.messageId,
     filename: attachment.filename,
     mimeType: attachment.mimeType,
@@ -114,9 +114,7 @@ async function parseAndValidateUpload(
         response: c.json(
           {
             error:
-              err instanceof Error
-                ? err.message
-                : 'HEIC conversion is unavailable on this host',
+              err instanceof Error ? err.message : 'HEIC conversion is unavailable on this host',
           },
           415,
         ),
@@ -126,10 +124,7 @@ async function parseAndValidateUpload(
       return { ok: false, response: c.json({ error: 'Attachment exceeds the 10 MB limit' }, 413) };
     }
     mimeType = 'image/jpeg';
-    filename = sanitizeAttachmentFilename(
-      filename.replace(/\.(heic|heif)$/i, '') + '.jpg',
-      'jpg',
-    );
+    filename = sanitizeAttachmentFilename(filename.replace(/\.(heic|heif)$/i, '') + '.jpg', 'jpg');
   }
 
   return {
@@ -196,7 +191,9 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
       });
       return c.json({ attachment: toPublicAttachmentJson(attachment) }, 201);
     } catch (err) {
-      await fs.rm(path.dirname(resolved.absolutePath), { recursive: true, force: true }).catch(() => undefined);
+      await fs
+        .rm(path.dirname(resolved.absolutePath), { recursive: true, force: true })
+        .catch(() => undefined);
       throw err;
     }
   });
@@ -214,7 +211,11 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
       return c.json({ error: 'Conversation not found' }, 404);
     }
     const attachment = await options.storage.repos.attachments.getById(c.req.param('attachmentId'));
-    if (!attachment || attachment.conversationId !== conv.id || attachment.workspaceId !== workspace.id) {
+    if (
+      !attachment ||
+      attachment.conversationId !== conv.id ||
+      attachment.workspaceId !== workspace.id
+    ) {
       return c.json({ error: 'Attachment not found' }, 404);
     }
     if (attachment.messageId) {
@@ -281,7 +282,9 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
       });
       return c.json({ attachment: toPublicAttachmentJson(attachment) }, 201);
     } catch (err) {
-      await fs.rm(path.dirname(resolved.absolutePath), { recursive: true, force: true }).catch(() => undefined);
+      await fs
+        .rm(path.dirname(resolved.absolutePath), { recursive: true, force: true })
+        .catch(() => undefined);
       throw err;
     }
   });
@@ -296,11 +299,7 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
     }
     const draftId = c.req.param('draftId');
     const attachment = await options.storage.repos.attachments.getById(c.req.param('attachmentId'));
-    if (
-      !attachment ||
-      attachment.draftKey !== draftId ||
-      attachment.workspaceId !== workspace.id
-    ) {
+    if (!attachment || attachment.draftKey !== draftId || attachment.workspaceId !== workspace.id) {
       return c.json({ error: 'Attachment not found' }, 404);
     }
     if (attachment.messageId) {
@@ -371,7 +370,9 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
       });
       return c.json({ attachment: toPublicAttachmentJson(attachment) }, 201);
     } catch (err) {
-      await fs.rm(path.dirname(resolved.absolutePath), { recursive: true, force: true }).catch(() => undefined);
+      await fs
+        .rm(path.dirname(resolved.absolutePath), { recursive: true, force: true })
+        .catch(() => undefined);
       throw err;
     }
   });
@@ -417,7 +418,11 @@ export function createAttachmentRoutes(options: AttachmentRoutesOptions): Hono<D
     if (!attachment || attachment.workspaceId !== workspace.id) {
       return c.json({ error: 'Attachment not found' }, 404);
     }
-    if (!attachment.messageId && attachment.expiresAt && attachment.expiresAt <= new Date().toISOString()) {
+    if (
+      !attachment.messageId &&
+      attachment.expiresAt &&
+      attachment.expiresAt <= new Date().toISOString()
+    ) {
       return c.json({ error: 'Attachment not found' }, 404);
     }
     const absolutePath = path.resolve(workspace.rootPath, attachment.relativePath);

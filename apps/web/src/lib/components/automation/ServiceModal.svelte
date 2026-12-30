@@ -69,7 +69,9 @@
       slugEdited = true;
       description = manifest?.description ?? service.description;
       runtime = manifest?.runtime ?? service.runtime;
-      command = manifest?.command ?? (runtime === 'python' ? 'python3' : runtime === 'shell' ? 'sh' : 'node');
+      command =
+        manifest?.command ??
+        (runtime === 'python' ? 'python3' : runtime === 'shell' ? 'sh' : 'node');
       argsText = (manifest?.args ?? []).join(' ');
       portMode = manifest?.portMode ?? (service.assignedPort ? 'auto' : 'none');
       autostart = manifest?.autostart ?? service.autostart;
@@ -242,11 +244,16 @@
   >
     <div class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
       <div>
-        <h2 id="service-modal-title" class="text-[16px] font-semibold tracking-tight text-base-content">
+        <h2
+          id="service-modal-title"
+          class="text-[16px] font-semibold tracking-tight text-base-content"
+        >
           {isEdit ? 'Edit Service' : 'New Deterministic Service'}
         </h2>
         <p class="mt-0.5 text-[12px] text-base-content/55">
-          Register a supervised local process under <span class="font-mono-tabular">services/&lt;slug&gt;/service.json</span>.
+          Register a supervised local process under <span class="font-mono-tabular">
+            services/&lt;slug&gt;/service.json
+          </span>.
         </p>
       </div>
       <button
@@ -328,7 +335,9 @@
                 id="svc-rt"
                 value={runtime}
                 onchange={(e) =>
-                  handleRuntimeChange((e.currentTarget as HTMLSelectElement).value as ServiceRuntime)}
+                  handleRuntimeChange(
+                    (e.currentTarget as HTMLSelectElement).value as ServiceRuntime,
+                  )}
                 class="select select-sm mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[12px]"
               >
                 <option value="node">Node / TypeScript</option>
@@ -381,7 +390,11 @@
 
           <label class="flex cursor-pointer items-center justify-between gap-3 pt-1 text-[12px]">
             <span class="text-base-content/80">Start automatically when daemon boots</span>
-            <input type="checkbox" class="toggle toggle-primary toggle-xs" bind:checked={autostart} />
+            <input
+              type="checkbox"
+              class="toggle toggle-primary toggle-xs"
+              bind:checked={autostart}
+            />
           </label>
         </div>
 
@@ -485,7 +498,9 @@
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center justify-end gap-2 border-t border-base-content/8 px-6 py-4">
+      <div
+        class="flex shrink-0 items-center justify-end gap-2 border-t border-base-content/8 px-6 py-4"
+      >
         <Button variant="ghost" size="sm" onclick={onclose}>Cancel</Button>
         <Button type="submit" variant="primary" size="sm" disabled={submitting}>
           {submitting ? 'Saving...' : isEdit ? 'Save Changes' : 'Register Service'}

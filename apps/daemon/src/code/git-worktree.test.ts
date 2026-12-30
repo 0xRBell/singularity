@@ -143,7 +143,9 @@ describe('GitWorktreeService & /projects routes', () => {
       status: 400,
     });
 
-    await expect(service.normalizeRepoRoot(path.join(tempRoot, 'does-not-exist'))).rejects.toMatchObject({
+    await expect(
+      service.normalizeRepoRoot(path.join(tempRoot, 'does-not-exist')),
+    ).rejects.toMatchObject({
       code: 'PATH_NOT_FOUND',
       status: 400,
     });
@@ -757,5 +759,105 @@ describe('GitWorktreeService & /projects routes', () => {
     );
     expect(maxInFlight).toBeLessThanOrEqual(4);
     expect(maxInFlight).toBeGreaterThanOrEqual(2);
+  });
+
+  it('resolveRepoAndWorktree maps repo root, nested subdir, linked worktree, and linked worktree subdir to the same canonical projectRootPath', async () => {
+    const deepDir = path.join(repoRoot, 'src', 'nested', 'deep');
+    fs.mkdirSync(deepDir, { recursive: true });
+
+    const linkedWtRaw = path.join(tempRoot, 'linked-feature-wt');
+    await runGit(repoRoot, ['worktree', 'add', '-b', 'feature/linked', linkedWtRaw, 'main']);
+    const linkedWt = fs.realpathSync(linkedWtRaw);
+    const linkedSubdir = path.join(linkedWt, 'src');
+
+    const symlinkToSubdir = path.join(tempRoot, 'symlink-to-deep');
+    fs.symlinkSync(deepDir, symlinkToSubdir);
+
+    const fromRoot = await service.resolveRepoAndWorktree(repoRoot);
+    const fromSubdir = await service.resolveRepoAndWorktree(deepDir);
+    const fromSymlink = await service.resolveRepoAndWorktree(symlinkToSubdir);
+    const fromLinkedWt = await service.resolveRepoAndWorktree(linkedWt);
+    const fromLinkedSubdir = await service.resolveRepoAndWorktree(linkedSubdir);
+
+    expect(fromRoot).toEqual({
+      kind: 'git',
+      canonicalPath: repoRoot,
+      projectRootPath: repoRoot,
+      projectName: 'sample-repo',
+      defaultBranch: 'main',
+      projectBranch: 'main',
+      worktreePath: repoRoot,
+      worktreeBranch: 'main',
+    });
+
+    expect(fromSubdir).toEqual({
+      kind: 'git',
+      canonicalPath: deepDir,
+      projectRootPath: repoRoot,
+      projectName: 'sample-repo',
+      defaultBranch: 'main',
+      projectBranch: 'main',
+      worktreePath: repoRoot,
+      worktreeBranch: 'main',
+    });
+
+    expect(fromSymlink).toEqual(fromSubdir);
+
+    expect(fromLinkedWt).toEqual({
+      kind: 'git',
+      canonicalPath: linkedWt,
+      projectRootPath: repoRoot,
+      projectName: 'sample-repo',
+      defaultBranch: 'main',
+      projectBranch: 'main',
+      worktreePath: linkedWt,
+      worktreeBranch: 'feature/linked',
+    });
+
+    expect(fromLinkedSubdir).toEqual({
+      kind: 'git',
+      canonicalPath: linkedSubdir,
+      projectRootPath: repoRoot,
+      projectName: 'sample-repo',
+      defaultBranch: 'main',
+      projectBranch: 'main',
+      worktreePath: linkedWt,
+      worktreeBranch: 'feature/linked',
+    });
+
+    // Non-git directory returns kind: 'non_git' cleanly without throwing
+    const nonGit = path.join(tempRoot, 'plain-non-git');
+    fs.mkdirSync(nonGit, { recursive: true });
+    const resolvedNonGit = await service.resolveRepoAndWorktree(nonGit);
+    expect(resolvedNonGit).toEqual({
+      kind: 'non_git',
+      canonicalPath: fs.realpathSync(nonGit),
+    });
+
+    // Bare repo still rejects with BARE_REPO
+    const bareRepo = path.join(tempRoot, 'bare-resolve.git');
+    fs.mkdirSync(bareRepo, { recursive: true });
+    await runGit(bareRepo, ['init', '--bare']);
+    await expect(service.resolveRepoAndWorktree(bareRepo)).rejects.toMatchObject({
+      code: 'BARE_REPO',
+      status: 400,
+    });
+
+    // Missing path, file path, and NUL byte reject with GitWorktreeError
+    await expect(
+      service.resolveRepoAndWorktree(path.join(tempRoot, 'nonexistent-dir')),
+    ).rejects.toMatchObject({ code: 'PATH_NOT_FOUND', status: 400 });
+
+    const regularFile = path.join(tempRoot, 'a-file.txt');
+    fs.writeFileSync(regularFile, 'hi', 'utf8');
+    await expect(service.resolveRepoAndWorktree(regularFile)).rejects.toMatchObject({
+      code: 'INVALID_PATH',
+      status: 400,
+    });
+
+    await expect(service.resolveRepoAndWorktree(`${nonGit}\0bad`)).rejects.toMatchObject({
+      code: 'INVALID_PATH',
+      status: 400,
+    });
   });
 });

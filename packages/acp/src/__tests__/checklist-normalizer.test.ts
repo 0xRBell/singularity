@@ -95,11 +95,7 @@ describe('checklist-normalizer', () => {
 
     it('returns null when a non-empty array contains only blank or invalid entries', () => {
       expect(
-        normalizePlanEntries([
-          { content: '' },
-          { title: '   ', status: 'completed' },
-          'invalid',
-        ]),
+        normalizePlanEntries([{ content: '' }, { title: '   ', status: 'completed' }, 'invalid']),
       ).toBeNull();
     });
   });
@@ -155,9 +151,7 @@ describe('checklist-normalizer', () => {
       expect(extractChecklistStepsFromToolInput('{not valid json')).toBeNull();
       expect(extractChecklistStepsFromToolInput(['not', 'an', 'object'])).toBeNull();
       expect(extractChecklistStepsFromToolInput({ other: [] })).toBeNull();
-      expect(
-        extractChecklistStepsFromToolInput({ todos: [{ content: '   ' }] }),
-      ).toBeNull();
+      expect(extractChecklistStepsFromToolInput({ todos: [{ content: '   ' }] })).toBeNull();
       expect(extractChecklistStepsFromToolInput({ todos: [] })).toEqual([]);
     });
   });

@@ -17,15 +17,18 @@ describe('Attachment payload validation', () => {
   });
 
   it('rejects SVG, ZIP, and spoofed executables', () => {
-    expect(() => validateAttachmentPayload(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'icon.png')).toThrow(
-      AttachmentValidationError,
-    );
-    expect(() => validateAttachmentPayload(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]), 'archive.png')).toThrow(
-      /not allowed/,
-    );
-    expect(() => validateAttachmentPayload(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00]), 'tool.txt')).toThrow(
-      /not allowed/,
-    );
+    expect(() =>
+      validateAttachmentPayload(
+        Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+        'icon.png',
+      ),
+    ).toThrow(AttachmentValidationError);
+    expect(() =>
+      validateAttachmentPayload(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]), 'archive.png'),
+    ).toThrow(/not allowed/);
+    expect(() =>
+      validateAttachmentPayload(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00]), 'tool.txt'),
+    ).toThrow(/not allowed/);
   });
 
   it('accepts UTF-8 markdown and sanitizes filenames', () => {

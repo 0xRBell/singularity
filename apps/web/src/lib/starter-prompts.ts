@@ -77,7 +77,8 @@ export function buildStarterPrompts(input: BuildStarterPromptsInput): StarterPro
       id: 'bot-capabilities',
       icon: 'sparkles',
       label: `Explore what ${bot.name} can help with`,
-      prompt: 'Summarize what you can help me with in this Workspace and any Skills or tools you have available.',
+      prompt:
+        'Summarize what you can help me with in this Workspace and any Skills or tools you have available.',
     });
   }
 
@@ -92,7 +93,8 @@ export function buildStarterPrompts(input: BuildStarterPromptsInput): StarterPro
       id: 'bot-plan',
       icon: 'terminal',
       label: 'Break down a task into concrete steps',
-      prompt: 'Help me break down my next goal into clear, actionable steps before we execute anything.',
+      prompt:
+        'Help me break down my next goal into clear, actionable steps before we execute anything.',
     },
   );
 

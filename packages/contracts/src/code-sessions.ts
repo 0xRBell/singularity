@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ApprovalSchema } from './approvals.js';
 import { ChecklistSchema, type Checklist } from './checklists.js';
+import { ActorKindSchema, CodeAutonomyPolicySchema, type CodeAutonomyPolicy } from './common.js';
 import {
   ATTACHMENT_MAX_PER_MESSAGE,
   AttachmentSchema,
@@ -8,6 +9,8 @@ import {
   MessageStatusSchema,
 } from './conversations.js';
 import { TurnUsageSchema } from './usage.js';
+
+export { CodeAutonomyPolicySchema, type CodeAutonomyPolicy };
 
 export {
   BotDispatchInputSchema,
@@ -66,9 +69,6 @@ export type ProjectWithWorktrees = z.infer<typeof ProjectWithWorktreesSchema>;
 export const CodeSessionLifecycleSchema = z.enum(['collaborative', 'consult']);
 export type CodeSessionLifecycle = z.infer<typeof CodeSessionLifecycleSchema>;
 
-export const CodeAutonomyPolicySchema = z.enum(['code_default', 'code_loose']);
-export type CodeAutonomyPolicy = z.infer<typeof CodeAutonomyPolicySchema>;
-
 export const CodeModeSchema = z.enum(['off', 'on', 'unsupported']);
 export type CodeMode = z.infer<typeof CodeModeSchema>;
 
@@ -81,7 +81,7 @@ export type CodeSessionRuntimeState = z.infer<typeof CodeSessionRuntimeStateSche
 export const CodeSessionLastTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
 export type CodeSessionLastTurnStatus = z.infer<typeof CodeSessionLastTurnStatusSchema>;
 
-export const CodeSessionTurnInitiatorSchema = z.enum(['human', 'bot', 'parent']);
+export const CodeSessionTurnInitiatorSchema = z.enum(['human', 'bot', 'parent', 'harness']);
 export type CodeSessionTurnInitiator = z.infer<typeof CodeSessionTurnInitiatorSchema>;
 
 export const ChecklistProgressSummarySchema = z.object({
@@ -161,6 +161,10 @@ export const CodeSessionSchema = z.object({
   briefJson: z.string().nullable().default(null),
   linkedConversationId: z.string().min(1).nullable().default(null),
   linkedBotId: z.string().min(1).nullable().default(null),
+  createdByActorKind: ActorKindSchema.default('human').optional(),
+  createdByActorId: z.string().min(1).nullable().default(null).optional(),
+  externalCwd: z.string().min(1).nullable().default(null).optional(),
+  readOnly: z.boolean().default(false).optional(),
   checklist: ChecklistSchema.nullable().optional(),
   lastTurnInitiator: CodeSessionTurnInitiatorSchema.nullable().default(null).optional(),
   unattendedSpawnCount: z.number().int().min(0).default(0).optional(),
@@ -282,9 +286,7 @@ export const CodeSessionPullRequestsResponseSchema = z.object({
   pinnedPullRequest: PullRequestIdentitySchema.nullable().default(null),
   primaryPullRequest: PullRequestBindingSchema.nullable().default(null),
 });
-export type CodeSessionPullRequestsResponse = z.infer<
-  typeof CodeSessionPullRequestsResponseSchema
->;
+export type CodeSessionPullRequestsResponse = z.infer<typeof CodeSessionPullRequestsResponseSchema>;
 
 export const BindPullRequestInputSchema = z.object({
   ref: z.string().trim().min(1, 'Pull Request reference cannot be empty'),
@@ -538,12 +540,11 @@ export type CodeSessionTreeNode = CodeSessionSummary & {
   descendantPullRequestBindings: PullRequestBinding[];
 };
 
-export const CodeSessionTreeNodeSchema: z.ZodType<CodeSessionTreeNode> = CodeSessionSummarySchema.extend(
-  {
+export const CodeSessionTreeNodeSchema: z.ZodType<CodeSessionTreeNode> =
+  CodeSessionSummarySchema.extend({
     children: z.lazy(() => z.array(CodeSessionTreeNodeSchema)),
     descendantPullRequestBindings: z.array(PullRequestBindingSchema).default([]),
-  },
-);
+  });
 
 export const GetCodeSessionTreeResponseSchema = z.object({
   root: CodeSessionTreeNodeSchema,
@@ -646,9 +647,7 @@ export type StopCodeSessionResponse = z.infer<typeof StopCodeSessionResponseSche
 export const StopCodeSessionChildrenResponseSchema = z.object({
   stoppedSessionIds: z.array(z.string().min(1)),
 });
-export type StopCodeSessionChildrenResponse = z.infer<
-  typeof StopCodeSessionChildrenResponseSchema
->;
+export type StopCodeSessionChildrenResponse = z.infer<typeof StopCodeSessionChildrenResponseSchema>;
 
 export const SpawnManualChildResponseSchema = z.object({
   child: CodeSessionSchema,

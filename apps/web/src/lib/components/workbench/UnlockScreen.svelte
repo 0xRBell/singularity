@@ -15,14 +15,10 @@
 
   let token = $state('');
   let submitting = $state(false);
-  let errorMessage = $state<string | null>(null);
+  let errorMessage = $derived(initialError ?? null);
   let copied = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-
-  $effect(() => {
-    errorMessage = initialError ?? null;
-  });
 
   onMount(() => {
     inputEl?.focus();
@@ -89,9 +85,7 @@
       >
         <Lock class="h-4 w-4" />
       </div>
-      <h1 class="text-[16px] font-semibold tracking-tight text-base-content">
-        Unlock Singularity
-      </h1>
+      <h1 class="text-[16px] font-semibold tracking-tight text-base-content">Unlock Singularity</h1>
     </div>
 
     <p class="mt-2.5 text-[13px] leading-relaxed text-base-content/60">
@@ -139,9 +133,7 @@
     </form>
 
     <div class="mt-5 border-t border-base-content/6 pt-4">
-      <p class="text-[11px] font-medium text-base-content/50">
-        Find your token in a terminal:
-      </p>
+      <p class="text-[11px] font-medium text-base-content/50">Find your token in a terminal:</p>
       <div
         class="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-base-content/8 bg-base-100/75 px-3 py-2"
       >

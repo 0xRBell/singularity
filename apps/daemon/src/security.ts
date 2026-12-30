@@ -85,8 +85,6 @@ export function resolveAllowedHosts(input: ResolveAllowedHostsInput): HostAllowl
   };
 }
 
-export const buildAllowedHosts = resolveAllowedHosts;
-
 const LOOPBACK_WITH_PORT_RE = /^(127\.0\.0\.1|localhost|\[::1\]):([1-9]\d{0,4})$/;
 const INVALID_HOST_CHARS_RE = /[\s/@\\]/;
 
@@ -213,7 +211,10 @@ export function validateOptionalSameOrigin(input: OptionalSameOriginInput): bool
   );
 
   if (trimmedOrigin !== null) {
-    if (!originMatchesValidatedHost(trimmedOrigin, input.validatedHost) && !isExplicitlyAllowedCors) {
+    if (
+      !originMatchesValidatedHost(trimmedOrigin, input.validatedHost) &&
+      !isExplicitlyAllowedCors
+    ) {
       return false;
     }
   }
@@ -243,9 +244,7 @@ export function resolveAllowedCorsOrigins(envOrList?: string | string[]): Set<st
   return allowed;
 }
 
-type HeaderBag =
-  | Headers
-  | Record<string, string | string[] | undefined>;
+type HeaderBag = Headers | Record<string, string | string[] | undefined>;
 
 function readHeader(headers: HeaderBag, name: string): string | undefined {
   if (headers instanceof Headers) {

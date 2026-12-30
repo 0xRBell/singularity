@@ -340,12 +340,17 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
 
     const autoParent = await createRoot(daemon, registered.project.id, profile.id, 'code_loose');
     await waitIdle(daemon, autoParent.codeSession.id);
-    await waitFor(() => capturedSpawns, (spawns) => spawns.length > 0);
+    await waitFor(
+      () => capturedSpawns,
+      (spawns) => spawns.length > 0,
+    );
     const autoSpawn = capturedSpawns[0]!;
     expect(autoSpawn.mcpServers.some((server) => server.name === 'singularity-code-session')).toBe(
       true,
     );
-    expect(autoSpawn.mcpServers.some((server) => server.name === 'singularity-harness')).toBe(false);
+    expect(autoSpawn.mcpServers.some((server) => server.name === 'singularity-harness')).toBe(
+      false,
+    );
 
     const mcpToken = sessionMcpToken();
     const listed = await callMcp(`${daemon.url}/internal/mcp/code-session`, mcpToken, 'tools/list');
@@ -372,12 +377,7 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     expect(autoSpawnCall.result?.isError).toBeFalsy();
     expect(autoSpawnCall.result?.structured?.status).toBe('spawned');
 
-    const supervised = await createRoot(
-      daemon,
-      registered.project.id,
-      profile.id,
-      'code_default',
-    );
+    const supervised = await createRoot(daemon, registered.project.id, profile.id, 'code_default');
     await waitIdle(daemon, supervised.codeSession.id);
     const pending = await daemon.codeSessionOrchestrator.spawnChildren(
       'ws_default',
@@ -387,7 +387,9 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     );
     expect(pending.status).toBe('pending_approval');
     expect(pending.approvalId).toBeTruthy();
-    expect(await storage.repos.codeSessions.listChildren(supervised.codeSession.id)).toHaveLength(0);
+    expect(await storage.repos.codeSessions.listChildren(supervised.codeSession.id)).toHaveLength(
+      0,
+    );
 
     const approve = await fetch(`${daemon.url}/api/v1/approvals/${pending.approvalId}/resolve`, {
       method: 'POST',
@@ -469,11 +471,14 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     const parent = await createRoot(daemon, registered.project.id, profile.id);
     await waitIdle(daemon, parent.codeSession.id);
 
-    const manual = await fetch(`${daemon.url}/api/v1/code-sessions/${parent.codeSession.id}/children`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ title: 'manual-child', brief: brief() }),
-    });
+    const manual = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${parent.codeSession.id}/children`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'manual-child', brief: brief() }),
+      },
+    );
     expect(manual.status).toBe(201);
     const manualBody = (await manual.json()) as {
       child: { id: string; autonomyPolicy: string; parentCodeSessionId: string | null };
@@ -492,12 +497,16 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
     );
     await waitIdle(daemon, second.children[0]!.id);
 
-    await waitFor(() => capturedSpawns, (spawns) =>
-      spawns.some((params) =>
-        params.mcpServers.some((server) => server.name === 'singularity-code-session'),
-      ),
+    await waitFor(
+      () => capturedSpawns,
+      (spawns) =>
+        spawns.some((params) =>
+          params.mcpServers.some((server) => server.name === 'singularity-code-session'),
+        ),
     );
-    const childSpawn = capturedSpawns.find((params) => params.cwd !== parent.mounts[0]!.worktree.path);
+    const childSpawn = capturedSpawns.find(
+      (params) => params.cwd !== parent.mounts[0]!.worktree.path,
+    );
     const childServer = childSpawn?.mcpServers.find(
       (server) => server.name === 'singularity-code-session',
     );
@@ -561,7 +570,9 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
       },
     );
     expect(archived.status).toBe(200);
-    expect((await storage.repos.codeSessions.getById(manualBody.child.id))?.status).toBe('archived');
+    expect((await storage.repos.codeSessions.getById(manualBody.child.id))?.status).toBe(
+      'archived',
+    );
 
     const reopenChild = await fetch(
       `${daemon.url}/api/v1/code-sessions/${manualBody.child.id}/reopen`,
@@ -622,7 +633,12 @@ describe('Code Session tree API (Phase 7 Milestone 3)', () => {
         prompt: 'Bot launched root',
         createWorktree: true,
       },
-      { actorKind: 'bot', actorId: bot.id, linkedBotId: bot.id, linkedConversationId: conversation.id },
+      {
+        actorKind: 'bot',
+        actorId: bot.id,
+        linkedBotId: bot.id,
+        linkedConversationId: conversation.id,
+      },
     );
     await waitIdle(daemon, created.codeSession.id);
     const spawned = await daemon.codeSessionOrchestrator.spawnChildren(

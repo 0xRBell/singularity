@@ -13,10 +13,7 @@ import {
   UpdateUserLayerItemInputSchema,
 } from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
-import {
-  CapabilityReviewRequiredError,
-  type PluginManager,
-} from '../plugin-manager.js';
+import { CapabilityReviewRequiredError, type PluginManager } from '../plugin-manager.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 
 export interface PluginRoutesOptions {
@@ -151,10 +148,7 @@ export function createPluginRoutes(options: PluginRoutesOptions): Hono<DaemonApp
       }
       return c.json(result);
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Failed to update plugin' },
-        400,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to update plugin' }, 400);
     }
   });
 
@@ -258,7 +252,10 @@ export function createMcpServerRoutes(options: PluginRoutesOptions): Hono<Daemon
     }
     if (result === 'owned_by_plugin') {
       return c.json(
-        { error: 'Cannot delete plugin-contributed MCP server directly; disable it or uninstall its plugin.' },
+        {
+          error:
+            'Cannot delete plugin-contributed MCP server directly; disable it or uninstall its plugin.',
+        },
         409,
       );
     }
@@ -320,7 +317,10 @@ export function createRulesRoutes(options: PluginRoutesOptions): Hono<DaemonAppE
     const botId = c.req.query('botId') || undefined;
     const rules = await options.pluginManager.getRules(workspaceId, { botId });
     if (!rules) {
-      return c.json({ error: botId ? 'Bot or workspace not found' : 'Workspace not initialized' }, 404);
+      return c.json(
+        { error: botId ? 'Bot or workspace not found' : 'Workspace not initialized' },
+        404,
+      );
     }
     return c.json({ rules });
   });
@@ -337,20 +337,13 @@ export function createRulesRoutes(options: PluginRoutesOptions): Hono<DaemonAppE
     const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
 
     try {
-      const rules = await options.pluginManager.updateRules(
-        workspaceId,
-        body.data,
-        reqCtx.actor,
-      );
+      const rules = await options.pluginManager.updateRules(workspaceId, body.data, reqCtx.actor);
       if (!rules) {
         return c.json({ error: 'Target workspace or bot not found' }, 404);
       }
       return c.json({ rules });
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Failed to update rules' },
-        400,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to update rules' }, 400);
     }
   });
 

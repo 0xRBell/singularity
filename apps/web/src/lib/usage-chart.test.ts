@@ -170,7 +170,14 @@ describe('formatTurnUsageFields & aggregateUsageSeries', () => {
       },
     ]);
 
-    expect(aggregated.map((f) => ({ label: f.label, value: f.value, reportedCount: f.reportedCount, totalTurns: f.totalTurns }))).toEqual([
+    expect(
+      aggregated.map((f) => ({
+        label: f.label,
+        value: f.value,
+        reportedCount: f.reportedCount,
+        totalTurns: f.totalTurns,
+      })),
+    ).toEqual([
       { label: 'Input', value: '350', reportedCount: 2, totalTurns: 2 },
       { label: 'Output', value: '50', reportedCount: 1, totalTurns: 2 },
       { label: 'Cache read', value: '1,000', reportedCount: 1, totalTurns: 2 },

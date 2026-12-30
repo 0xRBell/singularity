@@ -25,9 +25,13 @@ describe('orchestration protocol', () => {
     expect(ORCHESTRATION_PROTOCOL).toContain('read_child_session');
     expect(ORCHESTRATION_PROTOCOL).toContain('git diff');
     expect(ORCHESTRATION_PROTOCOL).toContain('Never silently guess');
-    expect(ORCHESTRATION_PROTOCOL).toContain('Do NOT call `archive_code_session` while a child has an open Pull Request');
+    expect(ORCHESTRATION_PROTOCOL).toContain(
+      'Do NOT call `archive_code_session` while a child has an open Pull Request',
+    );
     expect(ORCHESTRATION_PROTOCOL).toContain('human-readable title');
-    expect(ORCHESTRATION_PROTOCOL).toContain('reserve raw `cs_...` IDs strictly for MCP tool calls');
+    expect(ORCHESTRATION_PROTOCOL).toContain(
+      'reserve raw `cs_...` IDs strictly for MCP tool calls',
+    );
   });
 
   it('records a proposed split so a denial can leave it in the parent transcript', () => {
@@ -46,8 +50,12 @@ describe('orchestration protocol', () => {
     expect(text).toContain('Delivery: open_pr');
     expect(text).toContain('This Brief is a snapshot');
 
-    expect(formatBriefOpeningContext({ ...brief, delivery: 'draft_pr' })).toContain('Delivery: draft_pr');
-    expect(formatBriefOpeningContext({ ...brief, delivery: 'branch_only' })).toContain('Delivery: branch_only');
+    expect(formatBriefOpeningContext({ ...brief, delivery: 'draft_pr' })).toContain(
+      'Delivery: draft_pr',
+    );
+    expect(formatBriefOpeningContext({ ...brief, delivery: 'branch_only' })).toContain(
+      'Delivery: branch_only',
+    );
     expect(formatBriefOpeningContext({ ...brief, delivery: 'none' })).toContain('Delivery: none');
   });
 

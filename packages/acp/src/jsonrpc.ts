@@ -32,10 +32,7 @@ export class JsonRpcLocalError extends Error {
   }
 }
 
-export type IncomingRequestHandler = (
-  method: string,
-  params: unknown,
-) => Promise<unknown>;
+export type IncomingRequestHandler = (method: string, params: unknown) => Promise<unknown>;
 
 export type IncomingNotificationHandler = (method: string, params: unknown) => void;
 
@@ -119,9 +116,7 @@ export class JsonRpcStdioTransport {
   ): Promise<TResult> {
     if (this.closed) {
       const reason = this.closeReason ? `: ${this.closeReason}` : '';
-      return Promise.reject(
-        new Error(`Transport closed before sending ${method}${reason}`),
-      );
+      return Promise.reject(new Error(`Transport closed before sending ${method}${reason}`));
     }
 
     const id = this.nextId++;
@@ -157,11 +152,7 @@ export class JsonRpcStdioTransport {
         timer = setTimeout(() => {
           cleanup();
           this.pending.delete(id);
-          reject(
-            new Error(
-              `JSON-RPC request ${method} timed out after ${options.timeoutMs}ms`,
-            ),
-          );
+          reject(new Error(`JSON-RPC request ${method} timed out after ${options.timeoutMs}ms`));
         }, options.timeoutMs);
         timer.unref?.();
       }
@@ -214,9 +205,7 @@ export class JsonRpcStdioTransport {
       }
     }
 
-    const errMsg = reason
-      ? `JSON-RPC transport closed: ${reason}`
-      : 'JSON-RPC transport closed';
+    const errMsg = reason ? `JSON-RPC transport closed: ${reason}` : 'JSON-RPC transport closed';
     for (const [id, entry] of this.pending.entries()) {
       entry.cleanup();
       entry.reject(new Error(errMsg));
@@ -255,8 +244,7 @@ export class JsonRpcStdioTransport {
       return;
     }
 
-    const hasId =
-      'id' in msg && (typeof msg.id === 'number' || typeof msg.id === 'string');
+    const hasId = 'id' in msg && (typeof msg.id === 'number' || typeof msg.id === 'string');
     const hasMethod = 'method' in msg && typeof msg.method === 'string';
 
     // Response to an outgoing request
@@ -313,10 +301,7 @@ export class JsonRpcStdioTransport {
         result: result ?? {},
       });
     } catch (err) {
-      const code =
-        err instanceof JsonRpcLocalError
-          ? err.code
-          : JSON_RPC_ERROR_CODES.SERVER_ERROR;
+      const code = err instanceof JsonRpcLocalError ? err.code : JSON_RPC_ERROR_CODES.SERVER_ERROR;
       const message = err instanceof Error ? err.message : String(err);
       const data = err instanceof JsonRpcLocalError ? err.data : undefined;
       await this.safeSendResponse({

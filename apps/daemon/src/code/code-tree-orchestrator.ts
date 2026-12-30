@@ -5,7 +5,6 @@ import {
   SpawnCodeSessionInputSchema,
   summarizeChecklistProgress,
   type ChecklistProgressSummary,
-  type CodeBrief,
   type CodeMessage,
   type CodeSession,
   type CodeSessionMountDetail,
@@ -210,7 +209,11 @@ export class CodeTreeOrchestrator {
         ? approval.payload.parentCodeSessionId
         : approval.codeSessionId;
     if (!parentId) {
-      throw new CodeSessionError(400, 'INVALID_STATE', 'Split Approval is missing a parent Code Session');
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'Split Approval is missing a parent Code Session',
+      );
     }
     await this.resetUnattendedCount(parentId);
     if (decision === 'deny') {
@@ -251,14 +254,22 @@ export class CodeTreeOrchestrator {
       approval.workspaceId !== workspaceId ||
       approval.category !== 'code_spawn_continue'
     ) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Spawn continue Approval not found: ${approvalId}`);
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Spawn continue Approval not found: ${approvalId}`,
+      );
     }
     const parentId =
       typeof approval.payload.parentCodeSessionId === 'string'
         ? approval.payload.parentCodeSessionId
         : approval.codeSessionId;
     if (!parentId) {
-      throw new CodeSessionError(400, 'INVALID_STATE', 'Spawn pause is missing a parent Code Session');
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'Spawn pause is missing a parent Code Session',
+      );
     }
     if (decision === 'deny') {
       return { status: 'spawned', children: [], overlapWarnings: [] };
@@ -377,8 +388,7 @@ export class CodeTreeOrchestrator {
           baseRefName: binding.baseRefName ?? null,
         };
       });
-      const primaryPr =
-        pullRequests.find((pr) => pr.state === 'OPEN') ?? pullRequests[0] ?? null;
+      const primaryPr = pullRequests.find((pr) => pr.state === 'OPEN') ?? pullRequests[0] ?? null;
 
       let commitSummary: string | null = null;
       let diffStat: string | null = null;
@@ -393,9 +403,7 @@ export class CodeTreeOrchestrator {
           );
           if (commits) {
             if (commits.commitsAhead > 0) {
-              const pushNote = commits.pushed
-                ? 'pushed'
-                : `${commits.unpushedCommits} unpushed`;
+              const pushNote = commits.pushed ? 'pushed' : `${commits.unpushedCommits} unpushed`;
               commitSummary = `${commits.commitsAhead} commit${commits.commitsAhead === 1 ? '' : 's'} ahead of ${commits.baseRef} (${commits.filesChanged} file${commits.filesChanged === 1 ? '' : 's'}, +${commits.insertions}/-${commits.deletions}, ${pushNote})`;
             } else {
               commitSummary = `0 commits ahead of ${commits.baseRef}`;
@@ -465,9 +473,8 @@ export class CodeTreeOrchestrator {
     if (this.host.isTurnActive(targetCodeSessionId)) return;
     if (this.host.getRuntimeState(targetCodeSessionId) !== 'idle') return;
 
-    const wakes = await this.host.storage.repos.codeSessionPendingWakes.listByTarget(
-      targetCodeSessionId,
-    );
+    const wakes =
+      await this.host.storage.repos.codeSessionPendingWakes.listByTarget(targetCodeSessionId);
     if (wakes.length === 0) return;
 
     // Wave-coalesced wakes: hold `child_completed` wakes while sibling children
@@ -475,9 +482,8 @@ export class CodeTreeOrchestrator {
     // Explicit messages and child failures always wake immediately.
     const allCompletedOnly = wakes.every((w) => w.kind === 'child_completed');
     if (allCompletedOnly) {
-      const activeChildren = await this.host.storage.repos.codeSessions.listChildren(
-        targetCodeSessionId,
-      );
+      const activeChildren =
+        await this.host.storage.repos.codeSessions.listChildren(targetCodeSessionId);
       const anySiblingStillRunning = activeChildren.some(
         (child) =>
           child.status === 'active' &&
@@ -799,9 +805,7 @@ export class CodeTreeOrchestrator {
     const brief = CodeBriefSchema.parse(spec.brief);
     const parentProject = await this.resolveParentProject(parent);
     const projectId = spec.projectId ?? brief.projectId ?? parentProject?.id;
-    const project = projectId
-      ? await this.host.storage.repos.projects.getById(projectId)
-      : null;
+    const project = projectId ? await this.host.storage.repos.projects.getById(projectId) : null;
     if (projectId && (!project || project.workspaceId !== workspaceId)) {
       throw new CodeSessionError(400, 'INVALID_STATE', `Project is not registered: ${projectId}`);
     }
@@ -1133,8 +1137,7 @@ export class CodeTreeOrchestrator {
 
     const children = await this.host.storage.repos.codeSessions.listChildren(target.id);
     const stillRunning = children.filter(
-      (child) =>
-        this.host.isTurnActive(child.id) || this.host.getRuntimeState(child.id) !== 'idle',
+      (child) => this.host.isTurnActive(child.id) || this.host.getRuntimeState(child.id) !== 'idle',
     );
     if (stillRunning.length > 0) {
       sections.push(
@@ -1176,8 +1179,4 @@ export class CodeTreeOrchestrator {
       message,
     });
   }
-}
-
-export function briefFromSession(session: CodeSession): CodeBrief | null {
-  return parseStoredBrief(session.briefJson);
 }

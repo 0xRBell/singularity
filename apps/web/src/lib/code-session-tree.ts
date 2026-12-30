@@ -129,6 +129,21 @@ export function isConversationManagedSession(
   return false;
 }
 
+export function isHarnessManagedSession(
+  session: CodeSessionSummary,
+  byId: ReadonlyMap<string, CodeSessionSummary>,
+): boolean {
+  let cursor: CodeSessionSummary | undefined = session;
+  const visited = new Set<string>();
+  while (cursor) {
+    if (cursor.createdByActorKind === 'harness') return true;
+    if (!cursor.parentCodeSessionId || visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    cursor = byId.get(cursor.parentCodeSessionId);
+  }
+  return false;
+}
+
 export function flattenCodeSessionRail(
   sessions: readonly CodeSessionSummary[],
   opts: {
@@ -136,14 +151,17 @@ export function flattenCodeSessionRail(
     archived: boolean;
     expandedIds: ReadonlySet<string>;
     excludeConversationManaged?: boolean;
+    excludeHarnessManaged?: boolean;
   },
 ): CodeSessionRailRow[] {
+  const excludeHarnessManaged = opts.excludeHarnessManaged ?? true;
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const status = opts.archived ? 'archived' : 'active';
   const eligible = (session: CodeSessionSummary): boolean =>
     session.status === status &&
     sessionMountedOnProject(session, opts.projectId) &&
-    (!opts.excludeConversationManaged || !isConversationManagedSession(session, byId));
+    (!opts.excludeConversationManaged || !isConversationManagedSession(session, byId)) &&
+    (!excludeHarnessManaged || !isHarnessManagedSession(session, byId));
   const inProject = sessions.filter(eligible);
 
   const isTopLevel = (session: CodeSessionSummary): boolean => {
@@ -161,8 +179,7 @@ export function flattenCodeSessionRail(
     const expanded = kids.length > 0 && opts.expandedIds.has(session.id);
     const parent =
       session.parentCodeSessionId != null ? byId.get(session.parentCodeSessionId) : undefined;
-    const parentBadge =
-      !opts.archived && parent?.status === 'archived' ? parent.title : null;
+    const parentBadge = !opts.archived && parent?.status === 'archived' ? parent.title : null;
     rows.push({
       session,
       depth,
@@ -175,7 +192,9 @@ export function flattenCodeSessionRail(
     }
   };
 
-  for (const session of inProject.filter(isTopLevel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+  for (const session of inProject
+    .filter(isTopLevel)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
     walk(session, 0);
   }
   return rows;
@@ -318,7 +337,8 @@ export function editedSplitPayload(children: readonly SpawnChildSpec[]): {
       const baseBranch = child.baseBranch?.trim();
       const branch = child.branch?.trim();
       const providerProfileId = child.providerProfileId?.trim();
-      const model = child.model != null && child.model.trim() !== '' ? child.model.trim() : undefined;
+      const model =
+        child.model != null && child.model.trim() !== '' ? child.model.trim() : undefined;
       const effort =
         child.effort != null && child.effort.trim() !== '' ? child.effort.trim() : undefined;
       const skills =

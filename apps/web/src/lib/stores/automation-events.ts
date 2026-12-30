@@ -31,9 +31,7 @@ export function upsertRoutineRunInMap(
   const existing = runsByRoutine[routineId] ?? [];
   const idx = existing.findIndex((r) => r.id === incoming.id);
   const next =
-    idx >= 0
-      ? existing.map((r, i) => (i === idx ? incoming : r))
-      : [incoming, ...existing];
+    idx >= 0 ? existing.map((r, i) => (i === idx ? incoming : r)) : [incoming, ...existing];
   next.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   return {
     ...runsByRoutine,
@@ -83,9 +81,7 @@ export function applyRoutineWsEvent(
     routines = upsertRoutineInList(routines, payload.routine);
   } else {
     routines = routines.map((r) =>
-      r.id === payload.routineId
-        ? { ...r, lastRunAt: payload.run.startedAt }
-        : r,
+      r.id === payload.routineId ? { ...r, lastRunAt: payload.run.startedAt } : r,
     );
   }
 
@@ -117,7 +113,8 @@ export function appendServiceLogEntry(
     return logsByService;
   }
   const combined = [...existing, entry];
-  const trimmed = combined.length > maxLines ? combined.slice(combined.length - maxLines) : combined;
+  const trimmed =
+    combined.length > maxLines ? combined.slice(combined.length - maxLines) : combined;
   return {
     ...logsByService,
     [serviceId]: trimmed,

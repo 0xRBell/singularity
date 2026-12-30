@@ -73,9 +73,7 @@ describe('mergeMessageBlock', () => {
       status: 'completed',
       summary: 'Kept the plan',
     });
-    expect(blocks).toEqual([
-      { kind: 'compaction', status: 'completed', summary: 'Kept the plan' },
-    ]);
+    expect(blocks).toEqual([{ kind: 'compaction', status: 'completed', summary: 'Kept the plan' }]);
   });
 });
 
@@ -359,7 +357,9 @@ describe('applyConversationWsEvent', () => {
     const failed = state.messagesByConversation.conv_1?.find((m) => m.id === 'msg_fail');
     expect(failed?.status).toBe('failed');
     expect(failed?.contentMd).toBe('Before failure');
-    expect(failed?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running')).toBe(false);
+    expect(failed?.blocks.some((b) => b.kind === 'tool_call' && b.status === 'running')).toBe(
+      false,
+    );
     expect(failed?.blocks[failed.blocks.length - 1]).toEqual({
       kind: 'error',
       message: 'Rate limited',
@@ -1036,9 +1036,7 @@ describe('bot autonomous cycle WS events', () => {
         deliveredCount: 2,
       },
     });
-    expect(state.pausedBotCyclesByConversation?.chan_eng?.map((c) => c.botId)).toEqual([
-      'bot_qa',
-    ]);
+    expect(state.pausedBotCyclesByConversation?.chan_eng?.map((c) => c.botId)).toEqual(['bot_qa']);
 
     state = applyConversationWsEvent(state, {
       seq: 5,

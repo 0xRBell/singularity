@@ -3,10 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProviderProfile } from '@singularity/contracts';
 import { describe, expect, it } from 'vitest';
-import {
-  extractSessionModeCatalog,
-  resolveAcpModeForPermissionMode,
-} from '../config-options.js';
+import { extractSessionModeCatalog, resolveAcpModeForPermissionMode } from '../config-options.js';
 import { CustomAcpDriver } from '../driver.js';
 import { createExecutionIsolator } from '../isolator.js';
 

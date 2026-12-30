@@ -168,12 +168,7 @@ export const UpdateBotMemorySettingsInputSchema = z.object({
 });
 export type UpdateBotMemorySettingsInput = z.infer<typeof UpdateBotMemorySettingsInputSchema>;
 
-export const MemoryGardenRunStatusSchema = z.enum([
-  'running',
-  'completed',
-  'failed',
-  'skipped',
-]);
+export const MemoryGardenRunStatusSchema = z.enum(['running', 'completed', 'failed', 'skipped']);
 export type MemoryGardenRunStatus = z.infer<typeof MemoryGardenRunStatusSchema>;
 
 export const MemoryGardenRunTriggerSchema = z.enum(['scheduled', 'manual']);
@@ -302,10 +297,5 @@ export const ListBotsResponseSchema = z.object({
 });
 export type ListBotsResponse = z.infer<typeof ListBotsResponseSchema>;
 
-export const BotRuntimeStatusSchema = z.enum([
-  'idle',
-  'thinking',
-  'waiting_approval',
-  'error',
-]);
+export const BotRuntimeStatusSchema = z.enum(['idle', 'thinking', 'waiting_approval', 'error']);
 export type BotRuntimeStatus = z.infer<typeof BotRuntimeStatusSchema>;

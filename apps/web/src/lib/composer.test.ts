@@ -93,15 +93,19 @@ describe('buildMentionCandidates', () => {
   ];
 
   it('filters Bots by slug or name and can prepend @all', () => {
-    expect(buildMentionCandidates({ query: '', bots, allowAll: true }).map((item) => item.handle)).toEqual(
-      ['all', 'helper', 'coder'],
-    );
-    expect(buildMentionCandidates({ query: 'cod', bots }).map((item) => item.handle)).toEqual(['coder']);
+    expect(
+      buildMentionCandidates({ query: '', bots, allowAll: true }).map((item) => item.handle),
+    ).toEqual(['all', 'helper', 'coder']);
+    expect(buildMentionCandidates({ query: 'cod', bots }).map((item) => item.handle)).toEqual([
+      'coder',
+    ]);
   });
 
   it('honors the candidate limit after including @all', () => {
     expect(
-      buildMentionCandidates({ query: '', bots, allowAll: true, limit: 2 }).map((item) => item.handle),
+      buildMentionCandidates({ query: '', bots, allowAll: true, limit: 2 }).map(
+        (item) => item.handle,
+      ),
     ).toEqual(['all', 'helper']);
   });
 });

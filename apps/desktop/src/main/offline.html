@@ -27,8 +27,7 @@
         --glow-core: rgba(59, 108, 255, 0.12);
         --glow-mid: rgba(96, 140, 255, 0.045);
         --panel-shadow:
-          0 10px 28px -14px rgba(15, 23, 42, 0.12),
-          0 1px 2px 0 rgba(15, 23, 42, 0.04);
+          0 10px 28px -14px rgba(15, 23, 42, 0.12), 0 1px 2px 0 rgba(15, 23, 42, 0.04);
       }
 
       @media (prefers-color-scheme: dark) {
@@ -49,8 +48,7 @@
           --glow-core: rgba(42, 82, 230, 0.32);
           --glow-mid: rgba(26, 50, 152, 0.14);
           --panel-shadow:
-            0 12px 32px -12px rgba(0, 0, 0, 0.65),
-            0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
+            0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
         }
       }
 
@@ -65,8 +63,7 @@
         background-color: var(--bg);
         color: var(--text);
         font-family:
-          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto,
-          sans-serif;
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto, sans-serif;
         -webkit-font-smoothing: antialiased;
       }
 
@@ -337,7 +334,9 @@
             const status = await bridge.getDaemonStatus();
             applyStatus(status, queryError);
           } catch (err) {
-            setError(err && err.message ? err.message : queryError || 'Unable to query daemon status.');
+            setError(
+              err && err.message ? err.message : queryError || 'Unable to query daemon status.',
+            );
           }
         }
 

@@ -9,11 +9,7 @@ import {
   stepPromptHistory,
 } from './prompt-history';
 
-function makeMessage(
-  id: string,
-  kind: Message['actor']['kind'],
-  contentMd: string,
-): Message {
+function makeMessage(id: string, kind: Message['actor']['kind'], contentMd: string): Message {
   const now = new Date().toISOString();
   return {
     id,
@@ -300,9 +296,6 @@ describe('prompt-history helpers', () => {
       },
     ];
 
-    expect(extractCodePromptHistory(messages)).toEqual([
-      'first code prompt',
-      'second code prompt',
-    ]);
+    expect(extractCodePromptHistory(messages)).toEqual(['first code prompt', 'second code prompt']);
   });
 });

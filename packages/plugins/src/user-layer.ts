@@ -19,17 +19,9 @@ import {
   type UserLayerWarning,
 } from '@singularity/contracts';
 import type { RegisteredHook } from './hooks.js';
-import {
-  buildCapabilityReview,
-  loadPluginFromDirectory,
-  parseMcpJsonSnippet,
-} from './loader.js';
+import { buildCapabilityReview, loadPluginFromDirectory, parseMcpJsonSnippet } from './loader.js';
 import { extractSecretRefs, type SecretStore } from './secrets.js';
-import {
-  parseRulesFrontmatter,
-  parseSkillFrontmatter,
-  type UserSkillCandidate,
-} from './skills.js';
+import { parseRulesFrontmatter, parseSkillFrontmatter, type UserSkillCandidate } from './skills.js';
 
 export const USER_LAYER_RULES_MAX_BYTES = 32_768;
 export const DEFAULT_USER_AGENTS_DIR = path.join(os.homedir(), '.agents');
@@ -278,7 +270,10 @@ async function resolveAllowedRealPath(params: {
   return realPath;
 }
 
-function truncateUtf8OnLineBoundary(text: string, maxBytes: number): {
+function truncateUtf8OnLineBoundary(
+  text: string,
+  maxBytes: number,
+): {
   content: string;
   truncated: boolean;
 } {
@@ -400,7 +395,10 @@ export async function readUserRulesDocument(
     try {
       const stat = await fs.stat(resolvedFile);
       if (!stat.isFile()) continue;
-      if (path.dirname(resolvedFile) !== rootRealPath && path.dirname(resolvedFile) !== rulesDirReal) {
+      if (
+        path.dirname(resolvedFile) !== rootRealPath &&
+        path.dirname(resolvedFile) !== rulesDirReal
+      ) {
         readOnlyPathsSet.add(path.dirname(resolvedFile));
       }
 
@@ -904,7 +902,7 @@ export async function scanUserLayer(input: ScanUserLayerInput): Promise<ScannedU
   const scannedAt = new Date().toISOString();
 
   if (!input.enabled) {
-    let exists = false;
+    let exists: boolean;
     try {
       const stat = await fs.stat(rootPath);
       exists = stat.isDirectory();

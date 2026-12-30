@@ -199,7 +199,10 @@ rl.on('line', async (line) => {
     if (
       modeStyle === 'config' &&
       configId === 'mode' &&
-      (value === 'default' || value === 'acceptEdits' || value === 'plan' || value === 'bypassPermissions')
+      (value === 'default' ||
+        value === 'acceptEdits' ||
+        value === 'plan' ||
+        value === 'bypassPermissions')
     ) {
       currentMode = value;
       send({
@@ -603,9 +606,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: approved
-              ? `Done(${optionId}): ${text}`
-              : `Action was denied (${outcome}).`,
+            text: approved ? `Done(${optionId}): ${text}` : `Action was denied (${outcome}).`,
           },
         },
       },

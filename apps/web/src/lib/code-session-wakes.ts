@@ -68,8 +68,7 @@ const META_CHECKLIST_RE = /^(?:-\s+|\s+)?Checklist:\s*(.+)$/i;
 const META_PR_RE = /^(?:-\s+|\s+)?Pull Request(?:\s+#\d+[^:]*)?:\s*(.+)$/i;
 const META_SUMMARY_PREFIX_RE = /^(?:-\s+|\s+)?(?:Summary|Message):\s*(.*)$/i;
 
-const STILL_RUNNING_LIST_ITEM_RE =
-  /^-\s+(.+?)(?:\s+\((?:Agent ID:\s*)?`?(cs_[^\s)`]+)`?\))?\s*$/;
+const STILL_RUNNING_LIST_ITEM_RE = /^-\s+(.+?)(?:\s+\((?:Agent ID:\s*)?`?(cs_[^\s)`]+)`?\))?\s*$/;
 
 const TRAILING_STILL_RUNNING_NONE_RE = /\n*Still running:\s*none\s*$/i;
 const TRAILING_STILL_RUNNING_BLOCK_RE = /\n*Still running:\s*\n((?:- .+(?:\n|$))+)\s*$/i;
@@ -350,10 +349,7 @@ function parseStructuredEntries(
   });
 }
 
-function parseLegacyEntries(
-  body: string,
-  resolveAgentTitle?: ResolveAgentTitle,
-): AgentWakeEntry[] {
+function parseLegacyEntries(body: string, resolveAgentTitle?: ResolveAgentTitle): AgentWakeEntry[] {
   const lines = body.split('\n');
   const chunks: Array<{
     kind: AgentWakeEntryKind;

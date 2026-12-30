@@ -1,12 +1,7 @@
 import { z } from 'zod';
 import { EditedSplitPayloadSchema } from './code-brief.js';
 
-export const ApprovalStatusSchema = z.enum([
-  'pending',
-  'approved',
-  'denied',
-  'expired',
-]);
+export const ApprovalStatusSchema = z.enum(['pending', 'approved', 'denied', 'expired']);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 
 export const ApprovalCategorySchema = z.enum([
@@ -23,11 +18,7 @@ export const ApprovalCategorySchema = z.enum([
 ]);
 export type ApprovalCategory = z.infer<typeof ApprovalCategorySchema>;
 
-export const ApprovalDecisionSchema = z.enum([
-  'approve_once',
-  'approve_always',
-  'deny',
-]);
+export const ApprovalDecisionSchema = z.enum(['approve_once', 'approve_always', 'deny']);
 export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 
 export const ApprovalSchema = z.object({

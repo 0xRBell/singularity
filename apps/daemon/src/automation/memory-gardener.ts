@@ -27,11 +27,7 @@ import {
 } from '../orchestrator.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import type { WsHub } from '../ws-hub.js';
-import {
-  parseCronExpression,
-  validateTimezone,
-  type ParsedCronExpression,
-} from './cron.js';
+import { parseCronExpression, validateTimezone, type ParsedCronExpression } from './cron.js';
 
 export const DEFAULT_GARDENING_CRON = '0 3 * * 0';
 export const DEFAULT_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -159,11 +155,7 @@ function getZonedParts(date: Date, timezone: string): ZonedParts {
   return { year, month, day, hour, minute, dayOfWeek };
 }
 
-function matchesCronDay(
-  parsed: ParsedCronExpression,
-  day: number,
-  dayOfWeek: number,
-): boolean {
+function matchesCronDay(parsed: ParsedCronExpression, day: number, dayOfWeek: number): boolean {
   const domMatches = parsed.dayOfMonth.values.has(day);
   const dowMatches = parsed.dayOfWeek.values.has(dayOfWeek);
 
@@ -236,10 +228,7 @@ interface MemorySnapshot {
   archiveFiles: Set<string>;
 }
 
-async function resolveBotMemoryDir(
-  workspaceRoot: string,
-  botSlug: string,
-): Promise<string | null> {
+async function resolveBotMemoryDir(workspaceRoot: string, botSlug: string): Promise<string | null> {
   const rawBotHome = path.join(workspaceRoot, 'bots', botSlug);
   const rawMemoryDir = path.join(rawBotHome, 'memory');
   try {
@@ -248,9 +237,7 @@ async function resolveBotMemoryDir(
       fs.realpath(rawBotHome),
       fs.realpath(rawMemoryDir),
     ]);
-    const wsPrefix = realWsRoot.endsWith(path.sep)
-      ? realWsRoot
-      : `${realWsRoot}${path.sep}`;
+    const wsPrefix = realWsRoot.endsWith(path.sep) ? realWsRoot : `${realWsRoot}${path.sep}`;
     if (!realBotHome.startsWith(wsPrefix)) {
       return null;
     }
@@ -268,9 +255,7 @@ async function resolveBotMemoryDir(
 async function snapshotMemoryDirectory(realMemoryDir: string): Promise<MemorySnapshot> {
   const activeHashes = new Map<string, string>();
   const archiveFiles = new Set<string>();
-  const prefix = realMemoryDir.endsWith(path.sep)
-    ? realMemoryDir
-    : `${realMemoryDir}${path.sep}`;
+  const prefix = realMemoryDir.endsWith(path.sep) ? realMemoryDir : `${realMemoryDir}${path.sep}`;
 
   let totalScanned = 0;
 
@@ -333,7 +318,10 @@ async function snapshotMemoryDirectory(realMemoryDir: string): Promise<MemorySna
 }
 
 function isPlaceholderContradiction(text: string): boolean {
-  const normalized = text.trim().toLowerCase().replace(/[.!]+$/, '');
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.!]+$/, '');
   return (
     !normalized ||
     normalized === 'none' ||
@@ -354,7 +342,10 @@ export function parseContradictionsFromResponse(responseText: string): string[] 
   const seen = new Set<string>();
 
   const addItem = (raw: string) => {
-    const cleaned = raw.trim().replace(/^[-*•]\s+/, '').trim();
+    const cleaned = raw
+      .trim()
+      .replace(/^[-*•]\s+/, '')
+      .trim();
     if (!cleaned || isPlaceholderContradiction(cleaned)) return;
     const key = cleaned.toLowerCase();
     if (!seen.has(key)) {
@@ -742,9 +733,7 @@ export class MemoryGardener {
     const nowIso = new Date(this.now()).toISOString();
     const contentMd = [
       `During Memory Gardening, I found ${
-        contradictions.length === 1
-          ? 'a contradiction'
-          : `${contradictions.length} contradictions`
+        contradictions.length === 1 ? 'a contradiction' : `${contradictions.length} contradictions`
       } in my memory that need your input:`,
       '',
       ...contradictions.map((c) => `- ${c}`),
@@ -795,8 +784,10 @@ export class MemoryGardener {
     if (this.inFlightBots.has(botKey)) {
       throw new MemoryGardenConflictError();
     }
-    const existingRunning =
-      await this.options.storage.repos.memoryGardenRuns.getRunningByBot(ws.id, bot.id);
+    const existingRunning = await this.options.storage.repos.memoryGardenRuns.getRunningByBot(
+      ws.id,
+      bot.id,
+    );
     if (existingRunning) {
       throw new MemoryGardenConflictError();
     }
@@ -957,9 +948,7 @@ export class MemoryGardener {
             mcpServers: [],
             model: bot.defaultModel ?? profile.defaultModel ?? undefined,
             reasoningLevel:
-              (bot.defaultReasoningLevel ?? null) ??
-              profile.defaultReasoningLevel ??
-              undefined,
+              bot.defaultReasoningLevel ?? null ?? profile.defaultReasoningLevel ?? undefined,
             isolator,
             isolationPolicy,
             env: providerEnv,
@@ -978,11 +967,7 @@ export class MemoryGardener {
               }
             },
             onPermissionRequest: async (request) => {
-              const allowed = isMemoryOnlyPermissionAllowed(
-                request,
-                realMemoryDir,
-                realMemoryDir,
-              );
+              const allowed = isMemoryOnlyPermissionAllowed(request, realMemoryDir, realMemoryDir);
               return { decision: allowed ? 'approve_once' : 'deny' };
             },
           });
@@ -1012,9 +997,7 @@ export class MemoryGardener {
           }
           handle = null;
           void workPromise.catch(() => undefined);
-          return await failRun(
-            `Memory Gardening timed out after ${this.gardeningTimeoutMs}ms`,
-          );
+          return await failRun(`Memory Gardening timed out after ${this.gardeningTimeoutMs}ms`);
         }
 
         const terminal = driverTerminal as DriverTerminalState;

@@ -1,11 +1,5 @@
 import zlib from 'node:zlib';
-import {
-  Menu,
-  nativeImage,
-  nativeTheme,
-  Tray,
-  type MenuItemConstructorOptions,
-} from 'electron';
+import { Menu, nativeImage, nativeTheme, Tray, type MenuItemConstructorOptions } from 'electron';
 import {
   buildTrayMenuDescriptors,
   buildTrayTooltip,
@@ -126,9 +120,7 @@ export class SingularityTray {
 
     this.tray.on('click', () => {
       if (process.platform !== 'darwin') {
-        this.onAction(
-          this.state.windowVisible ? { type: 'hide_window' } : { type: 'show_window' },
-        );
+        this.onAction(this.state.windowVisible ? { type: 'hide_window' } : { type: 'show_window' });
       }
     });
 

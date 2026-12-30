@@ -53,15 +53,18 @@ describe('tray-model', () => {
       totalServices: 2,
       keepDaemonOnQuit: false,
       services: [
-        { id: 'svc_1', name: 'RSS Watcher', runtimeStatus: 'running' as const, assignedPort: 43100 },
+        {
+          id: 'svc_1',
+          name: 'RSS Watcher',
+          runtimeStatus: 'running' as const,
+          assignedPort: 43100,
+        },
         { id: 'svc_2', name: 'Sync Worker', runtimeStatus: 'crashed' as const, assignedPort: null },
       ],
     };
 
     const items = buildTrayMenuDescriptors(state);
-    const byId = new Map(
-      items.filter((i) => i.kind === 'item').map((i) => [i.id, i]),
-    );
+    const byId = new Map(items.filter((i) => i.kind === 'item').map((i) => [i.id, i]));
 
     expect(byId.get('window:toggle')?.label).toBe('Open Singularity');
     expect(byId.get('window:toggle')?.action).toEqual({ type: 'show_window' });

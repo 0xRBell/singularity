@@ -135,7 +135,9 @@ describe('4-layer System Prompt Composition', () => {
       'Provider runtime directories remain available for provider-managed state, plans, and temporary files.',
     );
     expect(prompt).toContain('DO NOT call `delegate_to_bot`');
-    expect(prompt).toContain('Read and write Workspace files with `read_text_file` and `write_text_file`');
+    expect(prompt).toContain(
+      'Read and write Workspace files with `read_text_file` and `write_text_file`',
+    );
     expect(prompt).toContain('wrap their handle in backticks');
     expect(prompt).toContain('call_service');
     expect(prompt).toContain('propose_service');
@@ -307,7 +309,9 @@ describe('4-layer System Prompt Composition', () => {
     expect(idxBotRules).toBeGreaterThan(idxWsRules);
 
     expect(parts.stableText).toContain('## User Rules (AGENTS.md)\nUser Layer global rule.');
-    expect(parts.fullText).toContain('Read-only User Layer (`~/.agents/`) Skills and Rules are supported');
+    expect(parts.fullText).toContain(
+      'Read-only User Layer (`~/.agents/`) Skills and Rules are supported',
+    );
     expect(parts.fullText).toContain(PROVIDER_MEMORY_DENY_RULE);
   });
 
@@ -350,10 +354,14 @@ describe('4-layer System Prompt Composition', () => {
     });
 
     expect(parts.stableText).toContain('## Agent Management');
-    expect(parts.stableText).toContain('Do NOT call `archive_code_session` while an Agent has an open Pull Request');
+    expect(parts.stableText).toContain(
+      'Do NOT call `archive_code_session` while an Agent has an open Pull Request',
+    );
     expect(parts.stableText).not.toContain('prof_claude');
     expect(parts.fullText).toContain('Available Provider Profiles');
-    expect(parts.fullText).toContain('Claude Code (id: prof_claude; driver: claude-acp; defaultModel: claude-sonnet-4-6; childDefaultModel: claude-haiku-4-5; models: [claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5]; efforts: [low, medium, high])');
+    expect(parts.fullText).toContain(
+      'Claude Code (id: prof_claude; driver: claude-acp; defaultModel: claude-sonnet-4-6; childDefaultModel: claude-haiku-4-5; models: [claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5]; efforts: [low, medium, high])',
+    );
   });
 
   it('includes overwrite-in-place memory hygiene guidance, Warm search tools, and renders memoryBudgetPressure only in Dynamic Context', () => {
@@ -372,7 +380,9 @@ describe('4-layer System Prompt Composition', () => {
     expect(withPressure.stableText).toContain('update or delete stale lines in place');
     expect(withPressure.stableText).toContain('/tmp/Singularity/bots/architect/memory/archive/');
     expect(withPressure.stableText).toContain('capped at 6,000 chars');
-    expect(withPressure.stableText).toContain('Standing Preferences, Active Priorities, Key Decisions, Topic Index');
+    expect(withPressure.stableText).toContain(
+      'Standing Preferences, Active Priorities, Key Decisions, Topic Index',
+    );
     expect(withPressure.stableText).toContain('`search_memory`');
     expect(withPressure.stableText).toContain('`search_conversations`');
 

@@ -44,12 +44,7 @@ export const ProviderModelCatalogSchema = z.object({
 });
 export type ProviderModelCatalog = z.infer<typeof ProviderModelCatalogSchema>;
 
-export const AuthStatusSchema = z.enum([
-  'unknown',
-  'authenticated',
-  'needs_login',
-  'error',
-]);
+export const AuthStatusSchema = z.enum(['unknown', 'authenticated', 'needs_login', 'error']);
 export type AuthStatus = z.infer<typeof AuthStatusSchema>;
 
 export const ProviderProfileSchema = z.object({

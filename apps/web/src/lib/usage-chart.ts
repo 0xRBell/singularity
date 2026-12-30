@@ -188,10 +188,7 @@ function buildBarSegments(usage: TurnUsage): UsageBarSegment[] {
     raw.push({ kind: 'cacheWrite', value: cacheWrite });
   }
   const reasoning = (usage.reasoningTokens ?? 0) + (usage.thoughtTokens ?? 0);
-  if (
-    (usage.reasoningTokens !== undefined || usage.thoughtTokens !== undefined) &&
-    reasoning > 0
-  ) {
+  if ((usage.reasoningTokens !== undefined || usage.thoughtTokens !== undefined) && reasoning > 0) {
     raw.push({ kind: 'reasoning', value: reasoning });
   }
   if (usage.outputTokens !== undefined && usage.outputTokens > 0) {
@@ -429,7 +426,9 @@ function formatUsdCents(cents: number): string {
 export function formatPayAsYouGo(payAsYouGo: ProviderQuotaPayAsYouGo): string {
   const parts: string[] = [];
   if (payAsYouGo.usedCents !== undefined && payAsYouGo.limitCents !== undefined) {
-    parts.push(`${formatUsdCents(payAsYouGo.usedCents)} / ${formatUsdCents(payAsYouGo.limitCents)}`);
+    parts.push(
+      `${formatUsdCents(payAsYouGo.usedCents)} / ${formatUsdCents(payAsYouGo.limitCents)}`,
+    );
   } else if (payAsYouGo.usedCents !== undefined) {
     parts.push(formatUsdCents(payAsYouGo.usedCents));
   } else if (payAsYouGo.limitCents !== undefined) {

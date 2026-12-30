@@ -89,9 +89,9 @@ describe('segmentBotMentions', () => {
       },
     ]);
 
-    expect(
-      segmentBotMentions('@architect', bots, { excludeStart: 0, excludeEnd: 10 }),
-    ).toEqual([{ kind: 'text', text: '@architect' }]);
+    expect(segmentBotMentions('@architect', bots, { excludeStart: 0, excludeEnd: 10 })).toEqual([
+      { kind: 'text', text: '@architect' },
+    ]);
   });
 
   it('matches @all only when allowAll is enabled and hit-tests offsets', () => {

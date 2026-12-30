@@ -54,10 +54,14 @@ describe('SecretStore adapters & redaction', () => {
         if (sub === 'find-generic-password') {
           const val = backing.get(key);
           if (val === undefined) {
-            const err = Object.assign(new Error('The specified item could not be found in the keychain.'), {
-              code: 44,
-              stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
-            });
+            const err = Object.assign(
+              new Error('The specified item could not be found in the keychain.'),
+              {
+                code: 44,
+                stderr:
+                  'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
+              },
+            );
             throw err;
           }
           return { stdout: `${val}\n`, stderr: '' };
@@ -163,7 +167,10 @@ describe('SecretStore adapters & redaction', () => {
     await store.set('ORG_ID', 'org_secret_value');
 
     const refs = extractSecretRefs({
-      env: { TOKEN: '${secret:GITHUB_TOKEN}', COMBO: 'Bearer ${secret:ORG_ID}:${secret:MISSING_KEY}' },
+      env: {
+        TOKEN: '${secret:GITHUB_TOKEN}',
+        COMBO: 'Bearer ${secret:ORG_ID}:${secret:MISSING_KEY}',
+      },
     });
     expect(refs).toEqual(['GITHUB_TOKEN', 'MISSING_KEY', 'ORG_ID']);
 

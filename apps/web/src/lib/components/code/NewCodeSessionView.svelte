@@ -81,8 +81,8 @@
   let isConversationTabNew = $derived(
     Boolean(
       uiStore.activeTabContextKey &&
-        !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
-        uiStore.selectedConversationId,
+      !isStandaloneTreeContextKey(uiStore.activeTabContextKey) &&
+      uiStore.selectedConversationId,
     ),
   );
   let repoLessSelected = $state(false);
@@ -113,7 +113,9 @@
     selectedProjectId ? (codeSessionsStore.branchesByProject[selectedProjectId] ?? null) : null,
   );
   let loadingBranches = $derived(
-    selectedProjectId ? Boolean(codeSessionsStore.loadingBranchesByProject[selectedProjectId]) : false,
+    selectedProjectId
+      ? Boolean(codeSessionsStore.loadingBranchesByProject[selectedProjectId])
+      : false,
   );
   let allBranches = $derived(branchInfo?.branches ?? []);
   let filteredBranches = $derived(filterBranches(allBranches, branchSearch));
@@ -337,10 +339,7 @@
     for (const file of accepted) {
       const localId = `chip_${crypto.randomUUID()}`;
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
-      attachmentChips = [
-        ...attachmentChips,
-        { localId, file, status: 'uploading', previewUrl },
-      ];
+      attachmentChips = [...attachmentChips, { localId, file, status: 'uploading', previewUrl }];
       try {
         const attachment = await daemonClient.uploadCodeSessionDraftAttachment(draftId, file);
         if (attachmentDraftId !== draftId) {
@@ -423,9 +422,7 @@
       const res = await codeSessionsStore.createSession({
         ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         prompt: cleanPrompt,
-        ...(attachmentIds.length > 0
-          ? { attachmentIds, attachmentDraftId }
-          : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds, attachmentDraftId } : {}),
         ...(selectedProfileId ? { providerProfileId: selectedProfileId } : {}),
         ...(selectedModelId ? { model: selectedModelId } : {}),
         ...(selectedReasoningLevel ? { effort: selectedReasoningLevel } : {}),
@@ -466,7 +463,6 @@
       submitting = false;
     }
   }
-
 </script>
 
 <svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
@@ -475,7 +471,9 @@
   <div class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
     <div class="flex w-full max-w-[680px] flex-col items-center">
       <!-- Centered Hero Heading -->
-      <h1 class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]">
+      <h1
+        class="text-center text-[26px] font-normal tracking-tight text-base-content sm:text-[28px]"
+      >
         {selectedProject ? 'What are we building?' : 'What should this Agent work on?'}
       </h1>
 
@@ -485,7 +483,9 @@
           title={selectedProject.rootPath}
         >
           <FolderGit2 class="h-3.5 w-3.5 shrink-0 opacity-65" />
-          <span class="font-mono-tabular truncate">{formatShortPath(selectedProject.rootPath)}</span>
+          <span class="font-mono-tabular truncate">
+            {formatShortPath(selectedProject.rootPath)}
+          </span>
         </div>
       {:else}
         <div
@@ -513,9 +513,7 @@
       {/if}
 
       <!-- Outer Setup Shell wrapping the nested Floating Composer -->
-      <div
-        class="mt-7 w-full rounded-[20px] border border-base-content/8 bg-base-300/45 p-1.5"
-      >
+      <div class="mt-7 w-full rounded-[20px] border border-base-content/8 bg-base-300/45 p-1.5">
         <!-- Git / Repository Context Strip -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-2 pt-1 pb-2">
           <div class="flex min-w-0 flex-wrap items-center gap-1">
@@ -546,9 +544,7 @@
                   class="floating-panel absolute top-full left-0 z-40 mt-1.5 flex w-76 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200"
                 >
                   {#if codeSessionsStore.projects.length > 4}
-                    <div
-                      class="flex items-center gap-1.5 border-b border-base-content/8 px-3 py-2"
-                    >
+                    <div class="flex items-center gap-1.5 border-b border-base-content/8 px-3 py-2">
                       <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
                       <input
                         bind:this={projectSearchEl}
@@ -675,206 +671,207 @@
 
               <!-- Branch / Existing Worktree Picker -->
               <div bind:this={branchMenuRoot} class="relative min-w-0">
-              {#if createWorktree}
-                <button
-                  type="button"
-                  disabled={submitting || !selectedProject}
-                  onclick={toggleBranchMenu}
-                  aria-haspopup="listbox"
-                  aria-expanded={branchMenuOpen}
-                  aria-label="Select base branch"
-                  title="Base branch for new managed Worktree"
-                  class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content disabled:opacity-50"
-                >
-                  <GitBranch class="h-3.5 w-3.5 shrink-0 text-base-content/50" />
-                  <span class="font-mono-tabular truncate">
-                    {effectiveBaseBranch || (loadingBranches ? 'Loading…' : 'No branches')}
-                  </span>
-                  <ChevronDown
-                    class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {branchMenuOpen
-                      ? 'rotate-180'
-                      : ''}"
-                  />
-                </button>
-
-                {#if branchMenuOpen}
-                  <div
-                    role="listbox"
-                    aria-label="Local git branches"
-                    class="floating-panel absolute top-full left-0 z-40 mt-1.5 flex w-72 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200"
+                {#if createWorktree}
+                  <button
+                    type="button"
+                    disabled={submitting || !selectedProject}
+                    onclick={toggleBranchMenu}
+                    aria-haspopup="listbox"
+                    aria-expanded={branchMenuOpen}
+                    aria-label="Select base branch"
+                    title="Base branch for new managed Worktree"
+                    class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content disabled:opacity-50"
                   >
-                    <div
-                      class="flex items-center justify-between gap-2 border-b border-base-content/8 px-3 py-2"
-                    >
-                      <div class="flex min-w-0 flex-1 items-center gap-1.5">
-                        <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
-                        <input
-                          bind:this={branchSearchEl}
-                          bind:value={branchSearch}
-                          type="text"
-                          placeholder="Filter branches..."
-                          class="min-w-0 flex-1 bg-transparent text-[12px] text-base-content placeholder:text-base-content/40 focus:outline-none"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        disabled={loadingBranches}
-                        onclick={handleRefreshBranches}
-                        title="Refresh local branches"
-                        aria-label="Refresh local branches"
-                        class="btn btn-ghost btn-xs btn-circle text-base-content/55 hover:text-base-content"
-                      >
-                        <RefreshCw
-                          class="h-3 w-3 {loadingBranches ? 'animate-spin' : ''}"
-                        />
-                      </button>
-                    </div>
+                    <GitBranch class="h-3.5 w-3.5 shrink-0 text-base-content/50" />
+                    <span class="font-mono-tabular truncate">
+                      {effectiveBaseBranch || (loadingBranches ? 'Loading…' : 'No branches')}
+                    </span>
+                    <ChevronDown
+                      class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {branchMenuOpen
+                        ? 'rotate-180'
+                        : ''}"
+                    />
+                  </button>
 
-                    <div class="max-h-60 overflow-y-auto p-1.5">
-                      {#if loadingBranches && allBranches.length === 0}
-                        <div
-                          class="flex items-center justify-center gap-2 py-4 text-[12px] text-base-content/50"
+                  {#if branchMenuOpen}
+                    <div
+                      role="listbox"
+                      aria-label="Local git branches"
+                      class="floating-panel absolute top-full left-0 z-40 mt-1.5 flex w-72 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200"
+                    >
+                      <div
+                        class="flex items-center justify-between gap-2 border-b border-base-content/8 px-3 py-2"
+                      >
+                        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                          <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
+                          <input
+                            bind:this={branchSearchEl}
+                            bind:value={branchSearch}
+                            type="text"
+                            placeholder="Filter branches..."
+                            class="min-w-0 flex-1 bg-transparent text-[12px] text-base-content placeholder:text-base-content/40 focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={loadingBranches}
+                          onclick={handleRefreshBranches}
+                          title="Refresh local branches"
+                          aria-label="Refresh local branches"
+                          class="btn btn-ghost btn-xs btn-circle text-base-content/55 hover:text-base-content"
                         >
-                          <span class="loading loading-spinner loading-xs text-primary"></span>
-                          <span>Loading branches...</span>
-                        </div>
-                      {:else if allBranches.length === 0}
-                        <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
-                          No local branches yet.
-                        </div>
-                      {:else if filteredBranches.length === 0}
-                        <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
-                          No branches match "{branchSearch.trim()}".
-                        </div>
-                      {:else}
-                        {#each filteredBranches as branchName (branchName)}
-                          {@const isSelected = branchName === effectiveBaseBranch}
-                          {@const isDefault =
-                            branchName === (branchInfo?.defaultBranch ?? selectedProject?.defaultBranch)}
-                          {@const isCurrent = branchName === branchInfo?.currentBranch}
+                          <RefreshCw class="h-3 w-3 {loadingBranches ? 'animate-spin' : ''}" />
+                        </button>
+                      </div>
+
+                      <div class="max-h-60 overflow-y-auto p-1.5">
+                        {#if loadingBranches && allBranches.length === 0}
+                          <div
+                            class="flex items-center justify-center gap-2 py-4 text-[12px] text-base-content/50"
+                          >
+                            <span class="loading loading-spinner loading-xs text-primary"></span>
+                            <span>Loading branches...</span>
+                          </div>
+                        {:else if allBranches.length === 0}
+                          <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
+                            No local branches yet.
+                          </div>
+                        {:else if filteredBranches.length === 0}
+                          <div class="px-3 py-4 text-center text-[12px] text-base-content/50">
+                            No branches match "{branchSearch.trim()}".
+                          </div>
+                        {:else}
+                          {#each filteredBranches as branchName (branchName)}
+                            {@const isSelected = branchName === effectiveBaseBranch}
+                            {@const isDefault =
+                              branchName ===
+                              (branchInfo?.defaultBranch ?? selectedProject?.defaultBranch)}
+                            {@const isCurrent = branchName === branchInfo?.currentBranch}
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onclick={() => selectBranch(branchName)}
+                              class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors {isSelected
+                                ? 'bg-primary/15 font-medium text-base-content'
+                                : 'text-base-content/80 hover:bg-base-300/65'}"
+                            >
+                              <span class="flex min-w-0 items-center gap-1.5">
+                                <GitBranch class="h-3 w-3 shrink-0 opacity-55" />
+                                <span class="font-mono-tabular truncate">{branchName}</span>
+                                {#if isDefault}
+                                  <span
+                                    class="shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
+                                  >
+                                    default
+                                  </span>
+                                {:else if isCurrent}
+                                  <span
+                                    class="shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
+                                  >
+                                    current
+                                  </span>
+                                {/if}
+                              </span>
+                              {#if isSelected}
+                                <Check class="h-3.5 w-3.5 shrink-0 text-primary" />
+                              {/if}
+                            </button>
+                          {/each}
+                        {/if}
+                      </div>
+
+                      <div
+                        class="border-t border-base-content/8 px-3 py-1.5 text-[10.5px] text-base-content/45"
+                      >
+                        Branches off into <span class="font-mono-tabular">
+                          singularity/&lt;slug&gt;
+                        </span>
+                      </div>
+                    </div>
+                  {/if}
+                {:else if availableWorktrees.length > 1}
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onclick={toggleBranchMenu}
+                    aria-haspopup="listbox"
+                    aria-expanded={branchMenuOpen}
+                    aria-label="Select existing Worktree"
+                    title="Target existing Worktree"
+                    class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content disabled:opacity-50"
+                  >
+                    <GitBranch class="h-3.5 w-3.5 shrink-0 text-base-content/50" />
+                    <span class="font-mono-tabular truncate">
+                      {effectiveWorktree?.branch ?? 'HEAD (detached)'}
+                    </span>
+                    <ChevronDown
+                      class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {branchMenuOpen
+                        ? 'rotate-180'
+                        : ''}"
+                    />
+                  </button>
+
+                  {#if branchMenuOpen}
+                    <div
+                      role="listbox"
+                      aria-label="Existing Worktrees"
+                      class="floating-panel absolute top-full left-0 z-40 mt-1.5 flex w-76 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5"
+                    >
+                      <div
+                        class="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold tracking-wider text-base-content/45 uppercase"
+                      >
+                        Existing Worktrees
+                      </div>
+                      <div class="max-h-60 overflow-y-auto">
+                        {#each availableWorktrees as wt (wt.id)}
+                          {@const isSelected = wt.id === effectiveWorktree?.id}
                           <button
                             type="button"
                             role="option"
                             aria-selected={isSelected}
-                            onclick={() => selectBranch(branchName)}
+                            onclick={() => selectWorktree(wt.id)}
                             class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors {isSelected
                               ? 'bg-primary/15 font-medium text-base-content'
                               : 'text-base-content/80 hover:bg-base-300/65'}"
                           >
-                            <span class="flex min-w-0 items-center gap-1.5">
-                              <GitBranch class="h-3 w-3 shrink-0 opacity-55" />
-                              <span class="font-mono-tabular truncate">{branchName}</span>
-                              {#if isDefault}
-                                <span
-                                  class="shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
-                                >
-                                  default
+                            <span class="min-w-0">
+                              <span class="flex items-center gap-1.5">
+                                <GitBranch class="h-3 w-3 shrink-0 opacity-55" />
+                                <span class="font-mono-tabular truncate">
+                                  {wt.branch ?? 'HEAD (detached)'}
                                 </span>
-                              {:else if isCurrent}
                                 <span
-                                  class="shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
+                                  class="font-mono-tabular shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
                                 >
-                                  current
+                                  {wt.origin}
                                 </span>
-                              {/if}
+                              </span>
+                              <span
+                                class="font-mono-tabular mt-0.5 block truncate pl-4.5 text-[10px] text-base-content/45"
+                              >
+                                {formatShortPath(wt.path)}
+                              </span>
                             </span>
                             {#if isSelected}
                               <Check class="h-3.5 w-3.5 shrink-0 text-primary" />
                             {/if}
                           </button>
                         {/each}
-                      {/if}
+                      </div>
                     </div>
-
-                    <div
-                      class="border-t border-base-content/8 px-3 py-1.5 text-[10.5px] text-base-content/45"
-                    >
-                      Branches off into <span class="font-mono-tabular">singularity/&lt;slug&gt;</span>
-                    </div>
-                  </div>
-                {/if}
-              {:else if availableWorktrees.length > 1}
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onclick={toggleBranchMenu}
-                  aria-haspopup="listbox"
-                  aria-expanded={branchMenuOpen}
-                  aria-label="Select existing Worktree"
-                  title="Target existing Worktree"
-                  class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-base-content/75 transition-colors hover:bg-base-200/75 hover:text-base-content disabled:opacity-50"
-                >
-                  <GitBranch class="h-3.5 w-3.5 shrink-0 text-base-content/50" />
-                  <span class="font-mono-tabular truncate">
-                    {effectiveWorktree?.branch ?? 'HEAD (detached)'}
-                  </span>
-                  <ChevronDown
-                    class="h-3 w-3 shrink-0 text-base-content/45 transition-transform {branchMenuOpen
-                      ? 'rotate-180'
-                      : ''}"
-                  />
-                </button>
-
-                {#if branchMenuOpen}
-                  <div
-                    role="listbox"
-                    aria-label="Existing Worktrees"
-                    class="floating-panel absolute top-full left-0 z-40 mt-1.5 flex w-76 flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-200 p-1.5"
+                  {/if}
+                {:else}
+                  <span
+                    class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-base-content/55"
+                    title="Working directly in the primary Worktree"
                   >
-                    <div
-                      class="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold tracking-wider text-base-content/45 uppercase"
-                    >
-                      Existing Worktrees
-                    </div>
-                    <div class="max-h-60 overflow-y-auto">
-                      {#each availableWorktrees as wt (wt.id)}
-                        {@const isSelected = wt.id === effectiveWorktree?.id}
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          onclick={() => selectWorktree(wt.id)}
-                          class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors {isSelected
-                            ? 'bg-primary/15 font-medium text-base-content'
-                            : 'text-base-content/80 hover:bg-base-300/65'}"
-                        >
-                          <span class="min-w-0">
-                            <span class="flex items-center gap-1.5">
-                              <GitBranch class="h-3 w-3 shrink-0 opacity-55" />
-                              <span class="font-mono-tabular truncate">
-                                {wt.branch ?? 'HEAD (detached)'}
-                              </span>
-                              <span
-                                class="font-mono-tabular shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[9px] font-normal text-base-content/50"
-                              >
-                                {wt.origin}
-                              </span>
-                            </span>
-                            <span
-                              class="font-mono-tabular mt-0.5 block truncate pl-4.5 text-[10px] text-base-content/45"
-                            >
-                              {formatShortPath(wt.path)}
-                            </span>
-                          </span>
-                          {#if isSelected}
-                            <Check class="h-3.5 w-3.5 shrink-0 text-primary" />
-                          {/if}
-                        </button>
-                      {/each}
-                    </div>
-                  </div>
-                {/if}
-              {:else}
-                <span
-                  class="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-base-content/55"
-                  title="Working directly in the primary Worktree"
-                >
-                  <GitBranch class="h-3.5 w-3.5 shrink-0 opacity-55" />
-                  <span class="font-mono-tabular truncate">
-                    {effectiveWorktree?.branch ?? selectedProject?.defaultBranch ?? 'HEAD'}
+                    <GitBranch class="h-3.5 w-3.5 shrink-0 opacity-55" />
+                    <span class="font-mono-tabular truncate">
+                      {effectiveWorktree?.branch ?? selectedProject?.defaultBranch ?? 'HEAD'}
+                    </span>
                   </span>
-                </span>
-              {/if}
+                {/if}
               </div>
             {/if}
           </div>

@@ -30,9 +30,7 @@ export interface ConversationRoutesOptions {
   botSdlcOrchestrator?: BotSdlcOrchestrator;
 }
 
-export function createConversationRoutes(
-  options: ConversationRoutesOptions,
-): Hono<DaemonAppEnv> {
+export function createConversationRoutes(options: ConversationRoutesOptions): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
 
   const resolveWorkspaceId = async (ctxWorkspaceId: string): Promise<string> => {
@@ -111,9 +109,7 @@ export function createConversationRoutes(
       }
 
       if (body.data.parentMessageId) {
-        const parentMsg = await options.storage.repos.messages.getById(
-          body.data.parentMessageId,
-        );
+        const parentMsg = await options.storage.repos.messages.getById(body.data.parentMessageId);
         if (!parentMsg || parentMsg.conversationId !== parentConv.id) {
           return c.json({ error: 'Parent message not found in parent conversation' }, 404);
         }
@@ -146,9 +142,7 @@ export function createConversationRoutes(
 
       // Inherit Bot members from parent conversation if none explicitly provided
       if (memberBotIdSet.size === 0) {
-        const parentMembers = await options.storage.repos.conversations.listMembers(
-          parentConv.id,
-        );
+        const parentMembers = await options.storage.repos.conversations.listMembers(parentConv.id);
         for (const m of parentMembers) {
           if (m.actorKind === 'bot') {
             memberBotIdSet.add(m.actorId);
@@ -310,10 +304,7 @@ export function createConversationRoutes(
         body.data.selectedReasoningLevel !== undefined
           ? normalizeSelectionId(body.data.selectedReasoningLevel)
           : (existing.selectedReasoningLevel ?? null),
-      archivedAt:
-        body.data.archivedAt !== undefined
-          ? body.data.archivedAt
-          : existing.archivedAt,
+      archivedAt: body.data.archivedAt !== undefined ? body.data.archivedAt : existing.archivedAt,
       updatedAt: new Date().toISOString(),
     };
 
@@ -324,10 +315,7 @@ export function createConversationRoutes(
   router.delete('/:id/checklist', async (c) => {
     const ctx = c.get('requestContext');
     if ((ctx.actor.kind as string) !== 'human') {
-      return c.json(
-        { error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' },
-        403,
-      );
+      return c.json({ error: 'Only humans can dismiss a checklist', code: 'FORBIDDEN' }, 403);
     }
     const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
     const id = c.req.param('id');
@@ -350,16 +338,28 @@ export function createConversationRoutes(
 
   router.delete('/:id', async (c) => {
     const workspaceId = await resolveWorkspaceId(c.get('requestContext').workspaceId);
-    const result = await options.storage.repos.conversations.deleteChannel(workspaceId, c.req.param('id'));
+    const result = await options.storage.repos.conversations.deleteChannel(
+      workspaceId,
+      c.req.param('id'),
+    );
     switch (result.status) {
       case 'not_found':
         return c.json({ error: 'Channel not found' }, 404);
       case 'not_channel':
         return c.json({ error: 'Only Channels can be deleted here' }, 400);
       case 'busy':
-        return c.json({ error: 'A Bot is still working in this Channel or one of its Threads. Stop or wait for the turn, then try again.' }, 409);
+        return c.json(
+          {
+            error:
+              'A Bot is still working in this Channel or one of its Threads. Stop or wait for the turn, then try again.',
+          },
+          409,
+        );
       case 'deleted':
-        await options.orchestrator.closeSessionsForDeletedChannel(workspaceId, result.conversationIds);
+        await options.orchestrator.closeSessionsForDeletedChannel(
+          workspaceId,
+          result.conversationIds,
+        );
         return c.json({ conversationIds: result.conversationIds });
     }
   });
@@ -607,14 +607,10 @@ export function createConversationRoutes(
       return c.json({ error: 'Turn not found' }, 404);
     }
     if (target.status !== 'interrupted' && target.status !== 'failed') {
-      return c.json(
-        { error: `Turn cannot be resumed from status "${target.status}"` },
-        409,
-      );
+      return c.json({ error: `Turn cannot be resumed from status "${target.status}"` }, 409);
     }
 
-    const botId =
-      target.actor.kind === 'bot' ? target.actor.id : conv.defaultResponderBotId;
+    const botId = target.actor.kind === 'bot' ? target.actor.id : conv.defaultResponderBotId;
     if (!botId) {
       return c.json({ error: 'No responder Bot configured for conversation' }, 400);
     }
@@ -674,11 +670,7 @@ export function createConversationRoutes(
     }
 
     const traceId = c.req.param('traceId');
-    const result = await options.orchestrator.continueTrace(
-      conv.id,
-      traceId,
-      additionalHops,
-    );
+    const result = await options.orchestrator.continueTrace(conv.id, traceId, additionalHops);
     if (!result) {
       return c.json({ error: 'Paused trace not found for conversation' }, 404);
     }

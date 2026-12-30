@@ -337,7 +337,8 @@ const HARNESS_TOOL_DEFINITIONS = [
         },
         name: {
           type: 'string',
-          description: 'Optional display name for the Project (defaults to repository directory name).',
+          description:
+            'Optional display name for the Project (defaults to repository directory name).',
         },
       },
       required: ['path'],
@@ -456,9 +457,7 @@ function assertAllowedKeys(
 ): void {
   const disallowed = Object.keys(args).filter((k) => !allowed.has(k));
   if (disallowed.length > 0) {
-    throw new Error(
-      `${toolName} received unsupported parameter(s): ${disallowed.join(', ')}`,
-    );
+    throw new Error(`${toolName} received unsupported parameter(s): ${disallowed.join(', ')}`);
   }
 }
 
@@ -569,7 +568,11 @@ export class HarnessMcpServer {
     token: string,
     toolName: string,
     args: Record<string, unknown> = {},
-  ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean; structured?: unknown }> {
+  ): Promise<{
+    content: Array<{ type: 'text'; text: string }>;
+    isError?: boolean;
+    structured?: unknown;
+  }> {
     const session = this.sessions.get(token);
     if (!session) {
       return {
@@ -663,7 +666,10 @@ export class HarnessMcpServer {
     }
   }
 
-  public async handleJsonRpc(token: string, payload: unknown): Promise<Record<string, unknown> | null> {
+  public async handleJsonRpc(
+    token: string,
+    payload: unknown,
+  ): Promise<Record<string, unknown> | null> {
     const session = this.sessions.get(token);
     if (!session) {
       return {
@@ -789,10 +795,7 @@ export class HarnessMcpServer {
     };
   }
 
-  private async execPingBot(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execPingBot(session: HarnessSessionContext, args: Record<string, unknown>) {
     if (!this.callbacks) {
       throw new Error('Harness orchestrator callbacks are not registered');
     }
@@ -814,10 +817,7 @@ export class HarnessMcpServer {
     });
   }
 
-  private async execDelegateToBot(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execDelegateToBot(session: HarnessSessionContext, args: Record<string, unknown>) {
     if (!this.callbacks) {
       throw new Error('Harness orchestrator callbacks are not registered');
     }
@@ -901,9 +901,7 @@ export class HarnessMcpServer {
         botHomeDir,
         botPrivateDir: path.join(botHomeDir, 'private'),
         otherBotHomes: otherBots.map((b) => path.join(realWsRoot, 'bots', b.slug)),
-        otherBotPrivateDirs: otherBots.map((b) =>
-          path.join(realWsRoot, 'bots', b.slug, 'private'),
-        ),
+        otherBotPrivateDirs: otherBots.map((b) => path.join(realWsRoot, 'bots', b.slug, 'private')),
         sharedDir: path.join(realWsRoot, 'shared'),
         extraReadWritePaths: [],
         ...(session.writableWorktreePaths && session.writableWorktreePaths.length > 0
@@ -919,20 +917,14 @@ export class HarnessMcpServer {
     };
   }
 
-  private async execReadTextFile(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execReadTextFile(session: HarnessSessionContext, args: Record<string, unknown>) {
     const filePath = typeof args.path === 'string' ? args.path.trim() : '';
     if (!filePath) {
       throw new Error('read_text_file requires a non-empty path');
     }
     const line = args.line;
     const limit = args.limit;
-    if (
-      line !== undefined &&
-      (typeof line !== 'number' || !Number.isInteger(line) || line < 1)
-    ) {
+    if (line !== undefined && (typeof line !== 'number' || !Number.isInteger(line) || line < 1)) {
       throw new Error('read_text_file line must be a positive integer');
     }
     if (
@@ -953,10 +945,7 @@ export class HarnessMcpServer {
     return { path: result.resolvedPath, content: result.content };
   }
 
-  private async execWriteTextFile(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execWriteTextFile(session: HarnessSessionContext, args: Record<string, unknown>) {
     const filePath = typeof args.path === 'string' ? args.path.trim() : '';
     if (!filePath || typeof args.content !== 'string') {
       throw new Error('write_text_file requires a non-empty path and string content');
@@ -972,10 +961,7 @@ export class HarnessMcpServer {
     return { path: result.resolvedPath };
   }
 
-  private async execWorkspaceBrowse(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execWorkspaceBrowse(session: HarnessSessionContext, args: Record<string, unknown>) {
     const { policy, realWsRoot } = await this.isolationPolicyFor(session);
 
     const scope =
@@ -1117,10 +1103,7 @@ export class HarnessMcpServer {
     };
   }
 
-  private async execCallService(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execCallService(session: HarnessSessionContext, args: Record<string, unknown>) {
     if (!this.serviceManager) {
       throw new Error('ServiceManager is not attached to harness MCP server');
     }
@@ -1146,10 +1129,7 @@ export class HarnessMcpServer {
     );
   }
 
-  private async execProposeService(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execProposeService(session: HarnessSessionContext, args: Record<string, unknown>) {
     if (!this.serviceManager) {
       throw new Error('ServiceManager is not attached to harness MCP server');
     }
@@ -1245,13 +1225,7 @@ export class HarnessMcpServer {
     // action === 'start'
     const targetService = existing
       ? existing
-      : (
-          await this.serviceManager.createService(
-            session.workspaceId,
-            { manifest },
-            actor,
-          )
-        ).service;
+      : (await this.serviceManager.createService(session.workspaceId, { manifest }, actor)).service;
     const started = await this.serviceManager.startService(
       session.workspaceId,
       targetService.id,
@@ -1260,10 +1234,7 @@ export class HarnessMcpServer {
     return { status: 'ok', action, service: started };
   }
 
-  private async execRegisterProject(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execRegisterProject(session: HarnessSessionContext, args: Record<string, unknown>) {
     assertAllowedKeys(args, REGISTER_PROJECT_KEYS, 'register_project');
     if (!this.gitWorktree) {
       throw new Error('GitWorktreeService is not attached to harness MCP server');
@@ -1404,10 +1375,7 @@ export class HarnessMcpServer {
     };
   }
 
-  private async execListProjects(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execListProjects(session: HarnessSessionContext, args: Record<string, unknown>) {
     assertAllowedKeys(args, LIST_PROJECTS_KEYS, 'list_projects');
     const projects = await this.options.storage.repos.projects.list(session.workspaceId);
     const items = await Promise.all(
@@ -1489,10 +1457,7 @@ export class HarnessMcpServer {
     };
   }
 
-  private async execReadCodeSession(
-    session: HarnessSessionContext,
-    args: Record<string, unknown>,
-  ) {
+  private async execReadCodeSession(session: HarnessSessionContext, args: Record<string, unknown>) {
     assertAllowedKeys(args, READ_CODE_SESSION_KEYS, 'read_code_session');
     if (!this.codeSessionOrchestrator) {
       throw new Error('CodeSessionOrchestrator is not attached to harness MCP server');

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "ignoreIssues": {
+    "packages/contracts/src/code-brief.ts": ["duplicates"]
+  },
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/gates/*.mjs", "tests/architecture/*.test.ts"],
+      "project": ["scripts/gates/**/*.mjs", "tests/architecture/**/*.ts", "evals/**/*.ts"],
+      "ignoreDependencies": ["lefthook"]
+    },
+    "apps/daemon": {
+      "project": ["src/**/*.ts"]
+    },
+    "apps/desktop": {
+      "entry": ["src/preload/index.d.ts"],
+      "project": ["src/**/*.{ts,d.ts}", "scripts/*.mjs"]
+    },
+    "apps/web": {
+      "entry": ["src/lib/api/types.ts"],
+      "project": ["src/**/*.{ts,svelte,css}"]
+    },
+    "packages/contracts": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/storage": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/acp": {
+      "entry": ["src/__tests__/mock-acp-agent.mjs"],
+      "project": ["src/**/*.{ts,mjs}"]
+    },
+    "packages/plugins": {
+      "entry": ["bin/http-mcp-proxy.mjs"],
+      "project": ["src/**/*.ts", "bin/**/*.mjs"]
+    }
+  }
+}

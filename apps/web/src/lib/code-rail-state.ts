@@ -1,5 +1,9 @@
 import type { CodeSessionSummary, PullRequestGlance } from '@singularity/contracts';
-import { isConversationManagedSession, parentGlancePullRequest } from './code-session-tree';
+import {
+  isConversationManagedSession,
+  isHarnessManagedSession,
+  parentGlancePullRequest,
+} from './code-session-tree';
 import type { StorageLike } from './workbench-state';
 
 export const COLLAPSED_PROJECTS_STORAGE_KEY = 'singularity.leftRail.collapsedProjects';
@@ -122,12 +126,14 @@ export function computeCollapsedProjectGlance(params: {
   sessions: readonly CodeSessionSummary[];
   pendingApprovalCountBySession?: Readonly<Record<string, number>>;
   excludeConversationManaged?: boolean;
+  excludeHarnessManaged?: boolean;
 }): CollapsedProjectGlance {
   const {
     projectId,
     sessions,
     pendingApprovalCountBySession,
     excludeConversationManaged = true,
+    excludeHarnessManaged = true,
   } = params;
   const byId = new Map(sessions.map((session) => [session.id, session]));
 
@@ -144,6 +150,7 @@ export function computeCollapsedProjectGlance(params: {
     const mounted = session.mounts.some((m) => m.worktree.projectId === projectId);
     if (!mounted) continue;
     if (excludeConversationManaged && isConversationManagedSession(session, byId)) continue;
+    if (excludeHarnessManaged && isHarnessManagedSession(session, byId)) continue;
 
     if (session.status === 'archived') {
       archivedCount += 1;
@@ -200,7 +207,9 @@ export function computeCollapsedProjectGlance(params: {
     parts.push(`${runningCount} running`);
   }
   if (failingPrCount > 0) {
-    parts.push(`${failingPrCount} Pull ${failingPrCount === 1 ? 'Request' : 'Requests'} needing attention`);
+    parts.push(
+      `${failingPrCount} Pull ${failingPrCount === 1 ? 'Request' : 'Requests'} needing attention`,
+    );
   } else if (openPrCount > 0) {
     parts.push(`${openPrCount} open Pull ${openPrCount === 1 ? 'Request' : 'Requests'}`);
   }
@@ -255,7 +264,7 @@ export function computePopoverPosition(params: {
   const preferredLeft = anchorRect.left - panelWidth - gap;
 
   let placement: 'right' | 'left' = 'right';
-  let left = preferredRight;
+  let left: number;
 
   if (preferredRight + panelWidth + margin > viewportWidth && preferredLeft >= margin) {
     placement = 'left';

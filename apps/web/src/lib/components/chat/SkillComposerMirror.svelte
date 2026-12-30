@@ -1,11 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { Users } from '@lucide/svelte';
-  import {
-    segmentBotMentions,
-    type ComposerBotRef,
-    type MentionBotSegment,
-  } from '$lib/mentions';
+  import { segmentBotMentions, type ComposerBotRef, type MentionBotSegment } from '$lib/mentions';
   import {
     segmentComposerSkills,
     type ComposerSkillRef,
@@ -19,10 +15,7 @@
     y: number;
   }
 
-  type MirrorSegment =
-    | { kind: 'text'; text: string }
-    | ComposerSkillSegment
-    | MentionBotSegment;
+  type MirrorSegment = { kind: 'text'; text: string } | ComposerSkillSegment | MentionBotSegment;
 
   interface Props {
     text: string;
@@ -80,10 +73,8 @@
         offset = seg.end;
         continue;
       }
-      const localExcludeStart =
-        mentionExcludeStart != null ? mentionExcludeStart - offset : null;
-      const localExcludeEnd =
-        mentionExcludeEnd != null ? mentionExcludeEnd - offset : null;
+      const localExcludeStart = mentionExcludeStart != null ? mentionExcludeStart - offset : null;
+      const localExcludeEnd = mentionExcludeEnd != null ? mentionExcludeEnd - offset : null;
       const subSegments = segmentBotMentions(seg.text, bots, {
         allowAll: allowAllMention,
         excludeStart: localExcludeStart,
@@ -235,7 +226,13 @@
     style:height={height != null ? `${height}px` : undefined}
     aria-hidden="true"
   >
-    {#each segments as segment, index (`${segment.kind}-${segment.kind !== 'text' ? segment.start : index}`)}{#if segment.kind === 'skill'}<span class="composer-skill-token">{segment.text}</span>{:else if segment.kind === 'mention'}<span class="composer-mention-token">{segment.text}</span>{:else}{segment.text}{/if}{/each}{#if text.endsWith('\n')}<br />{/if}
+    {#each segments as segment, index (`${segment.kind}-${segment.kind !== 'text' ? segment.start : index}`)}{#if segment.kind === 'skill'}<span
+          class="composer-skill-token"
+        >
+          {segment.text}
+        </span>{:else if segment.kind === 'mention'}<span class="composer-mention-token">
+          {segment.text}
+        </span>{:else}{segment.text}{/if}{/each}{#if text.endsWith('\n')}<br />{/if}
   </div>
   {@render children?.()}
   {#if tip}

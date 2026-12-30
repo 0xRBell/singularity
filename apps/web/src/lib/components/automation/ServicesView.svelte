@@ -167,7 +167,9 @@
 </script>
 
 <div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3">
+  <header
+    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3"
+  >
     <div class="flex min-w-0 flex-wrap items-center gap-2.5">
       <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Services</h2>
       <Badge tone={servicesStore.runningCount > 0 ? 'ok' : 'neutral'}>
@@ -205,12 +207,15 @@
         <div
           class="floating-panel flex flex-col items-center justify-center rounded-2xl border border-base-content/8 bg-base-200/85 py-14 text-center"
         >
-          <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50">
+          <div
+            class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50"
+          >
             <Server class="h-6 w-6" />
           </div>
           <p class="mt-3.5 text-[14px] font-semibold">No Deterministic Services yet</p>
           <p class="mt-1 max-w-md text-[12px] leading-relaxed text-base-content/55">
-            Run always-on local scripts, collectors, or lightweight HTTP APIs supervised by the Singularity daemon with automatic crash recovery and live log streaming.
+            Run always-on local scripts, collectors, or lightweight HTTP APIs supervised by the
+            Singularity daemon with automatic crash recovery and live log streaming.
           </p>
           <div class="mt-4">
             <Button variant="primary" size="sm" onclick={openCreate}>
@@ -221,12 +226,15 @@
         </div>
       {:else}
         <!-- Services List -->
-        <div class="floating-panel overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/85">
+        <div
+          class="floating-panel overflow-hidden rounded-2xl border border-base-content/8 bg-base-200/85"
+        >
           <div class="divide-y divide-base-content/6">
             {#each servicesStore.services as svc (svc.id)}
               {@const isSelected = selectedService?.id === svc.id}
               {@const isBusy = Boolean(servicesStore.busyIds[svc.id])}
-              {@const isActive = svc.runtimeStatus === 'running' || svc.runtimeStatus === 'starting'}
+              {@const isActive =
+                svc.runtimeStatus === 'running' || svc.runtimeStatus === 'starting'}
               <div
                 class="px-4 py-3.5 transition-colors {isSelected
                   ? 'bg-base-300/45'
@@ -239,14 +247,20 @@
                     class="flex min-w-0 flex-1 flex-col gap-1 text-left"
                   >
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="inline-block h-2 w-2 shrink-0 rounded-full {statusDotClass(svc.runtimeStatus)}"></span>
+                      <span
+                        class="inline-block h-2 w-2 shrink-0 rounded-full {statusDotClass(
+                          svc.runtimeStatus,
+                        )}"
+                      ></span>
                       <span class="truncate text-[13.5px] font-semibold text-base-content">
                         {svc.name}
                       </span>
                       <Badge tone="neutral">{runtimeLabel(svc.runtime)}</Badge>
                       <Badge tone={statusTone(svc.runtimeStatus)}>{svc.runtimeStatus}</Badge>
                     </div>
-                    <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-base-content/55">
+                    <div
+                      class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-base-content/55"
+                    >
                       <span class="font-mono-tabular">{svc.slug}</span>
                       {#if svc.assignedPort}
                         <span class="opacity-40">·</span>
@@ -285,16 +299,31 @@
                     </label>
 
                     {#if isActive}
-                      <Button variant="secondary" size="xs" disabled={isBusy} onclick={() => handleStop(svc)}>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={isBusy}
+                        onclick={() => handleStop(svc)}
+                      >
                         <Square class="h-3 w-3" />
                         Stop
                       </Button>
-                      <Button variant="secondary" size="xs" disabled={isBusy} onclick={() => handleRestart(svc)}>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={isBusy}
+                        onclick={() => handleRestart(svc)}
+                      >
                         <RotateCw class="h-3 w-3 {isBusy ? 'animate-spin' : ''}" />
                         Restart
                       </Button>
                     {:else}
-                      <Button variant="primary" size="xs" disabled={isBusy} onclick={() => handleStart(svc)}>
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={isBusy}
+                        onclick={() => handleStart(svc)}
+                      >
                         <Play class="h-3 w-3" />
                         {isBusy ? 'Starting...' : 'Start'}
                       </Button>
@@ -332,7 +361,9 @@
                 </div>
 
                 {#if svc.lastError}
-                  <div class="font-mono-tabular mt-2.5 flex items-center gap-2 rounded-xl bg-error/10 px-3 py-1.5 text-[11px] text-error">
+                  <div
+                    class="font-mono-tabular mt-2.5 flex items-center gap-2 rounded-xl bg-error/10 px-3 py-1.5 text-[11px] text-error"
+                  >
                     <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
                     <span class="min-w-0 truncate">{svc.lastError}</span>
                   </div>
@@ -405,27 +436,42 @@
               <div class="space-y-3">
                 {#if selectedManifest}
                   <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6">
-                      <div class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+                    <div
+                      class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6"
+                    >
+                      <div
+                        class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+                      >
                         Command
                       </div>
                       <div class="font-mono-tabular mt-1.5 break-all text-base-content/90">
-                        {selectedManifest.command} {selectedManifest.args.join(' ')}
+                        {selectedManifest.command}
+                        {selectedManifest.args.join(' ')}
                       </div>
                     </div>
-                    <div class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6">
-                      <div class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+                    <div
+                      class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6"
+                    >
+                      <div
+                        class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+                      >
                         Restart Policy
                       </div>
                       <div class="font-mono-tabular mt-1.5 text-base-content/85">
-                        max {selectedManifest.restartPolicy.maxRestarts} / {Math.round(selectedManifest.restartPolicy.windowMs / 1000)}s · backoff {selectedManifest.restartPolicy.backoffBaseMs}ms
+                        max {selectedManifest.restartPolicy.maxRestarts} / {Math.round(
+                          selectedManifest.restartPolicy.windowMs / 1000,
+                        )}s · backoff {selectedManifest.restartPolicy.backoffBaseMs}ms
                       </div>
                     </div>
                   </div>
 
                   {#if selectedManifest.secrets.length > 0}
-                    <div class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6">
-                      <div class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+                    <div
+                      class="rounded-2xl bg-base-100/85 p-3.5 text-[12px] ring-1 ring-base-content/6"
+                    >
+                      <div
+                        class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+                      >
                         <KeyRound class="h-3 w-3" />
                         Injected SecretStore Refs
                       </div>
@@ -442,7 +488,9 @@
 
                   <div class="rounded-2xl bg-base-100/85 p-3.5 ring-1 ring-base-content/6">
                     <div class="mb-2 flex items-center justify-between">
-                      <span class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase">
+                      <span
+                        class="text-[11px] font-semibold tracking-wider text-base-content/45 uppercase"
+                      >
                         service.json
                       </span>
                       <Button variant="ghost" size="xs" onclick={() => openEdit(selectedService)}>
@@ -450,11 +498,20 @@
                         Edit Manifest
                       </Button>
                     </div>
-                    <pre class="font-mono-tabular max-h-64 overflow-auto rounded-xl bg-base-200/80 p-3 text-[11.5px] text-base-content/85 select-text">{JSON.stringify(selectedManifest, null, 2)}</pre>
+                    <pre
+                      class="font-mono-tabular max-h-64 overflow-auto rounded-xl bg-base-200/80 p-3 text-[11.5px] text-base-content/85 select-text">{JSON.stringify(
+                        selectedManifest,
+                        null,
+                        2,
+                      )}</pre>
                   </div>
                 {:else}
-                  <div class="rounded-2xl bg-base-100/80 p-5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
-                    Manifest file <span class="font-mono-tabular">{selectedService.manifestPath}</span> could not be loaded.
+                  <div
+                    class="rounded-2xl bg-base-100/80 p-5 text-[12px] text-base-content/55 ring-1 ring-base-content/6"
+                  >
+                    Manifest file <span class="font-mono-tabular">
+                      {selectedService.manifestPath}
+                    </span> could not be loaded.
                   </div>
                 {/if}
               </div>

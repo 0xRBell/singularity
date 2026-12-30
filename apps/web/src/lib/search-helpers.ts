@@ -133,9 +133,7 @@ export function buildCodeSessionSearchHits(
 }> {
   const q = query.trim().toLowerCase();
   const filtered = q
-    ? sessions.filter(
-        (s) => s.title.toLowerCase().includes(q) || s.slug.toLowerCase().includes(q),
-      )
+    ? sessions.filter((s) => s.title.toLowerCase().includes(q) || s.slug.toLowerCase().includes(q))
     : sessions.filter((s) => s.status === 'active');
   return filtered.slice(0, limit).map((s) => ({
     id: s.id,
@@ -149,16 +147,16 @@ export function buildCodeSessionSearchHits(
 export function resolveProjectJumpTarget(
   projectId: string,
   sessions: CodeSessionLike[],
-): { kind: 'session'; codeSessionId: string; projectId: string } | { kind: 'new_session'; projectId: string } {
+):
+  | { kind: 'session'; codeSessionId: string; projectId: string }
+  | { kind: 'new_session'; projectId: string } {
   const active = sessions.find(
     (s) => s.status === 'active' && s.mounts.some((m) => m.worktree.projectId === projectId),
   );
   if (active) {
     return { kind: 'session', codeSessionId: active.id, projectId };
   }
-  const anySession = sessions.find((s) =>
-    s.mounts.some((m) => m.worktree.projectId === projectId),
-  );
+  const anySession = sessions.find((s) => s.mounts.some((m) => m.worktree.projectId === projectId));
   if (anySession) {
     return { kind: 'session', codeSessionId: anySession.id, projectId };
   }

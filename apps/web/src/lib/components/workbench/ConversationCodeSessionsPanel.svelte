@@ -1,5 +1,10 @@
 <script lang="ts">
-  import type { Bot, CodeSessionSummary, Conversation, DirtyWorktreeInfo } from '@singularity/contracts';
+  import type {
+    Bot,
+    CodeSessionSummary,
+    Conversation,
+    DirtyWorktreeInfo,
+  } from '@singularity/contracts';
   import {
     AlertTriangle,
     Archive,
@@ -261,8 +266,7 @@
     try {
       await codeSessionsStore.stopSession(sessionId);
     } catch (err) {
-      actionError =
-        err instanceof Error ? err.message : 'Failed to stop Code Session. Please try again.';
+      actionError = err instanceof Error ? err.message : 'Failed to stop Agent. Please try again.';
     } finally {
       const next = { ...busyActionBySession };
       delete next[sessionId];
@@ -278,9 +282,7 @@
       await codeSessionsStore.unlinkFromConversation(sessionId);
     } catch (err) {
       actionError =
-        err instanceof Error
-          ? err.message
-          : 'Failed to unlink Code Session from chat. Please try again.';
+        err instanceof Error ? err.message : 'Failed to unlink Agent from chat. Please try again.';
     } finally {
       const next = { ...busyActionBySession };
       delete next[sessionId];
@@ -288,7 +290,11 @@
     }
   }
 
-  async function handleArchive(sessionId: string, title: string, forceDirty = false): Promise<void> {
+  async function handleArchive(
+    sessionId: string,
+    title: string,
+    forceDirty = false,
+  ): Promise<void> {
     if (busyActionBySession[sessionId]) return;
     busyActionBySession = { ...busyActionBySession, [sessionId]: 'archive' };
     actionError = null;
@@ -303,9 +309,7 @@
         dirtyArchiveConfirm = { sessionId, title, worktrees: dirty };
       } else {
         actionError =
-          err instanceof Error
-            ? err.message
-            : 'Failed to archive Code Session. Please try again.';
+          err instanceof Error ? err.message : 'Failed to archive Agent. Please try again.';
       }
     } finally {
       const next = { ...busyActionBySession };
@@ -398,8 +402,9 @@
       ? 'Maximum 10 Agent References per message'
       : 'Reference in composer'}
   {@const busyAction = busyActionBySession[session.id]}
-  {@const fallbackProjectName =
-    row.primaryProjectId ? (projectsById.get(row.primaryProjectId)?.name ?? null) : null}
+  {@const fallbackProjectName = row.primaryProjectId
+    ? (projectsById.get(row.primaryProjectId)?.name ?? null)
+    : null}
   {@const branchLabel =
     session.mounts.length > 0
       ? (row.primaryBranch ?? row.primaryProjectName ?? fallbackProjectName ?? 'HEAD')
@@ -489,7 +494,9 @@
           class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-3.5 text-[11px] leading-tight text-base-content/50"
         >
           {#if branchLabel}
-            <span class="font-mono-tabular inline-flex max-w-[168px] min-w-0 items-center gap-1 truncate">
+            <span
+              class="font-mono-tabular inline-flex max-w-[168px] min-w-0 items-center gap-1 truncate"
+            >
               <GitBranch class="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
               <span class="truncate">{branchLabel}</span>
               {#if row.extraMountCount > 0}
@@ -685,7 +692,9 @@
             <ArrowLeft class="h-3.5 w-3.5" />
           </button>
         {/if}
-        <span class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
+        <span
+          class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase"
+        >
           Agents{scopeHeading ? ` · ${scopeHeading}` : ''}
         </span>
       </div>
@@ -696,7 +705,9 @@
   {/if}
 
   {#if standaloneRoot && showStopChildren}
-    <div class="mb-2 flex shrink-0 flex-wrap items-center gap-1.5 {compactSheet ? 'px-3 pt-2' : ''}">
+    <div
+      class="mb-2 flex shrink-0 flex-wrap items-center gap-1.5 {compactSheet ? 'px-3 pt-2' : ''}"
+    >
       <button
         type="button"
         disabled={stoppingChildren}
@@ -750,11 +761,7 @@
         >
           Discard &amp; Archive
         </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          onclick={() => (dirtyArchiveConfirm = null)}
-        >
+        <Button variant="ghost" size="xs" onclick={() => (dirtyArchiveConfirm = null)}>
           Cancel
         </Button>
       </div>
@@ -763,11 +770,15 @@
 
   <div class="min-h-0 flex-1 space-y-2 overflow-y-auto {compactSheet ? 'p-3' : 'pr-0.5'}">
     {#if projection.activeRows.length === 0}
-      <div class="rounded-xl border border-base-content/7 bg-base-100/60 p-4 text-[12px] leading-relaxed text-base-content/50">
+      <div
+        class="rounded-xl border border-base-content/7 bg-base-100/60 p-4 text-[12px] leading-relaxed text-base-content/50"
+      >
         {#if standaloneRoot}
           No active child Agents spawned yet.
         {:else if conversationKind === 'direct_chat' && effectiveBot}
-          No active Agents for <span class="font-mono-tabular text-base-content/75">@{effectiveBot.slug}</span> yet.
+          No active Agents for <span class="font-mono-tabular text-base-content/75">
+            @{effectiveBot.slug}
+          </span> yet.
         {:else}
           No active Agents linked to this conversation yet.
         {/if}

@@ -47,7 +47,11 @@ async function initTempGitRepo(baseDir: string, name: string): Promise<string> {
   return fs.promises.realpath(repoDir);
 }
 
-async function waitFor<T>(fn: () => Promise<T> | T, pred: (v: T) => boolean, timeoutMs = 8000): Promise<T> {
+async function waitFor<T>(
+  fn: () => Promise<T> | T,
+  pred: (v: T) => boolean,
+  timeoutMs = 8000,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const val = await fn();
@@ -57,7 +61,12 @@ async function waitFor<T>(fn: () => Promise<T> | T, pred: (v: T) => boolean, tim
   throw new Error('Timed out waiting for condition');
 }
 
-async function callMcp(url: string, token: string, method: string, params?: Record<string, unknown>) {
+async function callMcp(
+  url: string,
+  token: string,
+  method: string,
+  params?: Record<string, unknown>,
+) {
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -283,7 +292,11 @@ describe('Bot-managed SDLC MCP, REST routes & Boot Recovery (Milestone 3)', () =
                 durationMs: 5,
               });
             }
-            params.onEvent?.({ type: 'message.delta', turnId, delta: `Done (${text.slice(0, 24)})` });
+            params.onEvent?.({
+              type: 'message.delta',
+              turnId,
+              delta: `Done (${text.slice(0, 24)})`,
+            });
             params.onEvent?.({ type: 'turn.completed', turnId });
           },
           async cancel() {},
@@ -327,319 +340,315 @@ describe('Bot-managed SDLC MCP, REST routes & Boot Recovery (Milestone 3)', () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it(
-    'runs end-to-end Bot SDLC via MCP + REST: read repo, dispatch approval, enriched standup, tree steer, message_manager, Bot defaults, bot-cycles REST, and crash recovery',
-    async () => {
-      // 1. Bot implementor defaults via PATCH /api/v1/bots/:id
-      const badBotPatch = await fetch(`${daemon.url}/api/v1/bots/${emBot.id}`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultCodeProviderProfileId: 'prof_missing' }),
-      });
-      expect(badBotPatch.status).toBe(400);
+  it('runs end-to-end Bot SDLC via MCP + REST: read repo, dispatch approval, enriched standup, tree steer, message_manager, Bot defaults, bot-cycles REST, and crash recovery', async () => {
+    // 1. Bot implementor defaults via PATCH /api/v1/bots/:id
+    const badBotPatch = await fetch(`${daemon.url}/api/v1/bots/${emBot.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultCodeProviderProfileId: 'prof_missing' }),
+    });
+    expect(badBotPatch.status).toBe(400);
 
-      const botPatch = await fetch(`${daemon.url}/api/v1/bots/${emBot.id}`, {
-        method: 'PATCH',
+    const botPatch = await fetch(`${daemon.url}/api/v1/bots/${emBot.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultCodeProviderProfileId: profile.id,
+        defaultCodeModel: 'mock-1',
+        defaultCodeReasoningLevel: 'high',
+      }),
+    });
+    expect(botPatch.status).toBe(200);
+    const patchedBot = (await botPatch.json()) as Bot;
+    expect(patchedBot.defaultCodeProviderProfileId).toBe(profile.id);
+    expect(patchedBot.defaultCodeModel).toBe('mock-1');
+    expect(patchedBot.defaultCodeReasoningLevel).toBe('high');
+
+    // 2. Harness MCP read_text_file dynamically sees registered Project read-only and denies writes
+    const emToken = daemon.harnessMcp.issueToken({
+      workspaceId: 'ws_default',
+      botId: emBot.id,
+      botSlug: emBot.slug,
+      conversationId: emDirectChat.id,
+      messageId: 'msg_em_1',
+      traceId: null,
+      hopCount: 0,
+    });
+    const readRepo = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
+      name: 'read_text_file',
+      arguments: { path: path.join(repoPath, 'README.md') },
+    });
+    expect(readRepo.result?.isError).toBeFalsy();
+    expect(readRepo.result?.content?.[0]?.text).toContain('# sdlc-repo');
+
+    const writeRepo = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
+      name: 'write_text_file',
+      arguments: { path: path.join(repoPath, 'README.md'), content: 'bad' },
+    });
+    expect(writeRepo.result?.isError).toBe(true);
+
+    // 3. Bot dispatches 1 session -> pending code_dispatch Approval -> approve via REST
+    const brief = {
+      goal: 'Implement SDLC feature',
+      owns: ['src/sdlc/**'],
+      constraints: ['No regressions'],
+      acceptanceCheck: 'Tests green',
+      sharedDecisions: [],
+    };
+    const dispatchCall = await callMcp(
+      `${daemon.url}/internal/mcp/harness`,
+      emToken,
+      'tools/call',
+      {
+        name: 'launch_code_session',
+        arguments: {
+          sessions: [{ title: 'SDLC Slice', projectId: project.id, brief }],
+        },
+      },
+    );
+    expect(dispatchCall.result?.isError).toBeFalsy();
+    const dispatchJson = JSON.parse(dispatchCall.result?.content?.[0]?.text ?? '{}') as {
+      status: string;
+      approvalId: string;
+    };
+    expect(dispatchJson.status).toBe('pending_approval');
+
+    // Reject approve_always on code_dispatch with 400
+    const alwaysRes = await fetch(
+      `${daemon.url}/api/v1/approvals/${dispatchJson.approvalId}/resolve`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve_always' }),
+      },
+    );
+    expect(alwaysRes.status).toBe(400);
+
+    // Approve with editedSplit
+    const approveRes = await fetch(
+      `${daemon.url}/api/v1/approvals/${dispatchJson.approvalId}/resolve`,
+      {
+        method: 'POST',
         headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          defaultCodeProviderProfileId: profile.id,
-          defaultCodeModel: 'mock-1',
-          defaultCodeReasoningLevel: 'high',
-        }),
-      });
-      expect(botPatch.status).toBe(200);
-      const patchedBot = (await botPatch.json()) as Bot;
-      expect(patchedBot.defaultCodeProviderProfileId).toBe(profile.id);
-      expect(patchedBot.defaultCodeModel).toBe('mock-1');
-      expect(patchedBot.defaultCodeReasoningLevel).toBe('high');
-
-      // 2. Harness MCP read_text_file dynamically sees registered Project read-only and denies writes
-      const emToken = daemon.harnessMcp.issueToken({
-        workspaceId: 'ws_default',
-        botId: emBot.id,
-        botSlug: emBot.slug,
-        conversationId: emDirectChat.id,
-        messageId: 'msg_em_1',
-        traceId: null,
-        hopCount: 0,
-      });
-      const readRepo = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
-        name: 'read_text_file',
-        arguments: { path: path.join(repoPath, 'README.md') },
-      });
-      expect(readRepo.result?.isError).toBeFalsy();
-      expect(readRepo.result?.content?.[0]?.text).toContain('# sdlc-repo');
-
-      const writeRepo = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
-        name: 'write_text_file',
-        arguments: { path: path.join(repoPath, 'README.md'), content: 'bad' },
-      });
-      expect(writeRepo.result?.isError).toBe(true);
-
-      // 3. Bot dispatches 1 session -> pending code_dispatch Approval -> approve via REST
-      const brief = {
-        goal: 'Implement SDLC feature',
-        owns: ['src/sdlc/**'],
-        constraints: ['No regressions'],
-        acceptanceCheck: 'Tests green',
-        sharedDecisions: [],
-      };
-      const dispatchCall = await callMcp(
-        `${daemon.url}/internal/mcp/harness`,
-        emToken,
-        'tools/call',
-        {
-          name: 'launch_code_session',
-          arguments: {
-            sessions: [{ title: 'SDLC Slice', projectId: project.id, brief }],
+          decision: 'approve_once',
+          editedSplit: {
+            children: [{ title: 'SDLC Slice Edited', projectId: project.id, brief }],
           },
-        },
-      );
-      expect(dispatchCall.result?.isError).toBeFalsy();
-      const dispatchJson = JSON.parse(dispatchCall.result?.content?.[0]?.text ?? '{}') as {
-        status: string;
-        approvalId: string;
-      };
-      expect(dispatchJson.status).toBe('pending_approval');
+        }),
+      },
+    );
+    expect(approveRes.status).toBe(200);
 
-      // Reject approve_always on code_dispatch with 400
-      const alwaysRes = await fetch(
-        `${daemon.url}/api/v1/approvals/${dispatchJson.approvalId}/resolve`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ decision: 'approve_always' }),
-        },
-      );
-      expect(alwaysRes.status).toBe(400);
+    const activeSessions = await storage.repos.codeSessions.list('ws_default', {
+      linkedBotId: emBot.id,
+    });
+    expect(activeSessions).toHaveLength(1);
+    const rootId = activeSessions[0]!.id;
+    await waitFor(
+      () => daemon.codeSessionOrchestrator.getRuntimeState(rootId),
+      (state) => state === 'idle',
+    );
+    await waitFor(
+      () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
+      Boolean,
+    );
 
-      // Approve with editedSplit
-      const approveRes = await fetch(
-        `${daemon.url}/api/v1/approvals/${dispatchJson.approvalId}/resolve`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${daemonToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            decision: 'approve_once',
-            editedSplit: {
-              children: [{ title: 'SDLC Slice Edited', projectId: project.id, brief }],
-            },
-          }),
-        },
-      );
-      expect(approveRes.status).toBe(200);
-
-      const activeSessions = await storage.repos.codeSessions.list('ws_default', {
-        linkedBotId: emBot.id,
-      });
-      expect(activeSessions).toHaveLength(1);
-      const rootId = activeSessions[0]!.id;
-      await waitFor(
-        () => daemon.codeSessionOrchestrator.getRuntimeState(rootId),
-        (state) => state === 'idle',
-      );
-      await waitFor(
-        () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
-        Boolean,
-      );
-
-      // 4. Enriched list_code_sessions (mineOnly: true) & read_code_session include checklistProgress & omit tool traces
-      const listCall = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
-        name: 'list_code_sessions',
-        arguments: { mineOnly: true },
-      });
-      expect(listCall.result?.isError).toBeFalsy();
-      const listJson = JSON.parse(listCall.result?.content?.[0]?.text ?? '{}') as {
-        codeSessions: Array<{
-          id: string;
-          title: string;
-          lastTurnStatus: string | null;
-          checklistProgress: { total: number; completed: number } | null;
-        }>;
-      };
-      expect(listJson.codeSessions).toHaveLength(1);
-      expect(listJson.codeSessions[0]?.title).toBe('SDLC Slice Edited');
-      expect(listJson.codeSessions[0]?.lastTurnStatus).toBe('completed');
-      expect(listJson.codeSessions[0]?.checklistProgress?.total).toBe(2);
-      expect(listCall.result?.content?.[0]?.text).not.toContain('SECRET_TOOL_TRACE_DO_NOT_LEAK');
-
-      const readCall = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
-        name: 'read_code_session',
-        arguments: { codeSessionId: rootId },
-      });
-      expect(readCall.result?.isError).toBeFalsy();
-      const readJson = JSON.parse(readCall.result?.content?.[0]?.text ?? '{}') as {
+    // 4. Enriched list_code_sessions (mineOnly: true) & read_code_session include checklistProgress & omit tool traces
+    const listCall = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
+      name: 'list_code_sessions',
+      arguments: { mineOnly: true },
+    });
+    expect(listCall.result?.isError).toBeFalsy();
+    const listJson = JSON.parse(listCall.result?.content?.[0]?.text ?? '{}') as {
+      codeSessions: Array<{
+        id: string;
+        title: string;
         lastTurnStatus: string | null;
-        lastTurnInitiator: string | null;
         checklistProgress: { total: number; completed: number } | null;
-      };
-      expect(readJson.lastTurnStatus).toBe('completed');
-      expect(readJson.lastTurnInitiator).toBe('bot');
-      expect(readJson.checklistProgress?.total).toBe(2);
-      expect(readCall.result?.content?.[0]?.text).not.toContain('SECRET_TOOL_TRACE_DO_NOT_LEAK');
+      }>;
+    };
+    expect(listJson.codeSessions).toHaveLength(1);
+    expect(listJson.codeSessions[0]?.title).toBe('SDLC Slice Edited');
+    expect(listJson.codeSessions[0]?.lastTurnStatus).toBe('completed');
+    expect(listJson.codeSessions[0]?.checklistProgress?.total).toBe(2);
+    expect(listCall.result?.content?.[0]?.text).not.toContain('SECRET_TOOL_TRACE_DO_NOT_LEAK');
 
-      // 5. message_manager via /internal/mcp/code-session triggers wake (and hits cycleLimit=2 cleanly)
-      expect(spawnedCodeSessionTokens.length).toBeGreaterThanOrEqual(1);
-      const rootMcpToken = spawnedCodeSessionTokens[0]!;
-      const msgMgr1 = await callMcp(
-        `${daemon.url}/internal/mcp/code-session`,
-        rootMcpToken,
-        'tools/call',
-        {
-          name: 'message_manager',
-          arguments: { contentMd: 'Need confirmation on endpoint shape', kind: 'escalation' },
-        },
-      );
-      expect(msgMgr1.result?.isError).toBeFalsy();
-      await waitFor(
-        () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
-        Boolean,
-      );
+    const readCall = await callMcp(`${daemon.url}/internal/mcp/harness`, emToken, 'tools/call', {
+      name: 'read_code_session',
+      arguments: { codeSessionId: rootId },
+    });
+    expect(readCall.result?.isError).toBeFalsy();
+    const readJson = JSON.parse(readCall.result?.content?.[0]?.text ?? '{}') as {
+      lastTurnStatus: string | null;
+      lastTurnInitiator: string | null;
+      checklistProgress: { total: number; completed: number } | null;
+    };
+    expect(readJson.lastTurnStatus).toBe('completed');
+    expect(readJson.lastTurnInitiator).toBe('bot');
+    expect(readJson.checklistProgress?.total).toBe(2);
+    expect(readCall.result?.content?.[0]?.text).not.toContain('SECRET_TOOL_TRACE_DO_NOT_LEAK');
 
-      // Next message_manager hits cycleLimit=2 -> pauses
-      const msgMgr2 = await callMcp(
-        `${daemon.url}/internal/mcp/code-session`,
-        rootMcpToken,
-        'tools/call',
-        {
-          name: 'message_manager',
-          arguments: { contentMd: 'Paused blocker', kind: 'escalation' },
-        },
-      );
-      expect(msgMgr2.result?.isError).toBeFalsy();
-      expect(msgMgr2.result?.structured?.delivered).toBe('paused_cycle_limit');
+    // 5. message_manager via /internal/mcp/code-session triggers wake (and hits cycleLimit=2 cleanly)
+    expect(spawnedCodeSessionTokens.length).toBeGreaterThanOrEqual(1);
+    const rootMcpToken = spawnedCodeSessionTokens[0]!;
+    const msgMgr1 = await callMcp(
+      `${daemon.url}/internal/mcp/code-session`,
+      rootMcpToken,
+      'tools/call',
+      {
+        name: 'message_manager',
+        arguments: { contentMd: 'Need confirmation on endpoint shape', kind: 'escalation' },
+      },
+    );
+    expect(msgMgr1.result?.isError).toBeFalsy();
+    await waitFor(
+      () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
+      Boolean,
+    );
 
-      // 6. GET /bot-cycles & human-only POST continue/dismiss
-      const cyclesRes = await fetch(
-        `${daemon.url}/api/v1/conversations/${emDirectChat.id}/bot-cycles`,
-        { headers: { Authorization: `Bearer ${daemonToken}` } },
-      );
-      expect(cyclesRes.status).toBe(200);
-      const cyclesBody = (await cyclesRes.json()) as {
-        pausedCycles: Array<{ botId: string; pendingWakeCount: number }>;
-      };
-      expect(cyclesBody.pausedCycles).toHaveLength(1);
-      expect(cyclesBody.pausedCycles[0]?.botId).toBe(emBot.id);
-      expect(cyclesBody.pausedCycles[0]?.pendingWakeCount).toBe(1);
+    // Next message_manager hits cycleLimit=2 -> pauses
+    const msgMgr2 = await callMcp(
+      `${daemon.url}/internal/mcp/code-session`,
+      rootMcpToken,
+      'tools/call',
+      {
+        name: 'message_manager',
+        arguments: { contentMd: 'Paused blocker', kind: 'escalation' },
+      },
+    );
+    expect(msgMgr2.result?.isError).toBeFalsy();
+    expect(msgMgr2.result?.structured?.delivered).toBe('paused_cycle_limit');
 
-      // Non-human caller rejected with 403 on continue & dismiss
-      const { Hono } = await import('hono');
-      const nonHumanApp = new Hono();
-      nonHumanApp.use('*', async (c, next) => {
-        (c as unknown as { set(k: string, v: unknown): void }).set('requestContext', {
-          workspaceId: 'ws_default',
-          actor: { kind: 'bot', id: peerBot.id },
-        });
-        await next();
-      });
-      nonHumanApp.route(
-        '/conversations',
-        createConversationRoutes({
-          storage,
-          runtime: { getDriver: () => undefined, listDrivers: () => [] },
-          orchestrator: daemon.orchestrator,
-          botSdlcOrchestrator: daemon.botSdlcOrchestrator,
-        }),
-      );
-      nonHumanApp.route(
-        '/approvals',
-        createApprovalRoutes({
-          storage,
-          approvalGate: daemon.approvalGate,
-          codeSessionOrchestrator: daemon.codeSessionOrchestrator,
-          botSdlcOrchestrator: daemon.botSdlcOrchestrator,
-        }),
-      );
-      expect(
-        (
-          await nonHumanApp.request(
-            `/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/continue`,
-            { method: 'POST' },
-          )
-        ).status,
-      ).toBe(403);
-      expect(
-        (
-          await nonHumanApp.request(
-            `/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/dismiss`,
-            { method: 'POST' },
-          )
-        ).status,
-      ).toBe(403);
-      expect(
-        (
-          await nonHumanApp.request('/approvals/appr_any/resolve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ decision: 'approve_once' }),
-          })
-        ).status,
-      ).toBe(403);
+    // 6. GET /bot-cycles & human-only POST continue/dismiss
+    const cyclesRes = await fetch(
+      `${daemon.url}/api/v1/conversations/${emDirectChat.id}/bot-cycles`,
+      { headers: { Authorization: `Bearer ${daemonToken}` } },
+    );
+    expect(cyclesRes.status).toBe(200);
+    const cyclesBody = (await cyclesRes.json()) as {
+      pausedCycles: Array<{ botId: string; pendingWakeCount: number }>;
+    };
+    expect(cyclesBody.pausedCycles).toHaveLength(1);
+    expect(cyclesBody.pausedCycles[0]?.botId).toBe(emBot.id);
+    expect(cyclesBody.pausedCycles[0]?.pendingWakeCount).toBe(1);
 
-      // Human continue delivers queued wake
-      const contRes = await fetch(
-        `${daemon.url}/api/v1/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/continue`,
-        { method: 'POST', headers: { Authorization: `Bearer ${daemonToken}` } },
-      );
-      expect(contRes.status).toBe(200);
-      const contBody = (await contRes.json()) as { ok: boolean; deliveredCount: number };
-      expect(contBody).toEqual({ ok: true, deliveredCount: 1 });
-      await waitFor(
-        () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
-        Boolean,
-      );
-
-      // 7. Boot crash recovery re-proposes pending code_dispatch Approval and drains queued bot_pending_wakes
-      const preBootDispatch = await daemon.approvalGate.createStandaloneApproval({
+    // Non-human caller rejected with 403 on continue & dismiss
+    const { Hono } = await import('hono');
+    const nonHumanApp = new Hono();
+    nonHumanApp.use('*', async (c, next) => {
+      (c as unknown as { set(k: string, v: unknown): void }).set('requestContext', {
         workspaceId: 'ws_default',
-        botId: emBot.id,
-        codeSessionId: null,
-        conversationId: emDirectChat.id,
-        category: 'code_dispatch',
-        title: 'Dispatch before crash',
-        payload: {
-          botId: emBot.id,
-          conversationId: emDirectChat.id,
-          children: [{ title: 'Survived Slice', projectId: project.id, brief }],
-          overlapWarnings: [],
-        },
+        actor: { kind: 'bot', id: peerBot.id },
       });
-      await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
-      await storage.repos.botPendingWakes.insert({
-        id: 'bpw_survive_boot',
-        workspaceId: 'ws_default',
-        botId: emBot.id,
-        conversationId: emDirectChat.id,
-        sourceCodeSessionId: rootId,
-        kind: 'completed',
-        payloadJson: JSON.stringify({ title: 'SDLC Slice Edited', summary: 'Finished pre-crash' }),
-        createdAt: new Date().toISOString(),
-      });
-      const promptsBeforeBoot = botPrompts.length;
-
-      await runBootCrashRecovery({
+      await next();
+    });
+    nonHumanApp.route(
+      '/conversations',
+      createConversationRoutes({
         storage,
-        workspaceId: 'ws_default',
+        runtime: { getDriver: () => undefined, listDrivers: () => [] },
+        orchestrator: daemon.orchestrator,
+        botSdlcOrchestrator: daemon.botSdlcOrchestrator,
+      }),
+    );
+    nonHumanApp.route(
+      '/approvals',
+      createApprovalRoutes({
+        storage,
         approvalGate: daemon.approvalGate,
         codeSessionOrchestrator: daemon.codeSessionOrchestrator,
         botSdlcOrchestrator: daemon.botSdlcOrchestrator,
-      });
+      }),
+    );
+    expect(
+      (
+        await nonHumanApp.request(
+          `/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/continue`,
+          { method: 'POST' },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await nonHumanApp.request(
+          `/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/dismiss`,
+          { method: 'POST' },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await nonHumanApp.request('/approvals/appr_any/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: 'approve_once' }),
+        })
+      ).status,
+    ).toBe(403);
 
-      const oldDispatch = await storage.repos.approvals.getById(preBootDispatch.id);
-      expect(oldDispatch?.status).toBe('expired');
-      const reproposed = (
-        await storage.repos.approvals.list('ws_default', { status: 'pending' })
-      ).filter((a) => a.category === 'code_dispatch');
-      expect(reproposed).toHaveLength(1);
-      expect(reproposed[0]?.title).toBe('Dispatch before crash');
+    // Human continue delivers queued wake
+    const contRes = await fetch(
+      `${daemon.url}/api/v1/conversations/${emDirectChat.id}/bot-cycles/${emBot.id}/continue`,
+      { method: 'POST', headers: { Authorization: `Bearer ${daemonToken}` } },
+    );
+    expect(contRes.status).toBe(200);
+    const contBody = (await contRes.json()) as { ok: boolean; deliveredCount: number };
+    expect(contBody).toEqual({ ok: true, deliveredCount: 1 });
+    await waitFor(
+      () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
+      Boolean,
+    );
 
-      await waitFor(() => botPrompts.length > promptsBeforeBoot, Boolean);
-      await waitFor(
-        () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
-        Boolean,
-      );
-      expect(await storage.repos.botPendingWakes.listByTarget(emBot.id, emDirectChat.id)).toEqual([]);
-    },
-    15000,
-  );
+    // 7. Boot crash recovery re-proposes pending code_dispatch Approval and drains queued bot_pending_wakes
+    const preBootDispatch = await daemon.approvalGate.createStandaloneApproval({
+      workspaceId: 'ws_default',
+      botId: emBot.id,
+      codeSessionId: null,
+      conversationId: emDirectChat.id,
+      category: 'code_dispatch',
+      title: 'Dispatch before crash',
+      payload: {
+        botId: emBot.id,
+        conversationId: emDirectChat.id,
+        children: [{ title: 'Survived Slice', projectId: project.id, brief }],
+        overlapWarnings: [],
+      },
+    });
+    await storage.repos.botAutonomousState.reset(emBot.id, emDirectChat.id);
+    await storage.repos.botPendingWakes.insert({
+      id: 'bpw_survive_boot',
+      workspaceId: 'ws_default',
+      botId: emBot.id,
+      conversationId: emDirectChat.id,
+      sourceCodeSessionId: rootId,
+      kind: 'completed',
+      payloadJson: JSON.stringify({ title: 'SDLC Slice Edited', summary: 'Finished pre-crash' }),
+      createdAt: new Date().toISOString(),
+    });
+    const promptsBeforeBoot = botPrompts.length;
+
+    await runBootCrashRecovery({
+      storage,
+      workspaceId: 'ws_default',
+      approvalGate: daemon.approvalGate,
+      codeSessionOrchestrator: daemon.codeSessionOrchestrator,
+      botSdlcOrchestrator: daemon.botSdlcOrchestrator,
+    });
+
+    const oldDispatch = await storage.repos.approvals.getById(preBootDispatch.id);
+    expect(oldDispatch?.status).toBe('expired');
+    const reproposed = (
+      await storage.repos.approvals.list('ws_default', { status: 'pending' })
+    ).filter((a) => a.category === 'code_dispatch');
+    expect(reproposed).toHaveLength(1);
+    expect(reproposed[0]?.title).toBe('Dispatch before crash');
+
+    await waitFor(() => botPrompts.length > promptsBeforeBoot, Boolean);
+    await waitFor(
+      () => !daemon.orchestrator.isBotSessionBusy('ws_default', emBot.id, emDirectChat.id),
+      Boolean,
+    );
+    expect(await storage.repos.botPendingWakes.listByTarget(emBot.id, emDirectChat.id)).toEqual([]);
+  }, 15000);
 });

@@ -472,7 +472,10 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
       }
       if (file === 'gh' && args[0] === 'repo' && args[1] === 'view') {
         return {
-          stdout: JSON.stringify({ nameWithOwner: 'acme/repo', url: 'https://github.com/acme/repo' }),
+          stdout: JSON.stringify({
+            nameWithOwner: 'acme/repo',
+            url: 'https://github.com/acme/repo',
+          }),
           stderr: '',
         };
       }
@@ -513,7 +516,9 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     );
     expect(pushed.pushed).toBe(true);
     expect(gitPushCalls.at(-1)?.includes('--force-with-lease')).toBe(false);
-    const pendingAfterPush = await storage.repos.approvals.list('ws_default', { status: 'pending' });
+    const pendingAfterPush = await storage.repos.approvals.list('ws_default', {
+      status: 'pending',
+    });
     expect(pendingAfterPush).toHaveLength(pendingBefore.length);
 
     const opened = await daemon.codeSessionOrchestrator.openOrEditPullRequest(
@@ -645,7 +650,9 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     }
     expect(wake).toContain('\n\nStill running: none');
     await waitIdle(daemon, parent.codeSession.id);
-    const parentMessages = await storage.repos.codeMessages.listByCodeSession(parent.codeSession.id);
+    const parentMessages = await storage.repos.codeMessages.listByCodeSession(
+      parent.codeSession.id,
+    );
     const persistedWake = parentMessages.messages.find((m) =>
       m.contentMd.startsWith('## Queued Agent Wakes'),
     );
@@ -1016,7 +1023,9 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
       text.includes('## Queued Agent Wakes'),
     )!;
 
-    expect(wakePrompt).toContain(`### Auth API Slice — Message (Agent ID: \`${completedChild!.id}\`)`);
+    expect(wakePrompt).toContain(
+      `### Auth API Slice — Message (Agent ID: \`${completedChild!.id}\`)`,
+    );
     expect(wakePrompt).toContain('Ready for review on PR #42.');
     expect(wakePrompt).toContain(
       `### Auth API Slice — Completed (Agent ID: \`${completedChild!.id}\`)`,
@@ -1029,9 +1038,7 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
       `### Schema Migration — Failed (Agent ID: \`${failedChild!.id}\`)`,
     );
     expect(wakePrompt).toContain('Typecheck failed on schema export');
-    expect(wakePrompt).toContain(
-      `Still running:\n- UI Polish (Agent ID: \`${runningChild!.id}\`)`,
-    );
+    expect(wakePrompt).toContain(`Still running:\n- UI Polish (Agent ID: \`${runningChild!.id}\`)`);
 
     releaseRunnerChild();
     await waitIdle(daemon, runningChild!.id);

@@ -376,7 +376,11 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
 
   it('3. notifies Direct Chat on contradictions when notifyOnContradictions is true, and stays silent when false', async () => {
     const memDir = path.join(workspaceRoot, 'bots', bot.slug, 'memory');
-    await fs.writeFile(path.join(memDir, 'MEMORY.md'), '# Memory\n- Use tabs\n- Use spaces\n', 'utf8');
+    await fs.writeFile(
+      path.join(memDir, 'MEMORY.md'),
+      '# Memory\n- Use tabs\n- Use spaces\n',
+      'utf8',
+    );
 
     const scripted = createScriptedGardenDriver({
       onPrompt: async ({ emitDelta, emitCompleted }) => {
@@ -470,15 +474,13 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
     const firstRunPromise = gardener.runGardenForBot(workspace.id, bot.id, 'manual');
     await firstEntered;
 
-    await expect(
-      gardener.runGardenForBot(workspace.id, bot.id, 'manual'),
-    ).rejects.toMatchObject({
+    await expect(gardener.runGardenForBot(workspace.id, bot.id, 'manual')).rejects.toMatchObject({
       statusCode: 409,
       message: 'Memory Gardening is already running for this Bot',
     });
-    await expect(
-      gardener.runGardenForBot(workspace.id, bot.id, 'manual'),
-    ).rejects.toBeInstanceOf(MemoryGardenConflictError);
+    await expect(gardener.runGardenForBot(workspace.id, bot.id, 'manual')).rejects.toBeInstanceOf(
+      MemoryGardenConflictError,
+    );
 
     allowFinish();
     const firstRun = await firstRunPromise;
@@ -568,10 +570,7 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
     const privateDir = path.join(workspaceRoot, 'bots', bot.slug, 'private');
     await fs.writeFile(path.join(privateDir, 'secret.md'), 'PRIVATE_SECRET', 'utf8');
     // Create an escaping symlink inside memory/ pointing to ../private/secret.md
-    await fs.symlink(
-      path.join(privateDir, 'secret.md'),
-      path.join(memDir, 'escape-link.md'),
-    );
+    await fs.symlink(path.join(privateDir, 'secret.md'), path.join(memDir, 'escape-link.md'));
 
     const scripted = createScriptedGardenDriver({
       onPrompt: async ({ emitDelta, emitCompleted }) => {
@@ -683,12 +682,16 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
 
     // Verify archived file appears in overview when includeArchive=true, hidden when false
     const overviewWithArchive = BotMemoryOverviewSchema.parse(
-      await (await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory?includeArchive=true`, { headers })).json(),
+      await (
+        await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory?includeArchive=true`, { headers })
+      ).json(),
     );
     expect(overviewWithArchive.archiveFiles).toContain(archiveJson.archivedPath);
 
     const overviewNoArchive = BotMemoryOverviewSchema.parse(
-      await (await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory?includeArchive=false`, { headers })).json(),
+      await (
+        await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory?includeArchive=false`, { headers })
+      ).json(),
     );
     expect(overviewNoArchive.archiveFiles).toEqual([]);
 
@@ -744,9 +747,9 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
       checkIntervalMs: 0,
     });
 
-    await expect(
-      gardener.runGardenForBot(workspace.id, bot.id, 'manual'),
-    ).rejects.toThrow(MemoryGardenConflictError);
+    await expect(gardener.runGardenForBot(workspace.id, bot.id, 'manual')).rejects.toThrow(
+      MemoryGardenConflictError,
+    );
     expect(scripted.spawnedCount()).toBe(0);
   });
 

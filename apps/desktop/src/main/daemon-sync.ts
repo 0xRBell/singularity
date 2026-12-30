@@ -192,10 +192,7 @@ function extractList<T>(data: unknown, key: string): T[] {
   return [];
 }
 
-function defaultWebSocketFactory(
-  url: string,
-  headers: Record<string, string>,
-): MainWebSocketLike {
+function defaultWebSocketFactory(url: string, headers: Record<string, string>): MainWebSocketLike {
   return new WebSocket(url, { headers }) as unknown as MainWebSocketLike;
 }
 
@@ -305,7 +302,10 @@ export class DaemonSyncClient {
 
       const nextApprovalIds = new Set<string>();
       for (const item of extractList<Record<string, unknown>>(approvalsJson, 'approvals')) {
-        if (typeof item?.id === 'string' && (item.status === undefined || item.status === 'pending')) {
+        if (
+          typeof item?.id === 'string' &&
+          (item.status === undefined || item.status === 'pending')
+        ) {
           nextApprovalIds.add(item.id);
         }
       }

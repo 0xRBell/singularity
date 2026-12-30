@@ -190,9 +190,7 @@ describe('projectChatCodeSessions', () => {
   });
 
   it('collapses idle group by default iff attentionGroup > 0 and idleGroup > 3', () => {
-    const fourIdle = [1, 2, 3, 4].map((i) =>
-      makeSummary({ id: `cs_idle_${i}`, updatedAt: T1 }),
-    );
+    const fourIdle = [1, 2, 3, 4].map((i) => makeSummary({ id: `cs_idle_${i}`, updatedAt: T1 }));
 
     // 0 attention + 4 idle -> NOT collapsed
     const allIdle = projectChatCodeSessions({
@@ -454,12 +452,8 @@ describe('Bot attribution rules', () => {
   });
 
   it('shows Bot attribution in Channels/Channel Threads and mismatched Direct Chats, omitting matching Direct Chats and null linkedBotId', () => {
-    expect(
-      shouldShowBotAttribution({ linkedBotId: null, mode: 'always' }),
-    ).toBe(false);
-    expect(
-      shouldShowBotAttribution({ linkedBotId: 'bot_1', mode: 'always' }),
-    ).toBe(true);
+    expect(shouldShowBotAttribution({ linkedBotId: null, mode: 'always' })).toBe(false);
+    expect(shouldShowBotAttribution({ linkedBotId: 'bot_1', mode: 'always' })).toBe(true);
     expect(
       shouldShowBotAttribution({
         linkedBotId: 'bot_1',
@@ -517,17 +511,10 @@ describe('Direct Chat vs. Channel scoping, Checklist progress & child expansion 
       directChatBotId: 'bot_em',
       sessions: [dmSession, chanSession, unlinkedSession, otherBotSession],
     });
-    expect(both.activeRows.map((r) => r.session.id)).toEqual([
-      'cs_dm',
-      'cs_chan',
-      'cs_unlinked',
-    ]);
+    expect(both.activeRows.map((r) => r.session.id)).toEqual(['cs_dm', 'cs_chan', 'cs_unlinked']);
     expect(both.hasOriginGroups).toBe(true);
     expect(both.thisChatRows.map((r) => r.session.id)).toEqual(['cs_dm']);
-    expect(both.fromChannelsRows.map((r) => r.session.id)).toEqual([
-      'cs_chan',
-      'cs_unlinked',
-    ]);
+    expect(both.fromChannelsRows.map((r) => r.session.id)).toEqual(['cs_chan', 'cs_unlinked']);
 
     // When only From Channels sessions exist, do not split into empty This chat header
     const channelOnly = projectChatCodeSessions({
@@ -545,16 +532,17 @@ describe('Direct Chat vs. Channel scoping, Checklist progress & child expansion 
       conversationKind: 'channel',
       sessions: [dmSession, chanSession, unlinkedSession, otherBotSession],
     });
-    expect(inChannel.activeRows.map((r) => r.session.id)).toEqual([
-      'cs_other_bot',
-      'cs_chan',
-    ]);
+    expect(inChannel.activeRows.map((r) => r.session.id)).toEqual(['cs_other_bot', 'cs_chan']);
     expect(inChannel.hasOriginGroups).toBe(false);
     expect(inChannel.activeRows.every((r) => r.showBotAttribution)).toBe(true);
   });
 
   it('expands child Code Sessions by default iff any active child is running or waiting_approval', () => {
-    const root = makeSummary({ id: 'cs_root', linkedConversationId: 'conv_1', linkedBotId: 'bot_1' });
+    const root = makeSummary({
+      id: 'cs_root',
+      linkedConversationId: 'conv_1',
+      linkedBotId: 'bot_1',
+    });
     const idleChild = makeSummary({
       id: 'cs_c_idle',
       parentCodeSessionId: 'cs_root',

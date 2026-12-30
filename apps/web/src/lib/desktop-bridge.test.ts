@@ -64,7 +64,11 @@ describe('desktopBridge', () => {
     const getFallbackBlobUrl = vi.fn(async () => 'blob:http://127.0.0.1:43010/att-1');
     expect(await bridge.openAttachment('att_1', 'report.pdf', getFallbackBlobUrl)).toBe(true);
     expect(getFallbackBlobUrl).toHaveBeenCalledTimes(1);
-    expect(openMock).toHaveBeenCalledWith('blob:http://127.0.0.1:43010/att-1', '_blank', 'noopener');
+    expect(openMock).toHaveBeenCalledWith(
+      'blob:http://127.0.0.1:43010/att-1',
+      '_blank',
+      'noopener',
+    );
   });
 
   it('handles null window safely for SSR/non-browser environments', async () => {
@@ -73,9 +77,9 @@ describe('desktopBridge', () => {
     expect(bridge.isDesktop).toBe(false);
     expect(bridge.hasMacInsetTitlebar).toBe(false);
     expect(await bridge.openExternal('https://example.com')).toBe(false);
-    expect(
-      await bridge.openAttachment('att_1', 'report.pdf', async () => 'blob:unused'),
-    ).toBe(false);
+    expect(await bridge.openAttachment('att_1', 'report.pdf', async () => 'blob:unused')).toBe(
+      false,
+    );
   });
 
   it('enables macOS inset titlebar and delegates to desktop API on darwin', async () => {

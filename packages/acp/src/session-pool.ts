@@ -1,13 +1,5 @@
-import type {
-  ProviderProfile,
-  SessionContextType,
-  SessionPointer,
-} from '@singularity/contracts';
-import type {
-  AcpSessionHandle,
-  ProviderDriver,
-  SpawnSessionParams,
-} from './driver.js';
+import type { ProviderProfile, SessionContextType, SessionPointer } from '@singularity/contracts';
+import type { AcpSessionHandle, ProviderDriver, SpawnSessionParams } from './driver.js';
 import type { AcpTurnEvent, PermissionRequest, PermissionResolution } from './events.js';
 
 export const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000;
@@ -35,9 +27,7 @@ export interface PooledSessionEntry {
   lastActiveAt: number;
   busy: boolean;
   currentTurnSink?: (event: AcpTurnEvent) => void;
-  currentPermissionSink?: (
-    request: PermissionRequest,
-  ) => Promise<PermissionResolution>;
+  currentPermissionSink?: (request: PermissionRequest) => Promise<PermissionResolution>;
 }
 
 export interface SessionPoolOptions {
@@ -280,9 +270,7 @@ export class SessionPool {
    * inserting it into the persistent pool or touching any pooled session key.
    * Callers are responsible for closing the returned handle in a `finally` block.
    */
-  public async spawnEphemeral(
-    params: SpawnEphemeralSessionParams,
-  ): Promise<AcpSessionHandle> {
+  public async spawnEphemeral(params: SpawnEphemeralSessionParams): Promise<AcpSessionHandle> {
     return params.driver.spawnSession(params.spawnParams);
   }
 

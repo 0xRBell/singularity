@@ -13,6 +13,7 @@
     ChartColumn,
     PanelLeft,
     Pencil,
+    Plug,
     Plus,
     Search,
     Server,
@@ -26,7 +27,9 @@
     resolveChannelDisplayStatus,
   } from '$lib/workbench-state';
   import { desktopBridge } from '$lib/desktop-bridge';
+  import { computeHarnessesRailBadge } from '$lib/harnesses-view';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
+  import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { routinesStore } from '$lib/stores/routines.svelte';
   import { servicesStore } from '$lib/stores/services.svelte';
@@ -91,6 +94,24 @@
       pendingApprovalCountByBot,
       pendingApprovalCountByChannel,
     }),
+  );
+
+  let harnessesActive = $derived(
+    uiStore.activeView === 'harnesses' ||
+      (uiStore.activeView === 'code_session' && uiStore.returnContext?.kind === 'harnesses'),
+  );
+
+  let pendingApprovalCountByHarnessSession = $derived.by(() => {
+    if (!approvalsStore.hydrated) return undefined;
+    const counts: Record<string, number> = {};
+    for (const session of codeSessionsStore.activeHarnessSessions) {
+      counts[session.id] = approvalsStore.pendingForCodeSession(session.id).length;
+    }
+    return counts;
+  });
+
+  let harnessesBadge = $derived(
+    computeHarnessesRailBadge(codeSessionsStore.sessions, pendingApprovalCountByHarnessSession),
   );
 
   let servicesTooltip = $derived(
@@ -166,7 +187,11 @@
   {/if}
 
   <!-- Brand Wordmark + Search + Collapse Header -->
-  <div class="{desktopBridge.isDesktop ? 'titlebar-drag ' : ''}flex items-center justify-between gap-2 px-3.5 pb-2.5">
+  <div
+    class="{desktopBridge.isDesktop
+      ? 'titlebar-drag '
+      : ''}flex items-center justify-between gap-2 px-3.5 pb-2.5"
+  >
     <span class="flex min-w-0 items-center gap-1.5 pl-0.5">
       <img src={titlebarIcon} alt="" class="h-6 w-6 shrink-0 object-contain" />
       <span class="truncate text-[15px] font-semibold tracking-tight text-base-content">
@@ -196,8 +221,8 @@
     </div>
   </div>
 
-  <!-- Pinned Approvals Row -->
-  <div class="px-2.5 pb-2.5">
+  <!-- Pinned Approvals & Harnesses Rows -->
+  <div class="space-y-0.5 px-2.5 pb-2.5">
     <button
       type="button"
       onclick={() => uiStore.setView('approvals')}
@@ -215,6 +240,53 @@
           class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
         >
           {approvalsStore.pendingCount}
+        </span>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      onclick={() => uiStore.setView('harnesses')}
+      data-testid="left-rail-harnesses"
+      class="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors {harnessesActive
+        ? 'bg-base-300/90 font-medium text-base-content'
+        : 'text-base-content/75 hover:bg-base-300/50 hover:text-base-content'}"
+    >
+      <span class="flex items-center gap-2.5">
+        <Plug class="h-4 w-4 shrink-0 opacity-75" />
+        <span>Harnesses</span>
+      </span>
+      {#if harnessesBadge.tone === 'warn'}
+        {@const waitingTitle = `Waiting for Approval (${harnessesBadge.pendingApprovalCount})`}
+        <span
+          class="flex shrink-0 items-center gap-1"
+          title={waitingTitle}
+          data-testid="harnesses-status-indicator"
+        >
+          <WorkingIndicator phase="waiting_approval" variant="dot" size="xs" title={waitingTitle} />
+          <span
+            class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning"
+            aria-hidden="true"
+          >
+            {harnessesBadge.pendingApprovalCount}
+          </span>
+          <span class="sr-only">{waitingTitle}</span>
+        </span>
+      {:else if harnessesBadge.tone === 'accent'}
+        {@const runningTitle = `${harnessesBadge.runningCount} running`}
+        <span
+          class="flex shrink-0 items-center gap-1"
+          title={runningTitle}
+          data-testid="harnesses-status-indicator"
+        >
+          <WorkingIndicator phase="working" variant="dot" size="xs" title={runningTitle} />
+          <span
+            class="font-mono-tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/14 px-1.5 text-[10px] font-semibold text-primary"
+            aria-hidden="true"
+          >
+            {harnessesBadge.runningCount}
+          </span>
+          <span class="sr-only">{runningTitle}</span>
         </span>
       {/if}
     </button>
@@ -237,7 +309,9 @@
         {:else}
           <ChevronDown class="h-3 w-3 shrink-0 text-base-content/45" />
         {/if}
-        <span class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase">
+        <span
+          class="truncate text-[10.5px] font-semibold tracking-wider text-base-content/45 uppercase"
+        >
           Bots &amp; Channels
         </span>
         {#if uiStore.leftRailTeamCollapsed && collapsedTeamIndicator.tone !== 'none' && collapsedTeamIndicator.label}
@@ -318,7 +392,8 @@
           {#each conversationsStore.channels as channel (channel.id)}
             {@const active =
               (uiStore.activeView === 'chat' && uiStore.selectedConversationId === channel.id) ||
-              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+              ((uiStore.activeView === 'code_session' ||
+                uiStore.activeView === 'new_code_session') &&
                 uiStore.activeTabContextKey === channel.id)}
             {@const running = conversationsStore.getActiveTurns(channel.id).length}
             {@const pendingCount = pendingApprovalCountByChannel[channel.id] ?? 0}
@@ -382,7 +457,8 @@
           {#each workspaceStore.bots as bot (bot.id)}
             {@const active =
               (uiStore.activeView === 'chat' && uiStore.selectedBotId === bot.id) ||
-              ((uiStore.activeView === 'code_session' || uiStore.activeView === 'new_code_session') &&
+              ((uiStore.activeView === 'code_session' ||
+                uiStore.activeView === 'new_code_session') &&
                 uiStore.selectedBotId === bot.id &&
                 Boolean(uiStore.activeTabContextKey) &&
                 !uiStore.activeTabContextKey?.startsWith('tree:'))}
@@ -476,7 +552,9 @@
   <CodeRail />
 
   <!-- Compact Utility Footer -->
-  <div class="relative flex items-center justify-between gap-1.5 border-t border-base-content/6 px-2.5 py-2">
+  <div
+    class="relative flex items-center justify-between gap-1.5 border-t border-base-content/6 px-2.5 py-2"
+  >
     <button
       type="button"
       onclick={() => uiStore.setView('settings')}

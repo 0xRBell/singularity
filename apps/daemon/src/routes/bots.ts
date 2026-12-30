@@ -23,10 +23,7 @@ import {
   type MemoryGardener,
 } from '../automation/memory-gardener.js';
 import { generateBotAvatar } from '../avatar-generator.js';
-import {
-  MAX_MEMORY_INDEX_CHARS,
-  MAX_MEMORY_INDEX_FILES,
-} from '../orchestrator.js';
+import { MAX_MEMORY_INDEX_CHARS, MAX_MEMORY_INDEX_FILES } from '../orchestrator.js';
 import type { WsHub } from '../ws-hub.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
 import type { ProviderRuntimeAdapter } from './providers.js';
@@ -100,9 +97,7 @@ async function resolveBotMemoryRoot(
     }
     throw err;
   }
-  const wsPrefix = realWsRoot.endsWith(path.sep)
-    ? realWsRoot
-    : `${realWsRoot}${path.sep}`;
+  const wsPrefix = realWsRoot.endsWith(path.sep) ? realWsRoot : `${realWsRoot}${path.sep}`;
   if (!realBotHome.startsWith(wsPrefix)) {
     throw new MemoryPathError('Bot home directory escapes workspace root', 403);
   }
@@ -185,9 +180,7 @@ async function scanBotMemoryFiles(
 ): Promise<{ activeFiles: string[]; archiveFiles: string[] }> {
   const activeFiles: string[] = [];
   const archiveFiles: string[] = [];
-  const prefix = realMemoryDir.endsWith(path.sep)
-    ? realMemoryDir
-    : `${realMemoryDir}${path.sep}`;
+  const prefix = realMemoryDir.endsWith(path.sep) ? realMemoryDir : `${realMemoryDir}${path.sep}`;
 
   let scanned = 0;
 
@@ -313,10 +306,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
 
     const { ws, workspaceId } = await resolveWorkspace(c.get('requestContext').workspaceId);
 
-    const existingSlug = await options.storage.repos.bots.getBySlug(
-      workspaceId,
-      body.data.slug,
-    );
+    const existingSlug = await options.storage.repos.bots.getBySlug(workspaceId, body.data.slug);
     if (existingSlug) {
       return c.json({ error: `Bot with slug "@${body.data.slug}" already exists` }, 409);
     }
@@ -336,18 +326,13 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
       }
     }
 
-    const resolvedMemorySettings = BotMemorySettingsSchema.parse(
-      body.data.memorySettings ?? {},
-    );
+    const resolvedMemorySettings = BotMemorySettingsSchema.parse(body.data.memorySettings ?? {});
     try {
       parseCronExpression(resolvedMemorySettings.gardening.cron);
     } catch (err) {
       return c.json(
         {
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Invalid memory gardening cron expression',
+          error: err instanceof Error ? err.message : 'Invalid memory gardening cron expression',
         },
         400,
       );
@@ -457,10 +442,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
       } catch (err) {
         return c.json(
           {
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Invalid memory gardening cron expression',
+            error: err instanceof Error ? err.message : 'Invalid memory gardening cron expression',
           },
           400,
         );
@@ -476,9 +458,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
       defaultProviderProfileId:
         body.data.defaultProviderProfileId ?? existing.defaultProviderProfileId,
       defaultModel:
-        body.data.defaultModel !== undefined
-          ? body.data.defaultModel
-          : existing.defaultModel,
+        body.data.defaultModel !== undefined ? body.data.defaultModel : existing.defaultModel,
       defaultReasoningLevel:
         body.data.defaultReasoningLevel !== undefined
           ? body.data.defaultReasoningLevel
@@ -697,10 +677,14 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     }
 
     try {
-      const { realMemoryDir, targetPath, normalizedRelPath } =
-        await resolveMemoryFileTarget(ws.rootPath, bot.slug, body.data.path, {
+      const { realMemoryDir, targetPath, normalizedRelPath } = await resolveMemoryFileTarget(
+        ws.rootPath,
+        bot.slug,
+        body.data.path,
+        {
           createRootIfMissing: true,
-        });
+        },
+      );
 
       const parentDir = path.dirname(targetPath);
       await fs.mkdir(parentDir, { recursive: true });
@@ -812,11 +796,7 @@ export function createBotRoutes(options: BotRoutesOptions): Hono<DaemonAppEnv> {
     }
 
     try {
-      const run = await options.memoryGardener.runGardenForBot(
-        workspaceId,
-        bot.id,
-        'manual',
-      );
+      const run = await options.memoryGardener.runGardenForBot(workspaceId, bot.id, 'manual');
       return c.json({ run });
     } catch (err) {
       if (err instanceof MemoryGardenConflictError) {

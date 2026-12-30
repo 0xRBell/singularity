@@ -60,11 +60,14 @@ describe('Attachment routes', () => {
     const { conversationId } = await boot();
     const form = new FormData();
     form.set('file', new File([PNG], 'shot.png', { type: 'image/png' }));
-    const uploaded = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const uploaded = await fetch(
+      `${running!.url}/api/v1/conversations/${conversationId}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     expect(uploaded.status).toBe(201);
     const body = (await uploaded.json()) as { attachment: { id: string; filename: string } };
 
@@ -76,11 +79,14 @@ describe('Attachment routes', () => {
 
     const spoof = new FormData();
     spoof.set('file', new File([Buffer.from('<svg></svg>')], 'shot.png', { type: 'image/png' }));
-    const rejected = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: spoof,
-    });
+    const rejected = await fetch(
+      `${running!.url}/api/v1/conversations/${conversationId}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: spoof,
+      },
+    );
     expect(rejected.status).toBe(415);
 
     const deleted = await fetch(
@@ -96,11 +102,14 @@ describe('Attachment routes', () => {
     const { conversationId } = await boot();
     const form = new FormData();
     form.set('file', new File([heic], 'photo.heic', { type: 'image/heic' }));
-    const rejected = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const rejected = await fetch(
+      `${running!.url}/api/v1/conversations/${conversationId}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     expect(rejected.status).toBe(415);
 
     await running!.close();
@@ -125,7 +134,9 @@ describe('Attachment routes', () => {
       },
     );
     expect(converted.status).toBe(201);
-    const payload = (await converted.json()) as { attachment: { mimeType: string; filename: string } };
+    const payload = (await converted.json()) as {
+      attachment: { mimeType: string; filename: string };
+    };
     expect(payload.attachment.mimeType).toBe('image/jpeg');
     expect(payload.attachment.filename.endsWith('.jpg')).toBe(true);
   });
@@ -134,11 +145,14 @@ describe('Attachment routes', () => {
     const { conversationId } = await boot();
     const form = new FormData();
     form.set('file', new File([PNG], 'shot.png', { type: 'image/png' }));
-    const uploaded = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const uploaded = await fetch(
+      `${running!.url}/api/v1/conversations/${conversationId}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     const body = (await uploaded.json()) as { attachment: { id: string } };
     const sent = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/messages`, {
       method: 'POST',
@@ -146,7 +160,9 @@ describe('Attachment routes', () => {
       body: JSON.stringify({ contentMd: '', attachmentIds: [body.attachment.id] }),
     });
     expect(sent.status).toBe(201);
-    const sentBody = (await sent.json()) as { userMessage: { attachments?: Array<{ id: string }> } };
+    const sentBody = (await sent.json()) as {
+      userMessage: { attachments?: Array<{ id: string }> };
+    };
     expect(sentBody.userMessage.attachments?.[0]?.id).toBe(body.attachment.id);
 
     const rebound = await fetch(`${running!.url}/api/v1/conversations/${conversationId}/messages`, {
@@ -157,4 +173,3 @@ describe('Attachment routes', () => {
     expect(rebound.status).toBe(409);
   });
 });
-

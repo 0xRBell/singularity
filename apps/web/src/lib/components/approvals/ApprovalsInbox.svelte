@@ -26,11 +26,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (
-      uiStore.commandPaletteOpen ||
-      uiStore.newBotModalOpen ||
-      uiStore.newChannelModalOpen
-    ) {
+    if (uiStore.commandPaletteOpen || uiStore.newBotModalOpen || uiStore.newChannelModalOpen) {
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
@@ -67,7 +63,9 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-6 pt-16 pb-3">
+  <header
+    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-6 pt-16 pb-3"
+  >
     <div class="flex min-w-0 flex-wrap items-center gap-2.5">
       <h2 class="shrink-0 text-[18px] font-semibold tracking-tight">Approvals Inbox</h2>
       <span class="font-mono-tabular shrink-0 text-[12px] text-base-content/45">
@@ -110,7 +108,9 @@
         <div
           class="floating-panel flex flex-col items-center justify-center rounded-2xl border border-base-content/8 bg-base-200/85 py-16 text-center"
         >
-          <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50">
+          <div
+            class="flex h-12 w-12 items-center justify-center rounded-2xl bg-base-100 text-base-content/50"
+          >
             <ShieldCheck class="h-6 w-6" />
           </div>
           <p class="mt-3.5 text-[14px] font-semibold">

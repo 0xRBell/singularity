@@ -121,9 +121,7 @@ function waitForWsEvent(
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
         reject(
-          new Error(
-            `Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`,
-          ),
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
         );
       }
     }, 15);
@@ -341,7 +339,11 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
 
     // Seed workspace files (shared + private)
     await writeWorkspaceFile(wsRoot, 'shared/pricing-matrix.md', '# Pricing Matrix\n');
-    await writeWorkspaceFile(wsRoot, 'bots/pricing-analyst/private/pricing-notes.md', '# Private\n');
+    await writeWorkspaceFile(
+      wsRoot,
+      'bots/pricing-analyst/private/pricing-notes.md',
+      '# Private\n',
+    );
 
     // Empty query returns empty messages/files while surfacing active entities for quick-jump
     const emptyRes = (await (
@@ -373,9 +375,12 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
     expect(searchRes.files.find((f) => f.path.includes('private/'))?.isPrivate).toBe(true);
 
     // Punctuation-only query returns 200 with empty hits (no FTS5 error)
-    const punctRes = await fetch(`${runningDaemon.url}/api/v1/search?q=${encodeURIComponent('*** "" ()')}`, {
-      headers: authHeaders,
-    });
+    const punctRes = await fetch(
+      `${runningDaemon.url}/api/v1/search?q=${encodeURIComponent('*** "" ()')}`,
+      {
+        headers: authHeaders,
+      },
+    );
     expect(punctRes.status).toBe(200);
     expect(((await punctRes.json()) as GlobalSearchResponse).messages).toEqual([]);
   });
@@ -579,6 +584,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
       workspaceId: 'ws_crash',
       interruptedMessages: 1,
       interruptedCodeMessages: 0,
+      interruptedAgentRuns: 0,
       releasedWriterLocks: 0,
       parkedSessions: 1,
       parkedCodeSessions: 0,
@@ -592,7 +598,12 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
     expect(msg?.status).toBe('interrupted');
     expect(msg?.contentMd).toBe('Half-streamed answer before SIGKILL');
 
-    const sess = await storage.repos.sessions.getByKey('ws_crash', 'bot_1', 'direct_chat', 'conv_1');
+    const sess = await storage.repos.sessions.getByKey(
+      'ws_crash',
+      'bot_1',
+      'direct_chat',
+      'conv_1',
+    );
     expect(sess?.state).toBe('parked');
     expect(sess?.acpSessionId).toBe('acp_live_99');
 
@@ -619,6 +630,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
       workspaceId: 'ws_crash',
       interruptedMessages: 0,
       interruptedCodeMessages: 0,
+      interruptedAgentRuns: 0,
       releasedWriterLocks: 0,
       parkedSessions: 0,
       parkedCodeSessions: 0,
@@ -748,9 +760,12 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
 
     const int1 = await waitForWsEvent(
       events,
-      (e) => e.type === 'turn.interrupted' && (e.payload as { turnId: string }).turnId === t1.turnId,
+      (e) =>
+        e.type === 'turn.interrupted' && (e.payload as { turnId: string }).turnId === t1.turnId,
     );
-    expect((int1.payload as { reason?: string }).reason).toContain('ACP process exited unexpectedly');
+    expect((int1.payload as { reason?: string }).reason).toContain(
+      'ACP process exited unexpectedly',
+    );
 
     const msgAfterCrash1 = await storage.repos.messages.getById(t1.assistantMessage.id);
     expect(msgAfterCrash1?.status).toBe('interrupted');
@@ -801,8 +816,7 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
     await waitForWsEvent(
       events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === resume2.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === resume2.turnId,
     );
 
     const completedMsg = await storage.repos.messages.getById(t1.assistantMessage.id);
@@ -821,7 +835,8 @@ describe('Phase 5 — Global FTS5 Search, Boot Crash Recovery & Resume/Retry Tur
 
     await waitForWsEvent(
       events,
-      (e) => e.type === 'turn.interrupted' && (e.payload as { turnId: string }).turnId === t4.turnId,
+      (e) =>
+        e.type === 'turn.interrupted' && (e.payload as { turnId: string }).turnId === t4.turnId,
     );
 
     const retryRes = await fetch(

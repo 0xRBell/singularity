@@ -82,9 +82,9 @@ describe('code-session-draft helpers', () => {
     expect(resolveEffectiveWorktree('', sampleProject)?.id).toBe('wt_primary');
     expect(resolveEffectiveWorktree('wt_secondary', sampleProject)?.id).toBe('wt_secondary');
     expect(resolveEffectiveWorktree('wt_missing', sampleProject)?.id).toBe('wt_primary');
-    expect(
-      resolveEffectiveWorktree('', { ...sampleProject, primaryWorktreeId: null })?.id,
-    ).toBe('wt_secondary');
+    expect(resolveEffectiveWorktree('', { ...sampleProject, primaryWorktreeId: null })?.id).toBe(
+      'wt_secondary',
+    );
     expect(resolveEffectiveWorktree('', null)).toBeNull();
   });
 

@@ -159,7 +159,9 @@
           </div>
 
           {#if entry.commitSummary || entry.diffStat || entry.checklistProgress}
-            <div class="font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-0.5 text-[11px] text-base-content/48">
+            <div
+              class="font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-0.5 text-[11px] text-base-content/48"
+            >
               {#if entry.commitSummary}
                 <span>{entry.commitSummary}</span>
               {/if}
@@ -205,7 +207,9 @@
       {/each}
     </div>
   {:else if wake.rawFallback}
-    <div class="px-3.5 py-2.5 [&>div]:space-y-1.5 [&>div]:text-[12.5px] [&>div]:leading-[1.52] [&>div]:text-base-content/72">
+    <div
+      class="px-3.5 py-2.5 [&>div]:space-y-1.5 [&>div]:text-[12.5px] [&>div]:leading-[1.52] [&>div]:text-base-content/72"
+    >
       <MarkdownContent content={normalizeWakeSummaryMarkdown(wake.rawFallback)} />
     </div>
   {/if}

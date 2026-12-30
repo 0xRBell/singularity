@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractVersion, findBinary } from '../discovery.js';
+import { extractVersion, findBinary, sanitizeSpawnEnv } from '../discovery.js';
 import { createDefaultDriverRegistry } from '../driver.js';
 
 describe('DriverRegistry & Discovery', () => {
@@ -83,5 +83,40 @@ describe('DriverRegistry & Discovery', () => {
     expect(extractVersion('agy version 1.2.3-beta.4 (macOS)')).toBe('1.2.3-beta.4');
     expect(extractVersion('grok 2.0.21 (87734434fd21, public 1.0.112) [unified]')).toBe('2.0.21');
     expect(extractVersion('no version here')).toBeUndefined();
+  });
+
+  it('sanitizeSpawnEnv strips SINGULARITY_* case-insensitively, omits undefined values, applies overrides, and does not mutate baseEnv', () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      HOME: '/Users/tester',
+      EMPTY_VAL: undefined,
+      SINGULARITY_HOME: '/tmp/internal',
+      SINGULARITY_SERVICE_EVENT_TOKEN: 'secret-token',
+      SINGULARITY_SECRET_STORE: 'keychain',
+      singularity_token: 'lowercase-secret',
+      Singularity_Port: '43010',
+    };
+    const baseSnapshot = { ...baseEnv };
+    const overrides = {
+      PATH: '/opt/bin:/usr/bin',
+      CLAUDE_CONFIG_DIR: '/tmp/claude',
+      IGNORED_OVERRIDE: undefined as unknown as string,
+    };
+
+    const result = sanitizeSpawnEnv(baseEnv, overrides);
+
+    expect(result).toEqual({
+      PATH: '/opt/bin:/usr/bin',
+      HOME: '/Users/tester',
+      CLAUDE_CONFIG_DIR: '/tmp/claude',
+    });
+    expect('EMPTY_VAL' in result).toBe(false);
+    expect('IGNORED_OVERRIDE' in result).toBe(false);
+    expect(result.SINGULARITY_HOME).toBeUndefined();
+    expect(result.SINGULARITY_SERVICE_EVENT_TOKEN).toBeUndefined();
+    expect(result.SINGULARITY_SECRET_STORE).toBeUndefined();
+    expect(result.singularity_token).toBeUndefined();
+    expect(result.Singularity_Port).toBeUndefined();
+    expect(baseEnv).toEqual(baseSnapshot);
   });
 });

@@ -7,11 +7,11 @@ import type {
   ProviderProfile,
   Workspace,
 } from '../packages/contracts/src/index.ts';
-import { createSqliteStorageProvider, type StorageProvider } from '../packages/storage/src/index.ts';
 import {
-  ensureLocalDaemonToken,
-  LocalTokenAuthStrategy,
-} from '../apps/daemon/src/auth.ts';
+  createSqliteStorageProvider,
+  type StorageProvider,
+} from '../packages/storage/src/index.ts';
+import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from '../apps/daemon/src/auth.ts';
 import { startDaemonServer, type RunningDaemon } from '../apps/daemon/src/server.ts';
 import { BOT_SLUG } from './types.ts';
 import { connectWs } from './ws.ts';

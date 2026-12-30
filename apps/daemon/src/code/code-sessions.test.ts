@@ -399,9 +399,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(created.mounts[0]!.worktree.origin).toBe('managed');
     expect(created.codeSession.title).toBe('Inspect the README and summarize it');
     expect(created.codeSession.slug).toBe('inspect-the-readme-and-summarize-it');
-    expect(created.mounts[0]!.worktree.branch).toMatch(
-      /^singularity\/[a-z]+-[a-z]+-[a-z]+-\d{2}$/,
-    );
+    expect(created.mounts[0]!.worktree.branch).toMatch(/^singularity\/[a-z]+-[a-z]+-[a-z]+-\d{2}$/);
     expect(created.mounts[0]!.worktree.branch).not.toContain('inspect-the-readme');
     expect(path.basename(created.mounts[0]!.worktree.path)).toBe(
       created.mounts[0]!.worktree.branch!.slice('singularity/'.length),
@@ -422,10 +420,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
         (e.payload as { runtimeState?: string }).runtimeState === 'idle',
     );
 
-    const detailRes = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
-      { headers },
-    );
+    const detailRes = await fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`, {
+      headers,
+    });
     expect(detailRes.status).toBe(200);
     const detail = (await detailRes.json()) as GetCodeSessionResponse;
     expect(detail.runtimeState).toBe('idle');
@@ -961,14 +958,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(badCodeMode.status).toBe(400);
 
     // Switching providerProfileId triggers handoff with NO approval
-    const patchRes = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
-      {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ providerProfileId: profB.id }),
-      },
-    );
+    const patchRes = await fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerProfileId: profB.id }),
+    });
     expect(patchRes.status).toBe(200);
     const patched = (await patchRes.json()) as UpdateCodeSessionResponse;
     expect(patched.handoffTriggered).toBe(true);
@@ -1368,11 +1362,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     });
 
     const outsideSecretPath = path.join(tmpDir, 'outside-secret.txt');
-    await fs.promises.writeFile(
-      outsideSecretPath,
-      'TOP_SECRET_SYMLINK_ESCAPE_SENTINEL',
-      'utf8',
-    );
+    await fs.promises.writeFile(outsideSecretPath, 'TOP_SECRET_SYMLINK_ESCAPE_SENTINEL', 'utf8');
 
     const repoPath = await initTempGitRepo(tmpDir, 'symlink-repo');
     await fs.promises.symlink(outsideSecretPath, path.join(repoPath, 'AGENTS.md'));
@@ -1723,26 +1713,20 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(spawnedModes).toEqual(['supervised']);
 
     // PATCH to code_loose syncs live warm ACP handle to 'auto'
-    const patchAuto = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
-      {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ autonomyPolicy: 'code_loose' }),
-      },
-    );
+    const patchAuto = await fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ autonomyPolicy: 'code_loose' }),
+    });
     expect(patchAuto.status).toBe(200);
     expect(liveModeUpdates).toEqual(['auto']);
 
     // PATCH back to code_default syncs live warm ACP handle to 'supervised'
-    const patchSup = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`,
-      {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ autonomyPolicy: 'code_default' }),
-      },
-    );
+    const patchSup = await fetch(`${daemon.url}/api/v1/code-sessions/${created.codeSession.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ autonomyPolicy: 'code_default' }),
+    });
     expect(patchSup.status).toBe(200);
     expect(liveModeUpdates).toEqual(['auto', 'supervised']);
 
@@ -1814,7 +1798,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     // Dirty a file in the Code Session Worktree so diffSummary is populated
     const wtPath = csCreated.mounts[0]!.worktree.path;
-    await fs.promises.writeFile(path.join(wtPath, 'README.md'), '# Updated README\nLine 2\n', 'utf8');
+    await fs.promises.writeFile(
+      path.join(wtPath, 'README.md'),
+      '# Updated README\nLine 2\n',
+      'utf8',
+    );
 
     // Send a Bot chat message referencing the Code Session
     const sendRes = await fetch(`${daemon.url}/api/v1/conversations/${directChat.id}/messages`, {
@@ -2302,9 +2290,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       }
     >();
     let ghOnline = true;
-    let twoOpenOnBranch = true;
+    const twoOpenOnBranch = true;
     let return404ForNumber: number | null = null;
-    let openPrForCreate = {
+    const openPrForCreate = {
       number: 77,
       title: 'Opened from session',
       url: 'https://github.com/org/repo/pull/77',
@@ -2350,7 +2338,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     const pr1 = seedPr(1, { updatedAt: '2026-12-21T10:01:00Z' });
     const pr2 = seedPr(2, { updatedAt: '2026-12-21T10:02:00Z' });
-    const prMerged = seedPr(5, { state: 'MERGED', headRefName: 'feat/second', updatedAt: '2026-12-21T09:00:00Z' });
+    const prMerged = seedPr(5, {
+      state: 'MERGED',
+      headRefName: 'feat/second',
+      updatedAt: '2026-12-21T09:00:00Z',
+    });
     seedPr(9, { title: 'Manual PR 9', headRefName: 'other/branch' });
 
     const { execFile: rawExecFile } = await import('node:child_process');
@@ -2397,12 +2389,16 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
         if (args[0] === 'pr' && args[1] === 'view' && args.includes('--repo')) {
           const num = Number(args[2]);
           if (return404ForNumber === num) {
-            throw new Error(`GraphQL: Could not resolve to a PullRequest with the number of ${num}.`);
+            throw new Error(
+              `GraphQL: Could not resolve to a PullRequest with the number of ${num}.`,
+            );
           }
           const repoSlug = (args[args.indexOf('--repo') + 1] ?? '').toLowerCase();
           const hit = prDb.get(`${repoSlug}#${num}`);
           if (!hit) {
-            throw new Error(`GraphQL: Could not resolve to a PullRequest with the number of ${num}.`);
+            throw new Error(
+              `GraphQL: Could not resolve to a PullRequest with the number of ${num}.`,
+            );
           }
           return { stdout: JSON.stringify(hit), stderr: '' };
         }
@@ -2533,7 +2529,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       body: JSON.stringify({ owner: 'org', repo: 'repo', number: 9 }),
     });
     expect(pin9.status).toBe(200);
-    expect(((await pin9.json()) as { primaryPullRequest: { number: number } }).primaryPullRequest.number).toBe(9);
+    expect(
+      ((await pin9.json()) as { primaryPullRequest: { number: number } }).primaryPullRequest.number,
+    ).toBe(9);
 
     const unbind1 = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/pull-requests/unbind`, {
       method: 'POST',
@@ -2576,11 +2574,14 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       number: 77,
       unboundAt: new Date().toISOString(),
     });
-    const openPrRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}/worktrees/${wtId}/pr`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ title: 'Opened from session' }),
-    });
+    const openPrRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csId}/worktrees/${wtId}/pr`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Opened from session' }),
+      },
+    );
     expect(openPrRes.status).toBe(200);
     detailRes = await fetch(`${daemon.url}/api/v1/code-sessions/${csId}`, { headers });
     detail = (await detailRes.json()) as typeof detail;
@@ -2619,7 +2620,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       headers,
     });
     expect(unpinRes.status).toBe(200);
-    expect(((await unpinRes.json()) as { pinnedPullRequest: unknown }).pinnedPullRequest).toBeNull();
+    expect(
+      ((await unpinRes.json()) as { pinnedPullRequest: unknown }).pinnedPullRequest,
+    ).toBeNull();
 
     // 9. Non-human actor receives 403 on bind/unbind/pin/unpin
     const { Hono } = await import('hono');
@@ -2917,10 +2920,11 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
         (e.payload as { runtimeState?: string }).runtimeState === 'idle',
     );
 
-    const archiveRes = await fetch(
-      `${daemon.url}/api/v1/code-sessions/${archivedCsId}/archive`,
-      { method: 'POST', headers, body: JSON.stringify({}) },
-    );
+    const archiveRes = await fetch(`${daemon.url}/api/v1/code-sessions/${archivedCsId}/archive`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
     expect(archiveRes.status).toBe(200);
 
     const archivedUnlinkRes = await fetch(`${daemon.url}/api/v1/code-sessions/${archivedCsId}`, {
@@ -3215,7 +3219,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       drivers: [driver],
       gitWorktree: new GitWorktreeService({ execFile: customRunner }),
     });
-    const prof = await createProfile(daemon, 'mock-sin10', 'SIN-10 Driver');
+    await createProfile(daemon, 'mock-sin10', 'SIN-10 Driver');
     const repoDir = await initTempGitRepo(tmpDir, 'sin10-repo');
     const proj = await registerProject(daemon, repoDir, 'SIN-10 Repo');
     const { ws, events } = await connectWs(daemon.url, token);
@@ -3367,9 +3371,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     ]);
 
     // 7. Default branch and detached HEAD stay refused immediately WITHOUT raising an Approval
-    const approvalCountBeforeRefusal = (
-      await storage.repos.approvals.list('ws_default')
-    ).length;
+    const approvalCountBeforeRefusal = (await storage.repos.approvals.list('ws_default')).length;
 
     mockCurrentBranch = 'main';
     await expect(
@@ -3387,9 +3389,9 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       }),
     ).rejects.toThrow(/detached/i);
 
-    expect(
-      (await storage.repos.approvals.list('ws_default')).length,
-    ).toBe(approvalCountBeforeRefusal);
+    expect((await storage.repos.approvals.list('ws_default')).length).toBe(
+      approvalCountBeforeRefusal,
+    );
 
     // 8. Human REST endpoint supports optional { force: true }
     mockCurrentBranch = 'singularity/rebased-branch';

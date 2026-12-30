@@ -3,10 +3,10 @@
 @import './styles/working-indicators.css';
 
 @plugin "daisyui/theme" {
-  name: "singularity-dark";
+  name: 'singularity-dark';
   default: true;
   prefersdark: true;
-  color-scheme: "dark";
+  color-scheme: 'dark';
   --color-base-100: oklch(11.8% 0.005 260);
   --color-base-200: oklch(15.8% 0.006 260);
   --color-base-300: oklch(21.5% 0.008 260);
@@ -38,10 +38,10 @@
 }
 
 @plugin "daisyui/theme" {
-  name: "singularity-light";
+  name: 'singularity-light';
   default: false;
   prefersdark: false;
-  color-scheme: "light";
+  color-scheme: 'light';
   --color-base-100: oklch(98.4% 0.003 260);
   --color-base-200: oklch(100% 0 0);
   --color-base-300: oklch(94.5% 0.006 260);
@@ -74,12 +74,12 @@
 
 :root,
 [data-theme='singularity-dark'] {
-  --ambient-glow-core: rgba(42, 82, 230, 0.40);
+  --ambient-glow-core: rgba(42, 82, 230, 0.4);
   --ambient-glow-mid: rgba(26, 50, 152, 0.18);
   --ambient-glow-subtle-core: rgba(42, 82, 230, 0.12);
   --ambient-glow-subtle-mid: rgba(26, 50, 152, 0.045);
   --panel-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
-  --composer-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --composer-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
   --pill-shadow: 0 6px 20px -8px rgba(0, 0, 0, 0.6);
   --human-bubble-bg: oklch(18.4% 0.007 260);
   --human-bubble-border: color-mix(in oklch, var(--color-base-content) 11%, transparent);
@@ -116,7 +116,13 @@ body,
   background-color: var(--color-base-100);
   color: var(--color-base-content);
   font-family:
-    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    'Inter Variable',
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 

@@ -158,7 +158,11 @@ describe('Phase 4 Automation — Routines, Pre-Checks, Webhooks & Deterministic 
     'content-type': 'application/json',
   });
 
-  async function api<T>(method: string, urlPath: string, body?: unknown): Promise<{ status: number; data: T }> {
+  async function api<T>(
+    method: string,
+    urlPath: string,
+    body?: unknown,
+  ): Promise<{ status: number; data: T }> {
     const res = await fetch(`${daemon.url}${urlPath}`, {
       method,
       headers: authHeaders(),
@@ -523,11 +527,7 @@ process.stdout.write(JSON.stringify({ wake: true, payload: { attemptSeen: count 
       })
     ).data;
 
-    const retriedRun = await daemon.routineEngine.fire(
-      retryRoutine,
-      {},
-      { awaitCompletion: true },
-    );
+    const retriedRun = await daemon.routineEngine.fire(retryRoutine, {}, { awaitCompletion: true });
     expect(retriedRun.status).toBe('succeeded');
     expect(retriedRun.attempt).toBe(3);
   });
@@ -564,17 +564,11 @@ process.stdout.write(JSON.stringify({ wake: true, payload: { attemptSeen: count 
           promptTemplate: 'Check git',
         },
         unattendedApprovalMode: 'scoped_allowlist',
-        scopedAllowlist: [
-          { id: 'r1', effect: 'allow', category: 'shell_prefix', pattern: 'git' },
-        ],
+        scopedAllowlist: [{ id: 'r1', effect: 'allow', category: 'shell_prefix', pattern: 'git' }],
       })
     ).data;
 
-    const allowRun = await daemon.routineEngine.fire(
-      allowRoutine,
-      {},
-      { awaitCompletion: true },
-    );
+    const allowRun = await daemon.routineEngine.fire(allowRoutine, {}, { awaitCompletion: true });
     expect(allowRun.status).toBe('succeeded');
     expect(decisions[0]).toBe('approve_once');
 
@@ -651,10 +645,7 @@ process.stdout.write(JSON.stringify({ wake: true, payload: { attemptSeen: count 
     expect(badRes.status).toBe(401);
 
     // Valid GitHub HMAC-SHA256 signature -> 202
-    const goodSig = crypto
-      .createHmac('sha256', 'hmac-secret-123')
-      .update(bodyStr)
-      .digest('hex');
+    const goodSig = crypto.createHmac('sha256', 'hmac-secret-123').update(bodyStr).digest('hex');
     const goodRes = await fetch(`${daemon.webhookUrl}/hooks/gh-push`, {
       method: 'POST',
       headers: {
@@ -859,7 +850,9 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     expect(emitRes.status).toBe(200);
     expect(await emitRes.json()).toEqual({ forwardedStatus: 202 });
     await daemon.routineEngine.waitForRoutineIdle(svcEventRoutine.id);
-    expect((await storage.repos.routines.listRuns(svcEventRoutine.id))[0]?.status).toBe('succeeded');
+    expect((await storage.repos.routines.listRuns(svcEventRoutine.id))[0]?.status).toBe(
+      'succeeded',
+    );
 
     // 4. Routine targeting a Service directly (target.kind === 'service')
     const callSvcRoutine = (

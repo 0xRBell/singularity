@@ -107,13 +107,12 @@
   });
 
   let elapsedText = $derived(
-    showElapsed && displayed.isActive
-      ? formatElapsedTime(displayed.startedAt, nowMs)
-      : null,
+    showElapsed && displayed.isActive ? formatElapsedTime(displayed.startedAt, nowMs) : null,
   );
 
   let tooltipText = $derived(
-    title ?? (displayed.isActive || displayed.phase === 'waiting_approval' ? displayed.label : undefined),
+    title ??
+      (displayed.isActive || displayed.phase === 'waiting_approval' ? displayed.label : undefined),
   );
 
   const dotBoxClasses = {
@@ -190,11 +189,14 @@
     {:else if displayed.phase === 'archived'}
       <span class="inline-block h-1.5 w-1.5 rounded-full bg-base-content/25"></span>
     {:else if displayed.phase === 'idle'}
-      <span class="inline-block h-1.5 w-1.5 rounded-full border border-base-content/35 bg-transparent"></span>
+      <span
+        class="inline-block h-1.5 w-1.5 rounded-full border border-base-content/35 bg-transparent"
+      ></span>
     {:else if displayed.animation === 'scan'}
       <span class="wi-scan-dot-sweep inline-block h-[3px] w-2 rounded-full bg-primary"></span>
     {:else if displayed.animation === 'edit'}
-      <span class="wi-edit-glyph inline-block h-1.5 w-1.5 rotate-45 rounded-[1.5px] bg-primary"></span>
+      <span class="wi-edit-glyph inline-block h-1.5 w-1.5 rotate-45 rounded-[1.5px] bg-primary"
+      ></span>
     {:else if displayed.animation === 'execute'}
       <span
         class="wi-exec-glyph inline-block h-1.5 w-1.5 rounded-full bg-primary ring-2 ring-primary/25"
@@ -227,7 +229,10 @@
     {:else if displayed.phase === 'editing'}
       <Pencil class={cn('wi-edit-glyph text-primary/90', iconClasses[size])} strokeWidth={1.75} />
     {:else if displayed.phase === 'running_tests'}
-      <FlaskConical class={cn('wi-exec-glyph text-primary/90', iconClasses[size])} strokeWidth={1.75} />
+      <FlaskConical
+        class={cn('wi-exec-glyph text-primary/90', iconClasses[size])}
+        strokeWidth={1.75}
+      />
     {:else if displayed.phase === 'running_command'}
       <Terminal class={cn('wi-exec-glyph text-primary/90', iconClasses[size])} strokeWidth={1.75} />
     {:else if displayed.phase === 'compacting'}
@@ -250,7 +255,9 @@
     {:else if displayed.phase === 'archived'}
       <Archive class={cn('text-base-content/45', iconClasses[size])} strokeWidth={1.75} />
     {:else}
-      <span class="inline-block h-1.5 w-1.5 rounded-full border border-base-content/35 bg-transparent"></span>
+      <span
+        class="inline-block h-1.5 w-1.5 rounded-full border border-base-content/35 bg-transparent"
+      ></span>
     {/if}
   </span>
 {/snippet}

@@ -132,9 +132,7 @@ describe('live scorecard cheap checks', () => {
 
   it('skips when the chosen Driver is missing or unauthenticated', async () => {
     const missing = createDefaultDriverRegistry();
-    missing.register(
-      stubDriver({ id: 'agy', installed: false, authStatus: 'authenticated' }),
-    );
+    missing.register(stubDriver({ id: 'agy', installed: false, authStatus: 'authenticated' }));
     await expect(resolveScorecardDriver(missing, 'agy')).resolves.toMatchObject({
       ok: false,
       skipped: true,

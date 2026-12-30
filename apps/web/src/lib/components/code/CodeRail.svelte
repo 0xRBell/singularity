@@ -25,6 +25,7 @@
   import {
     flattenCodeSessionRail,
     isConversationManagedSession,
+    isHarnessManagedSession,
     parentGlancePullRequest,
     treePullRequestBindings,
   } from '$lib/code-session-tree';
@@ -63,6 +64,7 @@
   let openTimer: ReturnType<typeof setTimeout> | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let pointerInsidePopover = false;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive DOM element ref registry for popover anchoring
   const rowWrapperEls = new Map<string, HTMLElement>();
 
   let popoverPinned = $derived(popoverKeyboardPinned || popoverInteractionPinned);
@@ -178,10 +180,7 @@
     const target = e.target as Node | null;
     if (!target) return;
     const rowEl = rowWrapperEls.get(openPopoverSessionId);
-    if (
-      (popoverEl && popoverEl.contains(target)) ||
-      (rowEl && rowEl.contains(target))
-    ) {
+    if ((popoverEl && popoverEl.contains(target)) || (rowEl && rowEl.contains(target))) {
       return;
     }
     closePopover(false);
@@ -199,8 +198,7 @@
     const rowEl = rowWrapperEls.get(sessionId);
     if (
       nextTarget &&
-      ((rowEl && rowEl.contains(nextTarget)) ||
-        (popoverEl && popoverEl.contains(nextTarget)))
+      ((rowEl && rowEl.contains(nextTarget)) || (popoverEl && popoverEl.contains(nextTarget)))
     ) {
       return;
     }
@@ -230,9 +228,7 @@
     if (uiStore.selectedCodeSessionId === deletedId) {
       uiStore.selectedCodeSessionId = null;
       if (uiStore.activeView === 'code_session') {
-        uiStore.setView(
-          codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
-        );
+        uiStore.setView(codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat');
       }
     }
   }
@@ -267,8 +263,7 @@
   // Auto-expand a collapsed Project when a session inside it is explicitly selected
   let lastAutoExpandedSelectedId: string | null = null;
   $effect(() => {
-    const selectedId =
-      uiStore.activeView === 'code_session' ? uiStore.selectedCodeSessionId : null;
+    const selectedId = uiStore.activeView === 'code_session' ? uiStore.selectedCodeSessionId : null;
     if (!selectedId) {
       lastAutoExpandedSelectedId = null;
       return;
@@ -278,7 +273,9 @@
     if (!session) return;
     lastAutoExpandedSelectedId = selectedId;
     const byId = new Map(codeSessionsStore.sessions.map((s) => [s.id, s]));
-    if (isConversationManagedSession(session, byId)) return;
+    if (isConversationManagedSession(session, byId) || isHarnessManagedSession(session, byId)) {
+      return;
+    }
     for (const mount of session.mounts) {
       uiStore.expandProject(mount.worktree.projectId);
     }
@@ -298,7 +295,11 @@
     const byId = new Map(sessions.map((s) => [s.id, s]));
     for (const session of sessions) {
       if (knownSessionIds.has(session.id)) continue;
-      if (session.status === 'active' && !isConversationManagedSession(session, byId)) {
+      if (
+        session.status === 'active' &&
+        !isConversationManagedSession(session, byId) &&
+        !isHarnessManagedSession(session, byId)
+      ) {
         for (const mount of session.mounts) {
           uiStore.expandProject(mount.worktree.projectId);
         }
@@ -322,7 +323,11 @@
   }
 
   function expandedIdSet(): Set<string> {
-    return new Set(Object.entries(expandedTreeIds).filter(([, open]) => open).map(([id]) => id));
+    return new Set(
+      Object.entries(expandedTreeIds)
+        .filter(([, open]) => open)
+        .map(([id]) => id),
+    );
   }
 
   function rowWorkingStatus(session: CodeSessionSummary, pendingCount: number) {
@@ -411,9 +416,7 @@
       ) {
         uiStore.selectedCodeSessionId = null;
         if (uiStore.activeView === 'code_session') {
-          uiStore.setView(
-            codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat',
-          );
+          uiStore.setView(codeSessionsStore.projects.length > 0 ? 'new_code_session' : 'chat');
         }
       }
     } catch (err) {
@@ -544,12 +547,14 @@
           archived: false,
           expandedIds: expandedIdSet(),
           excludeConversationManaged: true,
+          excludeHarnessManaged: true,
         })}
         {@const archivedRows = flattenCodeSessionRail(codeSessionsStore.sessions, {
           projectId: project.id,
           archived: true,
           expandedIds: expandedIdSet(),
           excludeConversationManaged: true,
+          excludeHarnessManaged: true,
         })}
         {@const collapsedGlance = projectCollapsed
           ? computeCollapsedProjectGlance({
@@ -557,6 +562,7 @@
               sessions: codeSessionsStore.sessions,
               pendingApprovalCountBySession,
               excludeConversationManaged: true,
+              excludeHarnessManaged: true,
             })
           : null}
         {@const anyActiveOnProject = codeSessionsStore.activeSessionsForProject(project.id).length}
@@ -733,9 +739,10 @@
   {@const linkedBot =
     row.depth === 0 && session.linkedBotId ? (botsById.get(session.linkedBotId) ?? null) : null}
   {@const rowStatus = rowWorkingStatus(session, pendingCount)}
-  {@const accessibleLabel = primaryPr && prLabel
-    ? `${session.title}, Pull Request ${prLabel}${extraPrCount ? `, ${extraPrCount} more` : ''}`
-    : session.title}
+  {@const accessibleLabel =
+    primaryPr && prLabel
+      ? `${session.title}, Pull Request ${prLabel}${extraPrCount ? `, ${extraPrCount} more` : ''}`
+      : session.title}
   <div
     use:trackRowWrapper={session.id}
     role="group"
@@ -796,10 +803,7 @@
 
         <span class="flex shrink-0 items-center gap-1">
           {#if linkedBot}
-            <span
-              class="inline-flex shrink-0 opacity-75"
-              title="Managed by @{linkedBot.slug}"
-            >
+            <span class="inline-flex shrink-0 opacity-75" title="Managed by @{linkedBot.slug}">
               <BotAvatar
                 avatar={linkedBot.avatar}
                 name={linkedBot.name}

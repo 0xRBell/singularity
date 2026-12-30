@@ -67,9 +67,7 @@
         <span class="font-mono-tabular text-[11px] text-base-content/50">v{review.version}</span>
         <Badge tone="accent">{formatPluginFormatLabel(review.format)}</Badge>
         {#if isUserLayer}
-          <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">
-            User (~/.agents)
-          </Badge>
+          <Badge tone="neutral" class="border-info/25 bg-info/12 text-info">User (~/.agents)</Badge>
         {:else}
           <Badge tone="neutral">{formatSourceKindLabel(review.sourceKind)}</Badge>
         {/if}
@@ -104,9 +102,9 @@
       <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
       <span>
         {#if isUserLayer}
-          Discovered in your read-only <span class="font-mono-tabular">~/.agents/</span> directory.
-          Review every executable capability below before approving it to run. Editing the file on
-          disk resets approval.
+          Discovered in your read-only <span class="font-mono-tabular">~/.agents/</span> directory. Review
+          every executable capability below before approving it to run. Editing the file on disk resets
+          approval.
         {:else}
           This Plugin defines executable commands, hooks, connectors, or drivers. Review every
           capability below before approving installation.
@@ -185,7 +183,9 @@
         </div>
         <div class="mt-2 space-y-1.5">
           {#each review.executables.connectors as conn (conn.id)}
-            <div class="flex items-center justify-between gap-2 rounded-xl bg-base-100/80 px-3 py-2 text-[12px]">
+            <div
+              class="flex items-center justify-between gap-2 rounded-xl bg-base-100/80 px-3 py-2 text-[12px]"
+            >
               <span class="font-medium text-base-content">{conn.id}</span>
               <span class="font-mono-tabular truncate text-[11px] text-base-content/55">
                 {conn.entry}

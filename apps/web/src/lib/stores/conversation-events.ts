@@ -67,10 +67,7 @@ export function appendDeltaToContentMd(
   return needsSeparator ? `${currentContentMd}\n\n${delta}` : currentContentMd + delta;
 }
 
-export function mergeMessageBlock(
-  blocks: MessageBlock[],
-  incoming: MessageBlock,
-): MessageBlock[] {
+export function mergeMessageBlock(blocks: MessageBlock[], incoming: MessageBlock): MessageBlock[] {
   if (incoming.kind === 'thought') {
     const last = blocks[blocks.length - 1];
     if (last && last.kind === 'thought') {
@@ -80,9 +77,7 @@ export function mergeMessageBlock(
   }
 
   if (incoming.kind === 'tool_call') {
-    const idx = blocks.findIndex(
-      (b) => b.kind === 'tool_call' && b.callId === incoming.callId,
-    );
+    const idx = blocks.findIndex((b) => b.kind === 'tool_call' && b.callId === incoming.callId);
     if (idx >= 0) {
       return blocks.map((b, i) => (i === idx ? incoming : b));
     }
@@ -171,8 +166,7 @@ export function mergeInitialMessageInMap(
       current.contentMd.length >= incoming.contentMd.length
         ? current.contentMd
         : incoming.contentMd,
-    blocks:
-      current.blocks.length >= incoming.blocks.length ? current.blocks : incoming.blocks,
+    blocks: current.blocks.length >= incoming.blocks.length ? current.blocks : incoming.blocks,
     status:
       current.status !== 'streaming' && incoming.status === 'streaming'
         ? current.status
@@ -216,9 +210,7 @@ export function upsertMessageInMap(
   const existing = map[conversationId] ?? [];
   const idx = existing.findIndex((m) => m.id === message.id);
   const next =
-    idx >= 0
-      ? existing.map((m, i) => (i === idx ? message : m))
-      : [...existing, message];
+    idx >= 0 ? existing.map((m, i) => (i === idx ? message : m)) : [...existing, message];
   return {
     ...map,
     [conversationId]: next,
@@ -498,16 +490,11 @@ export function applyConversationWsEvent(
       const p = event.payload as TurnCompletedPayload;
       const messagesByConversation = p.message
         ? upsertMessageInMap(state.messagesByConversation, p.conversationId, p.message)
-        : updateMessageInMap(
-            state.messagesByConversation,
-            p.conversationId,
-            p.messageId,
-            (m) => ({
-              ...m,
-              status: 'completed',
-              updatedAt: event.ts,
-            }),
-          );
+        : updateMessageInMap(state.messagesByConversation, p.conversationId, p.messageId, (m) => ({
+            ...m,
+            status: 'completed',
+            updatedAt: event.ts,
+          }));
       return {
         ...state,
         messagesByConversation,
@@ -524,17 +511,12 @@ export function applyConversationWsEvent(
       const p = event.payload as TurnInterruptedPayload;
       const messagesByConversation = p.message
         ? upsertMessageInMap(state.messagesByConversation, p.conversationId, p.message)
-        : updateMessageInMap(
-            state.messagesByConversation,
-            p.conversationId,
-            p.messageId,
-            (m) => ({
-              ...m,
-              status: 'interrupted',
-              blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
-              updatedAt: event.ts,
-            }),
-          );
+        : updateMessageInMap(state.messagesByConversation, p.conversationId, p.messageId, (m) => ({
+            ...m,
+            status: 'interrupted',
+            blocks: finalizeInFlightBlocks(m.blocks, 'cancelled'),
+            updatedAt: event.ts,
+          }));
       const interruptionReasonByMessage = {
         ...(state.interruptionReasonByMessage ?? {}),
         ...(p.reason ? { [p.messageId]: p.reason } : {}),
@@ -556,25 +538,20 @@ export function applyConversationWsEvent(
       const p = event.payload as TurnFailedPayload;
       const messagesByConversation = p.message
         ? upsertMessageInMap(state.messagesByConversation, p.conversationId, p.message)
-        : updateMessageInMap(
-            state.messagesByConversation,
-            p.conversationId,
-            p.messageId,
-            (m) => {
-              const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
-              const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
-              const nextBlocks: MessageBlock[] =
-                lastBlock && lastBlock.kind === 'error'
-                  ? finalizedBlocks
-                  : [...finalizedBlocks, { kind: 'error', message: p.error }];
-              return {
-                ...m,
-                status: 'failed',
-                blocks: nextBlocks,
-                updatedAt: event.ts,
-              };
-            },
-          );
+        : updateMessageInMap(state.messagesByConversation, p.conversationId, p.messageId, (m) => {
+            const finalizedBlocks = finalizeInFlightBlocks(m.blocks, 'failed');
+            const lastBlock = finalizedBlocks[finalizedBlocks.length - 1];
+            const nextBlocks: MessageBlock[] =
+              lastBlock && lastBlock.kind === 'error'
+                ? finalizedBlocks
+                : [...finalizedBlocks, { kind: 'error', message: p.error }];
+            return {
+              ...m,
+              status: 'failed',
+              blocks: nextBlocks,
+              updatedAt: event.ts,
+            };
+          });
       return {
         ...state,
         messagesByConversation,
@@ -757,10 +734,7 @@ export function applyConversationChecklistUpdate(
   return conversations.map((c, i) => (i === idx ? { ...c, checklist } : c));
 }
 
-export function upsertApprovalInList(
-  approvals: Approval[],
-  approval: Approval,
-): Approval[] {
+export function upsertApprovalInList(approvals: Approval[], approval: Approval): Approval[] {
   const idx = approvals.findIndex((a) => a.id === approval.id);
   if (idx >= 0) {
     return approvals.map((a, i) => (i === idx ? approval : a));
@@ -777,10 +751,7 @@ export function filterPendingApprovalsForConversation(
   return approvals.filter((a) => a.conversationId === conversationId && a.status === 'pending');
 }
 
-export function applyApprovalWsEvent(
-  approvals: Approval[],
-  event: WsEventEnvelope,
-): Approval[] {
+export function applyApprovalWsEvent(approvals: Approval[], event: WsEventEnvelope): Approval[] {
   if (event.type === 'approval.created') {
     const p = event.payload as ApprovalCreatedPayload;
     return p.approval ? upsertApprovalInList(approvals, p.approval) : approvals;

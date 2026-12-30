@@ -54,7 +54,8 @@
   );
   let otherUserPlugins = $derived(
     (pluginsStore.userLayer?.executables ?? []).filter(
-      (item) => item.kind === 'plugin' && (item.status !== 'pending_review' || Boolean(item.shadowedBy)),
+      (item) =>
+        item.kind === 'plugin' && (item.status !== 'pending_review' || Boolean(item.shadowedBy)),
     ),
   );
   let pluginWarnings = $derived(
@@ -311,7 +312,9 @@
   {/if}
 
   {#if pluginsStore.userLayer?.enabled === false}
-    <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+    <div
+      class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6"
+    >
       User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled. Toggle it on in the
       header to discover read-only Plugins, MCP Servers, Hooks, Skills, and Rules.
     </div>
@@ -559,8 +562,8 @@
       <Package class="mx-auto mb-2 h-5 w-5 opacity-45" />
       <p>No Plugins installed yet.</p>
       <p class="mt-1 text-[11px] text-base-content/45">
-        Click <span class="font-medium text-base-content/75">Install Plugin</span> to load a local
-        directory, Git repository, or catalog bundle.
+        Click <span class="font-medium text-base-content/75">Install Plugin</span> to load a local directory,
+        Git repository, or catalog bundle.
       </p>
     </div>
   {:else}

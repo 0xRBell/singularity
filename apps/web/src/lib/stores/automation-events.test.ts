@@ -107,10 +107,7 @@ describe('automation-events reducers', () => {
       },
     };
 
-    const next = applyRoutineWsEvent(
-      { routines: [sampleRoutine], runsByRoutine: {} },
-      event,
-    );
+    const next = applyRoutineWsEvent({ routines: [sampleRoutine], runsByRoutine: {} }, event);
     expect(next.routines[0]!.lastRunAt).toBe(sampleRun.startedAt);
     expect(next.runsByRoutine['rtn_1']).toHaveLength(1);
     expect(next.runsByRoutine['rtn_1']![0]!.status).toBe('skipped');

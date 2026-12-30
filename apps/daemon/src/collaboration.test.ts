@@ -136,9 +136,7 @@ function waitForWsEvent(
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
         reject(
-          new Error(
-            `Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`,
-          ),
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
         );
       }
     }, 15);
@@ -271,7 +269,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       },
     });
 
-    const { alpha, beta, gamma } = await setupWorkspaceAndBots(driver);
+    const { alpha, beta } = await setupWorkspaceAndBots(driver);
     const wsUrl = daemon!.url.replace('http://', 'ws://') + '/api/v1/ws';
     const { ws, events } = await connectWs(wsUrl, token);
 
@@ -322,9 +320,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     for (const t of allRes.turns) {
       await waitForWsEvent(
         events,
-        (e) =>
-          e.type === 'turn.completed' &&
-          (e.payload as { turnId: string }).turnId === t.turnId,
+        (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === t.turnId,
       );
     }
     expect(maxConcurrent).toBeGreaterThanOrEqual(2);
@@ -480,10 +476,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       })
     ).json()) as { traceId: string };
 
-    const pauseEv = await waitForWsEvent(
-      events,
-      (e) => e.type === 'trace.hop_limit_reached',
-    );
+    const pauseEv = await waitForWsEvent(events, (e) => e.type === 'trace.hop_limit_reached');
     const pausePayload = pauseEv.payload as {
       traceId: string;
       hopCount: number;
@@ -591,9 +584,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
             entries: Array<{ path: string }>;
           };
           expect(browseData.entries.some((e) => e.path === 'shared/team.md')).toBe(true);
-          expect(browseData.entries.some((e) => e.path.includes('bots/beta/private'))).toBe(
-            false,
-          );
+          expect(browseData.entries.some((e) => e.path.includes('bots/beta/private'))).toBe(false);
 
           // 3. delegate_to_bot -> runs beta inside beta's Direct Chat and attaches inline Delegation Card block
           const delRes = (await (
@@ -648,9 +639,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
         params.onEvent?.({
           type: 'message.delta',
           turnId,
-          delta: text.includes('FOLLOW_UP')
-            ? 'Beta remembers computing 2+2=4'
-            : 'Beta result: 4',
+          delta: text.includes('FOLLOW_UP') ? 'Beta remembers computing 2+2=4' : 'Beta result: 4',
         });
       },
     });
@@ -688,9 +677,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       entries: Array<{ path: string; badge?: string }>;
     };
     expect(treeData.rootPath).toBe(wsRoot);
-    expect(treeData.entries.some((e) => e.path === 'shared' && e.badge === 'shared')).toBe(
-      true,
-    );
+    expect(treeData.entries.some((e) => e.path === 'shared' && e.badge === 'shared')).toBe(true);
 
     // Human can read beta/private/secret.md via Explorer API (with isPrivate = true)
     const readPriv = await fetch(
@@ -725,8 +712,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     await waitForWsEvent(
       events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === sendRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === sendRes.turnId,
     );
 
     const savedMsg = await storage.repos.messages.getById(sendRes.assistantMessage.id);
@@ -739,7 +725,9 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
       status: 'completed',
       summary: 'Beta result: 4',
     });
-    expect(delegationBlock?.kind === 'delegation' && delegationBlock.targetConversationId).toBeTruthy();
+    expect(
+      delegationBlock?.kind === 'delegation' && delegationBlock.targetConversationId,
+    ).toBeTruthy();
     expect(delegationBlock?.kind === 'delegation' && delegationBlock.targetMessageId).toBeTruthy();
 
     // Verify beta's Direct Chat was created and contains BOTH the delegated task and beta's reply
@@ -910,12 +898,15 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     await waitForWsEvent(
       events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === sendRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === sendRes.turnId,
     );
 
     const alphaMsgs = await storage.repos.messages.listByConversation(alphaDm.id);
-    expect(alphaMsgs.some((m) => m.contentMd.includes('Alpha finished cycle: Beta got confirmation: CONFIRMED-99'))).toBe(true);
+    expect(
+      alphaMsgs.some((m) =>
+        m.contentMd.includes('Alpha finished cycle: Beta got confirmation: CONFIRMED-99'),
+      ),
+    ).toBe(true);
     expect(
       alphaMsgs.some(
         (m) =>
@@ -1034,9 +1025,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     // Wait for beta's delegated turn to start streaming in beta's Direct Chat
     const betaStarted = await waitForWsEvent(
       events,
-      (e) =>
-        e.type === 'turn.started' &&
-        (e.payload as { botId: string }).botId === beta.id,
+      (e) => e.type === 'turn.started' && (e.payload as { botId: string }).botId === beta.id,
     );
     const betaStartedPayload = betaStarted.payload as {
       conversationId: string;
@@ -1083,8 +1072,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     await waitForWsEvent(
       events,
       (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === retryRes.turnId,
+        e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === retryRes.turnId,
     );
 
     expect(retryPrompts[1]).toContain('Run long audit task');
@@ -1188,9 +1176,7 @@ describe('Phase 2 Multi-Bot Collaboration, Harness MCP, Loop Guard & Workspace F
     for (const t of multiRes.turns) {
       await waitForWsEvent(
         events,
-        (e) =>
-          e.type === 'turn.completed' &&
-          (e.payload as { turnId: string }).turnId === t.turnId,
+        (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === t.turnId,
       );
     }
 

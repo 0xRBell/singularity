@@ -145,6 +145,7 @@ function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] 
       path.join(home, '.gnupg'),
       path.join(home, '.aws'),
       path.join(home, '.kube'),
+      path.join(home, '.docker'),
       path.join(home, 'Documents'),
       path.join(home, 'Desktop'),
       path.join(home, 'Downloads'),
@@ -155,6 +156,241 @@ function sensitiveHostReadDenyPaths(): { subpaths: string[]; literals: string[] 
     ],
     literals: [path.join(home, '.netrc')],
   };
+}
+
+export function getHardDeniedHostRoots(opts?: {
+  appInternalRoot?: string;
+  workspaceRoot?: string;
+}): { subpaths: string[]; literals: string[] } {
+  const home = os.homedir();
+  const sensitive = sensitiveHostReadDenyPaths();
+  const defaultSingularityRoot = path.join(home, '.singularity');
+  const defaultWorkspaceRoot = path.join(home, 'Singularity');
+
+  const subpaths = Array.from(
+    new Set(
+      [
+        ...sensitive.subpaths,
+        defaultSingularityRoot,
+        ...(opts?.appInternalRoot ? [opts.appInternalRoot] : []),
+        opts?.workspaceRoot || defaultWorkspaceRoot,
+      ].filter(Boolean),
+    ),
+  );
+  const literals = Array.from(new Set([...sensitive.literals, ...HARD_DENIED_SYSTEM_LITERALS]));
+  return { subpaths, literals };
+}
+
+export interface DangerousSandboxRootOptions {
+  appInternalRoot?: string;
+  workspaceRoot?: string;
+  /** Allow Singularity-managed subdirs under appInternalRoot (worktrees/<projectId>/<slug> and agent-scratch/<id>). */
+  allowManagedAppInternalSubdirs?: boolean;
+  /** Allow <workspaceRoot>/shared (used internally by repo-less Code Sessions). */
+  allowWorkspaceSharedDir?: boolean;
+}
+
+export type SandboxRootSafetyResult =
+  { safe: true; resolved: string } | { safe: false; reason: string };
+
+function isManagedAppInternalSubpath(resolvedCandidate: string, appInternalRoot: string): boolean {
+  if (!appInternalRoot) return false;
+  let realInternal: string;
+  try {
+    realInternal = resolveRealPathSafe(appInternalRoot);
+  } catch {
+    return false;
+  }
+
+  const worktreesRoot = path.join(realInternal, 'worktrees');
+  if (isStrictSubpath(resolvedCandidate, worktreesRoot)) {
+    const rel = path.relative(worktreesRoot, resolvedCandidate);
+    const segments = rel.split(path.sep).filter(Boolean);
+    if (segments.length >= 2) {
+      return true;
+    }
+  }
+
+  const scratchRoot = path.join(realInternal, 'agent-scratch');
+  if (isStrictSubpath(resolvedCandidate, scratchRoot)) {
+    const rel = path.relative(scratchRoot, resolvedCandidate);
+    const segments = rel.split(path.sep).filter(Boolean);
+    if (segments.length >= 1) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Validates that a candidate sandbox root (`cwd`, `projectRootPath`, `worktreePath`, etc.)
+ * is NOT the filesystem root (`/`), user home root (`~` or its ancestors), or equal to,
+ * inside, or an ancestor of `appInternalRoot` (`~/.singularity`), `workspaceRoot`
+ * (`~/Singularity`), or any sensitive host credential/personal directory.
+ */
+export function checkSandboxRootSafety(
+  candidatePath: string,
+  opts?: DangerousSandboxRootOptions,
+): SandboxRootSafetyResult {
+  const trimmed = candidatePath.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) {
+    return {
+      safe: false,
+      reason: 'Sandbox root path is empty or contains invalid control characters.',
+    };
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(expandLeadingTilde(trimmed));
+  } catch (err) {
+    return {
+      safe: false,
+      reason: err instanceof Error ? err.message : `Unable to resolve path "${trimmed}".`,
+    };
+  }
+
+  // Reject filesystem root (/)
+  if (resolved === path.dirname(resolved)) {
+    return {
+      safe: false,
+      reason: 'Filesystem root cannot be used as a working directory or sandbox root.',
+    };
+  }
+
+  // Reject user home root (~) and any ancestor of it (e.g. /Users)
+  try {
+    const resolvedHome = resolveRealPathSafe(os.homedir());
+    if (isSubpath(resolvedHome, resolved)) {
+      return {
+        safe: false,
+        reason: 'Home directory or an ancestor of it cannot be used as a working directory.',
+      };
+    }
+  } catch {
+    return {
+      safe: false,
+      reason: `Unable to verify path "${trimmed}" against home directory.`,
+    };
+  }
+
+  const home = os.homedir();
+  const defaultSingularityRoot = path.join(home, '.singularity');
+  const appInternalRoots = Array.from(
+    new Set([opts?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v))),
+  );
+
+  for (const internalRoot of appInternalRoots) {
+    let resolvedInternal: string;
+    try {
+      resolvedInternal = resolveRealPathSafe(internalRoot);
+    } catch {
+      resolvedInternal = path.resolve(internalRoot);
+    }
+
+    if (
+      opts?.allowManagedAppInternalSubdirs &&
+      isManagedAppInternalSubpath(resolved, resolvedInternal)
+    ) {
+      continue;
+    }
+
+    if (isSubpath(resolved, resolvedInternal) || isSubpath(resolvedInternal, resolved)) {
+      return {
+        safe: false,
+        reason: `Path "${trimmed}" overlaps Singularity internal directory "${internalRoot}" and cannot be used.`,
+      };
+    }
+  }
+
+  const workspaceRoot = opts?.workspaceRoot || path.join(home, 'Singularity');
+  if (workspaceRoot) {
+    let resolvedWorkspace: string;
+    try {
+      resolvedWorkspace = resolveRealPathSafe(workspaceRoot);
+    } catch {
+      resolvedWorkspace = path.resolve(workspaceRoot);
+    }
+
+    const sharedDir = path.join(resolvedWorkspace, 'shared');
+    const isAllowedShared =
+      Boolean(opts?.allowWorkspaceSharedDir) && matchesLiteralPath(resolved, sharedDir);
+
+    if (
+      !isAllowedShared &&
+      (isSubpath(resolved, resolvedWorkspace) || isSubpath(resolvedWorkspace, resolved))
+    ) {
+      return {
+        safe: false,
+        reason: `Path "${trimmed}" overlaps Singularity Workspace "${workspaceRoot}" and cannot be used.`,
+      };
+    }
+  }
+
+  const sensitive = sensitiveHostReadDenyPaths();
+  for (const sub of sensitive.subpaths) {
+    if (!sub) continue;
+    let resolvedSub: string;
+    try {
+      resolvedSub = resolveRealPathSafe(sub);
+    } catch {
+      resolvedSub = path.resolve(sub);
+    }
+    if (isSubpath(resolved, resolvedSub) || isSubpath(resolvedSub, resolved)) {
+      return {
+        safe: false,
+        reason: `Path "${trimmed}" overlaps protected host directory "${sub}" and cannot be used.`,
+      };
+    }
+  }
+
+  for (const lit of [...sensitive.literals, ...HARD_DENIED_SYSTEM_LITERALS]) {
+    if (!lit) continue;
+    let resolvedLit: string;
+    try {
+      resolvedLit = resolveRealPathSafe(lit);
+    } catch {
+      resolvedLit = path.resolve(lit);
+    }
+    if (matchesLiteralPath(resolved, resolvedLit) || isSubpath(resolvedLit, resolved)) {
+      return {
+        safe: false,
+        reason: `Path "${trimmed}" overlaps protected host path "${lit}" and cannot be used.`,
+      };
+    }
+  }
+
+  return { safe: true, resolved };
+}
+
+export function isDangerousSandboxRoot(
+  candidatePath: string,
+  opts?: DangerousSandboxRootOptions,
+): boolean {
+  return !checkSandboxRootSafety(candidatePath, opts).safe;
+}
+
+function resolveSafeWorktreeSeatbeltPaths(
+  rawPaths: readonly string[] | undefined,
+  policy: IsolationPolicy,
+): string[] {
+  if (!rawPaths || rawPaths.length === 0) return [];
+  const safeRoots: string[] = [];
+  const safetyOpts: DangerousSandboxRootOptions = {
+    appInternalRoot: policy.appInternalRoot,
+    workspaceRoot: policy.workspaceRoot,
+    allowManagedAppInternalSubdirs: true,
+    allowWorkspaceSharedDir: policy.mode === 'code_session',
+  };
+  for (const raw of rawPaths) {
+    if (!raw) continue;
+    escapeSeatbeltString(raw);
+    if (checkSandboxRootSafety(raw, safetyOpts).safe) {
+      safeRoots.push(raw);
+    }
+  }
+  return expandCanonicalPaths(safeRoots);
 }
 
 function loginKeychainDirs(): string[] {
@@ -177,18 +413,12 @@ function seatbeltSensitiveReadDenySubpaths(): string[] {
  */
 function appendLoginKeychainSeatbeltRules(lines: string[]): void {
   for (const resolved of loginKeychainDirs()) {
-    lines.push(
-      `(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`,
-    );
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 }
 
 function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
-  const lines: string[] = [
-    '(version 1)',
-    '(allow default)',
-    '(deny file-write*)',
-  ];
+  const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
   // Allow writes to safe system/temp locations, PTY devices, and driver runtime paths
   const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
@@ -288,11 +518,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
       }
 
       if (ancestorTargets.length > 0) {
-        appendAncestorMetadataAllows(
-          lines,
-          sharedDir,
-          expandCanonicalPaths(ancestorTargets),
-        );
+        appendAncestorMetadataAllows(lines, sharedDir, expandCanonicalPaths(ancestorTargets));
       }
       for (const lit of Array.from(new Set(verifiedSkillSymlinkLiterals))) {
         lines.push(`(allow file-read* (literal "${escapeSeatbeltString(lit)}"))`);
@@ -330,8 +556,10 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // CRITICAL LAST-MATCH-WINS ORDERING: re-allow mounted worktrees AFTER appInternalRoot
   // and sensitive-path deny rules because managed worktrees live under
   // <appInternalRoot>/worktrees/<projectId>/<slug>/.
-  const readOnlyRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
-  const writableRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  // Filter out any dangerous/hard-denied roots defensively so misconfigured writableRoots
+  // can never override appInternalRoot or sensitive host denies.
+  const readOnlyRoots = resolveSafeWorktreeSeatbeltPaths(policy.readOnlyWorktreePaths, policy);
+  const writableRoots = resolveSafeWorktreeSeatbeltPaths(policy.writableWorktreePaths, policy);
   appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
 
   for (const resolved of readOnlyRoots) {
@@ -341,6 +569,18 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
 
   for (const resolved of writableRoots) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  // Defense-in-depth final denies for sensitive credential/personal host trees and system literals
+  // AFTER writable/read-only worktree subpath rules so last-match-wins always keeps them denied.
+  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
   }
 
   // Linked git worktrees store index/refs/objects/logs in the repo's common .git dir.
@@ -370,9 +610,7 @@ function appendAncestorMetadataAllows(
   const allowedLiterals = new Set<string>();
 
   for (const internalRoot of internalRoots) {
-    const prefix = internalRoot.endsWith(path.sep)
-      ? internalRoot
-      : `${internalRoot}${path.sep}`;
+    const prefix = internalRoot.endsWith(path.sep) ? internalRoot : `${internalRoot}${path.sep}`;
     const normInternal = normalizeForComparison(internalRoot);
     const normPrefix = normalizeForComparison(prefix);
 
@@ -422,11 +660,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
     return buildCodeSessionSeatbeltProfile(policy);
   }
 
-  const lines: string[] = [
-    '(version 1)',
-    '(allow default)',
-    '(deny file-write*)',
-  ];
+  const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
   // Explicitly allow writes to safe system/temp locations, PTY devices, and granted Workspace paths
   const allowWriteLiterals = ['/dev/null', '/dev/tty', '/dev/ptmx', '/dev/dtracehelper'];
@@ -487,9 +721,7 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
   ]);
 
   for (const resolved of denyReadWriteDirs) {
-    lines.push(
-      `(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`,
-    );
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
   }
 
   const denyWriteDirs = expandCanonicalPaths(policy.otherBotHomes);
@@ -531,8 +763,14 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
 
   // Last-match-wins: explicitly grant read-only or read-write access to attached Code Session
   // Worktrees / Project roots (including managed worktrees under <appInternalRoot>/worktrees/...).
-  const readOnlyWorktreeRoots = expandCanonicalPaths(policy.readOnlyWorktreePaths ?? []);
-  const writableWorktreeRoots = expandCanonicalPaths(policy.writableWorktreePaths ?? []);
+  const readOnlyWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
+    policy.readOnlyWorktreePaths,
+    policy,
+  );
+  const writableWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
+    policy.writableWorktreePaths,
+    policy,
+  );
   appendAncestorMetadataAllows(lines, policy.appInternalRoot, [
     ...readOnlyWorktreeRoots,
     ...writableWorktreeRoots,
@@ -631,9 +869,7 @@ export function resolveRealPathSafe(
   baseDir?: string,
   visited: Set<string> = new Set(),
 ): string {
-  const absolute = baseDir
-    ? path.resolve(baseDir, targetPath)
-    : path.resolve(targetPath);
+  const absolute = baseDir ? path.resolve(baseDir, targetPath) : path.resolve(targetPath);
 
   const missingSegments: string[] = [];
   let cursor = absolute;
@@ -743,8 +979,7 @@ function broadProviderContainerRoots(): string[] {
 const SYSTEM_OS_SUBTREE_DENIES = ['/System', '/usr', '/bin', '/sbin'] as const;
 
 export type ProviderDirValidationResult =
-  | { valid: true; normalized: string; resolved: string }
-  | { valid: false; reason: string };
+  { valid: true; normalized: string; resolved: string } | { valid: false; reason: string };
 
 /**
  * Validates a user-configured or driver-supplied provider directory path.
@@ -828,8 +1063,7 @@ export function validateProviderDirPath(
     if (isSubpath(resolvedHome, resolved)) {
       return {
         valid: false,
-        reason:
-          'Home directory or an ancestor of it cannot be used as a provider directory.',
+        reason: 'Home directory or an ancestor of it cannot be used as a provider directory.',
       };
     }
   } catch {
@@ -853,7 +1087,10 @@ export function validateProviderDirPath(
   // Reject OS system subtrees and the read-only User Layer (~/.agents)
   const userAgentsRoot = path.join(os.homedir(), '.agents');
   for (const deniedSubtree of [...SYSTEM_OS_SUBTREE_DENIES, userAgentsRoot]) {
-    if (isSubpath(resolved, deniedSubtree) || isSubpath(resolveRealPathSafe(deniedSubtree), resolved)) {
+    if (
+      isSubpath(resolved, deniedSubtree) ||
+      isSubpath(resolveRealPathSafe(deniedSubtree), resolved)
+    ) {
       return {
         valid: false,
         reason: `Provider directory "${trimmed}" overlaps a protected or read-only directory and cannot be allowed.`,
@@ -863,7 +1100,9 @@ export function validateProviderDirPath(
 
   const defaultSingularityRoot = path.join(os.homedir(), '.singularity');
   const appInternalRoots = Array.from(
-    new Set([policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v))),
+    new Set(
+      [policy?.appInternalRoot, defaultSingularityRoot].filter((v): v is string => Boolean(v)),
+    ),
   );
   for (const internalRoot of appInternalRoots) {
     if (
@@ -1048,18 +1287,12 @@ export function isGrokCompactionPath(candidatePath: string): boolean {
       resolvedProjects = path.resolve(projectsRoot);
     }
     const normProjects = normalizeForComparison(resolvedProjects);
-    const prefix = normProjects.endsWith(path.sep)
-      ? normProjects
-      : `${normProjects}${path.sep}`;
+    const prefix = normProjects.endsWith(path.sep) ? normProjects : `${normProjects}${path.sep}`;
     if (!normCandidate.startsWith(prefix)) {
       continue;
     }
     const parts = normCandidate.slice(prefix.length).split(path.sep).filter(Boolean);
-    if (
-      parts.length >= 4 &&
-      parts[1] === 'agent-transcripts' &&
-      parts[3] === 'compaction'
-    ) {
+    if (parts.length >= 4 && parts[1] === 'agent-transcripts' && parts[3] === 'compaction') {
       return true;
     }
     if (
@@ -1086,9 +1319,7 @@ function appendGrokCompactionSeatbeltRules(lines: string[]): void {
         `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+/compaction(/.*)?$"))`,
       );
       // Creating compaction/ requires write on the conversation transcript directory.
-      lines.push(
-        `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+$"))`,
-      );
+      lines.push(`(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+$"))`);
       lines.push(
         `(allow file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/subagents/[^/]+$"))`,
       );
@@ -1223,9 +1454,9 @@ export function checkPathAccess(
     const defaultBase =
       policy.mode === 'code_session'
         ? (baseDir ??
-            policy.writableWorktreePaths?.[0] ??
-            policy.readOnlyWorktreePaths?.[0] ??
-            policy.botHomeDir)
+          policy.writableWorktreePaths?.[0] ??
+          policy.readOnlyWorktreePaths?.[0] ??
+          policy.botHomeDir)
         : (baseDir ?? policy.botHomeDir);
     resolved = resolveRealPathSafe(expandLeadingTilde(targetPath), defaultBase);
   } catch (err) {
@@ -1250,7 +1481,9 @@ export function checkPathAccess(
           reason: `Write access denied under Attachments directory: ${resolved}`,
         };
       }
-      const allowed = (policy.conversationReadPaths ?? []).some((root) => root && isSubpath(resolved, root));
+      const allowed = (policy.conversationReadPaths ?? []).some(
+        (root) => root && isSubpath(resolved, root),
+      );
       if (!allowed) {
         return {
           allowed: false,
@@ -1267,13 +1500,55 @@ export function checkPathAccess(
   }
 
   if (policy.mode === 'code_session') {
-    const writableRoots = (policy.writableWorktreePaths ?? []).filter(Boolean);
-    const readOnlyRoots = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
+    const safeRootOpts: DangerousSandboxRootOptions = {
+      appInternalRoot: policy.appInternalRoot,
+      workspaceRoot: policy.workspaceRoot,
+      allowManagedAppInternalSubdirs: true,
+      allowWorkspaceSharedDir: true,
+    };
+    const writableRoots = (policy.writableWorktreePaths ?? []).filter(
+      (root) => Boolean(root) && checkSandboxRootSafety(root, safeRootOpts).safe,
+    );
+    const readOnlyRoots = (policy.readOnlyWorktreePaths ?? []).filter(
+      (root) => Boolean(root) && checkSandboxRootSafety(root, safeRootOpts).safe,
+    );
+
+    const isExplicitManagedInternal =
+      Boolean(policy.appInternalRoot) &&
+      isManagedAppInternalSubpath(resolved, policy.appInternalRoot) &&
+      !isHardDeniedPath(resolved, { ...policy, appInternalRoot: '' });
+    const sharedDirPath = policy.workspaceRoot ? path.join(policy.workspaceRoot, 'shared') : '';
+    const isExplicitRepoLessShared =
+      Boolean(sharedDirPath) &&
+      isSubpath(resolved, sharedDirPath) &&
+      writableRoots.some((root) => {
+        try {
+          return matchesLiteralPath(resolveRealPathSafe(root), sharedDirPath);
+        } catch {
+          return false;
+        }
+      }) &&
+      !isHardDeniedPath(resolved, { ...policy, workspaceRoot: '' });
+
+    // Check hard-denied paths BEFORE checking inWritable/inReadOnly so misconfigured
+    // writableRoots (e.g. ~/.singularity, ~/.ssh, ~, /) can NEVER grant access to
+    // hard-denied trees. Legitimate managed worktrees / agent-scratch dirs under
+    // <appInternalRoot> and repo-less shared/ mounts are explicitly carved out above.
+    if (
+      !isExplicitManagedInternal &&
+      !isExplicitRepoLessShared &&
+      isHardDeniedPath(resolved, policy)
+    ) {
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: `${mode === 'write' ? 'Write' : 'Read'} access denied to hard-denied path: ${resolved}`,
+      };
+    }
+
     const inWritable = writableRoots.some((root) => isSubpath(resolved, root));
     const inReadOnly = readOnlyRoots.some((root) => isSubpath(resolved, root));
 
-    // Check mounted worktree roots BEFORE rejecting appInternalRoot, since managed
-    // worktrees live under <appInternalRoot>/worktrees/<projectId>/<slug>/.
     if (mode === 'write') {
       if (inWritable) {
         return { allowed: true, resolvedPath: resolved };
@@ -1321,21 +1596,40 @@ export function checkPathAccess(
 
   // Check explicitly granted Worktree / Project paths BEFORE rejecting
   // appInternalRoot, since managed Worktrees live under <appInternalRoot>/worktrees/...
-  const botWritableWorktrees = (policy.writableWorktreePaths ?? []).filter(Boolean);
-  if (botWritableWorktrees.some((root) => isSubpath(resolved, root))) {
-    return { allowed: true, resolvedPath: resolved };
-  }
+  // Defensively filter out dangerous/hard-denied worktree roots first.
+  const botSafeRootOpts: DangerousSandboxRootOptions = {
+    appInternalRoot: policy.appInternalRoot,
+    workspaceRoot: policy.workspaceRoot,
+    allowManagedAppInternalSubdirs: true,
+    allowWorkspaceSharedDir: false,
+  };
+  const isBotManagedInternal =
+    Boolean(policy.appInternalRoot) &&
+    isManagedAppInternalSubpath(resolved, policy.appInternalRoot) &&
+    !isHardDeniedPath(resolved, { ...policy, appInternalRoot: '' });
+  const allowBotWorktreeCheck = isBotManagedInternal || !isHardDeniedPath(resolved, policy);
 
-  const botReadOnlyWorktrees = (policy.readOnlyWorktreePaths ?? []).filter(Boolean);
-  if (botReadOnlyWorktrees.some((root) => isSubpath(resolved, root))) {
-    if (mode === 'write') {
-      return {
-        allowed: false,
-        resolvedPath: resolved,
-        reason: `Write access denied to read-only mounted worktree: ${resolved}`,
-      };
+  if (allowBotWorktreeCheck) {
+    const botWritableWorktrees = (policy.writableWorktreePaths ?? []).filter(
+      (root) => Boolean(root) && checkSandboxRootSafety(root, botSafeRootOpts).safe,
+    );
+    if (botWritableWorktrees.some((root) => isSubpath(resolved, root))) {
+      return { allowed: true, resolvedPath: resolved };
     }
-    return { allowed: true, resolvedPath: resolved };
+
+    const botReadOnlyWorktrees = (policy.readOnlyWorktreePaths ?? []).filter(
+      (root) => Boolean(root) && checkSandboxRootSafety(root, botSafeRootOpts).safe,
+    );
+    if (botReadOnlyWorktrees.some((root) => isSubpath(resolved, root))) {
+      if (mode === 'write') {
+        return {
+          allowed: false,
+          resolvedPath: resolved,
+          reason: `Write access denied to read-only mounted worktree: ${resolved}`,
+        };
+      }
+      return { allowed: true, resolvedPath: resolved };
+    }
   }
 
   if (policy.appInternalRoot && isSubpath(resolved, policy.appInternalRoot)) {
@@ -1483,7 +1777,12 @@ export async function writeGuardedTextFile(params: {
   content: string;
   policy?: IsolationPolicy;
 }): Promise<{ resolvedPath: string }> {
-  const resolvedPath = resolveGuardedPath(params.targetPath, 'write', params.baseDir, params.policy);
+  const resolvedPath = resolveGuardedPath(
+    params.targetPath,
+    'write',
+    params.baseDir,
+    params.policy,
+  );
   await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
   await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
   return { resolvedPath };

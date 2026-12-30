@@ -209,13 +209,10 @@ describe('ApprovalGate', () => {
       autonomyPolicy: { mode: 'workspace_auto' as const, rules: [] },
     };
     expect(
-      gate.evaluatePolicy(
-        wsAutoBot,
-        'shell',
-        { command: `cat "${brainNote}"` },
-        'Cat brain note',
-        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
-      ),
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: `cat "${brainNote}"` }, 'Cat brain note', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
     ).toBe('allow');
     expect(
       gate.evaluatePolicy(
@@ -227,13 +224,10 @@ describe('ApprovalGate', () => {
       ),
     ).toBe('allow');
     expect(
-      gate.evaluatePolicy(
-        wsAutoBot,
-        'shell',
-        { command: 'cat ~/.ssh/id_rsa' },
-        'Cat ssh key',
-        { isolationPolicy: botPolicy, cwd: botPolicy.botHomeDir },
-      ),
+      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat ~/.ssh/id_rsa' }, 'Cat ssh key', {
+        isolationPolicy: botPolicy,
+        cwd: botPolicy.botHomeDir,
+      }),
     ).toBe('ask');
 
     // Code Session in both code_default (Supervised) and code_loose (Auto)
@@ -686,7 +680,11 @@ describe('ApprovalGate', () => {
       gate.evaluatePolicy(
         wsAutoBot,
         'mcp_tool',
-        { toolName: 'singularity-harness__read_text_file', readOnly: true, outsideWorkspace: false },
+        {
+          toolName: 'singularity-harness__read_text_file',
+          readOnly: true,
+          outsideWorkspace: false,
+        },
         'read_text_file',
         ctx,
       ),
@@ -775,10 +773,12 @@ describe('ApprovalGate', () => {
     // Safe read-only workspace shell commands auto-approve in workspace_auto
     expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls -la' }, '', ctx)).toBe('allow');
     expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'pwd' }, '', ctx)).toBe('allow');
-    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git status' }, '', ctx)).toBe('allow');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: "bash -lc 'ls -la'" }, '', ctx),
-    ).toBe('allow');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git status' }, '', ctx)).toBe(
+      'allow',
+    );
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: "bash -lc 'ls -la'" }, '', ctx)).toBe(
+      'allow',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat memory/notes.md' }, '', ctx),
     ).toBe('allow');
@@ -787,24 +787,30 @@ describe('ApprovalGate', () => {
     ).toBe('allow');
 
     // Mutating, chained, redirected, or escaping shell commands MUST still ask
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat /etc/passwd' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat /etc/passwd' }, '', ctx),
-    ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat ~/.singularity/daemon.token' }, '', ctx),
+      gate.evaluatePolicy(
+        wsAutoBot,
+        'shell',
+        { command: 'cat ~/.singularity/daemon.token' },
+        '',
+        ctx,
+      ),
     ).toBe('ask');
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls ../other/private' }, '', ctx),
     ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls && rm -rf /' }, '', ctx),
-    ).toBe('ask');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'ls && rm -rf /' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'cat notes.md > out.txt' }, '', ctx),
     ).toBe('ask');
-    expect(
-      gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -delete' }, '', ctx),
-    ).toBe('ask');
+    expect(gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'find . -delete' }, '', ctx)).toBe(
+      'ask',
+    );
     expect(
       gate.evaluatePolicy(wsAutoBot, 'shell', { command: 'git branch -D main' }, '', ctx),
     ).toBe('ask');
@@ -1165,7 +1171,7 @@ describe('ApprovalGate', () => {
       'text = Path("$WT/apps/daemon/src/code/worktree-name.ts").read_text()',
       'for name in ["WORKTREE_NAME_ADJECTIVES", "WORKTREE_NAME_VERBS", "WORKTREE_NAME_NOUNS"]:',
       '    m = re.search(rf"export const {name} = \\[(.*?)\\] as const;", text, re.S)',
-      '    words = re.findall(r"\'([^\']+)\'", m.group(1))',
+      "    words = re.findall(r\"'([^']+)'\", m.group(1))",
       '    print(name, len(words), "unique", len(set(words)), "dupes", [w for w in words if words.count(w)>1])',
       '    bad = [w for w in words if not re.fullmatch(r"[a-z]+", w)]',
       '    print("  invalid", bad)',
@@ -1601,5 +1607,90 @@ describe('ApprovalGate', () => {
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('resolves requestCodeSessionPermission immediately as deny when cancelForCodeSession fires during onWaitStateChange (MAJOR-4)', async () => {
+    const now = new Date().toISOString();
+    await storage.repos.codeSessions.upsert({
+      id: 'cs_cancel_race',
+      workspaceId: 'ws_1',
+      parentCodeSessionId: null,
+      title: 'Cancel Race Agent',
+      slug: 'cancel-race-agent',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_1',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'unsupported',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    let releaseWaitState!: () => void;
+    const waitStateDeferred = new Promise<void>((resolve) => {
+      releaseWaitState = resolve;
+    });
+    let enteredWaitState!: () => void;
+    const enteredWaitStatePromise = new Promise<void>((resolve) => {
+      enteredWaitState = resolve;
+    });
+    const observedStates: string[] = [];
+
+    const worktree = '/tmp/singularity-code/worktrees/proj_1/feat-cancel-race';
+    const permissionPromise = gate.requestCodeSessionPermission({
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_cancel_race',
+      turnId: 'turn_cancel_race',
+      title: 'Run shell command',
+      autonomyPolicy: 'code_default',
+      category: 'shell',
+      payload: { command: 'npm test' },
+      cwd: worktree,
+      defaultBranchesByWorktree: new Map([[worktree, 'main']]),
+      currentBranchesByWorktree: new Map([[worktree, 'singularity/feat-cancel-race']]),
+      writableWorktreePaths: [worktree],
+      readOnlyWorktreePaths: [],
+      approvalTimeoutMs: 60_000,
+      onWaitStateChange: async (state) => {
+        observedStates.push(state);
+        if (state === 'waiting_approval') {
+          enteredWaitState();
+          await waitStateDeferred;
+        }
+      },
+    });
+
+    await enteredWaitStatePromise;
+    expect(gate.pendingCount).toBe(1);
+
+    // Fire cancelForCodeSession while onWaitStateChange('waiting_approval') is still yielded
+    const cancelledCount = await gate.cancelForCodeSession('cs_cancel_race', 'Stopped mid-wait');
+    expect(cancelledCount).toBe(1);
+
+    // Must resolve to 'deny' immediately without hanging (even before waitStateDeferred releases!)
+    const decision = await Promise.race([
+      permissionPromise,
+      new Promise<'HUNG'>((resolve) => setTimeout(() => resolve('HUNG'), 500)),
+    ]);
+    expect(decision).toBe('deny');
+    expect(gate.pendingCount).toBe(0);
+    expect(observedStates).toEqual(['waiting_approval', 'running']);
+
+    const approvals = await storage.repos.approvals.list('ws_1', {
+      codeSessionId: 'cs_cancel_race',
+    });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.status).toBe('expired');
+    expect(approvals[0]!.resolutionNote).toBe('Stopped mid-wait');
+
+    // Releasing the original deferred afterwards must remain clean
+    releaseWaitState();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gate.pendingCount).toBe(0);
   });
 });

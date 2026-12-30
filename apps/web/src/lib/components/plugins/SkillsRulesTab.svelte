@@ -32,9 +32,7 @@
   );
 
   let selectedSkillBot = $derived(
-    skillFilterBotId
-      ? (workspaceStore.bots.find((b) => b.id === skillFilterBotId) ?? null)
-      : null,
+    skillFilterBotId ? (workspaceStore.bots.find((b) => b.id === skillFilterBotId) ?? null) : null,
   );
   let isUserRulesScope = $derived(rulesScopeKey === 'user');
   let userRulesWarnings = $derived(
@@ -65,7 +63,8 @@
 
   $effect(() => {
     const key = rulesScopeKey;
-    const scope: RulesScope = key === 'user' ? 'user' : key.startsWith('bot:') ? 'bot' : 'workspace';
+    const scope: RulesScope =
+      key === 'user' ? 'user' : key.startsWith('bot:') ? 'bot' : 'workspace';
     const botId = scope === 'bot' ? key.slice(4) : undefined;
     untrack(() => {
       loadingRules = true;
@@ -231,7 +230,9 @@
     </div>
 
     {#if pluginsStore.userLayer?.enabled === false}
-      <div class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6">
+      <div
+        class="rounded-2xl bg-base-200/60 px-4 py-2.5 text-[12px] text-base-content/55 ring-1 ring-base-content/6"
+      >
         User Layer (<span class="font-mono-tabular">~/.agents/</span>) disabled.
       </div>
     {/if}
@@ -268,7 +269,10 @@
                   <span class="font-mono-tabular text-[13px] font-semibold text-base-content">
                     /{skill.name}
                   </span>
-                  <Badge tone={layerTone(skill.sourceLayer)} class={layerBadgeClass(skill.sourceLayer)}>
+                  <Badge
+                    tone={layerTone(skill.sourceLayer)}
+                    class={layerBadgeClass(skill.sourceLayer)}
+                  >
                     <Layers class="h-3 w-3" />
                     {layerLabel(skill.sourceLayer)}
                   </Badge>
@@ -311,7 +315,9 @@
             </div>
 
             {#if !skill.shadowedBy && !selectedSkillBot && workspaceStore.bots.length > 0}
-              <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-base-content/6 pt-2.5">
+              <div
+                class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-base-content/6 pt-2.5"
+              >
                 <span class="mr-1 text-[11px] text-base-content/45">Bot overrides:</span>
                 {#each workspaceStore.bots as bot (bot.id)}
                   {@const enabled = isSkillEnabledForBot(skill.name, bot)}
@@ -353,8 +359,8 @@
           {/if}
         </div>
         <p class="mt-0.5 text-[12px] text-base-content/55">
-          Shared Workspace rules or per-Bot <span class="font-mono-tabular">AGENTS.md</span> files
-          respected natively by ACP agents.
+          Shared Workspace rules or per-Bot <span class="font-mono-tabular">AGENTS.md</span> files respected
+          natively by ACP agents.
         </p>
       </div>
 
@@ -459,8 +465,7 @@
         aria-label="AGENTS.md content"
         class="textarea font-mono-tabular w-full resize-y rounded-2xl bg-base-100 text-[12px] leading-relaxed {isUserRulesScope
           ? 'text-base-content/80'
-          : ''}"
-      ></textarea>
+          : ''}"></textarea>
 
       <div class="flex items-center justify-between gap-2">
         <span class="font-mono-tabular text-[11px] text-base-content/45">

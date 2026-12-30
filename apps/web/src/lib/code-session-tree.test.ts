@@ -18,6 +18,7 @@ import {
   editedSplitPayload,
   flattenCodeSessionRail,
   hasLiveDescendantTurn,
+  isHarnessManagedSession,
   parentGlancePullRequest,
   parseSplitChildren,
   treePullRequestBindings,
@@ -157,9 +158,9 @@ describe('code session tree helpers', () => {
 
   it('rolls a parent glance up to a descendant Pull Request when the parent has none', () => {
     expect(parentGlancePullRequest(parent, [parent, child])?.number).toBe(7);
-    expect(treePullRequestBindings(parent, [parent, child]).map((binding) => binding.number)).toEqual([
-      7,
-    ]);
+    expect(
+      treePullRequestBindings(parent, [parent, child]).map((binding) => binding.number),
+    ).toEqual([7]);
   });
 
   it('shows an active child under the Project when its parent is archived', () => {
@@ -189,9 +190,9 @@ describe('code session tree helpers', () => {
         { title: 'tests', brief: brief(['src/api']) },
       ]),
     ).toEqual(['api and tests overlap on src/api']);
-    expect(parseSplitChildren({ children: [{ title: 'api', brief: brief(['src/api']) }] })).toHaveLength(
-      1,
-    );
+    expect(
+      parseSplitChildren({ children: [{ title: 'api', brief: brief(['src/api']) }] }),
+    ).toHaveLength(1);
     expect(clampCodeSpawnPause(0)).toBe(1);
     expect(clampCodeSpawnPause(8.4)).toBe(8);
     expect(clampCodeSpawnPause(140)).toBe(100);
@@ -320,16 +321,14 @@ describe('code session tree helpers', () => {
 
     expect(validateSplitSpecs([], { requireProject: true }).valid).toBe(false);
     expect(
-      validateSplitSpecs(
-        [{ title: 'No project', brief: brief(['src/a']) }],
-        { requireProject: true },
-      ).valid,
+      validateSplitSpecs([{ title: 'No project', brief: brief(['src/a']) }], {
+        requireProject: true,
+      }).valid,
     ).toBe(false);
     expect(
-      validateSplitSpecs(
-        [{ title: 'Child split', brief: brief(['src/a']) }],
-        { requireProject: false },
-      ).valid,
+      validateSplitSpecs([{ title: 'Child split', brief: brief(['src/a']) }], {
+        requireProject: false,
+      }).valid,
     ).toBe(true);
     expect(
       validateSplitSpecs(
@@ -394,5 +393,61 @@ describe('code session tree helpers', () => {
       excludeConversationManaged: true,
     });
     expect(filtered.map((r) => r.session.id)).toEqual(['cs_human_root']);
+  });
+
+  it('identifies Harness-managed Agents and excludes them (and descendants) from CodeRail by default', () => {
+    const humanRoot = makeSummary({
+      id: 'cs_human_root',
+      title: 'Human Repo Work',
+      linkedBotId: null,
+      linkedConversationId: null,
+      createdByActorKind: 'human',
+    });
+    const harnessRoot = makeSummary({
+      id: 'cs_harness_root',
+      title: 'MCP Fanout Agent',
+      linkedBotId: null,
+      linkedConversationId: null,
+      createdByActorKind: 'harness',
+      createdByActorId: 'claude-code',
+    });
+    const harnessChild = makeSummary({
+      id: 'cs_harness_child',
+      parentCodeSessionId: 'cs_harness_root',
+      title: 'MCP Child Agent',
+      linkedBotId: null,
+      linkedConversationId: null,
+      createdByActorKind: 'human',
+    });
+
+    const sessions = [humanRoot, harnessRoot, harnessChild];
+    const byId = new Map(sessions.map((s) => [s.id, s]));
+
+    expect(isHarnessManagedSession(humanRoot, byId)).toBe(false);
+    expect(isHarnessManagedSession(harnessRoot, byId)).toBe(true);
+    expect(isHarnessManagedSession(harnessChild, byId)).toBe(true);
+
+    // Excluded by default even when excludeHarnessManaged is omitted
+    const defaultRail = flattenCodeSessionRail(sessions, {
+      projectId: 'proj_1',
+      archived: false,
+      expandedIds: new Set(['cs_harness_root']),
+      excludeConversationManaged: true,
+    });
+    expect(defaultRail.map((r) => r.session.id)).toEqual(['cs_human_root']);
+
+    // Opting out includes Harness sessions again
+    const inclusiveRail = flattenCodeSessionRail(sessions, {
+      projectId: 'proj_1',
+      archived: false,
+      expandedIds: new Set(['cs_harness_root']),
+      excludeConversationManaged: true,
+      excludeHarnessManaged: false,
+    });
+    expect(inclusiveRail.map((r) => r.session.id)).toEqual([
+      'cs_human_root',
+      'cs_harness_root',
+      'cs_harness_child',
+    ]);
   });
 });

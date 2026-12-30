@@ -156,12 +156,8 @@ describe('provider-catalog-options', () => {
       expect(filterCatalogOptions(options, 'gpt-4o-instant').map((o) => o.id)).toEqual([
         'gpt-4o-instant',
       ]);
-      expect(filterCatalogOptions(options, 'lightweight').map((o) => o.id)).toEqual([
-        'gpt-5-mini',
-      ]);
-      expect(filterCatalogOptions(options, 'gpt coding').map((o) => o.id)).toEqual([
-        'gpt-5-codex',
-      ]);
+      expect(filterCatalogOptions(options, 'lightweight').map((o) => o.id)).toEqual(['gpt-5-mini']);
+      expect(filterCatalogOptions(options, 'gpt coding').map((o) => o.id)).toEqual(['gpt-5-codex']);
       expect(filterCatalogOptions(options, 'nonexistent')).toEqual([]);
     });
 

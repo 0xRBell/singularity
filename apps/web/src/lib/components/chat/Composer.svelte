@@ -8,17 +8,10 @@
     type ComposerMentionCandidate,
     type ComposerSkillCandidate,
   } from '$lib/composer';
-  import {
-    detectListLine,
-    handleListShiftEnter,
-    handleListTab,
-  } from '$lib/composer-lists';
+  import { detectListLine, handleListShiftEnter, handleListTab } from '$lib/composer-lists';
   import type { ComposerBotRef } from '$lib/mentions';
   import { applyMentionSelection, findMentionTrigger } from '$lib/mentions';
-  import {
-    createPromptHistoryState,
-    stepPromptHistory,
-  } from '$lib/prompt-history';
+  import { createPromptHistoryState, stepPromptHistory } from '$lib/prompt-history';
   import { applySkillSelection, findSkillTrigger } from '$lib/skills';
   import CodeSessionRefPicker from './CodeSessionRefPicker.svelte';
   import MentionAutocomplete from './MentionAutocomplete.svelte';
@@ -154,9 +147,7 @@
   );
 
   let toolbarClass = $derived(
-    `flex min-w-0 items-center justify-between gap-2 ${
-      variant === 'compact' ? 'mt-1.5' : 'mt-2'
-    }`,
+    `flex min-w-0 items-center justify-between gap-2 ${variant === 'compact' ? 'mt-1.5' : 'mt-2'}`,
   );
 
   let toolbarLeftClass = $derived(
@@ -182,8 +173,7 @@
         ? fontSize * 1.625
         : Number.parseFloat(style.lineHeight) || fontSize * 1.625;
     const paddingY =
-      (Number.parseFloat(style.paddingTop) || 0) +
-      (Number.parseFloat(style.paddingBottom) || 0);
+      (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
     const borderY =
       (Number.parseFloat(style.borderTopWidth) || 0) +
       (Number.parseFloat(style.borderBottomWidth) || 0);
@@ -633,7 +623,9 @@
     }}
   >
     {#if dragActive}
-      <div class="mb-2 rounded-xl border border-dashed border-base-content/20 bg-base-100/70 px-3 py-2 text-[12px] text-base-content/60">
+      <div
+        class="mb-2 rounded-xl border border-dashed border-base-content/20 bg-base-100/70 px-3 py-2 text-[12px] text-base-content/60"
+      >
         Drop files to attach
       </div>
     {/if}
@@ -672,8 +664,7 @@
         {placeholder}
         {disabled}
         aria-label={ariaLabel}
-        class="composer-input relative z-[1]"
-      ></textarea>
+        class="composer-input relative z-[1]"></textarea>
     </SkillComposerMirror>
 
     <div class={toolbarClass}>
@@ -702,9 +693,7 @@
               aria-expanded={plusMenuOpen}
               aria-label="Insert"
               title="Insert"
-              class="{triggerButtonClass} {plusMenuOpen
-                ? 'bg-base-300/80 text-base-content'
-                : ''}"
+              class="{triggerButtonClass} {plusMenuOpen ? 'bg-base-300/80 text-base-content' : ''}"
             >
               <Plus
                 class="h-3.5 w-3.5 transition-transform duration-150 {plusMenuOpen

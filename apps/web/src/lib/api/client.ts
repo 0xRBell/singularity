@@ -38,6 +38,7 @@ import type {
   AddCodeSessionMountInput,
   AddCodeSessionMountResponse,
   AddConversationMemberInput,
+  AgentRun,
   ApproveUserLayerItemInput,
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
@@ -75,6 +76,7 @@ import type {
   ListCodeMessagesResponse,
   ListMessagesResult,
   ListProjectBranchesResponse,
+  McpConfigSnippetResponse,
   McpHealthResult,
   McpServerRecord,
   OpenPullRequestInput,
@@ -227,6 +229,49 @@ export function extractBootstrapCodeFromHash(
   }
 
   return rawCode.length > 0 ? rawCode : null;
+}
+
+export function extractAgentDeepLinkFromLocation(
+  loc?: BrowserLocationLike | null,
+  historyObj?: BrowserHistoryLike | null,
+): string | null {
+  if (!loc) return null;
+
+  if (loc.search) {
+    const rawSearch = loc.search.startsWith('?') ? loc.search.slice(1) : loc.search;
+    const searchParams = new URLSearchParams(rawSearch);
+    if (searchParams.has('agent')) {
+      const rawAgentId = searchParams.get('agent')?.trim() ?? '';
+      searchParams.delete('agent');
+      const remainingSearch = searchParams.toString();
+      const nextUrl = `${loc.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${loc.hash}`;
+      try {
+        historyObj?.replaceState({}, '', nextUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+      return rawAgentId.length > 0 ? rawAgentId : null;
+    }
+  }
+
+  if (loc.hash) {
+    const rawHash = loc.hash.startsWith('#') ? loc.hash.slice(1) : loc.hash;
+    const hashParams = new URLSearchParams(rawHash);
+    if (hashParams.has('agent')) {
+      const rawAgentId = hashParams.get('agent')?.trim() ?? '';
+      hashParams.delete('agent');
+      const remainingHash = hashParams.toString();
+      const nextUrl = `${loc.pathname}${loc.search}${remainingHash ? `#${remainingHash}` : ''}`;
+      try {
+        historyObj?.replaceState({}, '', nextUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+      return rawAgentId.length > 0 ? rawAgentId : null;
+    }
+  }
+
+  return null;
 }
 
 export class DaemonClient {
@@ -413,6 +458,10 @@ export class DaemonClient {
     });
   }
 
+  getMcpConfig(): Promise<McpConfigSnippetResponse> {
+    return this.request<McpConfigSnippetResponse>('/system/mcp-config');
+  }
+
   // ---- Providers & Drivers ----
   async listDrivers(): Promise<DetectedDriver[]> {
     const raw = await this.request<unknown>('/providers/drivers');
@@ -526,10 +575,7 @@ export class DaemonClient {
     );
   }
 
-  putBotMemoryFile(
-    botId: string,
-    input: PutBotMemoryFileInput,
-  ): Promise<PutBotMemoryFileResponse> {
+  putBotMemoryFile(botId: string, input: PutBotMemoryFileInput): Promise<PutBotMemoryFileResponse> {
     return this.request<PutBotMemoryFileResponse>(
       `/bots/${encodeURIComponent(botId)}/memory/file`,
       {
@@ -1063,9 +1109,7 @@ export class DaemonClient {
     }
     const qs = params.toString();
     const raw = await this.request<
-      | RulesDocument
-      | { rules: RulesDocument }
-      | { workspace: RulesDocument; bot?: RulesDocument }
+      RulesDocument | { rules: RulesDocument } | { workspace: RulesDocument; bot?: RulesDocument }
     >(`/rules${qs ? `?${qs}` : ''}`);
     if ('rules' in raw) {
       return {
@@ -1294,9 +1338,7 @@ export class DaemonClient {
   }
 
   async listProjectWorktrees(projectId: string): Promise<Worktree[]> {
-    const raw = await this.request<unknown>(
-      `/projects/${encodeURIComponent(projectId)}/worktrees`,
-    );
+    const raw = await this.request<unknown>(`/projects/${encodeURIComponent(projectId)}/worktrees`);
     return normalizeList<Worktree>(raw, 'worktrees');
   }
 
@@ -1310,13 +1352,25 @@ export class DaemonClient {
   async listCodeSessions(opts?: {
     status?: 'active' | 'archived' | 'all';
     projectId?: string;
+    origin?: 'all' | 'human' | 'bot' | 'harness';
   }): Promise<CodeSessionSummary[]> {
     const params = new URLSearchParams();
     if (opts?.status) params.set('status', opts.status);
     if (opts?.projectId) params.set('projectId', opts.projectId);
+    if (opts?.origin) params.set('origin', opts.origin);
     const qs = params.toString();
     const raw = await this.request<unknown>(`/code-sessions${qs ? `?${qs}` : ''}`);
     return normalizeList<CodeSessionSummary>(raw, 'codeSessions');
+  }
+
+  async listCodeSessionRuns(id: string, opts?: { limit?: number }): Promise<AgentRun[]> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const raw = await this.request<unknown>(
+      `/code-sessions/${encodeURIComponent(id)}/runs${qs ? `?${qs}` : ''}`,
+    );
+    return normalizeList<AgentRun>(raw, 'runs');
   }
 
   createCodeSession(input: CreateCodeSessionInput): Promise<CreateCodeSessionResponse> {
@@ -1344,13 +1398,14 @@ export class DaemonClient {
     parentId: string,
     input: SpawnChildSpec,
   ): Promise<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }> {
-    return this.request<{ child: CodeSession; mounts: CodeSessionMountDetail[]; turnId: string | null }>(
-      `/code-sessions/${encodeURIComponent(parentId)}/children`,
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      },
-    );
+    return this.request<{
+      child: CodeSession;
+      mounts: CodeSessionMountDetail[];
+      turnId: string | null;
+    }>(`/code-sessions/${encodeURIComponent(parentId)}/children`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   }
 
   stopCodeSessionChildren(id: string): Promise<{ stoppedSessionIds: string[] }> {
@@ -1360,10 +1415,7 @@ export class DaemonClient {
     );
   }
 
-  updateCodeSession(
-    id: string,
-    patch: UpdateCodeSessionInput,
-  ): Promise<UpdateCodeSessionResponse> {
+  updateCodeSession(id: string, patch: UpdateCodeSessionInput): Promise<UpdateCodeSessionResponse> {
     return this.request<UpdateCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -1384,10 +1436,7 @@ export class DaemonClient {
     );
   }
 
-  sendCodeMessage(
-    id: string,
-    input: SendCodeMessageInput,
-  ): Promise<SendCodeMessageResponse> {
+  sendCodeMessage(id: string, input: SendCodeMessageInput): Promise<SendCodeMessageResponse> {
     return this.request<SendCodeMessageResponse>(
       `/code-sessions/${encodeURIComponent(id)}/messages`,
       {
@@ -1398,10 +1447,9 @@ export class DaemonClient {
   }
 
   stopCodeSession(id: string): Promise<StopCodeSessionResponse> {
-    return this.request<StopCodeSessionResponse>(
-      `/code-sessions/${encodeURIComponent(id)}/stop`,
-      { method: 'POST' },
-    );
+    return this.request<StopCodeSessionResponse>(`/code-sessions/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    });
   }
 
   dismissCodeSessionChecklist(
@@ -1426,10 +1474,7 @@ export class DaemonClient {
     );
   }
 
-  removeCodeSessionMount(
-    id: string,
-    worktreeId: string,
-  ): Promise<RemoveCodeSessionMountResponse> {
+  removeCodeSessionMount(id: string, worktreeId: string): Promise<RemoveCodeSessionMountResponse> {
     return this.request<RemoveCodeSessionMountResponse>(
       `/code-sessions/${encodeURIComponent(id)}/mounts/${encodeURIComponent(worktreeId)}`,
       { method: 'DELETE' },
@@ -1479,10 +1524,7 @@ export class DaemonClient {
     );
   }
 
-  getWorktreeDiff(
-    codeSessionId: string,
-    worktreeId: string,
-  ): Promise<WorktreeDiffResponse> {
+  getWorktreeDiff(codeSessionId: string, worktreeId: string): Promise<WorktreeDiffResponse> {
     return this.request<WorktreeDiffResponse>(
       `/code-sessions/${encodeURIComponent(codeSessionId)}/worktrees/${encodeURIComponent(worktreeId)}/diff`,
     );
@@ -1678,8 +1720,7 @@ export class DaemonClient {
       }
 
       if (parsed.type === 'resync_required') {
-        const latestSeq =
-          typeof parsed.latestSeq === 'number' ? parsed.latestSeq : undefined;
+        const latestSeq = typeof parsed.latestSeq === 'number' ? parsed.latestSeq : undefined;
         if (latestSeq !== undefined) {
           this.lastSeq = latestSeq;
         }

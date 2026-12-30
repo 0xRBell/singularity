@@ -158,9 +158,7 @@ describe('code-session-wakes', () => {
           summary: 'Waiting on updated contract types before merging.',
         },
       ]);
-      expect(parsed?.stillRunning).toEqual([
-        { sessionId: 'cs_docs-4', title: 'Docs Cleanup' },
-      ]);
+      expect(parsed?.stillRunning).toEqual([{ sessionId: 'cs_docs-4', title: 'Docs Cleanup' }]);
     });
 
     it('omits stillRunning entries when wake ends with Still running: none', () => {

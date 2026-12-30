@@ -41,15 +41,11 @@ class ConversationsStore {
   pausedBotCyclesByConversation = $state<Record<string, BotCyclePausedState[]>>({});
   interruptionReasonByMessage = $state<Record<string, string | undefined>>({});
 
-  channels = $derived(
-    this.conversations.filter((c) => c.kind === 'channel' && !c.archivedAt),
-  );
+  channels = $derived(this.conversations.filter((c) => c.kind === 'channel' && !c.archivedAt));
   directChats = $derived(
     this.conversations.filter((c) => c.kind === 'direct_chat' && !c.archivedAt),
   );
-  threads = $derived(
-    this.conversations.filter((c) => c.kind === 'thread' && !c.archivedAt),
-  );
+  threads = $derived(this.conversations.filter((c) => c.kind === 'thread' && !c.archivedAt));
 
   async hydrate(): Promise<void> {
     this.conversations = await daemonClient.listConversations();
@@ -82,9 +78,7 @@ class ConversationsStore {
   threadsForConversation(parentConversationId: string): Conversation[] {
     return this.conversations.filter(
       (c) =>
-        c.kind === 'thread' &&
-        c.parentConversationId === parentConversationId &&
-        !c.archivedAt,
+        c.kind === 'thread' && c.parentConversationId === parentConversationId && !c.archivedAt,
     );
   }
 
@@ -174,10 +168,7 @@ class ConversationsStore {
     return deleted;
   }
 
-  async updateConversation(
-    id: string,
-    patch: UpdateConversationInput,
-  ): Promise<Conversation> {
+  async updateConversation(id: string, patch: UpdateConversationInput): Promise<Conversation> {
     const updated = await daemonClient.updateConversation(id, patch);
     this.conversations = this.conversations.map((c) =>
       c.id === id ? { ...updated, checklist: c.checklist ?? null } : c,
@@ -447,7 +438,7 @@ class ConversationsStore {
             ]
           : [];
 
-    let nextActive = [...(this.activeTurnsByConversation[conversationId] ?? [])];
+    const nextActive = [...(this.activeTurnsByConversation[conversationId] ?? [])];
     for (const turn of triggeredTurns) {
       if (!turn.queued && !nextActive.some((t) => t.turnId === turn.turnId)) {
         nextActive.push({
@@ -569,10 +560,7 @@ class ConversationsStore {
     };
   }
 
-  async continueBotCycle(
-    conversationId: string,
-    botId: string,
-  ): Promise<ContinueBotCycleResponse> {
+  async continueBotCycle(conversationId: string, botId: string): Promise<ContinueBotCycleResponse> {
     const res = await daemonClient.continueBotCycle(conversationId, botId);
     const existing = this.pausedBotCyclesByConversation[conversationId] ?? [];
     this.pausedBotCyclesByConversation = {
@@ -582,10 +570,7 @@ class ConversationsStore {
     return res;
   }
 
-  async dismissBotCycle(
-    conversationId: string,
-    botId: string,
-  ): Promise<DismissBotCycleResponse> {
+  async dismissBotCycle(conversationId: string, botId: string): Promise<DismissBotCycleResponse> {
     const res = await daemonClient.dismissBotCycle(conversationId, botId);
     const existing = this.pausedBotCyclesByConversation[conversationId] ?? [];
     this.pausedBotCyclesByConversation = {
@@ -597,11 +582,7 @@ class ConversationsStore {
 
   async dismissChecklist(conversationId: string): Promise<void> {
     await daemonClient.dismissConversationChecklist(conversationId);
-    this.conversations = applyConversationChecklistUpdate(
-      this.conversations,
-      conversationId,
-      null,
-    );
+    this.conversations = applyConversationChecklistUpdate(this.conversations, conversationId, null);
   }
 
   async rotateConversationSession(

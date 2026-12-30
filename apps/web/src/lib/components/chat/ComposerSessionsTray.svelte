@@ -207,7 +207,9 @@
 
             {#each section.rows as row (row.session.id)}
               {@const checklistLine = formatChecklistProgressLine(row.checklistProgress)}
-              {@const linkedBot = row.session.linkedBotId ? botsById.get(row.session.linkedBotId) : null}
+              {@const linkedBot = row.session.linkedBotId
+                ? botsById.get(row.session.linkedBotId)
+                : null}
               {@const tabOpen = openTabSet.has(row.session.id)}
               {@const prIcon = row.primaryPullRequest
                 ? getPullRequestGlanceIconKey(row.primaryPullRequest.glance)
@@ -233,7 +235,9 @@
                           {row.session.title}
                         </span>
                         {#if conversation.kind === 'channel' && linkedBot}
-                          <span class="font-mono-tabular shrink-0 text-[10.5px] text-base-content/45">
+                          <span
+                            class="font-mono-tabular shrink-0 text-[10.5px] text-base-content/45"
+                          >
                             @{linkedBot.slug}
                           </span>
                         {/if}
@@ -246,7 +250,9 @@
                         {/if}
                       </span>
                       {#if rowWorking.isActive}
-                        <span class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/55">
+                        <span
+                          class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/55"
+                        >
                           <WorkingIndicator
                             status={rowWorking}
                             variant="inline"
@@ -256,14 +262,20 @@
                           />
                         </span>
                       {:else if checklistLine || row.primaryBranch || row.session.mounts.length === 0}
-                        <span class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/50">
+                        <span
+                          class="mt-0.5 flex items-center gap-2 text-[11px] text-base-content/50"
+                        >
                           {#if checklistLine}
-                            <span class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate">
+                            <span
+                              class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate"
+                            >
                               <ListChecks class="h-3 w-3 shrink-0 text-primary/70" />
                               <span class="truncate">{checklistLine}</span>
                             </span>
                           {:else if row.primaryBranch}
-                            <span class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate">
+                            <span
+                              class="font-mono-tabular inline-flex min-w-0 items-center gap-1 truncate"
+                            >
                               <GitBranch class="h-2.5 w-2.5 shrink-0 opacity-65" />
                               <span class="truncate">{row.primaryBranch}</span>
                             </span>
@@ -279,15 +291,16 @@
                         <span
                           class="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
                         >
-                          {row.pendingApprovalCount} Approval{row.pendingApprovalCount === 1 ? '' : 's'}
+                          {row.pendingApprovalCount} Approval{row.pendingApprovalCount === 1
+                            ? ''
+                            : 's'}
                         </span>
                       {/if}
                       {#if row.primaryPullRequest}
                         <span
                           class="font-mono-tabular inline-flex items-center gap-0.5 text-[11px] font-medium {prColor}"
-                          title="Pull Request #{row.primaryPullRequest.number}: {getPullRequestGlanceLabel(
-                            row.primaryPullRequest.glance,
-                          )}"
+                          title="Pull Request #{row.primaryPullRequest
+                            .number}: {getPullRequestGlanceLabel(row.primaryPullRequest.glance)}"
                         >
                           {#if prIcon === 'merged'}
                             <GitMerge class="h-3 w-3" />
@@ -309,7 +322,7 @@
                       type="button"
                       onclick={(e) => toggleChildren(e, row)}
                       class="flex h-7 shrink-0 items-center gap-0.5 rounded-lg px-1.5 text-[10.5px] text-base-content/50 transition-colors hover:bg-base-300/75 hover:text-base-content"
-                      title={childrenOpen ? 'Hide child Code Sessions' : 'Show child Code Sessions'}
+                      title={childrenOpen ? 'Hide child Agents' : 'Show child Agents'}
                       aria-expanded={childrenOpen}
                     >
                       {#if childrenOpen}
@@ -326,7 +339,10 @@
                   <div class="ml-6 space-y-0.5 pr-2 pb-1">
                     {#each row.childRows as child (child.session.id)}
                       {@const childTabOpen = openTabSet.has(child.session.id)}
-                      {@const childWorking = workingStatusForSession(child.session, child.pendingApprovalCount)}
+                      {@const childWorking = workingStatusForSession(
+                        child.session,
+                        child.pendingApprovalCount,
+                      )}
                       <button
                         type="button"
                         onclick={() => openTab(child.session.id, child.primaryProjectId)}
@@ -337,7 +353,9 @@
                         <WorkingIndicator status={childWorking} variant="dot" size="xs" />
                         <span class="min-w-0 flex-1 truncate">{child.session.title}</span>
                         {#if childTabOpen}
-                          <span class="rounded bg-base-300/90 px-1 py-0.5 text-[9.5px] text-base-content/55">
+                          <span
+                            class="rounded bg-base-300/90 px-1 py-0.5 text-[9.5px] text-base-content/55"
+                          >
                             Tab
                           </span>
                         {/if}

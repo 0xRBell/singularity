@@ -53,10 +53,7 @@
 
   let effectiveModelId = $derived.by(() => {
     if (selectedModelId) return selectedModelId;
-    if (
-      !selectedProfileId ||
-      (fallbackProfileId && selectedProfileId === fallbackProfileId)
-    ) {
+    if (!selectedProfileId || (fallbackProfileId && selectedProfileId === fallbackProfileId)) {
       return fallbackModelId ?? activeProfile?.defaultModel ?? null;
     }
     return activeProfile?.defaultModel ?? activeProfile?.modelCatalog?.currentModelId ?? null;
@@ -84,10 +81,7 @@
   let effectiveReasoningLevel = $derived.by(() => {
     if (selectedReasoningLevel) return selectedReasoningLevel;
     const modelDefault = activeModelOption?.defaultReasoningLevel ?? null;
-    if (
-      !selectedProfileId ||
-      (fallbackProfileId && selectedProfileId === fallbackProfileId)
-    ) {
+    if (!selectedProfileId || (fallbackProfileId && selectedProfileId === fallbackProfileId)) {
       return (
         fallbackReasoningLevel ??
         modelDefault ??
@@ -111,10 +105,7 @@
   );
 
   let totalModelsCount = $derived(
-    workspaceStore.profiles.reduce(
-      (sum, p) => sum + (p.modelCatalog?.models.length ?? 0),
-      0,
-    ),
+    workspaceStore.profiles.reduce((sum, p) => sum + (p.modelCatalog?.models.length ?? 0), 0),
   );
 
   let normalizedQuery = $derived(searchQuery.trim().toLowerCase());
@@ -226,8 +217,7 @@
           ? chosenModel.reasoningLevels
           : (profile.modelCatalog?.reasoningLevels ?? []);
     const preserveReasoning =
-      selectedReasoningLevel &&
-      nextReasoningLevels.some((r) => r.id === selectedReasoningLevel)
+      selectedReasoningLevel && nextReasoningLevels.some((r) => r.id === selectedReasoningLevel)
         ? selectedReasoningLevel
         : null;
 
@@ -326,7 +316,9 @@
           ? 'right-0'
           : 'left-0'} {compact ? 'w-72' : 'w-80'}"
       >
-        <div class="flex items-center justify-between gap-2 border-b border-base-content/8 px-3 py-2">
+        <div
+          class="flex items-center justify-between gap-2 border-b border-base-content/8 px-3 py-2"
+        >
           {#if totalModelsCount > 5}
             <div class="flex min-w-0 flex-1 items-center gap-1.5">
               <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
@@ -351,9 +343,7 @@
             aria-label="Refresh available models"
             class="btn btn-ghost btn-xs btn-circle text-base-content/55 hover:text-base-content"
           >
-            <RefreshCw
-              class="h-3 w-3 {workspaceStore.refreshingModels ? 'animate-spin' : ''}"
-            />
+            <RefreshCw class="h-3 w-3 {workspaceStore.refreshingModels ? 'animate-spin' : ''}" />
           </button>
         </div>
 
@@ -405,7 +395,9 @@
                 >
                   <span class="flex min-w-0 items-center gap-1.5">
                     <span
-                      class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {authDotClass(group.profile)}"
+                      class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {authDotClass(
+                        group.profile,
+                      )}"
                     ></span>
                     <ModelIcon
                       driverId={group.profile.driverId}
@@ -490,7 +482,9 @@
                       />
                       <span class="min-w-0">
                         <span class="block truncate">{group.profile.name} (Default)</span>
-                        <span class="flex items-center gap-1.5 truncate text-[10px] text-base-content/45">
+                        <span
+                          class="flex items-center gap-1.5 truncate text-[10px] text-base-content/45"
+                        >
                           {#if workspaceStore.refreshingModels}
                             <span class="loading loading-spinner loading-xs"></span>
                             <span>Discovering models...</span>
@@ -525,7 +519,9 @@
         aria-haspopup="listbox"
         aria-expanded={reasoningMenuOpen}
         aria-label={reasoningLabel}
-        title="{reasoningLabel}: {activeReasoningOption?.name ?? effectiveReasoningLevel ?? 'Default'}"
+        title="{reasoningLabel}: {activeReasoningOption?.name ??
+          effectiveReasoningLevel ??
+          'Default'}"
         class="inline-flex items-center gap-1 whitespace-nowrap rounded-full transition-colors focus:outline-none disabled:opacity-50 {minimal
           ? 'h-7 px-2 text-[11px] font-medium text-base-content/55 hover:bg-base-300/65 hover:text-base-content'
           : compact

@@ -20,7 +20,14 @@ export type CodeSessionErrorCode =
   | 'GH_UNAVAILABLE'
   | 'BRANCH_CHECKED_OUT'
   | 'PARENT_HEAD_UNAVAILABLE'
-  | 'INVALID_ATTACHMENT';
+  | 'INVALID_ATTACHMENT'
+  | 'worktree_busy'
+  | 'agent_busy'
+  | 'AUTO_POLICY_DISABLED'
+  | 'INVALID_CWD'
+  | 'AGENT_ARCHIVED'
+  | 'PROVIDER_AMBIGUOUS'
+  | 'PROVIDER_NOT_FOUND';
 
 export class CodeSessionError extends Error {
   public readonly status: 400 | 403 | 404 | 409 | 422 | 500 | 502;

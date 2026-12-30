@@ -47,7 +47,9 @@ export function extractSessionCookieValue(
     const trimmed = raw.trim();
     if (trimmed.startsWith(prefix)) {
       const semiIdx = trimmed.indexOf(';');
-      const value = (semiIdx >= 0 ? trimmed.slice(prefix.length, semiIdx) : trimmed.slice(prefix.length)).trim();
+      const value = (
+        semiIdx >= 0 ? trimmed.slice(prefix.length, semiIdx) : trimmed.slice(prefix.length)
+      ).trim();
       if (value.length > 0) return value;
     }
 

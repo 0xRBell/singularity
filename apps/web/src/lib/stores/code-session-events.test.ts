@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  AgentRun,
   Approval,
   Checklist,
   CodeMessage,
@@ -87,7 +88,12 @@ function makeSession(overrides: Partial<CodeSession> = {}): CodeSession {
   };
 }
 
-function makeEvent<T>(seq: number, type: WsEventEnvelope['type'], payload: T, ts = NOW): WsEventEnvelope<T> {
+function makeEvent<T>(
+  seq: number,
+  type: WsEventEnvelope['type'],
+  payload: T,
+  ts = NOW,
+): WsEventEnvelope<T> {
   return {
     seq,
     ts,
@@ -214,9 +220,9 @@ describe('applyCodeSessionWsEvent', () => {
 
     expect(next.projects.map((p) => p.id)).toEqual(['proj_2']);
     expect(next.sessions.map((s) => s.id)).toEqual(['cs_multi', 'cs_archived_no_mounts']);
-    expect(next.sessions.find((s) => s.id === 'cs_multi')?.mounts.map((m) => m.worktreeId)).toEqual([
-      'wt_2',
-    ]);
+    expect(next.sessions.find((s) => s.id === 'cs_multi')?.mounts.map((m) => m.worktreeId)).toEqual(
+      ['wt_2'],
+    );
     expect(next.messagesBySession['cs_exclusive']).toBeUndefined();
     expect(next.streamingBySession['cs_exclusive']).toBeUndefined();
     expect(next.prStatusBySession['cs_exclusive']).toBeUndefined();
@@ -515,9 +521,7 @@ describe('applyCodeSessionWsEvent', () => {
     expect(state.sessions[0]?.providerProfileId).toBe('prof_codex');
     expect(
       state.messagesBySession['cs_1']?.some((m) =>
-        m.blocks.some(
-          (b) => b.kind === 'handoff' && b.toProviderProfileName === 'Codex Work',
-        ),
+        m.blocks.some((b) => b.kind === 'handoff' && b.toProviderProfileName === 'Codex Work'),
       ),
     ).toBe(true);
 
@@ -834,7 +838,11 @@ describe('shouldShowApproveAlways', () => {
       shouldShowApproveAlways({ botId: null, codeSessionId: 'cs_1', category: 'file_write' }),
     ).toBe(false);
     expect(
-      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'project_register' }),
+      shouldShowApproveAlways({
+        botId: 'bot_1',
+        codeSessionId: null,
+        category: 'project_register',
+      }),
     ).toBe(false);
     expect(
       shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'code_dispatch' }),
@@ -852,9 +860,9 @@ describe('shouldShowApproveAlways', () => {
   });
 
   it('keeps Approve Always on normal Bot approvals and inline Bot consults inside a Code Session', () => {
-    expect(shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'shell' })).toBe(
-      true,
-    );
+    expect(
+      shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'shell' }),
+    ).toBe(true);
     expect(
       shouldShowApproveAlways({ botId: 'bot_1', codeSessionId: null, category: 'mcp_tool' }),
     ).toBe(true);
@@ -1057,7 +1065,15 @@ describe('mergeCodeMessages', () => {
         id: 'msg_a',
         status: 'completed',
         contentMd: 'Finished output',
-        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'edit_file', status: 'completed', output: 'ok' }],
+        blocks: [
+          {
+            kind: 'tool_call',
+            callId: 'tc_1',
+            name: 'edit_file',
+            status: 'completed',
+            output: 'ok',
+          },
+        ],
       }),
     ];
     const fetched = [
@@ -1100,9 +1116,7 @@ describe('mergeCodeMessages', () => {
         id: 'msg_term',
         status: 'interrupted',
         contentMd: 'Working on it...',
-        blocks: [
-          { kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'cancelled' },
-        ],
+        blocks: [{ kind: 'tool_call', callId: 'tc_1', name: 'run_command', status: 'cancelled' }],
       }),
     ];
 
@@ -1474,5 +1488,131 @@ describe('code_session.checklist_updated WS event', () => {
       }),
     );
     expect(state.sessions.find((session) => session.id === 'cs_child')?.runtimeState).toBe('idle');
+  });
+
+  it('updates Harness Agent runtime state, lastTurnStatus, and runsBySession on agent_run.updated events', () => {
+    const harnessSession = makeSession({
+      id: 'cs_harness_1',
+      title: 'MCP Review',
+      createdByActorKind: 'harness',
+      createdByActorId: 'claude-code',
+    });
+    let state = applyCodeSessionWsEvent(
+      emptyState(),
+      makeEvent(1, 'code_session.created', { codeSession: harnessSession, mounts: [] }),
+    );
+
+    const baseRun: AgentRun = {
+      id: 'run_1',
+      workspaceId: 'ws_1',
+      codeSessionId: 'cs_harness_1',
+      turnId: 'turn_1',
+      initiatorKind: 'harness',
+      initiatorId: 'claude-code',
+      status: 'running',
+      output: null,
+      stopReason: null,
+      error: null,
+      durationMs: 0,
+      toolCallCount: 0,
+      startedAt: NOW,
+      completedAt: null,
+      updatedAt: NOW,
+    };
+
+    // Run started
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(2, 'agent_run.updated', { run: baseRun, pendingApproval: null }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+    expect(state.runsBySession?.['cs_harness_1']?.map((r) => r.id)).toEqual(['run_1']);
+
+    // Run pauses on Approval
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(3, 'agent_run.updated', {
+        run: { ...baseRun, status: 'waiting_approval', updatedAt: LATER },
+        pendingApproval: { id: 'appr_1', category: 'shell', title: 'Run git status' },
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('waiting_approval');
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(1);
+
+    // Approval resolved, run resumes
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(4, 'agent_run.updated', {
+        run: { ...baseRun, status: 'running', updatedAt: LATER },
+        pendingApproval: null,
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+    expect(state.sessions[0]?.pendingApprovalCount).toBe(0);
+
+    // Run completes
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(5, 'agent_run.updated', {
+        run: {
+          ...baseRun,
+          status: 'completed',
+          output: 'All checks passed',
+          durationMs: 12_500,
+          toolCallCount: 4,
+          completedAt: LATER,
+          updatedAt: LATER,
+        },
+        pendingApproval: null,
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    expect(state.sessions[0]?.lastTurnStatus).toBe('completed');
+    expect(state.runsBySession?.['cs_harness_1']?.[0]?.durationMs).toBe(12_500);
+
+    // Start newer run_2, then receive stale cancelled event for run_1: run_2 must stay running
+    const run2: AgentRun = {
+      ...baseRun,
+      id: 'run_2',
+      turnId: 'turn_2',
+      status: 'running',
+      startedAt: LATER,
+      updatedAt: LATER,
+    };
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(6, 'agent_run.updated', { run: run2, pendingApproval: null }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(7, 'agent_run.updated', {
+        run: { ...baseRun, status: 'cancelled', updatedAt: LATER },
+        pendingApproval: null,
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('running');
+
+    // Run_2 fails
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(8, 'agent_run.updated', {
+        run: { ...run2, status: 'failed', error: 'Provider crashed', updatedAt: LATER },
+        pendingApproval: null,
+      }),
+    );
+    expect(state.sessions[0]?.runtimeState).toBe('idle');
+    expect(state.sessions[0]?.lastTurnStatus).toBe('failed');
+
+    // Deleting session cleans up runsBySession
+    state = applyCodeSessionWsEvent(
+      state,
+      makeEvent(9, 'code_session.deleted', {
+        codeSessionId: 'cs_harness_1',
+        removedWorktreeIds: [],
+      }),
+    );
+    expect(state.runsBySession?.['cs_harness_1']).toBeUndefined();
   });
 });

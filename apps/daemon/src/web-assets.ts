@@ -178,11 +178,7 @@ function resolveContainedFile(
   }
 }
 
-function buildFileResponse(
-  filePath: string,
-  cacheControl: string,
-  isHead: boolean,
-): Response {
+function buildFileResponse(filePath: string, cacheControl: string, isHead: boolean): Response {
   const headers = new Headers(STATIC_SECURITY_HEADERS);
   headers.set('Content-Type', getMimeType(filePath));
   headers.set('Cache-Control', cacheControl);
@@ -246,11 +242,7 @@ export function createWebAssetsHandler(options: WebAssetsHandlerOptions) {
       if (!assetFile) {
         return buildPlainResponse(404, 'Not found', isHead);
       }
-      return buildFileResponse(
-        assetFile,
-        'private, max-age=31536000, immutable',
-        isHead,
-      );
+      return buildFileResponse(assetFile, 'private, max-age=31536000, immutable', isHead);
     }
 
     // 2. Any path whose basename has a file extension -> exact static file or 404 (never SPA fallback)

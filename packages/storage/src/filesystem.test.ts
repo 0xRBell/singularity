@@ -50,9 +50,7 @@ describe('Workspace filesystem initialization & path safety', () => {
     expect(() => resolveBotWorkspacePaths('/tmp/ws', '../escape')).toThrow(/Invalid bot slug/i);
     expect(() => resolveBotWorkspacePaths('/tmp/ws', 'a/b')).toThrow(/Invalid bot slug/i);
     expect(() => resolveBotWorkspacePaths('/tmp/ws', 'Upper')).toThrow(/Invalid bot slug/i);
-    await expect(initBotHomeDirectory('/tmp/ws', '../escape')).rejects.toThrow(
-      /Invalid bot slug/i,
-    );
+    await expect(initBotHomeDirectory('/tmp/ws', '../escape')).rejects.toThrow(/Invalid bot slug/i);
   });
 
   it('scaffolds workspace, bot home, and internal app directories with private permissions', async () => {
@@ -122,9 +120,7 @@ describe('Workspace filesystem initialization & path safety', () => {
     const botsNode = tree.find((e) => e.path === 'bots');
     const researcherNode = botsNode?.children?.find((e) => e.path === 'bots/researcher');
     expect(researcherNode?.badge).toBe('bot_home');
-    const privateNode = researcherNode?.children?.find(
-      (e) => e.path === 'bots/researcher/private',
-    );
+    const privateNode = researcherNode?.children?.find((e) => e.path === 'bots/researcher/private');
     expect(privateNode?.badge).toBe('private');
     expect(privateNode?.isPrivate).toBe(true);
 
@@ -219,6 +215,8 @@ describe('Workspace filesystem initialization & path safety', () => {
     expect((await searchWorkspaceFiles(wsRoot, 'spec')).map((hit) => hit.path)).toEqual([]);
     expect((await searchWorkspaceFiles(wsRoot, 'draft')).map((hit) => hit.path)).toEqual([]);
     expect(() => resolveCodeSessionAttachmentPath(wsRoot, '../evil', 'att_1', 'a.txt')).toThrow();
-    expect(() => resolveCodeSessionDraftAttachmentPath(wsRoot, 'draft_1', 'att_1', '../a.txt')).toThrow();
+    expect(() =>
+      resolveCodeSessionDraftAttachmentPath(wsRoot, 'draft_1', 'att_1', '../a.txt'),
+    ).toThrow();
   });
 });

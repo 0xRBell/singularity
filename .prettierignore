@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+build/
+.cache/
+pnpm-lock.yaml
+pnpm-workspace.yaml
+*.md
+docs/*.html
+apps/desktop/build/
+.agents/references/

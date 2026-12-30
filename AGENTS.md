@@ -19,6 +19,12 @@ mise exec -- pnpm test
 mise exec -- pnpm dev
 ```
 
+## Mechanical Gates (Shift-Left)
+Run these shared gates locally (matching `lefthook`, Claude Code hooks, and CI):
+- **Fast edit-loop check**: `mise exec -- pnpm gate:fast` (`lint` + `gate:arch` + `gate:spec` + `typecheck`).
+- **Full pre-merge / CI parity gate**: `mise exec -- pnpm gate` (`format:check` + `lint` + `gate:arch` + `gate:spec` + `gate:deadcode` + `build` + `typecheck` + `test`).
+- **Spec readiness & boundary guard**: `mise exec -- pnpm gate:spec` validates active specs in `designs/*.md`. High-leverage architectural boundaries (`packages/contracts/src/**` excluding `*.test.ts`, `packages/storage/src/sqlite/schema.ts`, `packages/storage/src/sqlite/migrations.ts`, `docs/adr/**`, and `apps/*/package.json` or `packages/*/package.json`) require either a valid `Ready`/`In Progress` spec in `designs/*.md` or an explicit branch acknowledgment via `mise exec -- pnpm gate:ack --reason "<why>"` for small maintenance edits.
+
 ## Architecture & Security Invariants
 - **Package boundaries**:
   - `packages/contracts` holds shared Zod schemas and wire types (zero internal workspace deps).
@@ -26,7 +32,7 @@ mise exec -- pnpm dev
   - `apps/daemon` is a headless Node/TS server that serves `apps/web`'s built UI over HTTP on `:43010` — **never** import Electron inside `apps/daemon` or `apps/web` (ADR-0001, ADR-0021).
   - `apps/web` is the standalone Svelte 5 workbench UI (`@singularity/web`); keep all optional desktop checks behind `apps/web/src/lib/desktop-bridge.ts`.
   - `apps/desktop` is a thin Electron shell (`main` + `preload` + packaging) loading the daemon-served URL and syncing tray state directly with `apps/daemon` via HTTP/WebSocket + typed preload bridge.
-- **Multi-user & OS seams**: Keep `workspaceId`, typed `ActorRef` (`human | bot | routine | service | connector`), pluggable daemon auth middleware, `ExecutionIsolator`, and `SecretStore` intact.
+- **Multi-user & OS seams**: Keep `workspaceId`, typed `ActorRef` (`human | bot | routine | service | connector | harness`), pluggable daemon auth middleware, `ExecutionIsolator`, and `SecretStore` intact.
 - **Secrets & isolation**: Never store raw secrets in SQLite or Workspace files, never return raw secret values from REST endpoints, and never export secrets into general Bot shell environments. External webhook tunnels must only ever target the isolated webhook port (`43020`), never the control plane (`43010`).
 
 ## Web UI & Svelte 5 Rules (`apps/web`)
@@ -39,5 +45,5 @@ mise exec -- pnpm dev
 ## Definition of Done
 Before considering any phase or feature complete:
 1. Add/update unit and integration tests covering new behavior and edge cases.
-2. Confirm `mise exec -- pnpm build`, `mise exec -- pnpm typecheck`, and `mise exec -- pnpm test` all pass with zero errors or warnings.
+2. Confirm `mise exec -- pnpm gate` (which encompasses `format:check`, `lint`, `gate:arch`, `gate:spec`, `gate:deadcode`, `build`, `typecheck`, and `test`) passes with zero errors or warnings.
 3. For any UI changes, visually verify rendered views in both Light and Dark themes (via the `browser` subagent) against the current workbench UI in `apps/web`.

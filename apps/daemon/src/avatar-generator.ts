@@ -259,9 +259,12 @@ function pickPaletteFromPrompt(prompt: string, seed: number): Palette {
   const lower = prompt.toLowerCase();
   if (/\b(green|emerald|sage|forest|mint|leaf|nature|teal)\b/.test(lower)) return PALETTES.emerald!;
   if (/\b(blue|cobalt|ocean|sky|cyan|indigo|navy|tech|code)\b/.test(lower)) return PALETTES.cobalt!;
-  if (/\b(orange|coral|fire|ember|sunset|fox|warm|red|terracotta)\b/.test(lower)) return PALETTES.coral!;
-  if (/\b(purple|violet|lavender|nebula|cosmic|space|galaxy|magic)\b/.test(lower)) return PALETTES.violet!;
-  if (/\b(black|dark|midnight|obsidian|stealth|shadow|security|cyber)\b/.test(lower)) return PALETTES.obsidian!;
+  if (/\b(orange|coral|fire|ember|sunset|fox|warm|red|terracotta)\b/.test(lower))
+    return PALETTES.coral!;
+  if (/\b(purple|violet|lavender|nebula|cosmic|space|galaxy|magic)\b/.test(lower))
+    return PALETTES.violet!;
+  if (/\b(black|dark|midnight|obsidian|stealth|shadow|security|cyber)\b/.test(lower))
+    return PALETTES.obsidian!;
   if (/\b(pink|rose|blossom|cherry|peach|magenta)\b/.test(lower)) return PALETTES.rose!;
   if (/\b(gold|amber|yellow|sun|solar|brass|honey|owl)\b/.test(lower)) return PALETTES.amber!;
 
@@ -286,8 +289,10 @@ export function generateProceduralAvatarSvg(
 
   if (style === 'mascot') {
     const hasAntenna = motif === 0 || /\b(antenna|signal|radio|bot|robot)\b/.test(lower);
-    const hasHeadphones = motif === 1 || /\b(music|audio|headset|headphone|voice|support)\b/.test(lower);
-    const hasGlasses = motif === 2 || /\b(glasses|owl|research|read|book|scientist|analyst)\b/.test(lower);
+    const hasHeadphones =
+      motif === 1 || /\b(music|audio|headset|headphone|voice|support)\b/.test(lower);
+    const hasGlasses =
+      motif === 2 || /\b(glasses|owl|research|read|book|scientist|analyst)\b/.test(lower);
     const hasCrown = motif === 3 || /\b(crown|lead|chief|architect|star|king|queen)\b/.test(lower);
 
     const accessory = hasHeadphones
@@ -388,7 +393,7 @@ export function generateProceduralAvatarSvg(
   }
 
   // Default: 'illustrated' scenic geometric emblem
-  const starY = 66 + (variant * 8);
+  const starY = 66 + variant * 8;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0.4" y2="1">
@@ -414,9 +419,12 @@ export function generateProceduralAvatarSvg(
 function buildImagePrompt(input: GenerateBotAvatarInput): string {
   const styleDirective: Record<AvatarGenerationStyle, string> = {
     illustrated: 'clean modern editorial digital illustration, crisp silhouette, subtle shading',
-    mascot: 'friendly charming robot mascot character icon inspired by sleek rounded minimalist robotics, expressive visor face',
-    minimalist: 'refined minimalist geometric avatar icon, clean lines, high readability at small sizes',
-    photorealistic: 'clean studio-lit 3D render portrait icon, balanced neutral backdrop, crisp detail',
+    mascot:
+      'friendly charming robot mascot character icon inspired by sleek rounded minimalist robotics, expressive visor face',
+    minimalist:
+      'refined minimalist geometric avatar icon, clean lines, high readability at small sizes',
+    photorealistic:
+      'clean studio-lit 3D render portrait icon, balanced neutral backdrop, crisp detail',
   };
   const nameHint = input.botName ? ` for an AI teammate named "${input.botName}"` : '';
   return `Square profile avatar${nameHint}. Subject: ${input.prompt}. Style: ${styleDirective[input.style]}. Centered composition, no text, no watermark, readable at 24px and 128px.`;
@@ -647,10 +655,7 @@ async function tryXaiImageApi(
   }
 }
 
-function isScratchPermissionSafe(
-  req: PermissionRequest,
-  scratchDir: string,
-): boolean {
+function isScratchPermissionSafe(req: PermissionRequest, scratchDir: string): boolean {
   const titleLower = `${req.title ?? ''} ${String(req.payload?.toolName ?? '')}`.toLowerCase();
   // Allow image generation tools explicitly
   if (
@@ -661,8 +666,7 @@ function isScratchPermissionSafe(
     return true;
   }
   // Allow file writes ONLY inside the ephemeral scratchDir
-  const candidatePath =
-    req.payload?.path ?? req.payload?.file_path ?? req.payload?.filePath;
+  const candidatePath = req.payload?.path ?? req.payload?.file_path ?? req.payload?.filePath;
   if (typeof candidatePath === 'string' && candidatePath.trim().length > 0) {
     const resolvedScratch = path.resolve(scratchDir);
     const resolvedTarget = path.resolve(scratchDir, candidatePath);

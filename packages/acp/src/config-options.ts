@@ -30,9 +30,7 @@ function getConfigId(opt: AcpSessionConfigOption): string | null {
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
 }
 
-function isOptionGroup(
-  item: AcpSelectOption | AcpSelectOptionGroup,
-): item is AcpSelectOptionGroup {
+function isOptionGroup(item: AcpSelectOption | AcpSelectOptionGroup): item is AcpSelectOptionGroup {
   return (
     typeof item === 'object' &&
     item !== null &&
@@ -54,9 +52,7 @@ function flattenSelectOptions(
     if (!id || seen.has(id)) return;
     seen.add(id);
     const name =
-      typeof entry.name === 'string' && entry.name.trim().length > 0
-        ? entry.name.trim()
-        : id;
+      typeof entry.name === 'string' && entry.name.trim().length > 0 ? entry.name.trim() : id;
     const description =
       typeof entry.description === 'string' && entry.description.trim().length > 0
         ? entry.description.trim()
@@ -81,8 +77,7 @@ function flattenSelectOptions(
 const REASONING_ID_RE =
   /^(thought[-_]?level|reasoning[-_]?effort|reasoning[-_]?level|reasoning|effort|thinking[-_]?level|thinking[-_]?effort|thinking)$/i;
 
-const MODE_CONFIG_ID_RE =
-  /^(mode|session[-_]?mode|permission[-_]?mode|approval[-_]?policy)$/i;
+const MODE_CONFIG_ID_RE = /^(mode|session[-_]?mode|permission[-_]?mode|approval[-_]?policy)$/i;
 
 const BLOCKED_ACP_MODE_TOKENS = new Set([
   'bypass',
@@ -101,7 +96,10 @@ const BLOCKED_ACP_MODE_TOKENS = new Set([
 ]);
 
 function normalizeModeToken(id: string): string {
-  return id.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return id
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
 }
 
 function isBlockedAcpMode(id: string): boolean {
@@ -314,8 +312,7 @@ function parseModelReasoningMeta(
       if (seen.has(id)) continue;
       seen.add(id);
       const rawName = rec.name ?? rec.label;
-      const name =
-        typeof rawName === 'string' && rawName.trim().length > 0 ? rawName.trim() : id;
+      const name = typeof rawName === 'string' && rawName.trim().length > 0 ? rawName.trim() : id;
       const description =
         typeof rec.description === 'string' && rec.description.trim().length > 0
           ? rec.description.trim()
@@ -371,10 +368,10 @@ export function extractModelCatalog(params: {
     const meta = item?._meta;
     return Boolean(
       meta &&
-        typeof meta === 'object' &&
-        (meta.supportsReasoningEffort === true ||
-          Array.isArray(meta.reasoningEfforts) ||
-          Array.isArray(meta.reasoningLevels)),
+      typeof meta === 'object' &&
+      (meta.supportsReasoningEffort === true ||
+        Array.isArray(meta.reasoningEfforts) ||
+        Array.isArray(meta.reasoningLevels)),
     );
   });
 
@@ -383,9 +380,7 @@ export function extractModelCatalog(params: {
     const id = (item?.modelId ?? item?.id ?? item?.name)?.trim();
     if (!id || legacyById.has(id)) continue;
     const name =
-      typeof item?.name === 'string' && item.name.trim().length > 0
-        ? item.name.trim()
-        : id;
+      typeof item?.name === 'string' && item.name.trim().length > 0 ? item.name.trim() : id;
     const description =
       typeof item?.description === 'string' && item.description.trim().length > 0
         ? item.description.trim()
@@ -440,13 +435,10 @@ export function extractModelCatalog(params: {
     extractedModels = Array.from(legacyById.values());
   }
 
-  const models =
-    extractedModels.length > 0 ? extractedModels : (previous?.models ?? []);
+  const models = extractedModels.length > 0 ? extractedModels : (previous?.models ?? []);
 
   const modelConfigId =
-    (modelOption ? getConfigId(modelOption) : null) ??
-    previous?.modelConfigId ??
-    null;
+    (modelOption ? getConfigId(modelOption) : null) ?? previous?.modelConfigId ?? null;
 
   const currentModelId =
     (typeof modelOption?.currentValue === 'string' && modelOption.currentValue.trim()
@@ -462,9 +454,7 @@ export function extractModelCatalog(params: {
     ? flattenSelectOptions(reasoningOption.options)
     : [];
   const reasoningLevels =
-    reasoningOption !== undefined
-      ? extractedReasoning
-      : (previous?.reasoningLevels ?? []);
+    reasoningOption !== undefined ? extractedReasoning : (previous?.reasoningLevels ?? []);
 
   const reasoningConfigId =
     (reasoningOption ? getConfigId(reasoningOption) : null) ??
@@ -473,15 +463,12 @@ export function extractModelCatalog(params: {
   const reasoningLabel =
     (typeof reasoningOption?.name === 'string' && reasoningOption.name.trim()
       ? reasoningOption.name.trim()
-      : null) ??
-    (reasoningOption === undefined ? (previous?.reasoningLabel ?? null) : null);
+      : null) ?? (reasoningOption === undefined ? (previous?.reasoningLabel ?? null) : null);
 
   const currentReasoningLevel =
-    (typeof reasoningOption?.currentValue === 'string' &&
-    reasoningOption.currentValue.trim()
+    (typeof reasoningOption?.currentValue === 'string' && reasoningOption.currentValue.trim()
       ? reasoningOption.currentValue.trim()
-      : null) ??
-    (reasoningOption === undefined ? (previous?.currentReasoningLevel ?? null) : null);
+      : null) ?? (reasoningOption === undefined ? (previous?.currentReasoningLevel ?? null) : null);
 
   return {
     modelConfigId,

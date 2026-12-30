@@ -357,9 +357,7 @@
     >
       <ImagePlus class="h-6 w-6 text-base-content/45" />
       <p class="mt-2 text-[12px] font-medium text-base-content/80">
-        {processingUpload
-          ? 'Processing photo...'
-          : 'Drop a photo here or choose a file'}
+        {processingUpload ? 'Processing photo...' : 'Drop a photo here or choose a file'}
       </p>
       <p class="mt-0.5 text-[11px] text-base-content/45">
         PNG, JPG, WebP, GIF, or SVG · center-cropped to 256×256
@@ -428,12 +426,7 @@
           {/each}
         </div>
 
-        <Button
-          variant="primary"
-          size="xs"
-          disabled={generating}
-          onclick={handleGenerate}
-        >
+        <Button variant="primary" size="xs" disabled={generating} onclick={handleGenerate}>
           {#if generating}
             <RefreshCw class="h-3 w-3 animate-spin" />
             <span>Generating...</span>
@@ -450,7 +443,8 @@
         <p class="text-[11px] leading-snug text-base-content/50">{genNote}</p>
       {:else}
         <p class="text-[11px] leading-snug text-base-content/45">
-          Generates with your connected Provider Profile or an image API key in Secrets (OpenAI, Gemini, or xAI).
+          Generates with your connected Provider Profile or an image API key in Secrets (OpenAI,
+          Gemini, or xAI).
         </p>
       {/if}
     </div>

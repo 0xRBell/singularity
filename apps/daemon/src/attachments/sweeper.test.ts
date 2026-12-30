@@ -106,7 +106,14 @@ describe('AttachmentSweeper', () => {
       createdAt: now,
       updatedAt: now,
     });
-    const draftDir = path.join(tempDir, 'code-sessions', '_drafts', 'draft_1', 'attachments', 'att_draft_old');
+    const draftDir = path.join(
+      tempDir,
+      'code-sessions',
+      '_drafts',
+      'draft_1',
+      'attachments',
+      'att_draft_old',
+    );
     fs.mkdirSync(draftDir, { recursive: true });
     fs.writeFileSync(path.join(draftDir, 'spec.md'), 'expired draft');
     await storage.repos.attachments.insertStagedForCodeSession({

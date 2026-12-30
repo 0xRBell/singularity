@@ -29,10 +29,7 @@
     getSessionStatusDescriptor,
     POPOVER_WIDTH_PX,
   } from '$lib/code-rail-state';
-  import {
-    parentGlancePullRequest,
-    treePullRequestBindings,
-  } from '$lib/code-session-tree';
+  import { parentGlancePullRequest, treePullRequestBindings } from '$lib/code-session-tree';
   import {
     formatPrExtraCount,
     getPullRequestGlanceColorClass,
@@ -116,7 +113,9 @@
   let orderedBindings = $derived(orderPullRequestBindingsForDisclosure(treeBindings, glancePr));
   let extraPrCount = $derived(formatPrExtraCount(orderedBindings.length));
 
-  let isBusy = $derived(archiving || reopening || deleting || bindingBusy || Boolean(prActionBusyKey));
+  let isBusy = $derived(
+    archiving || reopening || deleting || bindingBusy || Boolean(prActionBusyKey),
+  );
   let needsInteractionPin = $derived(
     confirmingDelete || dirtyConfirm !== null || prManageOpen || isBusy,
   );
@@ -372,9 +371,9 @@
   tabindex="-1"
   style={wrapperStyle}
   class="fixed z-50 outline-none"
-  onpointerenter={onpointerenter}
-  onpointerleave={onpointerleave}
-  onfocusout={onfocusout}
+  {onpointerenter}
+  {onpointerleave}
+  {onfocusout}
 >
   <!-- Invisible hover-bridge strip across the gap between the rail row and the popover -->
   <div
@@ -431,7 +430,10 @@
           {#if branchSummary.extraMountCount > 0}
             <span
               class="font-mono-tabular shrink-0 rounded bg-base-300/80 px-1 py-0.2 text-[10px] text-base-content/50"
-              title="{branchSummary.extraMountCount} additional mounted {branchSummary.extraMountCount === 1 ? 'Worktree' : 'Worktrees'}"
+              title="{branchSummary.extraMountCount} additional mounted {branchSummary.extraMountCount ===
+              1
+                ? 'Worktree'
+                : 'Worktrees'}"
             >
               +{branchSummary.extraMountCount}
             </span>
@@ -589,7 +591,9 @@
                     </span>
                   </div>
 
-                  <div class="mt-1.5 flex items-center justify-end gap-1 border-t border-base-content/6 pt-1">
+                  <div
+                    class="mt-1.5 flex items-center justify-end gap-1 border-t border-base-content/6 pt-1"
+                  >
                     <button
                       type="button"
                       onclick={() => openExternalPr(binding.url)}
@@ -726,10 +730,7 @@
           </div>
         </div>
       {:else if confirmingDelete}
-        <div
-          class="flex items-center justify-between gap-2"
-          data-testid="popover-delete-confirm"
-        >
+        <div class="flex items-center justify-between gap-2" data-testid="popover-delete-confirm">
           <span class="text-[11.5px] font-medium text-base-content/80">Delete this Agent?</span>
           <div class="flex shrink-0 items-center gap-1.5">
             <button

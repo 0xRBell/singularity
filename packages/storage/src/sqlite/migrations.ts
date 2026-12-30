@@ -4,6 +4,8 @@ export interface SqliteMigration {
   version: number;
   name: string;
   sql: string;
+  /** Disable SQLite foreign key enforcement around the transaction for table rebuilds. */
+  disableForeignKeys?: boolean;
 }
 
 export const SQLITE_MIGRATIONS: SqliteMigration[] = [
@@ -744,6 +746,140 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE provider_profiles ADD COLUMN provider_dirs_json TEXT;
     `,
   },
+  {
+    version: 17,
+    name: '0017_harness_agents_and_runs',
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE code_sessions_new (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        parent_code_session_id TEXT,
+        title TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        lifecycle TEXT NOT NULL DEFAULT 'collaborative',
+        provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+        model TEXT,
+        effort TEXT,
+        autonomy_policy TEXT NOT NULL DEFAULT 'code_default',
+        code_mode TEXT NOT NULL DEFAULT 'unsupported',
+        status TEXT NOT NULL DEFAULT 'active',
+        brief_json TEXT,
+        linked_conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        linked_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        pinned_pr_host TEXT,
+        pinned_pr_owner TEXT,
+        pinned_pr_repo TEXT,
+        pinned_pr_number INTEGER,
+        checklist_json TEXT,
+        unattended_spawn_count INTEGER NOT NULL DEFAULT 0,
+        last_turn_initiator TEXT
+          CHECK (last_turn_initiator IS NULL OR last_turn_initiator IN ('human', 'bot', 'parent', 'harness')),
+        created_by_actor_kind TEXT NOT NULL DEFAULT 'human',
+        created_by_actor_id TEXT,
+        external_cwd TEXT,
+        read_only INTEGER NOT NULL DEFAULT 0
+      );
+
+      INSERT INTO code_sessions_new (
+        id,
+        workspace_id,
+        parent_code_session_id,
+        title,
+        slug,
+        lifecycle,
+        provider_profile_id,
+        model,
+        effort,
+        autonomy_policy,
+        code_mode,
+        status,
+        brief_json,
+        linked_conversation_id,
+        linked_bot_id,
+        created_at,
+        updated_at,
+        pinned_pr_host,
+        pinned_pr_owner,
+        pinned_pr_repo,
+        pinned_pr_number,
+        checklist_json,
+        unattended_spawn_count,
+        last_turn_initiator,
+        created_by_actor_kind,
+        created_by_actor_id,
+        external_cwd,
+        read_only
+      )
+      SELECT
+        id,
+        workspace_id,
+        parent_code_session_id,
+        title,
+        slug,
+        lifecycle,
+        provider_profile_id,
+        model,
+        effort,
+        autonomy_policy,
+        code_mode,
+        status,
+        brief_json,
+        linked_conversation_id,
+        linked_bot_id,
+        created_at,
+        updated_at,
+        pinned_pr_host,
+        pinned_pr_owner,
+        pinned_pr_repo,
+        pinned_pr_number,
+        checklist_json,
+        unattended_spawn_count,
+        last_turn_initiator,
+        'human',
+        NULL,
+        NULL,
+        0
+      FROM code_sessions;
+
+      DROP TABLE code_sessions;
+      ALTER TABLE code_sessions_new RENAME TO code_sessions;
+
+      CREATE INDEX IF NOT EXISTS idx_code_sessions_workspace_status
+        ON code_sessions(workspace_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_code_sessions_parent
+        ON code_sessions(parent_code_session_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_code_sessions_workspace_actor
+        ON code_sessions(workspace_id, created_by_actor_kind, updated_at);
+
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        code_session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        initiator_kind TEXT NOT NULL,
+        initiator_id TEXT,
+        status TEXT NOT NULL,
+        output TEXT,
+        stop_reason TEXT,
+        error TEXT,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        tool_call_count INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        completed_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_session_started
+        ON agent_runs(code_session_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace_status
+        ON agent_runs(workspace_id, status);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_turn
+        ON agent_runs(code_session_id, turn_id);
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {
@@ -775,10 +911,28 @@ export function runSqliteMigrations(db: Database.Database): void {
 
     const apply = db.transaction(() => {
       db.exec(migration.sql);
+      if (migration.disableForeignKeys) {
+        const fkViolations = db.pragma('foreign_key_check') as unknown[];
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Foreign key check failed during migration ${migration.name}: ${JSON.stringify(fkViolations)}`,
+          );
+        }
+      }
       db.prepare(
         'INSERT INTO _singularity_migrations (version, name, applied_at) VALUES (?, ?, ?)',
       ).run(migration.version, migration.name, new Date().toISOString());
     });
-    apply();
+
+    if (migration.disableForeignKeys) {
+      db.pragma('foreign_keys = OFF');
+      try {
+        apply();
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+    } else {
+      apply();
+    }
   }
 }

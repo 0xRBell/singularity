@@ -62,9 +62,7 @@ export interface DesktopBridge {
   onTrayAction(listener: (action: DesktopTrayNavigateAction) => void): () => void;
 }
 
-export function createDesktopBridge(
-  win?: DesktopBridgeWindowLike | null,
-): DesktopBridge {
+export function createDesktopBridge(win?: DesktopBridgeWindowLike | null): DesktopBridge {
   const resolveWin = (): DesktopBridgeWindowLike | null => {
     if (win !== undefined) return win;
     return typeof window !== 'undefined' ? window : null;

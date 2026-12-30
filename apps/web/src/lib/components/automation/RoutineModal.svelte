@@ -288,9 +288,7 @@
         promptTemplate: prompt,
         providerProfileId: targetProviderProfileId || undefined,
         sessionMode: targetSessionMode,
-        ...(targetSessionMode === 'fresh'
-          ? { recentContextMessages: clampedRecentContext }
-          : {}),
+        ...(targetSessionMode === 'fresh' ? { recentContextMessages: clampedRecentContext } : {}),
       };
     }
 
@@ -337,7 +335,10 @@
       preCheck = {
         runtime: preCheckRuntime,
         scriptPath,
-        timeoutMs: Math.min(300_000, Math.max(500, Math.round(Number(preCheckTimeoutMs) || 15_000))),
+        timeoutMs: Math.min(
+          300_000,
+          Math.max(500, Math.round(Number(preCheckTimeoutMs) || 15_000)),
+        ),
       };
     }
 
@@ -411,11 +412,15 @@
   >
     <div class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
       <div>
-        <h2 id="routine-modal-title" class="text-[16px] font-semibold tracking-tight text-base-content">
+        <h2
+          id="routine-modal-title"
+          class="text-[16px] font-semibold tracking-tight text-base-content"
+        >
           {isEdit ? 'Edit Routine' : 'New Routine'}
         </h2>
         <p class="mt-0.5 text-[12px] text-base-content/55">
-          Schedule recurring checks or event triggers with optional zero-token deterministic pre-checks.
+          Schedule recurring checks or event triggers with optional zero-token deterministic
+          pre-checks.
         </p>
       </div>
       <button
@@ -437,7 +442,9 @@
         {/if}
 
         <!-- Identity & Status -->
-        <div class="grid grid-cols-[1fr_auto] items-end gap-3 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6">
+        <div
+          class="grid grid-cols-[1fr_auto] items-end gap-3 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6"
+        >
           <div>
             <label class="block text-[12px] font-medium text-base-content/80" for="rtn-name">
               Routine Name
@@ -450,7 +457,9 @@
               class="input input-sm mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[13px]"
             />
           </div>
-          <label class="flex h-9 cursor-pointer items-center gap-2 rounded-xl bg-base-200/70 px-3 text-[12px]">
+          <label
+            class="flex h-9 cursor-pointer items-center gap-2 rounded-xl bg-base-200/70 px-3 text-[12px]"
+          >
             <span class="text-base-content/75">Enabled</span>
             <input type="checkbox" class="toggle toggle-primary toggle-xs" bind:checked={enabled} />
           </label>
@@ -463,13 +472,7 @@
               Trigger
             </span>
             <div class="inline-flex flex-wrap gap-1 rounded-xl bg-base-200/90 p-1">
-              {#each [
-                { id: 'cron', label: 'Cron' },
-                { id: 'interval', label: 'Interval' },
-                { id: 'webhook', label: 'Webhook' },
-                { id: 'file_watch', label: 'File Watch' },
-                { id: 'service_event', label: 'Service Event' },
-              ] as opt (opt.id)}
+              {#each [{ id: 'cron', label: 'Cron' }, { id: 'interval', label: 'Interval' }, { id: 'webhook', label: 'Webhook' }, { id: 'file_watch', label: 'File Watch' }, { id: 'service_event', label: 'Service Event' }] as opt (opt.id)}
                 <button
                   type="button"
                   onclick={() => (triggerKind = opt.id as RoutineTrigger['kind'])}
@@ -536,12 +539,7 @@
                   class="input input-sm font-mono-tabular h-9 w-36 rounded-xl bg-base-200/70 text-[12px]"
                 />
                 <div class="flex flex-wrap gap-1.5">
-                  {#each [
-                    { label: '30s', sec: 30 },
-                    { label: '5m', sec: 300 },
-                    { label: '15m', sec: 900 },
-                    { label: '1h', sec: 3600 },
-                  ] as preset (preset.sec)}
+                  {#each [{ label: '30s', sec: 30 }, { label: '5m', sec: 300 }, { label: '15m', sec: 900 }, { label: '1h', sec: 3600 }] as preset (preset.sec)}
                     <button
                       type="button"
                       onclick={() => (intervalSeconds = preset.sec)}
@@ -568,7 +566,10 @@
                 />
               </div>
               <div>
-                <label class="block text-[12px] font-medium text-base-content/80" for="rtn-wh-secret">
+                <label
+                  class="block text-[12px] font-medium text-base-content/80"
+                  for="rtn-wh-secret"
+                >
                   SecretStore Ref
                 </label>
                 <input
@@ -593,7 +594,10 @@
                 </select>
               </div>
               <div>
-                <label class="block text-[12px] font-medium text-base-content/80" for="rtn-wh-preset">
+                <label
+                  class="block text-[12px] font-medium text-base-content/80"
+                  for="rtn-wh-preset"
+                >
                   Provider Preset
                 </label>
                 <select
@@ -622,7 +626,10 @@
                 />
               </div>
               <div>
-                <label class="block text-[12px] font-medium text-base-content/80" for="rtn-fw-debounce">
+                <label
+                  class="block text-[12px] font-medium text-base-content/80"
+                  for="rtn-fw-debounce"
+                >
                   Debounce (ms)
                 </label>
                 <input
@@ -636,15 +643,27 @@
             </div>
             <div class="flex flex-wrap gap-4 text-[12px]">
               <label class="flex cursor-pointer items-center gap-1.5">
-                <input type="checkbox" class="checkbox checkbox-xs checkbox-primary" bind:checked={watchCreate} />
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs checkbox-primary"
+                  bind:checked={watchCreate}
+                />
                 <span>Create</span>
               </label>
               <label class="flex cursor-pointer items-center gap-1.5">
-                <input type="checkbox" class="checkbox checkbox-xs checkbox-primary" bind:checked={watchModify} />
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs checkbox-primary"
+                  bind:checked={watchModify}
+                />
                 <span>Modify</span>
               </label>
               <label class="flex cursor-pointer items-center gap-1.5">
-                <input type="checkbox" class="checkbox checkbox-xs checkbox-primary" bind:checked={watchDelete} />
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs checkbox-primary"
+                  bind:checked={watchDelete}
+                />
                 <span>Delete</span>
               </label>
             </div>
@@ -728,14 +747,22 @@
                 Deterministic Pre-Check Script
               </span>
               <span class="block text-[11px] text-base-content/55">
-                Runs before waking the target. Output <span class="font-mono-tabular">{'{"wake": false}'}</span> to skip with 0 LLM turns.
+                Runs before waking the target. Output <span class="font-mono-tabular">
+                  {'{"wake": false}'}
+                </span> to skip with 0 LLM turns.
               </span>
             </div>
-            <input type="checkbox" class="toggle toggle-primary toggle-xs" bind:checked={usePreCheck} />
+            <input
+              type="checkbox"
+              class="toggle toggle-primary toggle-xs"
+              bind:checked={usePreCheck}
+            />
           </label>
 
           {#if usePreCheck}
-            <div class="grid grid-cols-1 gap-3 border-t border-base-content/6 pt-3 sm:grid-cols-[120px_1fr_120px]">
+            <div
+              class="grid grid-cols-1 gap-3 border-t border-base-content/6 pt-3 sm:grid-cols-[120px_1fr_120px]"
+            >
               <div>
                 <label class="block text-[12px] font-medium text-base-content/80" for="rtn-pre-rt">
                   Runtime
@@ -751,7 +778,10 @@
                 </select>
               </div>
               <div>
-                <label class="block text-[12px] font-medium text-base-content/80" for="rtn-pre-path">
+                <label
+                  class="block text-[12px] font-medium text-base-content/80"
+                  for="rtn-pre-path"
+                >
                   Script Path (Workspace-relative)
                 </label>
                 <input
@@ -926,7 +956,8 @@
                     class="input input-sm font-mono-tabular mt-1 h-9 w-full rounded-xl bg-base-200/70 text-[12px]"
                   />
                   <p class="mt-1 text-[11px] leading-snug text-base-content/50">
-                    Optional recent messages (0–12) included for continuity. Defaults to 3 for chats, 0 for Run Log.
+                    Optional recent messages (0–12) included for continuity. Defaults to 3 for
+                    chats, 0 for Run Log.
                   </p>
                 </div>
               {/if}
@@ -990,7 +1021,9 @@
         </div>
 
         <!-- Unattended Approval Policy -->
-        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6 sm:grid-cols-[1fr_160px]">
+        <div
+          class="grid grid-cols-1 gap-3 rounded-2xl bg-base-100/80 p-4 ring-1 ring-base-content/6 sm:grid-cols-[1fr_160px]"
+        >
           <div>
             <label class="block text-[12px] font-medium text-base-content/80" for="rtn-approval">
               Unattended Approval Policy
@@ -1022,7 +1055,9 @@
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center justify-end gap-2 border-t border-base-content/8 px-6 py-4">
+      <div
+        class="flex shrink-0 items-center justify-end gap-2 border-t border-base-content/8 px-6 py-4"
+      >
         <Button variant="ghost" size="sm" onclick={onclose}>Cancel</Button>
         <Button type="submit" variant="primary" size="sm" disabled={submitting}>
           {submitting ? 'Saving...' : isEdit ? 'Save Changes' : 'Create Routine'}

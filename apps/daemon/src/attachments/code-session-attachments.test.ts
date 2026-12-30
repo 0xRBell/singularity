@@ -181,21 +181,27 @@ describe('Code Session Attachments end-to-end', () => {
     // Reject spoofed SVG on draft upload
     const spoofForm = new FormData();
     spoofForm.set('file', new File([Buffer.from('<svg></svg>')], 'bad.png', { type: 'image/png' }));
-    const spoofRes = await fetch(`${running!.url}/api/v1/code-sessions/drafts/draft_abc123/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: spoofForm,
-    });
+    const spoofRes = await fetch(
+      `${running!.url}/api/v1/code-sessions/drafts/draft_abc123/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: spoofForm,
+      },
+    );
     expect(spoofRes.status).toBe(415);
 
     // Upload valid PNG to draft
     const form = new FormData();
     form.set('file', new File([PNG], 'ui-bug.png', { type: 'image/png' }));
-    const uploadRes = await fetch(`${running!.url}/api/v1/code-sessions/drafts/draft_abc123/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const uploadRes = await fetch(
+      `${running!.url}/api/v1/code-sessions/drafts/draft_abc123/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     expect(uploadRes.status).toBe(201);
     const uploaded = (await uploadRes.json()) as { attachment: { id: string; filename: string } };
     expect(uploaded.attachment.filename).toBe('ui-bug.png');
@@ -237,9 +243,12 @@ describe('Code Session Attachments end-to-end', () => {
     );
 
     // Persisted messages hydrate attachments
-    const msgsRes = await fetch(`${running!.url}/api/v1/code-sessions/${created.codeSession.id}/messages`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const msgsRes = await fetch(
+      `${running!.url}/api/v1/code-sessions/${created.codeSession.id}/messages`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
     const msgsBody = (await msgsRes.json()) as { messages: CodeMessage[] };
     const humanMsg = msgsBody.messages.find((m) => m.id === created.userMessage.id);
     expect(humanMsg?.attachments?.map((a) => a.filename)).toEqual(['ui-bug.png']);
@@ -315,11 +324,14 @@ describe('Code Session Attachments end-to-end', () => {
     // Upload image to session A
     const form = new FormData();
     form.set('file', new File([PNG], 'screen.png', { type: 'image/png' }));
-    const up = await fetch(`${running!.url}/api/v1/code-sessions/${createA.codeSession.id}/attachments`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
+    const up = await fetch(
+      `${running!.url}/api/v1/code-sessions/${createA.codeSession.id}/attachments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
     expect(up.status).toBe(201);
     const { attachment } = (await up.json()) as { attachment: { id: string } };
 

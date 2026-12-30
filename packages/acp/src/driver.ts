@@ -24,6 +24,7 @@ import {
   findBinary,
   getCandidateSearchPaths,
   runProbeCommand,
+  sanitizeSpawnEnv,
 } from './discovery.js';
 import type { AcpTurnEvent, PermissionRequestHandler } from './events.js';
 import {
@@ -48,11 +49,7 @@ import {
   type AcpSetConfigOptionResult,
 } from './protocol.js';
 import { AcpSessionRuntime } from './session.js';
-import {
-  parseAgyStructuredQuota,
-  parseGrokBillingQuota,
-  quotaFromProbeResult,
-} from './usage.js';
+import { parseAgyStructuredQuota, parseGrokBillingQuota, quotaFromProbeResult } from './usage.js';
 
 export interface DetectionResult {
   driverId: string;
@@ -121,7 +118,10 @@ export interface AcpSessionHandle {
   setModel?(modelId: string): Promise<boolean>;
   setReasoningLevel?(level: string): Promise<boolean>;
   setPermissionMode?(mode: AcpPermissionMode): Promise<boolean>;
-  prompt(content: string | import('./session.js').PromptContentBlock[], turnId?: string): Promise<void>;
+  prompt(
+    content: string | import('./session.js').PromptContentBlock[],
+    turnId?: string,
+  ): Promise<void>;
   cancel(): Promise<void>;
   close(): Promise<void>;
 }
@@ -744,12 +744,10 @@ export class BaseAcpDriver implements ProviderDriver {
             };
           }
           // Tolerate minimal stubs that do not implement session/new during health probe
-          if (
-            !(
-              probeErr instanceof JsonRpcRemoteError &&
-              probeErr.code === JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND
-            )
-          ) {
+          if (!(
+            probeErr instanceof JsonRpcRemoteError &&
+            probeErr.code === JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND
+          )) {
             throw probeErr;
           }
         }
@@ -862,11 +860,10 @@ export class BaseAcpDriver implements ProviderDriver {
       const supportedMcpServers = params.mcpServers.filter(
         (cfg) => cfg.transport !== 'http' || capabilities.supportsMcpHttp,
       );
-      const requestedModel = params.model?.trim() || params.profile.defaultModel?.trim() || undefined;
+      const requestedModel =
+        params.model?.trim() || params.profile.defaultModel?.trim() || undefined;
       const requestedReasoningLevel =
-        params.reasoningLevel?.trim() ||
-        params.profile.defaultReasoningLevel?.trim() ||
-        undefined;
+        params.reasoningLevel?.trim() || params.profile.defaultReasoningLevel?.trim() || undefined;
 
       const newSessionParams: AcpNewSessionParams = {
         cwd: params.cwd,
@@ -1059,8 +1056,7 @@ export class BaseAcpDriver implements ProviderDriver {
         catalog: initialCatalog,
         capabilities,
         requestedModel: params.model ?? params.profile.defaultModel,
-        requestedReasoningLevel:
-          params.reasoningLevel ?? params.profile.defaultReasoningLevel,
+        requestedReasoningLevel: params.reasoningLevel ?? params.profile.defaultReasoningLevel,
         timeoutMs: params.initializeTimeoutMs ?? 15_000,
       });
 
@@ -1134,10 +1130,7 @@ export class BaseAcpDriver implements ProviderDriver {
     return { command, args };
   }
 
-  protected async materializeFallbackInstructions(
-    cwd: string,
-    text: string,
-  ): Promise<void> {
+  protected async materializeFallbackInstructions(cwd: string, text: string): Promise<void> {
     const target = path.join(cwd, '.singularity-instructions.md');
     await fs.mkdir(cwd, { recursive: true });
     await fs.writeFile(target, `${text}\n`, 'utf8');
@@ -1167,12 +1160,8 @@ export class BaseAcpDriver implements ProviderDriver {
     );
     return {
       ...isolationPolicy,
-      ...(mergedProviderDirs.length > 0
-        ? { providerReadWritePaths: mergedProviderDirs }
-        : {}),
-      ...(mergedRuntimePaths.length > 0
-        ? { sandboxRuntimeWritePaths: mergedRuntimePaths }
-        : {}),
+      ...(mergedProviderDirs.length > 0 ? { providerReadWritePaths: mergedProviderDirs } : {}),
+      ...(mergedRuntimePaths.length > 0 ? { sandboxRuntimeWritePaths: mergedRuntimePaths } : {}),
     };
   }
 
@@ -1184,17 +1173,12 @@ export class BaseAcpDriver implements ProviderDriver {
     isolator?: ExecutionIsolator,
     isolationPolicy?: IsolationPolicy,
   ): SpawnedProcess {
-    const extraSearchPaths = env.PATH
-      ? env.PATH.split(path.delimiter).filter(Boolean)
-      : [];
+    const extraSearchPaths = env.PATH ? env.PATH.split(path.delimiter).filter(Boolean) : [];
     const resolvedCommand = findBinary(command, extraSearchPaths) ?? command;
-    const commandDir = path.isAbsolute(resolvedCommand)
-      ? [path.dirname(resolvedCommand)]
-      : [];
-    const mergedPath = getCandidateSearchPaths([
-      ...extraSearchPaths,
-      ...commandDir,
-    ]).join(path.delimiter);
+    const commandDir = path.isAbsolute(resolvedCommand) ? [path.dirname(resolvedCommand)] : [];
+    const mergedPath = getCandidateSearchPaths([...extraSearchPaths, ...commandDir]).join(
+      path.delimiter,
+    );
 
     const runtimeWritePaths = this.getSandboxRuntimeWritePaths(env);
     const mergedRuntimePaths = isolationPolicy
@@ -1232,11 +1216,10 @@ export class BaseAcpDriver implements ProviderDriver {
       child = spawn(resolvedBin, wrapped.args, {
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
+        env: sanitizeSpawnEnv(process.env, {
           ...env,
           PATH: mergedPath,
-        },
+        }),
       });
     } catch (err) {
       runCleanupOnce();

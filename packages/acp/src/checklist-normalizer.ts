@@ -1,19 +1,8 @@
 import type { ChecklistItem, ChecklistItemStatus } from '@singularity/contracts';
 
-const CHECKLIST_TOOL_NAMES = new Set([
-  'todowrite',
-  'todo_write',
-  'update_plan',
-  'update_steps',
-]);
+const CHECKLIST_TOOL_NAMES = new Set(['todowrite', 'todo_write', 'update_plan', 'update_steps']);
 
-const CHECKLIST_INPUT_ARRAY_KEYS = [
-  'todos',
-  'plan',
-  'steps',
-  'items',
-  'entries',
-] as const;
+const CHECKLIST_INPUT_ARRAY_KEYS = ['todos', 'plan', 'steps', 'items', 'entries'] as const;
 
 const MCP_TOOL_PREFIX_RE = /^mcp__[^_]+__/;
 
@@ -107,9 +96,7 @@ export function normalizePlanEntries(entries: unknown): ChecklistItem[] | null {
  * Extracts and normalizes `ChecklistItem[]` from a checklist tool call's `rawInput`
  * (object or JSON-stringified object). Returns `null` if unparseable or invalid.
  */
-export function extractChecklistStepsFromToolInput(
-  rawInput: unknown,
-): ChecklistItem[] | null {
+export function extractChecklistStepsFromToolInput(rawInput: unknown): ChecklistItem[] | null {
   let parsed: unknown = rawInput;
   if (typeof parsed === 'string') {
     try {

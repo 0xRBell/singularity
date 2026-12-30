@@ -2,24 +2,10 @@
   import type { HorizonAvatarVariant } from '@singularity/contracts';
 
   type HorizonMascotShape =
-    | 'classic'
-    | 'cube'
-    | 'antenna'
-    | 'catear'
-    | 'headphones'
-    | 'pill'
-    | 'hex'
-    | 'halo';
+    'classic' | 'cube' | 'antenna' | 'catear' | 'headphones' | 'pill' | 'hex' | 'halo';
 
   type HorizonMascotExpression =
-    | 'happy'
-    | 'focused'
-    | 'upbeat'
-    | 'curious'
-    | 'wink'
-    | 'chill'
-    | 'starry'
-    | 'thinking';
+    'happy' | 'focused' | 'upbeat' | 'curious' | 'wink' | 'chill' | 'starry' | 'thinking';
 
   interface Props {
     variantId?: HorizonAvatarVariant;
@@ -104,7 +90,7 @@
   let spriteSrc = $derived(
     spriteModules[`./sprites/${resolvedShape}/${resolvedColor}.webp`] ??
       spriteModules[`./sprites/classic/${resolvedColor}.webp`] ??
-      spriteModules['./sprites/classic/pearl.webp']
+      spriteModules['./sprites/classic/pearl.webp'],
   );
 </script>
 
@@ -137,16 +123,56 @@
           <circle cx="38.5" cy="27.5" r="2.5" fill="none" stroke="#FFA726" stroke-width="1.8" />
           <circle cx="32" cy="32.2" r="1.1" fill="#FFB74D" />
         {:else if activeMood === 'error'}
-          <line x1="22.8" y1="27.5" x2="28.2" y2="27.5" stroke="#FF7043" stroke-width="2.2" stroke-linecap="round" />
-          <line x1="35.8" y1="27.5" x2="41.2" y2="27.5" stroke="#FF7043" stroke-width="2.2" stroke-linecap="round" />
-          <path d="M 29 33 Q 32 30.8 35 33" fill="none" stroke="#FF7043" stroke-width="1.7" stroke-linecap="round" />
+          <line
+            x1="22.8"
+            y1="27.5"
+            x2="28.2"
+            y2="27.5"
+            stroke="#FF7043"
+            stroke-width="2.2"
+            stroke-linecap="round"
+          />
+          <line
+            x1="35.8"
+            y1="27.5"
+            x2="41.2"
+            y2="27.5"
+            stroke="#FF7043"
+            stroke-width="2.2"
+            stroke-linecap="round"
+          />
+          <path
+            d="M 29 33 Q 32 30.8 35 33"
+            fill="none"
+            stroke="#FF7043"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
         {:else if expression === 'focused'}
           <path d="M 22.4 25.2 L 28.6 26.8 L 28.6 30 Q 25.5 31 22.4 29.6 Z" fill="#FFA726" />
           <path d="M 41.6 25.2 L 35.4 26.8 L 35.4 30 Q 38.5 31 41.6 29.6 Z" fill="#FFA726" />
-          <path d="M 28.5 32.2 Q 32.4 33.1 36 31" fill="none" stroke="#FFB74D" stroke-width="1.7" stroke-linecap="round" />
+          <path
+            d="M 28.5 32.2 Q 32.4 33.1 36 31"
+            fill="none"
+            stroke="#FFB74D"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
         {:else if expression === 'upbeat'}
-          <path d="M 22.4 29 Q 25.5 24 28.6 29" fill="none" stroke="#FFA726" stroke-width="2.1" stroke-linecap="round" />
-          <path d="M 35.4 29 Q 38.5 24 41.6 29" fill="none" stroke="#FFA726" stroke-width="2.1" stroke-linecap="round" />
+          <path
+            d="M 22.4 29 Q 25.5 24 28.6 29"
+            fill="none"
+            stroke="#FFA726"
+            stroke-width="2.1"
+            stroke-linecap="round"
+          />
+          <path
+            d="M 35.4 29 Q 38.5 24 41.6 29"
+            fill="none"
+            stroke="#FFA726"
+            stroke-width="2.1"
+            stroke-linecap="round"
+          />
           <path d="M 27.8 30.8 Q 32 35.6 36.2 30.8 Z" fill="#FFB74D" />
         {:else if expression === 'curious'}
           <circle cx="25.5" cy="28" r="2.4" fill="#FFA726" />
@@ -157,14 +183,42 @@
         {:else if expression === 'wink'}
           <rect x="23.3" y="23.8" width="4.4" height="6.8" rx="2.2" fill="#FFA726" />
           <circle cx="24.7" cy="25.7" r="0.8" fill="#FFE082" />
-          <path d="M 35.4 28.4 Q 38.5 24.8 41.6 28.4" fill="none" stroke="#FFA726" stroke-width="2.1" stroke-linecap="round" />
-          <path d="M 28.2 31.4 Q 32 34.8 35.8 31.2" fill="none" stroke="#FFB74D" stroke-width="1.7" stroke-linecap="round" />
+          <path
+            d="M 35.4 28.4 Q 38.5 24.8 41.6 28.4"
+            fill="none"
+            stroke="#FFA726"
+            stroke-width="2.1"
+            stroke-linecap="round"
+          />
+          <path
+            d="M 28.2 31.4 Q 32 34.8 35.8 31.2"
+            fill="none"
+            stroke="#FFB74D"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
         {:else if expression === 'chill'}
-          <path d="M 22.4 27.5 L 28.6 27.5" stroke="#FFA726" stroke-width="1.9" stroke-linecap="round" />
+          <path
+            d="M 22.4 27.5 L 28.6 27.5"
+            stroke="#FFA726"
+            stroke-width="1.9"
+            stroke-linecap="round"
+          />
           <path d="M 23 28.1 Q 25.5 31 28 28.1 Z" fill="#FFA726" opacity="0.88" />
-          <path d="M 35.4 27.5 L 41.6 27.5" stroke="#FFA726" stroke-width="1.9" stroke-linecap="round" />
+          <path
+            d="M 35.4 27.5 L 41.6 27.5"
+            stroke="#FFA726"
+            stroke-width="1.9"
+            stroke-linecap="round"
+          />
           <path d="M 36 28.1 Q 38.5 31 41 28.1 Z" fill="#FFA726" opacity="0.88" />
-          <path d="M 29.2 32.4 L 34.8 32.4" fill="none" stroke="#FFB74D" stroke-width="1.6" stroke-linecap="round" />
+          <path
+            d="M 29.2 32.4 L 34.8 32.4"
+            fill="none"
+            stroke="#FFB74D"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
         {:else if expression === 'starry'}
           <path
             class="bot-sparkle"
@@ -176,7 +230,13 @@
             d="M 38.5 23.4 L 39.4 26.3 L 42.3 27.2 L 39.4 28.1 L 38.5 31 L 37.6 28.1 L 34.7 27.2 L 37.6 26.3 Z"
             fill="#FFA726"
           />
-          <path d="M 28.2 31.4 Q 32 35 35.8 31.4" fill="none" stroke="#FFB74D" stroke-width="1.7" stroke-linecap="round" />
+          <path
+            d="M 28.2 31.4 Q 32 35 35.8 31.4"
+            fill="none"
+            stroke="#FFB74D"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
         {:else if expression === 'thinking'}
           <circle cx="27" cy="25.8" r="2.1" fill="#FFA726" />
           <circle cx="40" cy="25.8" r="2.1" fill="#FFA726" />
@@ -189,7 +249,13 @@
           <circle cx="24.7" cy="25.7" r="0.8" fill="#FFE082" />
           <rect x="36.3" y="23.8" width="4.4" height="6.8" rx="2.2" fill="#FFA726" />
           <circle cx="37.7" cy="25.7" r="0.8" fill="#FFE082" />
-          <path d="M 28.5 31.4 Q 32 34.8 35.5 31.4" fill="none" stroke="#FFB74D" stroke-width="1.7" stroke-linecap="round" />
+          <path
+            d="M 28.5 31.4 Q 32 34.8 35.5 31.4"
+            fill="none"
+            stroke="#FFB74D"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
           <path
             class="bot-sparkle"
             d="M 43.2 21.6 L 43.8 23.2 L 45.4 23.8 L 43.8 24.4 L 43.2 26 L 42.6 24.4 L 41 23.8 L 42.6 23.2 Z"

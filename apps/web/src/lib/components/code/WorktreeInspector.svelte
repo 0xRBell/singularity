@@ -104,15 +104,13 @@
 
   $effect(() => {
     if (!mountProjectId && codeSessionsStore.projects.length > 0) {
-      mountProjectId =
-        selectedMount?.worktree.projectId ?? codeSessionsStore.projects[0]!.id;
+      mountProjectId = selectedMount?.worktree.projectId ?? codeSessionsStore.projects[0]!.id;
     }
   });
 
   $effect(() => {
     if (!mountCreateWorktree && !mountWorktreeId && mountProject) {
-      mountWorktreeId =
-        mountProject.primaryWorktreeId ?? mountProject.worktrees[0]?.id ?? '';
+      mountWorktreeId = mountProject.primaryWorktreeId ?? mountProject.worktrees[0]?.id ?? '';
     }
   });
 
@@ -264,12 +262,8 @@
         ...(mountCreateWorktree && mountBaseBranch.trim()
           ? { baseBranch: mountBaseBranch.trim() }
           : {}),
-        ...(mountCreateWorktree && mountBranch.trim()
-          ? { branch: mountBranch.trim() }
-          : {}),
-        ...(!mountCreateWorktree && mountWorktreeId
-          ? { worktreeId: mountWorktreeId }
-          : {}),
+        ...(mountCreateWorktree && mountBranch.trim() ? { branch: mountBranch.trim() } : {}),
+        ...(!mountCreateWorktree && mountWorktreeId ? { worktreeId: mountWorktreeId } : {}),
       });
       showAddMount = false;
       mountBranch = '';
@@ -616,7 +610,12 @@
           </div>
           <div class="flex justify-end gap-1.5">
             <Button variant="ghost" size="xs" onclick={() => (showPrForm = false)}>Cancel</Button>
-            <Button type="submit" variant="primary" size="xs" disabled={submittingPr || !prTitle.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="xs"
+              disabled={submittingPr || !prTitle.trim()}
+            >
               {submittingPr
                 ? 'Submitting...'
                 : selectedPr?.state === 'OPEN'
@@ -631,7 +630,9 @@
 
   <!-- Files | Diff sub-tabs -->
   <div class="flex items-center gap-1">
-    <div class="flex flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5">
+    <div
+      class="flex flex-1 items-center gap-0.5 rounded-xl border border-base-content/6 bg-base-100/70 p-0.5"
+    >
       <button
         type="button"
         onclick={() => (subTab = 'files')}
@@ -662,18 +663,16 @@
       title="Refresh {subTab}"
       aria-label="Refresh {subTab}"
     >
-      <RefreshCw
-        class="h-3.5 w-3.5 {loadingRootFiles || loadingDiff ? 'animate-spin' : ''}"
-      />
+      <RefreshCw class="h-3.5 w-3.5 {loadingRootFiles || loadingDiff ? 'animate-spin' : ''}" />
     </button>
   </div>
 
   <!-- Tab content -->
-  <div class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-base-content/7 bg-base-100/75 p-2">
+  <div
+    class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-base-content/7 bg-base-100/75 p-2"
+  >
     {#if !selectedMount}
-      <div class="py-8 text-center text-[11.5px] text-base-content/45">
-        No Worktree mounted.
-      </div>
+      <div class="py-8 text-center text-[11.5px] text-base-content/45">No Worktree mounted.</div>
     {:else if subTab === 'files'}
       {#if filesError}
         <div class="p-2 text-[11.5px] text-error">{filesError}</div>
@@ -686,9 +685,7 @@
           <div class="skeleton h-4 w-3/5 rounded"></div>
         </div>
       {:else if rootEntries.length === 0}
-        <div class="py-8 text-center text-[11.5px] text-base-content/45">
-          Empty directory.
-        </div>
+        <div class="py-8 text-center text-[11.5px] text-base-content/45">Empty directory.</div>
       {:else}
         <div class="space-y-0.5">
           {@render fileRows(rootEntries, 0)}
@@ -706,7 +703,8 @@
       <div class="space-y-3 p-1">
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div class="font-mono-tabular text-base-content/60">
-            {diff.branch ?? 'HEAD'}{#if diff.headSha} · {diff.headSha.slice(0, 7)}{/if}
+            {diff.branch ?? 'HEAD'}{#if diff.headSha}
+              · {diff.headSha.slice(0, 7)}{/if}
           </div>
           <div class="font-mono-tabular flex items-center gap-1.5">
             <span class="text-base-content/55">{diff.summary.filesChanged}f</span>
@@ -716,16 +714,17 @@
         </div>
 
         {#if !diff.staged && !diff.unstaged && diff.untracked.length === 0}
-          <div class="py-8 text-center text-[11.5px] text-base-content/45">
-            Working tree clean.
-          </div>
+          <div class="py-8 text-center text-[11.5px] text-base-content/45">Working tree clean.</div>
         {:else}
           {#if diff.staged}
             <div class="space-y-1">
               <div class="text-[10px] font-semibold tracking-wider text-base-content/45 uppercase">
                 Staged
               </div>
-              <pre class="font-mono-tabular overflow-x-auto rounded-lg bg-base-200/80 p-2 text-[10.5px] leading-snug">{#each diff.staged.split('\n') as line, idx (idx)}<span class="block px-1 {diffLineClass(line)}">{line || ' '}</span>{/each}</pre>
+              <pre
+                class="font-mono-tabular overflow-x-auto rounded-lg bg-base-200/80 p-2 text-[10.5px] leading-snug">{#each diff.staged.split('\n') as line, idx (idx)}<span
+                    class="block px-1 {diffLineClass(line)}">{line || ' '}</span
+                  >{/each}</pre>
             </div>
           {/if}
 
@@ -734,7 +733,10 @@
               <div class="text-[10px] font-semibold tracking-wider text-base-content/45 uppercase">
                 Unstaged
               </div>
-              <pre class="font-mono-tabular overflow-x-auto rounded-lg bg-base-200/80 p-2 text-[10.5px] leading-snug">{#each diff.unstaged.split('\n') as line, idx (idx)}<span class="block px-1 {diffLineClass(line)}">{line || ' '}</span>{/each}</pre>
+              <pre
+                class="font-mono-tabular overflow-x-auto rounded-lg bg-base-200/80 p-2 text-[10.5px] leading-snug">{#each diff.unstaged.split('\n') as line, idx (idx)}<span
+                    class="block px-1 {diffLineClass(line)}">{line || ' '}</span
+                  >{/each}</pre>
             </div>
           {/if}
 

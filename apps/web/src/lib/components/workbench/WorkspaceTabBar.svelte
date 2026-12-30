@@ -1,15 +1,9 @@
 <script lang="ts">
   import type { Bot, CodeSessionSummary, Conversation } from '@singularity/contracts';
   import { Hash, Pencil, Plus, Search, X } from '@lucide/svelte';
-  import {
-    projectChatCodeSessions,
-    projectTreeChildCodeSessions,
-  } from '$lib/chat-code-sessions';
+  import { projectChatCodeSessions, projectTreeChildCodeSessions } from '$lib/chat-code-sessions';
   import { descendantSessions } from '$lib/code-session-tree';
-  import {
-    resolveBotDisplayStatus,
-    standaloneTreeContextKey,
-  } from '$lib/workbench-state';
+  import { resolveBotDisplayStatus, standaloneTreeContextKey } from '$lib/workbench-state';
   import { desktopBridge } from '$lib/desktop-bridge';
   import { approvalsStore } from '$lib/stores/approvals.svelte';
   import { codeSessionsStore } from '$lib/stores/code-sessions.svelte';
@@ -177,8 +171,8 @@
       ? uiStore.activeView === 'chat'
       : Boolean(
           standaloneRoot &&
-            uiStore.activeView === 'code_session' &&
-            uiStore.selectedCodeSessionId === standaloneRoot.id,
+          uiStore.activeView === 'code_session' &&
+          uiStore.selectedCodeSessionId === standaloneRoot.id,
         ),
   );
   let isNewTabActive = $derived(
@@ -330,299 +324,306 @@
         : ''}"
     >
       <div class="titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 pr-1">
-      <div
-        role="tablist"
-        aria-label="Workspace tabs"
-        class="flex min-w-0 shrink items-center gap-1 overflow-x-auto"
-      >
-        <!-- Pinned Anchor Tab (Bot, Channel, or Standalone Root Agent) -->
-        {#if isConversationMode}
-          <div
-            class="inline-flex shrink-0 items-center rounded-xl transition-colors {isAnchorActive
-              ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
-              : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
-          >
+        <div
+          role="tablist"
+          aria-label="Workspace tabs"
+          class="flex min-w-0 shrink items-center gap-1 overflow-x-auto"
+        >
+          <!-- Pinned Anchor Tab (Bot, Channel, or Standalone Root Agent) -->
+          {#if isConversationMode}
+            <div
+              class="inline-flex shrink-0 items-center rounded-xl transition-colors {isAnchorActive
+                ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
+                : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isAnchorActive}
+                onclick={activateAnchor}
+                data-testid="workspace-tab-anchor"
+                class="flex items-center gap-1.5 py-1.5 pl-2.5 text-left text-[13px] font-medium whitespace-nowrap {isAnchorActive &&
+                bot
+                  ? 'pr-1.5'
+                  : isAnchorActive && isChannel
+                    ? 'pr-2.5 md:pr-1.5'
+                    : 'pr-2.5'}"
+                title={anchorTitle}
+              >
+                {#if isChannel && conversation}
+                  <Hash class="h-3.5 w-3.5 shrink-0 opacity-60" />
+                  <span class="max-w-[140px] truncate">{conversation.title}</span>
+                  {#if isAnchorActive && memberCount > 0}
+                    <span
+                      class="font-mono-tabular hidden text-[10.5px] text-base-content/40 sm:inline"
+                    >
+                      {memberCount}
+                    </span>
+                  {/if}
+                {:else if bot}
+                  <BotAvatar
+                    avatar={bot.avatar}
+                    name={bot.name}
+                    seed={bot.id}
+                    status={botDisplayStatus}
+                    size="xs"
+                  />
+                  <span class="max-w-[140px] truncate">{bot.name}</span>
+                {:else if conversation}
+                  <span class="max-w-[140px] truncate">{conversation.title}</span>
+                {/if}
+
+                {#if isAnchorWaitingApproval}
+                  <span
+                    class="flex shrink-0 items-center gap-1"
+                    title={anchorWaitingTitle}
+                    data-testid="workspace-tab-anchor-status"
+                  >
+                    <WorkingIndicator
+                      phase="waiting_approval"
+                      variant="dot"
+                      size="xs"
+                      title={anchorWaitingTitle}
+                    />
+                    {#if pendingApprovalCount > 0}
+                      <span
+                        class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
+                        aria-hidden="true"
+                      >
+                        {pendingApprovalCount}
+                      </span>
+                    {/if}
+                    <span class="sr-only">{anchorWaitingTitle}</span>
+                  </span>
+                {:else if anchorWorkingStatus.phase !== 'idle'}
+                  {#if isAnchorActive}
+                    <span
+                      class="flex shrink-0 items-center"
+                      title={anchorWorkingStatus.label}
+                      data-testid="workspace-tab-anchor-status"
+                    >
+                      <WorkingIndicator
+                        status={anchorWorkingStatus}
+                        variant="dot"
+                        size="xs"
+                        title={anchorWorkingStatus.label}
+                        class="md:hidden"
+                      />
+                      <span class="sr-only md:hidden">{anchorWorkingStatus.label}</span>
+                      <span class="hidden items-center gap-1.5 md:inline-flex">
+                        <span class="h-3 w-px shrink-0 bg-base-content/12" aria-hidden="true"
+                        ></span>
+                        <WorkingIndicator
+                          status={anchorWorkingStatus}
+                          variant="inline"
+                          size="xs"
+                          showElapsed={true}
+                          class="max-w-[155px] shrink"
+                        />
+                      </span>
+                    </span>
+                  {:else}
+                    <span
+                      class="flex shrink-0 items-center"
+                      title={anchorWorkingStatus.label}
+                      data-testid="workspace-tab-anchor-status"
+                    >
+                      <WorkingIndicator
+                        status={anchorWorkingStatus}
+                        variant="dot"
+                        size="xs"
+                        title={anchorWorkingStatus.label}
+                      />
+                      <span class="sr-only">{anchorWorkingStatus.label}</span>
+                    </span>
+                  {/if}
+                {/if}
+              </button>
+
+              {#if isAnchorActive && bot}
+                <button
+                  type="button"
+                  onclick={() => uiStore.openEditBotModal(bot.id)}
+                  class="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content"
+                  title="Edit @{bot.slug}"
+                  aria-label="Edit Bot"
+                >
+                  <Pencil class="h-3 w-3" />
+                </button>
+              {:else if isAnchorActive && isChannel}
+                <button
+                  type="button"
+                  onclick={() => uiStore.setInspectorTab('details')}
+                  class="mr-1 hidden h-6 items-center rounded-lg px-1.5 text-[11px] text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content md:inline-flex"
+                  title="Channel Details"
+                >
+                  Details
+                </button>
+              {/if}
+            </div>
+          {:else if standaloneRoot}
+            {@const rootStatus = sessionWorkingStatus(standaloneRoot)}
             <button
               type="button"
               role="tab"
               aria-selected={isAnchorActive}
               onclick={activateAnchor}
               data-testid="workspace-tab-anchor"
-              class="flex items-center gap-1.5 py-1.5 pl-2.5 text-left text-[13px] font-medium whitespace-nowrap {isAnchorActive &&
-              bot
-                ? 'pr-1.5'
-                : isAnchorActive && isChannel
-                  ? 'pr-2.5 md:pr-1.5'
-                  : 'pr-2.5'}"
-              title={anchorTitle}
+              class="inline-flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors {isAnchorActive
+                ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
+                : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
+              title={rootStatus.isActive
+                ? `${standaloneRoot.title} — ${rootStatus.label}`
+                : standaloneRoot.title}
             >
-              {#if isChannel && conversation}
-                <Hash class="h-3.5 w-3.5 shrink-0 opacity-60" />
-                <span class="max-w-[140px] truncate">{conversation.title}</span>
-                {#if isAnchorActive && memberCount > 0}
-                  <span class="font-mono-tabular hidden text-[10.5px] text-base-content/40 sm:inline">
-                    {memberCount}
-                  </span>
-                {/if}
-              {:else if bot}
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  seed={bot.id}
-                  status={botDisplayStatus}
-                  size="xs"
-                />
-                <span class="max-w-[140px] truncate">{bot.name}</span>
-              {:else if conversation}
-                <span class="max-w-[140px] truncate">{conversation.title}</span>
-              {/if}
-
-              {#if isAnchorWaitingApproval}
-                <span
-                  class="flex shrink-0 items-center gap-1"
-                  title={anchorWaitingTitle}
-                  data-testid="workspace-tab-anchor-status"
-                >
-                  <WorkingIndicator
-                    phase="waiting_approval"
-                    variant="dot"
-                    size="xs"
-                    title={anchorWaitingTitle}
-                  />
-                  {#if pendingApprovalCount > 0}
-                    <span
-                      class="font-mono-tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-[9.5px] font-semibold text-warning"
-                      aria-hidden="true"
-                    >
-                      {pendingApprovalCount}
-                    </span>
-                  {/if}
-                  <span class="sr-only">{anchorWaitingTitle}</span>
-                </span>
-              {:else if anchorWorkingStatus.phase !== 'idle'}
-                {#if isAnchorActive}
-                  <span
-                    class="flex shrink-0 items-center"
-                    title={anchorWorkingStatus.label}
-                    data-testid="workspace-tab-anchor-status"
-                  >
-                    <WorkingIndicator
-                      status={anchorWorkingStatus}
-                      variant="dot"
-                      size="xs"
-                      title={anchorWorkingStatus.label}
-                      class="md:hidden"
-                    />
-                    <span class="sr-only md:hidden">{anchorWorkingStatus.label}</span>
-                    <span class="hidden items-center gap-1.5 md:inline-flex">
-                      <span
-                        class="h-3 w-px shrink-0 bg-base-content/12"
-                        aria-hidden="true"
-                      ></span>
-                      <WorkingIndicator
-                        status={anchorWorkingStatus}
-                        variant="inline"
-                        size="xs"
-                        showElapsed={true}
-                        class="max-w-[155px] shrink"
-                      />
-                    </span>
-                  </span>
-                {:else}
-                  <span
-                    class="flex shrink-0 items-center"
-                    title={anchorWorkingStatus.label}
-                    data-testid="workspace-tab-anchor-status"
-                  >
-                    <WorkingIndicator
-                      status={anchorWorkingStatus}
-                      variant="dot"
-                      size="xs"
-                      title={anchorWorkingStatus.label}
-                    />
-                    <span class="sr-only">{anchorWorkingStatus.label}</span>
-                  </span>
-                {/if}
-              {/if}
+              <WorkingIndicator status={rootStatus} variant="dot" size="xs" />
+              <span class="truncate">{standaloneRoot.title}</span>
             </button>
+          {/if}
 
-            {#if isAnchorActive && bot}
-              <button
-                type="button"
-                onclick={() => uiStore.openEditBotModal(bot.id)}
-                class="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content"
-                title="Edit @{bot.slug}"
-                aria-label="Edit Bot"
-              >
-                <Pencil class="h-3 w-3" />
-              </button>
-            {:else if isAnchorActive && isChannel}
-              <button
-                type="button"
-                onclick={() => uiStore.setInspectorTab('details')}
-                class="mr-1 hidden h-6 items-center rounded-lg px-1.5 text-[11px] text-base-content/45 transition-colors hover:bg-base-300/75 hover:text-base-content md:inline-flex"
-                title="Channel Details"
-              >
-                Details
-              </button>
-            {/if}
-          </div>
-        {:else if standaloneRoot}
-          {@const rootStatus = sessionWorkingStatus(standaloneRoot)}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isAnchorActive}
-            onclick={activateAnchor}
-            data-testid="workspace-tab-anchor"
-            class="inline-flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors {isAnchorActive
-              ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
-              : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
-            title={rootStatus.isActive ? `${standaloneRoot.title} — ${rootStatus.label}` : standaloneRoot.title}
-          >
-            <WorkingIndicator status={rootStatus} variant="dot" size="xs" />
-            <span class="truncate">{standaloneRoot.title}</span>
-          </button>
-        {/if}
-
-        <!-- Opened Agent Working-Set Tabs -->
-        {#each openSessions as tabSession (tabSession.id)}
-          {@const tabActive =
-            uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === tabSession.id}
-          {@const tabStatus = sessionWorkingStatus(tabSession)}
-          <div
-            class="group inline-flex max-w-[210px] shrink-0 items-center rounded-xl transition-colors {tabActive
-              ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
-              : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
-            data-testid="workspace-session-tab"
-            data-session-id={tabSession.id}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tabActive}
-              onclick={() => activateSessionTab(tabSession)}
-              onauxclick={(e) => handleTabAuxClick(e, tabSession.id)}
-              class="flex min-w-0 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left text-[12.5px] font-medium whitespace-nowrap"
-              title={tabStatus.isActive ? `${tabSession.title} — ${tabStatus.label}` : tabSession.title}
-            >
-              <WorkingIndicator status={tabStatus} variant="dot" size="xs" />
-              <span class="truncate">{tabSession.title}</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => closeTab(tabSession.id)}
-              aria-label="Close {tabSession.title} tab"
-              title="Close tab (Agent keeps running)"
-              data-testid="workspace-session-tab-close"
-              class="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-base-content/45 transition-opacity hover:bg-base-300/80 hover:text-base-content {tabActive
-                ? 'opacity-80 hover:opacity-100'
-                : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100 hover:opacity-100'}"
-            >
-              <X class="h-3 w-3" />
-            </button>
-          </div>
-        {/each}
-      </div>
-
-      <!-- + Agent Tab Picker Popover (outside overflow-x-auto so dropdown never clips) -->
-      {#if (isConversationMode && conversation) || standaloneRoot}
-        <div class="titlebar-no-drag relative shrink-0">
-          <button
-            bind:this={pickerTriggerEl}
-            type="button"
-            onclick={togglePicker}
-            aria-haspopup="dialog"
-            aria-expanded={pickerOpen}
-            data-testid="workspace-tab-new"
-            class="flex h-7 w-7 items-center justify-center rounded-lg transition-colors {pickerOpen ||
-            isNewTabActive
-              ? 'bg-base-200/95 text-base-content ring-1 ring-base-content/8'
-              : 'text-base-content/45 hover:bg-base-200/75 hover:text-base-content'}"
-            title={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
-            aria-label={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
-          >
-            <Plus class="h-3.5 w-3.5" />
-          </button>
-
-          {#if pickerOpen}
+          <!-- Opened Agent Working-Set Tabs -->
+          {#each openSessions as tabSession (tabSession.id)}
+            {@const tabActive =
+              uiStore.activeView === 'code_session' &&
+              uiStore.selectedCodeSessionId === tabSession.id}
+            {@const tabStatus = sessionWorkingStatus(tabSession)}
             <div
-              bind:this={pickerPanelEl}
-              role="dialog"
-              aria-label="Search Agents"
-              data-testid="workspace-tab-picker"
-              class="floating-panel absolute top-full z-50 mt-1.5 w-72 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/98 shadow-lg backdrop-blur-md {pickerAlignRight
-                ? 'right-0'
-                : 'left-0'}"
+              class="group inline-flex max-w-[210px] shrink-0 items-center rounded-xl transition-colors {tabActive
+                ? 'bg-base-200/95 text-base-content shadow-xs ring-1 ring-base-content/8'
+                : 'text-base-content/60 hover:bg-base-200/65 hover:text-base-content'}"
+              data-testid="workspace-session-tab"
+              data-session-id={tabSession.id}
             >
-              <div class="flex items-center gap-2 border-b border-base-content/8 px-3 py-2">
-                <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
-                <input
-                  bind:this={pickerInputEl}
-                  bind:value={pickerQuery}
-                  onkeydown={handlePickerKeydown}
-                  type="text"
-                  placeholder="Search agents"
-                  aria-label="Search agents"
-                  class="min-w-0 flex-1 bg-transparent text-[12.5px] text-base-content placeholder:text-base-content/40 focus:outline-none"
-                />
-              </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tabActive}
+                onclick={() => activateSessionTab(tabSession)}
+                onauxclick={(e) => handleTabAuxClick(e, tabSession.id)}
+                class="flex min-w-0 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left text-[12.5px] font-medium whitespace-nowrap"
+                title={tabStatus.isActive
+                  ? `${tabSession.title} — ${tabStatus.label}`
+                  : tabSession.title}
+              >
+                <WorkingIndicator status={tabStatus} variant="dot" size="xs" />
+                <span class="truncate">{tabSession.title}</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => closeTab(tabSession.id)}
+                aria-label="Close {tabSession.title} tab"
+                title="Close tab (Agent keeps running)"
+                data-testid="workspace-session-tab-close"
+                class="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-base-content/45 transition-opacity hover:bg-base-300/80 hover:text-base-content {tabActive
+                  ? 'opacity-80 hover:opacity-100'
+                  : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100 hover:opacity-100'}"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+          {/each}
+        </div>
 
-              <div class="max-h-60 overflow-y-auto p-1.5">
-                {#if pickerItems.length > 0}
-                  <div class="px-2 pt-1 pb-1 text-[10.5px] font-medium text-base-content/45">
-                    Agents
-                  </div>
-                  {#each pickerItems as row (row.session.id)}
-                    {@const tabOpen = openTabSet.has(row.session.id)}
-                    {@const pickerStatus = sessionWorkingStatus(row.session)}
+        <!-- + Agent Tab Picker Popover (outside overflow-x-auto so dropdown never clips) -->
+        {#if (isConversationMode && conversation) || standaloneRoot}
+          <div class="titlebar-no-drag relative shrink-0">
+            <button
+              bind:this={pickerTriggerEl}
+              type="button"
+              onclick={togglePicker}
+              aria-haspopup="dialog"
+              aria-expanded={pickerOpen}
+              data-testid="workspace-tab-new"
+              class="flex h-7 w-7 items-center justify-center rounded-lg transition-colors {pickerOpen ||
+              isNewTabActive
+                ? 'bg-base-200/95 text-base-content ring-1 ring-base-content/8'
+                : 'text-base-content/45 hover:bg-base-200/75 hover:text-base-content'}"
+              title={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
+              aria-label={isConversationMode ? 'Open or create Agent tab' : 'Open Agent tab'}
+            >
+              <Plus class="h-3.5 w-3.5" />
+            </button>
+
+            {#if pickerOpen}
+              <div
+                bind:this={pickerPanelEl}
+                role="dialog"
+                aria-label="Search Agents"
+                data-testid="workspace-tab-picker"
+                class="floating-panel absolute top-full z-50 mt-1.5 w-72 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/98 shadow-lg backdrop-blur-md {pickerAlignRight
+                  ? 'right-0'
+                  : 'left-0'}"
+              >
+                <div class="flex items-center gap-2 border-b border-base-content/8 px-3 py-2">
+                  <Search class="h-3.5 w-3.5 shrink-0 text-base-content/40" />
+                  <input
+                    bind:this={pickerInputEl}
+                    bind:value={pickerQuery}
+                    onkeydown={handlePickerKeydown}
+                    type="text"
+                    placeholder="Search agents"
+                    aria-label="Search agents"
+                    class="min-w-0 flex-1 bg-transparent text-[12.5px] text-base-content placeholder:text-base-content/40 focus:outline-none"
+                  />
+                </div>
+
+                <div class="max-h-60 overflow-y-auto p-1.5">
+                  {#if pickerItems.length > 0}
+                    <div class="px-2 pt-1 pb-1 text-[10.5px] font-medium text-base-content/45">
+                      Agents
+                    </div>
+                    {#each pickerItems as row (row.session.id)}
+                      {@const tabOpen = openTabSet.has(row.session.id)}
+                      {@const pickerStatus = sessionWorkingStatus(row.session)}
+                      <button
+                        type="button"
+                        onclick={() => activateSessionTab(row.session)}
+                        data-testid="workspace-tab-picker-row"
+                        data-session-id={row.session.id}
+                        class="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12.5px] text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
+                      >
+                        <WorkingIndicator status={pickerStatus} variant="dot" size="xs" />
+                        <span class="min-w-0 flex-1 truncate">{row.session.title}</span>
+                        {#if tabOpen}
+                          <span
+                            class="rounded bg-base-300/90 px-1 py-0.5 text-[9.5px] text-base-content/55"
+                          >
+                            Tab
+                          </span>
+                        {/if}
+                        <span class="font-mono-tabular shrink-0 text-[10.5px] text-base-content/40">
+                          {formatRelativeAge(row.session.updatedAt)}
+                        </span>
+                      </button>
+                    {/each}
+                  {:else if pickerQuery.trim()}
+                    <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
+                      No Agents match "{pickerQuery.trim()}"
+                    </div>
+                  {:else}
+                    <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
+                      No active child Agents yet
+                    </div>
+                  {/if}
+                </div>
+
+                {#if isConversationMode}
+                  <div class="border-t border-base-content/8 p-1.5">
                     <button
                       type="button"
-                      onclick={() => activateSessionTab(row.session)}
-                      data-testid="workspace-tab-picker-row"
-                      data-session-id={row.session.id}
-                      class="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12.5px] text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
+                      onclick={openNewAgentTab}
+                      data-testid="workspace-tab-picker-new"
+                      class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
                     >
-                      <WorkingIndicator status={pickerStatus} variant="dot" size="xs" />
-                      <span class="min-w-0 flex-1 truncate">{row.session.title}</span>
-                      {#if tabOpen}
-                        <span class="rounded bg-base-300/90 px-1 py-0.5 text-[9.5px] text-base-content/55">
-                          Tab
-                        </span>
-                      {/if}
-                      <span class="font-mono-tabular shrink-0 text-[10.5px] text-base-content/40">
-                        {formatRelativeAge(row.session.updatedAt)}
-                      </span>
+                      <Plus class="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span>New Agent</span>
                     </button>
-                  {/each}
-                {:else if pickerQuery.trim()}
-                  <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
-                    No Agents match "{pickerQuery.trim()}"
-                  </div>
-                {:else}
-                  <div class="px-2.5 py-3 text-center text-[12px] text-base-content/45">
-                    No active child Agents yet
                   </div>
                 {/if}
               </div>
-
-              {#if isConversationMode}
-                <div class="border-t border-base-content/8 p-1.5">
-                  <button
-                    type="button"
-                    onclick={openNewAgentTab}
-                    data-testid="workspace-tab-picker-new"
-                    class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-base-content/85 transition-colors hover:bg-base-300/75 hover:text-base-content"
-                  >
-                    <Plus class="h-3.5 w-3.5 shrink-0 opacity-75" />
-                    <span>New Agent</span>
-                  </button>
-                </div>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
+            {/if}
+          </div>
+        {/if}
       </div>
 
       <!-- Persistent Agents Pill for the Conversation or Standalone Root Agent -->

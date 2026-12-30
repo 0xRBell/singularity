@@ -63,7 +63,10 @@ function getEffectiveOverlapPolicy(routine: Routine): RoutineOverlapPolicy {
   return routine.overlapPolicy ?? 'skip';
 }
 
-function resolveRuntimeCommand(runtime: 'node' | 'python' | 'shell', scriptPath: string): {
+function resolveRuntimeCommand(
+  runtime: 'node' | 'python' | 'shell',
+  scriptPath: string,
+): {
   command: string;
   args: string[];
 } {
@@ -142,9 +145,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
     try {
       parsed = JSON.parse(lastLine);
     } catch {
-      throw new Error(
-        `Pre-check script stdout is not valid JSON: ${lastLine.slice(0, 200)}`,
-      );
+      throw new Error(`Pre-check script stdout is not valid JSON: ${lastLine.slice(0, 200)}`);
     }
   }
 
@@ -154,9 +155,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
     Array.isArray(parsed) ||
     typeof (parsed as { wake?: unknown }).wake !== 'boolean'
   ) {
-    throw new Error(
-      'Pre-check script JSON must be an object containing boolean "wake" field',
-    );
+    throw new Error('Pre-check script JSON must be an object containing boolean "wake" field');
   }
 
   const rec = parsed as { wake: boolean; payload?: unknown };
@@ -165,6 +164,7 @@ function parsePreCheckStdout(stdout: string): { wake: boolean; payload?: unknown
 
 export class RoutineEngine {
   private readonly activeByRoutine = new Map<string, ActiveRunControl>();
+  private readonly drainingByRoutine = new Map<string, Promise<void>>();
   private readonly queueByRoutine = new Map<string, QueuedTriggerEntry[]>();
   private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly appInternalRoot: string;
@@ -180,7 +180,7 @@ export class RoutineEngine {
   }
 
   public isRunning(routineId: string): boolean {
-    return this.activeByRoutine.has(routineId);
+    return this.activeByRoutine.has(routineId) || this.drainingByRoutine.has(routineId);
   }
 
   public getQueuedCount(routineId: string): number {
@@ -190,8 +190,16 @@ export class RoutineEngine {
   public async waitForRoutineIdle(routineId: string): Promise<void> {
     while (true) {
       const active = this.activeByRoutine.get(routineId);
-      if (!active) return;
-      await active.settled.catch(() => undefined);
+      if (active) {
+        await active.settled.catch(() => undefined);
+        continue;
+      }
+      const draining = this.drainingByRoutine.get(routineId);
+      if (draining) {
+        await draining.catch(() => undefined);
+        continue;
+      }
+      return;
     }
   }
 
@@ -203,6 +211,10 @@ export class RoutineEngine {
     this.retryTimers.clear();
     this.queueByRoutine.clear();
 
+    const drainingRuns = Array.from(this.drainingByRoutine.values());
+    if (drainingRuns.length > 0) {
+      await Promise.allSettled(drainingRuns);
+    }
     const activeRuns = Array.from(this.activeByRoutine.values());
     await Promise.allSettled(activeRuns.map((run) => run.cancel()));
     await Promise.allSettled(activeRuns.map((run) => run.settled));
@@ -222,7 +234,8 @@ export class RoutineEngine {
       throw new Error('RoutineEngine is closed');
     }
 
-    const latestRoutine = (await this.options.storage.repos.routines.getById(routine.id)) ?? routine;
+    const latestRoutine =
+      (await this.options.storage.repos.routines.getById(routine.id)) ?? routine;
     const overlapPolicy = getEffectiveOverlapPolicy(latestRoutine);
     const now = new Date().toISOString();
 
@@ -291,9 +304,7 @@ export class RoutineEngine {
 
         if (opts?.awaitCompletion) {
           await this.waitForRoutineIdle(latestRoutine.id);
-          return (
-            (await this.options.storage.repos.routines.getRunById(queuedRun.id)) ?? queuedRun
-          );
+          return (await this.options.storage.repos.routines.getRunById(queuedRun.id)) ?? queuedRun;
         }
         return queuedRun;
       }
@@ -376,7 +387,7 @@ export class RoutineEngine {
 
   private drainQueue(routineId: string): void {
     if (this.closed) return;
-    if (this.activeByRoutine.has(routineId)) return;
+    if (this.activeByRoutine.has(routineId) || this.drainingByRoutine.has(routineId)) return;
     const queue = this.queueByRoutine.get(routineId);
     const next = queue?.shift();
     if (queue && queue.length === 0) {
@@ -384,9 +395,11 @@ export class RoutineEngine {
     }
     if (!next) return;
 
-    void (async () => {
+    const drainPromise = (async () => {
+      if (this.closed) return;
       const latestRoutine =
         (await this.options.storage.repos.routines.getById(routineId)) ?? next.routine;
+      if (this.closed) return;
       const now = new Date().toISOString();
       const updatedRoutine: Routine = {
         ...latestRoutine,
@@ -394,13 +407,20 @@ export class RoutineEngine {
         updatedAt: now,
       };
       await this.options.storage.repos.routines.upsert(updatedRoutine);
+      if (this.closed) return;
       const startedRun: RoutineRun = {
         ...next.initialRun,
         startedAt: now,
       };
       await this.persistAndBroadcastRun(startedRun, updatedRoutine);
+      if (this.closed) return;
       void this.startActiveRun(updatedRoutine, startedRun, next.triggerPayload);
-    })();
+    })().finally(() => {
+      if (this.drainingByRoutine.get(routineId) === drainPromise) {
+        this.drainingByRoutine.delete(routineId);
+      }
+    });
+    this.drainingByRoutine.set(routineId, drainPromise);
   }
 
   private async executeRunWithRetries(
@@ -495,10 +515,7 @@ export class RoutineEngine {
 
         // Failed attempt — retry if attempts remain
         if (attempt <= maxRetries && !control.cancelled && !this.closed) {
-          const delayMs = Math.min(
-            backoffBaseMs * Math.pow(2, attempt - 1),
-            maxBackoffMs,
-          );
+          const delayMs = Math.min(backoffBaseMs * Math.pow(2, attempt - 1), maxBackoffMs);
           currentRun = {
             ...currentRun,
             attempt,
@@ -536,10 +553,7 @@ export class RoutineEngine {
         }
 
         if (attempt <= maxRetries) {
-          const delayMs = Math.min(
-            backoffBaseMs * Math.pow(2, attempt - 1),
-            maxBackoffMs,
-          );
+          const delayMs = Math.min(backoffBaseMs * Math.pow(2, attempt - 1), maxBackoffMs);
           currentRun = {
             ...currentRun,
             attempt,
@@ -662,13 +676,10 @@ export class RoutineEngine {
         }),
       );
 
-      const effectivePayload =
-        preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
+      const effectivePayload = preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
       const sessionMode = routine.target.sessionMode ?? 'fresh';
-      const defaultRecentContext =
-        routine.target.destination.kind === 'run_log' ? 0 : 3;
-      const recentContextMessages =
-        routine.target.recentContextMessages ?? defaultRecentContext;
+      const defaultRecentContext = routine.target.destination.kind === 'run_log' ? 0 : 3;
+      const recentContextMessages = routine.target.recentContextMessages ?? defaultRecentContext;
 
       const handle = await this.options.orchestrator.triggerRoutineBotTurn({
         workspaceId: routine.workspaceId,
@@ -769,14 +780,11 @@ export class RoutineEngine {
     });
 
     try {
-      const effectivePayload =
-        preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
+      const effectivePayload = preCheckPayload !== undefined ? preCheckPayload : triggerPayload;
       const res = await this.fetchImpl(url, {
         method: routine.target.method,
         headers:
-          routine.target.method === 'POST'
-            ? { 'content-type': 'application/json' }
-            : undefined,
+          routine.target.method === 'POST' ? { 'content-type': 'application/json' } : undefined,
         body:
           routine.target.method === 'POST'
             ? JSON.stringify({
@@ -805,9 +813,7 @@ export class RoutineEngine {
       return {
         status: 'failed',
         run: mutableRun,
-        error: this.redactText(
-          err instanceof Error ? err.message : 'Service HTTP request failed',
-        ),
+        error: this.redactText(err instanceof Error ? err.message : 'Service HTTP request failed'),
       };
     } finally {
       clearTimeout(timeoutTimer);
@@ -855,9 +861,7 @@ export class RoutineEngine {
       botHomeDir: sharedDir,
       botPrivateDir: path.join(sharedDir, '.routine-scratch'),
       otherBotHomes: allBots.map((b) => path.join(realWsRoot, 'bots', b.slug)),
-      otherBotPrivateDirs: allBots.map((b) =>
-        path.join(realWsRoot, 'bots', b.slug, 'private'),
-      ),
+      otherBotPrivateDirs: allBots.map((b) => path.join(realWsRoot, 'bots', b.slug, 'private')),
       sharedDir,
       extraReadWritePaths: [],
     };
@@ -901,8 +905,7 @@ export class RoutineEngine {
     }
 
     const { command, args } = resolveRuntimeCommand(preCheck.runtime, resolvedScript);
-    const isolator =
-      this.options.isolator ?? createExecutionIsolator(ws.isolationGlobalEnabled);
+    const isolator = this.options.isolator ?? createExecutionIsolator(ws.isolationGlobalEnabled);
     const wrapped = isolator.wrapSpawn(command, args, policy);
 
     const stdinPayload = JSON.stringify({

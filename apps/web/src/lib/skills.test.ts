@@ -98,9 +98,9 @@ describe('segmentComposerSkills', () => {
     expect(segmentComposerSkills('see /missing next', skills)).toEqual([
       { kind: 'text', text: 'see /missing next' },
     ]);
-    expect(segmentComposerSkills('/pr-review', skills, { excludeStart: 0, excludeEnd: 10 })).toEqual([
-      { kind: 'text', text: '/pr-review' },
-    ]);
+    expect(
+      segmentComposerSkills('/pr-review', skills, { excludeStart: 0, excludeEnd: 10 }),
+    ).toEqual([{ kind: 'text', text: '/pr-review' }]);
   });
 
   it('hit-tests the token and the boundary just after it', () => {

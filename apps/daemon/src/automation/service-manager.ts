@@ -148,7 +148,13 @@ export class ServiceManager {
           await this.startService(workspaceId, service.id);
         } catch (err) {
           const msg = this.redactText(err instanceof Error ? err.message : String(err));
-          this.appendLog(service.workspaceId, service.id, service.slug, 'system', `Autostart failed: ${msg}`);
+          this.appendLog(
+            service.workspaceId,
+            service.id,
+            service.slug,
+            'system',
+            `Autostart failed: ${msg}`,
+          );
         }
       }
     }
@@ -281,12 +287,8 @@ export class ServiceManager {
       await fs.writeFile(manifestAbsPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
       relManifestPath = path.relative(realWsRoot, manifestAbsPath).split(path.sep).join('/');
     } else {
-      const targetRel =
-        input.manifestPath ?? `services/${input.slug}/service.json`;
-      const manifestAbsPath = assertPathWithin(
-        servicesRoot,
-        path.resolve(realWsRoot, targetRel),
-      );
+      const targetRel = input.manifestPath ?? `services/${input.slug}/service.json`;
+      const manifestAbsPath = assertPathWithin(servicesRoot, path.resolve(realWsRoot, targetRel));
       let raw: string;
       try {
         raw = await fs.readFile(manifestAbsPath, 'utf8');
@@ -304,10 +306,7 @@ export class ServiceManager {
       relManifestPath = path.relative(realWsRoot, manifestAbsPath).split(path.sep).join('/');
     }
 
-    const existing = await this.options.storage.repos.services.getBySlug(
-      workspaceId,
-      manifest.id,
-    );
+    const existing = await this.options.storage.repos.services.getBySlug(workspaceId, manifest.id);
     if (existing) {
       throw makeHttpError(`Service with slug "${manifest.id}" already exists`, 409);
     }
@@ -403,11 +402,7 @@ export class ServiceManager {
     return { service: saved, manifest };
   }
 
-  public async deleteService(
-    workspaceId: string,
-    id: string,
-    actor: ActorRef,
-  ): Promise<boolean> {
+  public async deleteService(workspaceId: string, id: string, actor: ActorRef): Promise<boolean> {
     const existing = await this.options.storage.repos.services.getById(id);
     if (!existing || existing.workspaceId !== workspaceId) {
       return false;
@@ -450,9 +445,7 @@ export class ServiceManager {
 
     const manifest = await this.readManifestRequired(workspaceId, existing.manifestPath);
     const assignedPort =
-      manifest.portMode === 'auto'
-        ? await this.allocatePort(workspaceId, existing)
-        : null;
+      manifest.portMode === 'auto' ? await this.allocatePort(workspaceId, existing) : null;
 
     const now = new Date().toISOString();
     const startingRecord: ServiceRecord = {
@@ -709,9 +702,7 @@ export class ServiceManager {
       id,
       workspaceId: m.workspaceId,
     }));
-    await Promise.allSettled(
-      ids.map(({ workspaceId, id }) => this.stopService(workspaceId, id)),
-    );
+    await Promise.allSettled(ids.map(({ workspaceId, id }) => this.stopService(workspaceId, id)));
     this.eventTokens.clear();
   }
 
@@ -893,9 +884,7 @@ export class ServiceManager {
     const nowMs = Date.now();
     const policy = managed.manifest.restartPolicy;
     managed.crashTimestamps.push(nowMs);
-    managed.crashTimestamps = managed.crashTimestamps.filter(
-      (ts) => nowMs - ts <= policy.windowMs,
-    );
+    managed.crashTimestamps = managed.crashTimestamps.filter((ts) => nowMs - ts <= policy.windowMs);
 
     const crashesInWindow = managed.crashTimestamps.length;
     const nextRestartCount = latest.restartCount + 1;
@@ -1070,8 +1059,7 @@ export class ServiceManager {
   }
 
   private flushStreamRemainder(managed: ManagedProcess, stream: 'stdout' | 'stderr'): void {
-    const remainder =
-      stream === 'stdout' ? managed.stdoutRemainder : managed.stderrRemainder;
+    const remainder = stream === 'stdout' ? managed.stdoutRemainder : managed.stderrRemainder;
     if (!remainder) return;
     if (stream === 'stdout') {
       managed.stdoutRemainder = '';
@@ -1128,9 +1116,7 @@ export class ServiceManager {
   private async allocatePort(workspaceId: string, service: ServiceRecord): Promise<number> {
     const all = await this.options.storage.repos.services.list(workspaceId);
     const usedByOthers = new Set<number>(
-      all
-        .filter((s) => s.id !== service.id && s.assignedPort !== null)
-        .map((s) => s.assignedPort!),
+      all.filter((s) => s.id !== service.id && s.assignedPort !== null).map((s) => s.assignedPort!),
     );
 
     if (

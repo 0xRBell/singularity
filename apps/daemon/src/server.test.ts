@@ -143,9 +143,7 @@ function waitForWsEvent(
       } else if (Date.now() - start > timeoutMs) {
         clearInterval(timer);
         reject(
-          new Error(
-            `Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`,
-          ),
+          new Error(`Timed out waiting for WS event; got: ${events.map((e) => e.type).join(', ')}`),
         );
       }
     }, 15);
@@ -241,7 +239,8 @@ describe('Daemon Control Plane API', () => {
     const app = createDaemonApp({ port: 0, storage, auth: new LocalTokenAuthStrategy(token) });
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const init = await app.request('/api/v1/system/initialize', {
-      method: 'POST', headers,
+      method: 'POST',
+      headers,
       body: JSON.stringify({ name: 'Delete test', rootPath: path.join(tempDir, 'workspace') }),
     });
     expect(init.status).toBe(200);
@@ -257,11 +256,16 @@ describe('Daemon Control Plane API', () => {
     const nested = await create({ kind: 'thread', parentConversationId: thread.id });
     await storage.repos.conversations.upsert({ ...nested, archivedAt: nested.updatedAt });
     const direct = await storage.repos.conversations.upsert({
-      ...channel, id: 'keep-direct', kind: 'direct_chat', title: 'Keep Direct Chat',
+      ...channel,
+      id: 'keep-direct',
+      kind: 'direct_chat',
+      title: 'Keep Direct Chat',
     });
     const send = async (conversationId: string) => {
       const res = await app.request(`${base}/${conversationId}/messages`, {
-        method: 'POST', headers, body: JSON.stringify({ contentMd: 'deletecheck' }),
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contentMd: 'deletecheck' }),
       });
       expect(res.status).toBe(201);
       return ((await res.json()) as { userMessage: Message }).userMessage;
@@ -289,8 +293,9 @@ describe('Daemon Control Plane API', () => {
     expect(await storage.repos.messages.getById(activeMessage.id)).toBeNull();
     expect(await storage.repos.conversations.getById(direct.id)).not.toBeNull();
     const listed = await app.request(`${base}?kind=channel`, { headers });
-    expect(((await listed.json()) as { conversations: Conversation[] }).conversations.map((c) => c.id))
-      .toEqual([sibling.id]);
+    expect(
+      ((await listed.json()) as { conversations: Conversation[] }).conversations.map((c) => c.id),
+    ).toEqual([sibling.id]);
     const hits = await storage.repos.messages.search(channel.workspaceId, 'deletecheck');
     expect(hits.map((hit) => hit.messageId)).toEqual([keptMessage.id]);
   });
@@ -477,22 +482,16 @@ describe('Daemon Control Plane API', () => {
     const { ws, events } = await connectWs(wsUrl, token);
 
     // 5. Send message -> streaming + inline approval
-    const sendRes = await fetch(
-      `${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ contentMd: 'Check files' }),
-      },
-    );
+    const sendRes = await fetch(`${runningDaemon.url}/api/v1/conversations/${conv.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ contentMd: 'Check files' }),
+    });
     expect(sendRes.status).toBe(201);
     const sendBody = (await sendRes.json()) as { queued: boolean; turnId: string };
     expect(sendBody.queued).toBe(false);
 
-    const approvalCreatedEvent = await waitForWsEvent(
-      events,
-      (e) => e.type === 'approval.created',
-    );
+    const approvalCreatedEvent = await waitForWsEvent(events, (e) => e.type === 'approval.created');
     const approvalPayload = approvalCreatedEvent.payload as { approval: Approval };
     expect(approvalPayload.approval.status).toBe('pending');
 
@@ -717,9 +716,7 @@ describe('Daemon Control Plane API', () => {
 
     const failEv = await waitForWsEvent(
       events,
-      (e) =>
-        e.type === 'turn.failed' &&
-        (e.payload as { turnId: string }).turnId === t3Res.turnId,
+      (e) => e.type === 'turn.failed' && (e.payload as { turnId: string }).turnId === t3Res.turnId,
     );
     expect((failEv.payload as { error: string }).error).toBe('Upstream 503');
     const failedMsg = await storage.repos.messages.getById(t3Res.assistantMessage.id);
@@ -746,9 +743,7 @@ describe('Daemon Control Plane API', () => {
 
     await waitForWsEvent(
       events,
-      (e) =>
-        e.type === 'turn.completed' &&
-        (e.payload as { turnId: string }).turnId === q2.turnId,
+      (e) => e.type === 'turn.completed' && (e.payload as { turnId: string }).turnId === q2.turnId,
     );
 
     // 5. Session Handoff: switch to Profile B -> emits session.handoff & sends context pack
@@ -1175,11 +1170,14 @@ describe('Daemon Control Plane API', () => {
     });
     expect(badSshPatch.status).toBe(400);
 
-    const badRelativePatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ providerDirs: ['relative/dir'] }),
-    });
+    const badRelativePatch = await fetch(
+      `${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ providerDirs: ['relative/dir'] }),
+      },
+    );
     expect(badRelativePatch.status).toBe(400);
 
     const okDirsPatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
@@ -1193,11 +1191,14 @@ describe('Daemon Control Plane API', () => {
       '/tmp/alt-gemini',
     ]);
 
-    const resetDirsPatch = await fetch(`${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ providerDirs: null }),
-    });
+    const resetDirsPatch = await fetch(
+      `${runningDaemon.url}/api/v1/providers/profiles/${profA.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ providerDirs: null }),
+      },
+    );
     expect(resetDirsPatch.status).toBe(200);
     expect(((await resetDirsPatch.json()) as ProviderProfile).providerDirs).toBeNull();
 
@@ -1259,9 +1260,7 @@ describe('Daemon Control Plane API', () => {
     expect(msg1.providerProfileId).toBe(profA.id);
     expect(msg1.model).toBe('gemini-2.5-flash');
     expect(msg1.reasoningLevel).toBe('high');
-    expect(msg1.contentMd).toBe(
-      'driver=agy;model=gemini-2.5-flash;reasoning=high;spMode=append',
-    );
+    expect(msg1.contentMd).toBe('driver=agy;model=gemini-2.5-flash;reasoning=high;spMode=append');
     expect(spawnLog[0]?.systemPromptText).toContain('UNIQUE_APP_BASE_PROMPT_SENTINEL');
     expect(spawnLog[0]?.systemPromptText).toContain('BOT_SPECIFIC_INSTRUCTIONS');
 

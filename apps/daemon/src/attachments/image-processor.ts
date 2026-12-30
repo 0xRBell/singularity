@@ -19,12 +19,19 @@ export class UnsupportedImageProcessor implements ImageProcessor {
     throw new Error('HEIC conversion is unavailable on this host');
   }
 
-  async resizeForDelivery(input: Buffer, mimeType: string): Promise<{ bytes: Buffer; mimeType: string }> {
+  async resizeForDelivery(
+    input: Buffer,
+    mimeType: string,
+  ): Promise<{ bytes: Buffer; mimeType: string }> {
     return { bytes: input, mimeType };
   }
 }
 
-async function withTempFile(bytes: Buffer, ext: string, fn: (filePath: string) => Promise<void>): Promise<void> {
+async function withTempFile(
+  bytes: Buffer,
+  ext: string,
+  fn: (filePath: string) => Promise<void>,
+): Promise<void> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'singularity-att-'));
   const filePath = path.join(dir, `image.${ext}`);
   try {
@@ -40,7 +47,14 @@ export class SipsImageProcessor implements ImageProcessor {
     let output: Buffer | null = null;
     await withTempFile(input, 'heic', async (inputPath) => {
       const outputPath = `${inputPath}.jpg`;
-      await execFileAsync('/usr/bin/sips', ['-s', 'format', 'jpeg', inputPath, '--out', outputPath]);
+      await execFileAsync('/usr/bin/sips', [
+        '-s',
+        'format',
+        'jpeg',
+        inputPath,
+        '--out',
+        outputPath,
+      ]);
       output = await fs.readFile(outputPath);
     });
     if (!output) {
@@ -105,7 +119,10 @@ export function createDefaultImageProcessor(): ImageProcessor {
 }
 
 export function readImageSize(buf: Buffer): { width: number; height: number } | null {
-  if (buf.length >= 24 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+  if (
+    buf.length >= 24 &&
+    buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
   if (buf.length >= 10 && buf[0] === 0xff && buf[1] === 0xd8) {
@@ -120,7 +137,11 @@ export function readImageSize(buf: Buffer): { width: number; height: number } | 
       offset += 2 + length;
     }
   }
-  if (buf.length >= 10 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')) {
+  if (
+    buf.length >= 10 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buf.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
     return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
   }
   return null;

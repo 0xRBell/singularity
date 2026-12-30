@@ -8,11 +8,7 @@ import type {
   ServiceRecord,
   UpdateServiceInput,
 } from '../api/types';
-import {
-  applyServiceWsEvent,
-  mergeServiceLogTail,
-  upsertServiceInList,
-} from './automation-events';
+import { applyServiceWsEvent, mergeServiceLogTail, upsertServiceInList } from './automation-events';
 
 class ServicesStore {
   services = $state<ServiceRecord[]>([]);

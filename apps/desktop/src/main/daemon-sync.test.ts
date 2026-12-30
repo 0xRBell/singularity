@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  DaemonSyncClient,
-  type MainWebSocketLike,
-} from './daemon-sync';
+import { DaemonSyncClient, type MainWebSocketLike } from './daemon-sync';
 import type { TrayStateSnapshot } from './tray-model';
 
 interface FakeWs extends MainWebSocketLike {
@@ -223,7 +220,12 @@ describe('DaemonSyncClient', () => {
 
   it('executes stopAll() via POST /api/v1/system/stop-all with Authorization Bearer', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      jsonResponse({ ok: true, cancelledCount: 3, stoppedBotTurns: 2, stoppedCodeSessionTurns: 1 }),
+      jsonResponse({
+        ok: true,
+        cancelledCount: 3,
+        stoppedBotTurns: 2,
+        stoppedCodeSessionTurns: 1,
+      }),
     );
 
     const client = new DaemonSyncClient({
