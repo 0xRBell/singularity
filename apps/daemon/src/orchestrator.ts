@@ -2287,8 +2287,14 @@ export class TurnOrchestrator {
         `Your working directory is bots/${bot.slug}/memory/. You may ONLY read and write files inside bots/${bot.slug}/memory/.`,
         'Instructions:',
         '- Read MEMORY.md (and relevant topic files in memory/) if present.',
-        '- Extract ONLY durable decisions, user preferences, architectural facts, and active priorities from the conversation segment below.',
-        '- Overwrite/update MEMORY.md (keep it concise and under 6,000 characters) and topic files in place. NEVER append duplicate entries or routine chatter.',
+        '- Extract ONLY salience-gated durable notes from the conversation segment below:',
+        '  - Semantic Memory: durable facts, user preferences, architectural/domain invariants → MEMORY.md Semantic section and/or semantic/<topic>.md.',
+        '  - Procedural Memory: reusable how-tos, verification steps, recurring pitfalls, tool-usage patterns → procedural/<topic>.md.',
+        '  - Episodic Memory: significant dated decisions or lessons → episodic/YYYY-MM-DD-<slug>.md.',
+        '  - Working Priorities: current goals that must survive rotation, not a chat recap.',
+        '- Salience gate: write a note only when it will still matter after this conversation ends. If the segment is only chatter, status, or implementation trivia, NOOP and leave memory unchanged.',
+        '- Do NOT store chat summaries, Pull Request changelogs, CSS tokens, stale status snapshots, raw transcripts, or Session Handoff tails as durable memory. Those belong to Working Memory / Cold archive, not MEMORY.md.',
+        '- Overwrite/update MEMORY.md (keep it concise and under 6,000 characters) and typed topic files in place. NEVER append duplicate entries or routine chatter.',
         '- Do not attempt shell commands, external tools, or file access outside memory/.',
         '',
         '<conversation_segment>',
@@ -6124,7 +6130,7 @@ export class TurnOrchestrator {
     }
     const memoryBudgetPressure =
       pressureReasons.length > 0
-        ? `Memory budget pressure (${pressureReasons.join('; ')}): consolidate and prune MEMORY.md in place, and move stale notes to memory/archive/.`
+        ? `Memory budget pressure (${pressureReasons.join('; ')}): consolidate MEMORY.md in place, classify Warm notes into semantic/, procedural/, or episodic/, and move stale notes to memory/archive/.`
         : null;
 
     return {

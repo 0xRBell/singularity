@@ -25,6 +25,7 @@ import {
   MAX_MEMORY_INDEX_FILES,
   type TurnOrchestrator,
 } from '../orchestrator.js';
+import { EPISODIC_DECAY_DAYS, formatGardenFileList } from '../bot-memory.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import type { WsHub } from '../ws-hub.js';
 import { parseCronExpression, validateTimezone, type ParsedCronExpression } from './cron.js';
@@ -40,6 +41,38 @@ const MAX_SUMMARY_CHARS = 500;
 const MAX_SCAN_DEPTH = 4;
 const MAX_SCAN_FILES = 1_000;
 const HANDOFF_ARCHIVE_FILE_RE = /^handoff-.*\.md$/i;
+
+export function buildMemoryGardenPrompt(input: { botSlug: string; activeFiles: string[] }): string {
+  const grouped = formatGardenFileList(input.activeFiles);
+  return [
+    `You are performing a scheduled Memory Gardening pass for @${input.botSlug}.`,
+    `Your working directory is bots/${input.botSlug}/memory/. You may ONLY read and write files inside bots/${input.botSlug}/memory/.`,
+    '',
+    `Active memory files (${input.activeFiles.length}):`,
+    ...(grouped.length > 0 ? grouped : input.activeFiles.map((f) => `- ${f}`)),
+    '',
+    'Cognitive memory types:',
+    '- Semantic Memory: durable facts, user preferences, architectural/domain invariants. Store as memory/semantic/<topic>.md.',
+    '- Procedural Memory: how-to workflows, verification steps, recurring pitfalls, tool-usage patterns. Store as memory/procedural/<topic>.md.',
+    '- Episodic Memory: significant dated events, decisions, and lessons. Store as memory/episodic/YYYY-MM-DD-<slug>.md.',
+    '- Working Memory (live chat, Session Handoff tails, handoff-*.md transcripts) is NOT durable memory. Never copy it into MEMORY.md.',
+    '',
+    'Instructions:',
+    '1. Review MEMORY.md and the active topic files. Classify unclassified notes into semantic/, procedural/, or episodic/ when the type is clear. Leave a file unclassified only when the type is genuinely mixed or unclear.',
+    '2. Apply ADD / UPDATE / SUPERSEDE / NOOP. Consolidate duplicates into one canonical note. Overwrite superseded facts in place. Move completed, stale, superseded, chat-summary, Pull Request changelog, CSS-token, and stale-status residue to bots/' +
+      input.botSlug +
+      '/memory/archive/ (never hard-delete valuable history).',
+    `3. Decay Episodic Memory: archive episodic notes older than ${EPISODIC_DECAY_DAYS} days unless they still bind a current decision. Before archiving, promote any reusable lesson into Procedural Memory or any still-true fact into Semantic Memory.`,
+    '4. Rewrite MEMORY.md as a Hot index with recommended sections Semantic, Procedural, Working Priorities, and Topic Index. Keep only durable pointers and standing rules. Strip chat summaries, Pull Request changelogs, CSS tokens, and stale status snapshots.',
+    `5. Keep MEMORY.md concise and well under ${MAX_MEMORY_INDEX_CHARS.toLocaleString()} characters, and keep active topic files <= ${MAX_MEMORY_INDEX_FILES}.`,
+    '6. Salience gate: durable memory keeps only notes that will still matter after the current conversation ends. If a candidate is chatter, NOOP.',
+    '7. Do NOT run shell commands, external MCP tools, or access private/, shared/, or any path outside bots/' +
+      input.botSlug +
+      '/memory/.',
+    '8. If a contradiction has a clear winner, UPDATE or SUPERSEDE. If genuine unresolved contradictions remain, DO NOT silently guess. List them at the end of your response under a `CONTRADICTIONS:` heading with one bullet (`- ...`) per contradiction. If there are none, omit that heading.',
+    '9. Provide a concise 1-2 sentence summary of what you classified, updated, promoted, or archived.',
+  ].join('\n');
+}
 
 export class MemoryGardenConflictError extends Error {
   public readonly statusCode = 409;
@@ -887,25 +920,10 @@ export class MemoryGardener {
       const activeFileList = Array.from(beforeSnapshot.activeHashes.keys()).sort((a, b) =>
         a.localeCompare(b),
       );
-      const gardenPrompt = [
-        `You are performing a scheduled Memory Gardening pass for @${bot.slug}.`,
-        `Your working directory is bots/${bot.slug}/memory/. You may ONLY read and write files inside bots/${bot.slug}/memory/.`,
-        '',
-        `Active memory files (${activeFileList.length}):`,
-        ...activeFileList.map((f) => `- ${f}`),
-        '',
-        'Instructions:',
-        '1. Review MEMORY.md and the active topic files in bots/' + bot.slug + '/memory/.',
-        '2. Consolidate duplicates, remove or update superseded facts in place, and move completed or stale items to bots/' +
-          bot.slug +
-          '/memory/archive/ (never hard-delete valuable history).',
-        `3. Keep MEMORY.md concise and well under ${MAX_MEMORY_INDEX_CHARS.toLocaleString()} characters, and keep active topic files <= ${MAX_MEMORY_INDEX_FILES}.`,
-        '4. Do NOT run shell commands, external MCP tools, or access private/, shared/, or any path outside bots/' +
-          bot.slug +
-          '/memory/.',
-        '5. If genuine unresolved contradictions remain between standing rules or decisions, DO NOT silently guess. List them at the end of your response under a `CONTRADICTIONS:` heading with one bullet (`- ...`) per contradiction. If there are none, omit that heading.',
-        '6. Provide a concise 1-2 sentence summary of what you updated or archived.',
-      ].join('\n');
+      const gardenPrompt = buildMemoryGardenPrompt({
+        botSlug: bot.slug,
+        activeFiles: activeFileList,
+      });
 
       const isolationPolicy: IsolationPolicy = {
         workspaceRoot: ws.rootPath,

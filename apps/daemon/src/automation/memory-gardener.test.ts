@@ -29,6 +29,7 @@ import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import { startDaemonServer, type RunningDaemon } from '../server.js';
 import { WsHub } from '../ws-hub.js';
 import {
+  buildMemoryGardenPrompt,
   computeLastCronRunMs,
   MemoryGardenConflictError,
   MemoryGardener,
@@ -213,6 +214,24 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('0. gardening prompt classifies cognitive types, decays episodic notes, and forbids chat-summary residue', () => {
+    const prompt = buildMemoryGardenPrompt({
+      botSlug: 'maya',
+      activeFiles: ['MEMORY.md', 'legacy.md', 'semantic/preferences.md'],
+    });
+    expect(prompt).toContain('Semantic Memory');
+    expect(prompt).toContain('Procedural Memory');
+    expect(prompt).toContain('Episodic Memory');
+    expect(prompt).toContain('Working Memory');
+    expect(prompt).toContain('semantic/preferences.md');
+    expect(prompt).toContain('Unclassified Warm files');
+    expect(prompt).toContain('older than 90 days');
+    expect(prompt).toContain('Pull Request changelog');
+    expect(prompt).toContain('CSS-token');
+    expect(prompt).toContain('Salience gate');
+    expect(prompt).toContain('CONTRADICTIONS:');
+  });
+
   it('1. short-circuits with status skipped and zero driver spawns when memory/ has no active files', async () => {
     // Only an archive file and a handoff file exist — should still count as 0 active files
     const memDir = path.join(workspaceRoot, 'bots', bot.slug, 'memory');
@@ -259,8 +278,10 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
 
     const permissionResults: Record<string, PermissionResolution['decision']> = {};
 
+    let gardenPrompt = '';
     const scripted = createScriptedGardenDriver({
-      onPrompt: async ({ turnId, params, requestPermission, emitDelta, emitCompleted }) => {
+      onPrompt: async ({ text, turnId, params, requestPermission, emitDelta, emitCompleted }) => {
+        gardenPrompt = text;
         const makeReq = (
           id: string,
           category: PermissionRequest['category'],
@@ -357,6 +378,8 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
       externalMcp: 'deny',
     });
 
+    expect(gardenPrompt).toContain('Semantic Memory');
+    expect(gardenPrompt).toContain('archive episodic notes older than 90 days');
     expect(run.status).toBe('completed');
     expect(run.filesUpdated).toBe(1);
     expect(run.filesArchived).toBe(1);
@@ -616,6 +639,16 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
     });
     expect(putTopic.status).toBe(200);
 
+    const putSemantic = await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory/file`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        path: 'semantic/preferences.md',
+        content: '# Preferences\n- Prefers TypeScript\n',
+      }),
+    });
+    expect(putSemantic.status).toBe(200);
+
     // PUT > 256 KB rejected with 413
     const putTooLarge = await fetch(`${daemon.url}/api/v1/bots/${bot.id}/memory/file`, {
       method: 'PUT',
@@ -630,7 +663,11 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
     const overview = BotMemoryOverviewSchema.parse(await getOverview.json());
     expect(overview.indexPath).toBe('MEMORY.md');
     expect(overview.indexContent).toContain('Prefers TypeScript');
-    expect(overview.activeFiles).toEqual(['MEMORY.md', 'topics/deploy.md']);
+    expect(overview.activeFiles).toEqual([
+      'MEMORY.md',
+      'semantic/preferences.md',
+      'topics/deploy.md',
+    ]);
     expect(overview.activeFiles).not.toContain('escape-link.md');
     expect(overview.budgetPressure).toBe(false);
 

@@ -106,6 +106,22 @@ _Avoid_: Provider switch, context transfer
 The intentional transition of a **Bot**'s **Direct Chat**, **Channel**, or **Thread** off an aging **Session** onto a fresh **Session**, optionally distilling durable facts into the **Bot**'s memory and archiving the older transcript first.
 _Avoid_: Context wipe, chat clear, hard reset, thread restart
 
+**Working Memory**:
+The ephemeral context a **Bot** needs for the current **Session**, including the live conversation and the bounded **Session Handoff** tail after rotation.
+_Avoid_: Scratchpad, chat dump, transcript memory
+
+**Semantic Memory**:
+A **Bot**'s durable facts, user preferences, and architectural or domain invariants that remain true across conversations.
+_Avoid_: Knowledge base, wiki, standing notes
+
+**Procedural Memory**:
+A **Bot**'s durable how-to workflows, verification steps, recurring pitfalls, and tool-usage patterns.
+_Avoid_: Playbook dump, prompt template, SOP file
+
+**Episodic Memory**:
+A **Bot**'s dated record of a significant event, decision, or lesson, kept with temporal grounding and eligible for decay into Cold archive.
+_Avoid_: Chat summary, Pull Request changelog, transcript, status snapshot
+
 ### Extensions
 
 **User Layer**:
@@ -135,7 +151,7 @@ A scheduled or event-driven trigger that runs a deterministic check or wakes a *
 _Avoid_: Job, automation, cron task
 
 **Memory Gardening**:
-A scheduled or on-demand maintenance pass over a **Bot**'s memory files that consolidates duplicates, archives completed or stale items, enforces Hot memory budgets, and surfaces unresolved contradictions to the human.
+A scheduled or on-demand maintenance pass over a **Bot**'s memory files that consolidates duplicates, classifies notes into **Semantic Memory**, **Procedural Memory**, and **Episodic Memory**, archives completed, stale, or decayed items, enforces Hot memory budgets, and surfaces unresolved contradictions to the human.
 _Avoid_: Memory cleanup, GC, memory compaction, cache purge
 
 **Service**:

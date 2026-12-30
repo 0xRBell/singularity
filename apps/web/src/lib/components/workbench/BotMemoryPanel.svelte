@@ -15,6 +15,12 @@
     X,
   } from '@lucide/svelte';
   import { daemonClient } from '$lib/api/client';
+  import {
+    BOT_MEMORY_KIND_COPY,
+    groupActiveBotMemoryFiles,
+    typedMemoryPath,
+    type WritableBotMemoryKind,
+  } from '$lib/bot-memory';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -52,6 +58,7 @@
   // New topic file state
   let creatingTopic = $state(false);
   let newTopicName = $state('');
+  let newTopicKind = $state<WritableBotMemoryKind>('semantic');
   let createTopicError = $state<string | null>(null);
   let submittingTopic = $state(false);
 
@@ -76,7 +83,22 @@
   let isArchiveSelected = $derived(selectedPath.startsWith('archive/'));
   let isIndexSelected = $derived(selectedPath === 'MEMORY.md');
   let isDirty = $derived(!isArchiveSelected && editorContent !== savedContent);
-  let topicFiles = $derived((overview?.activeFiles ?? []).filter((f) => f !== 'MEMORY.md'));
+  let groupedTopicFiles = $derived(groupActiveBotMemoryFiles(overview?.activeFiles ?? []));
+  let topicFiles = $derived([
+    ...groupedTopicFiles.semantic,
+    ...groupedTopicFiles.procedural,
+    ...groupedTopicFiles.episodic,
+    ...groupedTopicFiles.unclassified,
+  ]);
+  let topicGroups: Array<{
+    kind: WritableBotMemoryKind;
+    files: string[];
+  }> = $derived([
+    { kind: 'semantic', files: groupedTopicFiles.semantic },
+    { kind: 'procedural', files: groupedTopicFiles.procedural },
+    { kind: 'episodic', files: groupedTopicFiles.episodic },
+    { kind: 'unclassified', files: groupedTopicFiles.unclassified },
+  ]);
   let archiveFiles = $derived(overview?.archiveFiles ?? []);
   let indexPct = $derived.by(() => {
     if (!overview || overview.indexMaxChars <= 0) return 0;
@@ -210,28 +232,26 @@
       return;
     }
     if (raw.includes('..') || raw.startsWith('archive/')) {
-      createTopicError = 'Topic files must live directly under memory/ (not archive/ or ..).';
+      createTopicError = 'Topic files must stay under memory/ (not archive/ or ..).';
       return;
     }
-    if (!raw.toLowerCase().endsWith('.md')) {
-      raw = `${raw}.md`;
-    }
+    const typedPath = typedMemoryPath(newTopicKind, raw);
 
     submittingTopic = true;
     try {
-      const title = raw
+      const title = typedPath
         .replace(/\.md$/i, '')
         .split(/[/_-]+/)
         .filter(Boolean)
         .map((part) => part[0]!.toUpperCase() + part.slice(1))
         .join(' ');
       const starter = `# ${title || 'Topic Notes'}\n\n`;
-      await daemonClient.putBotMemoryFile(bot.id, { path: raw, content: starter });
+      await daemonClient.putBotMemoryFile(bot.id, { path: typedPath, content: starter });
       newTopicName = '';
       creatingTopic = false;
       const updated = await daemonClient.getBotMemory(bot.id, { includeArchive: true });
       overview = updated;
-      await openMemoryFile(raw);
+      await openMemoryFile(typedPath);
     } catch (err) {
       createTopicError = err instanceof Error ? err.message : 'Failed to create topic file';
     } finally {
@@ -452,8 +472,8 @@
 
       {#if overview.budgetPressure}
         <p class="mt-2.5 text-[11.5px] leading-relaxed text-warning">
-          Hot memory is nearing its cap. Consolidate stale notes into topic files, archive old
-          topics, or run Memory Gardening now.
+          Hot memory is nearing its cap. Consolidate stale notes into Semantic, Procedural, or
+          Episodic files, archive old topics, or run Memory Gardening now.
         </p>
       {/if}
     {/if}
@@ -467,6 +487,11 @@
         <p class="font-mono-tabular text-[11px] text-base-content/45">
           bots/{bot.slug}/memory/
         </p>
+        <p class="mt-1 text-[11.5px] leading-relaxed text-base-content/55">
+          Semantic notes keep durable facts and preferences. Procedural notes keep how-tos and
+          pitfalls. Episodic notes keep dated decisions and lessons. Working chat context stays in
+          the Session, not in these files.
+        </p>
       </div>
       <Button
         variant="secondary"
@@ -477,7 +502,7 @@
         }}
       >
         <Plus class="h-3 w-3" />
-        New Topic
+        New Note
       </Button>
     </div>
 
@@ -486,10 +511,23 @@
         class="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-base-content/8 bg-base-200/60 p-2.5"
         onsubmit={handleCreateTopic}
       >
+        <select
+          bind:value={newTopicKind}
+          disabled={submittingTopic}
+          class="select select-xs h-8 rounded-lg bg-base-100 text-[12px]"
+          aria-label="Memory type"
+        >
+          <option value="semantic">Semantic</option>
+          <option value="procedural">Procedural</option>
+          <option value="episodic">Episodic</option>
+          <option value="unclassified">Unclassified</option>
+        </select>
         <input
           type="text"
           bind:value={newTopicName}
-          placeholder="e.g. preferences.md or projects/alpha.md"
+          placeholder={newTopicKind === 'episodic'
+            ? 'e.g. 2026-12-30-decision.md'
+            : 'e.g. preferences.md'}
           disabled={submittingTopic}
           class="input input-xs font-mono-tabular h-8 min-w-[180px] flex-1 rounded-lg bg-base-100 text-[12px]"
         />
@@ -539,28 +577,36 @@
           </span>
         </button>
 
-        <!-- Active topic files -->
+        <!-- Active typed Warm files -->
         {#if topicFiles.length > 0}
-          <div
-            class="mt-1.5 px-2 text-[10px] font-semibold tracking-wider text-base-content/40 uppercase"
-          >
-            Topics ({topicFiles.length})
-          </div>
-          {#each topicFiles as relPath (relPath)}
-            <button
-              type="button"
-              onclick={() => void openMemoryFile(relPath)}
-              class="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors {selectedPath ===
-              relPath
-                ? 'bg-primary/12 font-medium text-base-content ring-1 ring-primary/25'
-                : 'text-base-content/70 hover:bg-base-200 hover:text-base-content'}"
-            >
-              <FileText class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
-              <span class="font-mono-tabular truncate">{relPath}</span>
-            </button>
+          {#each topicGroups as group (group.kind)}
+            {#if group.files.length > 0}
+              <div
+                class="mt-1.5 px-2 text-[10px] font-semibold tracking-wider text-base-content/40 uppercase"
+                data-testid="memory-group-{group.kind}"
+                title={BOT_MEMORY_KIND_COPY[group.kind].hint}
+              >
+                {BOT_MEMORY_KIND_COPY[group.kind].label} ({group.files.length})
+              </div>
+              {#each group.files as relPath (relPath)}
+                <button
+                  type="button"
+                  onclick={() => void openMemoryFile(relPath)}
+                  class="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors {selectedPath ===
+                  relPath
+                    ? 'bg-primary/12 font-medium text-base-content ring-1 ring-primary/25'
+                    : 'text-base-content/70 hover:bg-base-200 hover:text-base-content'}"
+                >
+                  <FileText class="h-3.5 w-3.5 shrink-0 text-base-content/45" />
+                  <span class="font-mono-tabular truncate">{relPath}</span>
+                </button>
+              {/each}
+            {/if}
           {/each}
         {:else if overview}
-          <p class="px-2 py-1.5 text-[11px] text-base-content/45">No topic files yet.</p>
+          <p class="px-2 py-1.5 text-[11px] text-base-content/45">
+            No Semantic, Procedural, or Episodic notes yet.
+          </p>
         {/if}
 
         <!-- Collapsible read-only archive/ -->
@@ -688,8 +734,8 @@
             rows="10"
             data-testid="memory-file-editor"
             placeholder={isIndexSelected
-              ? '# MEMORY.md\n\nConcise durable facts, active priorities, and pointers to topic files...'
-              : 'Write Markdown notes...'}
+              ? '# MEMORY.md\n\n## Semantic\n## Procedural\n## Working Priorities\n## Topic Index\n'
+              : 'Write a durable Semantic, Procedural, or Episodic note...'}
             class="textarea font-mono-tabular min-h-[200px] w-full flex-1 resize-y rounded-xl bg-base-100 text-[12px] leading-relaxed {isArchiveSelected
               ? 'opacity-80'
               : ''}"></textarea>
@@ -722,8 +768,9 @@
           {/if}
         </div>
         <p class="mt-0.5 text-[11.5px] text-base-content/55">
-          Sandboxed pass over <span class="font-mono-tabular">memory/</span> that deduplicates notes,
-          archives stale topics, and flags contradictions.
+          Sandboxed pass over <span class="font-mono-tabular">memory/</span> that classifies Semantic,
+          Procedural, and Episodic notes, decays old episodes, archives chat-summary residue, and flags
+          contradictions.
         </p>
       </div>
       <Button

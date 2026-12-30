@@ -5,7 +5,7 @@ Singularity actively prevents **Bot** context rot by defaulting **Routines** to 
 ## Considered Options
 
 - **Rely on provider auto-compaction and manual `/compact` only**: Preserves a single continuous provider **Session** indefinitely, causing semantic drift, rising prompt latency/cost, and vendor-dependent summary loss when `session/load` resumes multi-week threads.
-- **Hardcode fixed state filenames (`PRIORITIES.md`, `DECISIONS.md`, `PREFERENCES.md`)**: Imposes a one-size-fits-all layout that does not fit every **Bot** role; keeping `MEMORY.md` as the single capped Hot index with freeform Warm topic files (`memory/<topic>.md`) and overwrite-in-place rules stays flexible while enforcing bounded Hot context.
+- **Hardcode fixed state filenames (`PRIORITIES.md`, `DECISIONS.md`, `PREFERENCES.md`)**: Imposes a one-size-fits-all layout that does not fit every **Bot** role; keeping `MEMORY.md` as the single capped Hot index with Warm topic files and overwrite-in-place rules stays flexible while enforcing bounded Hot context. ADR-0024 later classified those Warm files as **Semantic Memory**, **Procedural Memory**, and **Episodic Memory** without requiring fixed filenames.
 - **Hard-delete pruned memory entries during Memory Gardening**: Risks irreversible loss of useful historical context; moving stale/completed items into a Cold `memory/archive/` directory keeps Hot/Warm tiers lean while remaining inspectable and searchable on demand.
 - **Singularity-owned Session Rotation, distillation, and sandboxed Memory Gardening (chosen)**: Keeps **Bot** state portable across **Provider Profiles** (ADR-0002), transparent on the local filesystem (ADR-0003), and resilient to distillation failures by failing open onto deterministic **Session Handoff**.
 
