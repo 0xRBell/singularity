@@ -187,7 +187,7 @@
         subtitle: 'Start a shared multi-Bot discussion space',
         iconKind: 'new_channel',
         run: () => {
-          uiStore.newChannelModalOpen = true;
+          uiStore.openNewChannelModal();
         },
       },
     ];
@@ -281,7 +281,7 @@
         label: 'Open Routines',
         subtitle: `${routinesStore.enabledCount} enabled background trigger${routinesStore.enabledCount === 1 ? '' : 's'}`,
         iconKind: 'routines',
-        run: () => uiStore.setView('routines'),
+        run: () => uiStore.openRoutines(),
       },
       {
         id: 'action:view-services',
@@ -318,7 +318,7 @@
         label: 'Open Providers',
         subtitle: 'Configure Drivers, Provider Profiles, and CLI authentication',
         iconKind: 'provider',
-        run: () => uiStore.setView('providers'),
+        run: () => uiStore.openProviders(),
       },
       {
         id: 'action:view-usage',
@@ -334,7 +334,7 @@
         label: 'Open Settings',
         subtitle: 'Workspace defaults, daemon lifecycle, and Execution Isolator',
         iconKind: 'settings',
-        run: () => uiStore.setView('settings'),
+        run: () => uiStore.openSettings(),
       },
       {
         id: 'action:toggle-theme',

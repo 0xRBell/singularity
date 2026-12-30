@@ -59,9 +59,9 @@
   );
 
   let settingsMenuActive = $derived(
-    uiStore.activeView === 'settings' ||
+    uiStore.workbenchModal === 'settings' ||
+      uiStore.workbenchModal === 'providers' ||
       uiStore.activeView === 'plugins' ||
-      uiStore.activeView === 'providers' ||
       uiStore.activeView === 'usage' ||
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
@@ -368,7 +368,7 @@
               role="menuitem"
               onclick={() => {
                 createMenuOpen = false;
-                uiStore.newChannelModalOpen = true;
+                uiStore.openNewChannelModal();
               }}
               class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-base-content/80 transition-colors hover:bg-base-300/70 hover:text-base-content"
             >
@@ -562,7 +562,7 @@
   >
     <button
       type="button"
-      onclick={() => uiStore.setView('settings')}
+      onclick={() => uiStore.openSettings()}
       class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-base-300/50"
       title="{workspaceStore.workspace?.name ?? 'Singularity'} · {uiStore.wsState === 'connected'
         ? 'Local Online'
@@ -579,8 +579,8 @@
     <div class="flex shrink-0 items-center gap-0.5">
       <button
         type="button"
-        onclick={() => uiStore.setView('routines')}
-        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
+        onclick={() => uiStore.openRoutines()}
+        class="flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.workbenchModal ===
         'routines'
           ? 'bg-base-300 text-base-content'
           : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
@@ -655,9 +655,9 @@
               role="menuitem"
               onclick={() => {
                 settingsMenuOpen = false;
-                uiStore.setView('providers');
+                uiStore.openProviders();
               }}
-              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.workbenchModal ===
               'providers'
                 ? 'bg-base-300/90 font-medium text-base-content'
                 : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
@@ -703,9 +703,9 @@
               role="menuitem"
               onclick={() => {
                 settingsMenuOpen = false;
-                uiStore.setView('settings');
+                uiStore.openSettings();
               }}
-              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.workbenchModal ===
               'settings'
                 ? 'bg-base-300/90 font-medium text-base-content'
                 : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"

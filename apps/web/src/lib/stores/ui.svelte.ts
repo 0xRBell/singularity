@@ -23,6 +23,7 @@ import {
 export type { ReturnContext };
 export type DaemonConnectionState = 'connecting' | 'locked' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
+export type WorkbenchModal = 'settings' | 'routines' | 'providers';
 
 export interface ConversationModelSelection {
   providerProfileId: string;
@@ -93,6 +94,7 @@ class UiStore {
   editingBotId = $state<string | null>(null);
   editingBotInitialTab = $state<'general' | 'memory'>('general');
   newChannelModalOpen = $state(false);
+  workbenchModal = $state<WorkbenchModal | null>(null);
   settingsFocusSection = $state<'mcp' | null>(null);
   globalError = $state<string | null>(null);
 
@@ -236,15 +238,56 @@ class UiStore {
   }
 
   openNewBotModal(): void {
+    this.closeWorkbenchModal();
+    this.newChannelModalOpen = false;
+    this.commandPaletteOpen = false;
     this.editingBotId = null;
     this.editingBotInitialTab = 'general';
     this.newBotModalOpen = true;
   }
 
   openEditBotModal(botId: string, tab: 'general' | 'memory' = 'general'): void {
+    this.closeWorkbenchModal();
+    this.newChannelModalOpen = false;
+    this.commandPaletteOpen = false;
     this.editingBotId = botId;
     this.editingBotInitialTab = tab;
     this.newBotModalOpen = true;
+  }
+
+  openNewChannelModal(): void {
+    this.closeWorkbenchModal();
+    this.closeBotModal();
+    this.commandPaletteOpen = false;
+    this.newChannelModalOpen = true;
+  }
+
+  openWorkbenchModal(modal: WorkbenchModal): void {
+    this.closeBotModal();
+    this.newChannelModalOpen = false;
+    this.commandPaletteOpen = false;
+    this.workbenchModal = modal;
+    if (modal !== 'settings') {
+      this.settingsFocusSection = null;
+    }
+  }
+
+  closeWorkbenchModal(): void {
+    this.workbenchModal = null;
+    this.settingsFocusSection = null;
+  }
+
+  openSettings(): void {
+    this.settingsFocusSection = null;
+    this.openWorkbenchModal('settings');
+  }
+
+  openRoutines(): void {
+    this.openWorkbenchModal('routines');
+  }
+
+  openProviders(): void {
+    this.openWorkbenchModal('providers');
   }
 
   closeBotModal(): void {
@@ -267,6 +310,7 @@ class UiStore {
   }
 
   selectBotChat(botId: string, conversationId: string | null): void {
+    this.closeWorkbenchModal();
     const switching =
       this.selectedBotId !== botId ||
       (this.selectedConversationId !== null &&
@@ -287,6 +331,7 @@ class UiStore {
   }
 
   selectChannel(conversationId: string): void {
+    this.closeWorkbenchModal();
     const switching =
       this.selectedConversationId !== conversationId ||
       this.selectedBotId !== null ||
@@ -336,6 +381,7 @@ class UiStore {
         this.expandProject(opts.projectId);
       }
     }
+    this.closeWorkbenchModal();
     this.activeView = 'code_session';
     this.returnContext = null;
     this.returnInspectorState = null;
@@ -369,6 +415,7 @@ class UiStore {
         };
       }
     }
+    this.closeWorkbenchModal();
     this.activeTabContextKey = key;
     this.selectedCodeSessionId = targetCodeSessionId;
     if (projectId !== undefined) {
@@ -392,6 +439,7 @@ class UiStore {
   }
 
   activateConversationTab(): void {
+    this.closeWorkbenchModal();
     this.activeView = 'chat';
     this.selectedCodeSessionId = null;
     this.returnContext = null;
@@ -435,6 +483,7 @@ class UiStore {
   }
 
   openNewCodeSessionFromTabStrip(contextKey: string, projectId?: string | null): void {
+    this.closeWorkbenchModal();
     this.activeTabContextKey = contextKey;
     this.activeView = 'new_code_session';
     this.selectedCodeSessionId = null;
@@ -463,6 +512,7 @@ class UiStore {
     projectId?: string | null,
     options?: SelectCodeSessionOptions,
   ): void {
+    this.closeWorkbenchModal();
     this.selectedCodeSessionId = codeSessionId;
     if (projectId !== undefined) {
       this.selectedProjectId = projectId;
@@ -499,6 +549,7 @@ class UiStore {
   }
 
   openNewCodeSession(projectId?: string | null): void {
+    this.closeWorkbenchModal();
     this.activeTabContextKey = null;
     this.activeView = 'new_code_session';
     this.selectedCodeSessionId = null;
@@ -510,6 +561,7 @@ class UiStore {
   }
 
   navigateBackFromCodeSession(): ReturnContext | null {
+    this.closeWorkbenchModal();
     const ctx = this.returnContext;
     const savedInspector = this.returnInspectorState;
     this.returnContext = null;
@@ -649,6 +701,7 @@ class UiStore {
   }
 
   setView(view: MainView): void {
+    this.closeWorkbenchModal();
     this.activeView = view;
     if (view !== 'code_session' && view !== 'new_code_session' && view !== 'chat') {
       this.activeTabContextKey = null;
@@ -657,19 +710,16 @@ class UiStore {
       this.returnContext = null;
       this.returnInspectorState = null;
     }
-    if (view !== 'settings') {
-      this.settingsFocusSection = null;
-    }
   }
 
   openSettingsSection(section: 'mcp'): void {
     this.settingsFocusSection = section;
-    this.setView('settings');
+    this.openWorkbenchModal('settings');
   }
 
   openRoutine(routineId?: string): void {
     if (routineId) this.selectedRoutineId = routineId;
-    this.setView('routines');
+    this.openWorkbenchModal('routines');
   }
 
   openService(serviceId?: string): void {

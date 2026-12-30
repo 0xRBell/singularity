@@ -78,7 +78,10 @@
   );
 
   let modalOpen = $derived(
-    uiStore.commandPaletteOpen || uiStore.newBotModalOpen || uiStore.newChannelModalOpen,
+    uiStore.commandPaletteOpen ||
+      uiStore.newBotModalOpen ||
+      uiStore.newChannelModalOpen ||
+      Boolean(uiStore.workbenchModal),
   );
 
   let desktopActive = $derived(

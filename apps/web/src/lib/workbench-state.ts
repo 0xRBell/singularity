@@ -21,12 +21,9 @@ export type MainView =
   | 'new_code_session'
   | 'approvals'
   | 'harnesses'
-  | 'routines'
   | 'services'
   | 'plugins'
-  | 'providers'
-  | 'usage'
-  | 'settings';
+  | 'usage';
 
 export type InspectorTab = 'sessions' | 'details' | 'thread' | 'files';
 
