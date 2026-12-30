@@ -1365,17 +1365,39 @@ describe('ApprovalGate', () => {
     await gate.cancelForCodeSession('cs_reason');
     await Promise.all([safePerm, unsafePerm]);
 
-    // singularty-code-git MCP tools self-gate inside the daemon (no double prompt in code_default)
-    for (const toolName of ['push_worktree_branch', 'singularity-code-git__open_pull_request']) {
+    // singularity-code-git MCP tools self-gate inside the daemon (no double prompt in code_default/code_loose)
+    for (const toolName of [
+      'fetch_worktree',
+      'singularity-code-git__fetch_worktree',
+      'pull_worktree_branch',
+      'singularity-code-git__pull_worktree_branch',
+      'push_worktree_branch',
+      'singularity-code-git__open_pull_request',
+    ]) {
+      for (const autonomyPolicy of ['code_default', 'code_loose'] as const) {
+        expect(
+          evaluateCodeSessionPolicy({
+            ...baseCtx,
+            autonomyPolicy,
+            category: 'mcp_tool',
+            payload: { toolName },
+          }),
+        ).toEqual({ outcome: 'allow', forceAsk: false });
+      }
       expect(
         evaluateCodeSessionPolicy({
           ...baseCtx,
           autonomyPolicy: 'code_default',
           category: 'mcp_tool',
-          payload: { toolName },
+          payload: { toolName, outsideWorkspace: true },
         }),
-      ).toEqual({ outcome: 'allow', forceAsk: false });
+      ).toMatchObject({ outcome: 'ask', forceAsk: true });
     }
+
+    // git pull targeting a read-only worktree still requires approval in code_loose
+    expect(
+      inspectCodeLooseShellCommand(`git -C ${readOnlyWt} pull --ff-only origin main`, baseCtx),
+    ).toMatchObject({ allowed: false, forceAsk: true });
   });
 
   it('allows read-only access to readOnlyExtraPaths (e.g. ~/.agents) while still gating writes and hard denies', async () => {

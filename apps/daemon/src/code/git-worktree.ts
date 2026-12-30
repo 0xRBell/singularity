@@ -151,6 +151,71 @@ export interface RepoIdentity {
   repo: string;
 }
 
+export interface FetchWorktreeResponse {
+  remote: string;
+  branch?: string;
+  pruned?: boolean;
+  fetched: true;
+  output: string;
+}
+
+export interface PullWorktreeBranchResponse {
+  branch: string;
+  remote: string;
+  remoteBranch: string;
+  mode: 'ff-only' | 'rebase';
+  pulled: true;
+  headBefore: string | null;
+  headAfter: string | null;
+  updated: boolean;
+  output: string;
+}
+
+const INVALID_GIT_REF_RE = /[\s:~^?*[\\]|\.\.|@\{|\/\/|\/\./;
+const INVALID_GIT_REMOTE_RE = /[\s:~^?*[\\]/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function assertValidGitBranchName(branch: string, label = 'branch name'): string {
+  const trimmed = branch.trim();
+  if (
+    !trimmed ||
+    trimmed === '@' ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('+') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('.') ||
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('.') ||
+    trimmed.endsWith('.lock') ||
+    hasControlChar(trimmed) ||
+    INVALID_GIT_REF_RE.test(trimmed)
+  ) {
+    throw new GitWorktreeError('INVALID_PATH', `Invalid ${label}: ${branch}`, 400);
+  }
+  return trimmed;
+}
+
+function assertValidGitRemoteName(remote: string): string {
+  const trimmed = remote.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('+') ||
+    hasControlChar(trimmed) ||
+    INVALID_GIT_REMOTE_RE.test(trimmed)
+  ) {
+    throw new GitWorktreeError('INVALID_PATH', `Invalid git remote name: ${remote}`, 400);
+  }
+  return trimmed;
+}
+
 interface PrCacheEntry<T> {
   expiresAt: number;
   value: T;
@@ -1326,16 +1391,152 @@ export class GitWorktreeService {
     }
   }
 
+  public async assertCleanWorktree(worktreePath: string): Promise<void> {
+    let res: ExecFileResult;
+    try {
+      res = await this.runExec('git', ['-C', worktreePath, 'status', '--porcelain=v1']);
+    } catch (err) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Failed to inspect worktree status before pull: ${formatErrorMessage(err)}`,
+        500,
+      );
+    }
+    const parsed = parsePorcelainStatus(res.stdout);
+    if (parsed.stagedCount > 0 || parsed.unstagedCount > 0 || parsed.untrackedCount > 0) {
+      const parts: string[] = [];
+      if (parsed.stagedCount > 0) parts.push(`${parsed.stagedCount} staged`);
+      if (parsed.unstagedCount > 0) parts.push(`${parsed.unstagedCount} unstaged`);
+      if (parsed.untrackedCount > 0) parts.push(`${parsed.untrackedCount} untracked`);
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `Refusing to pull into a dirty worktree (${parts.join(', ')}). Commit or stash your changes first.`,
+        409,
+      );
+    }
+  }
+
+  async fetchWorktree(params: {
+    worktreePath: string;
+    remote?: string;
+    branch?: string;
+    prune?: boolean;
+  }): Promise<FetchWorktreeResponse> {
+    const remote = assertValidGitRemoteName(params.remote ?? 'origin');
+    const branch =
+      params.branch !== undefined ? assertValidGitBranchName(params.branch) : undefined;
+    const prune = Boolean(params.prune);
+
+    const gitArgs = ['fetch'];
+    if (prune) {
+      gitArgs.push('--prune');
+    }
+    gitArgs.push(remote);
+    if (branch) {
+      gitArgs.push(branch);
+    }
+
+    try {
+      const res = await this.runExec('git', gitArgs, {
+        cwd: params.worktreePath,
+        timeout: GIT_PUSH_TIMEOUT_MS,
+      });
+      const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+      return {
+        remote,
+        ...(branch ? { branch } : {}),
+        ...(prune ? { pruned: true } : {}),
+        fetched: true,
+        output: combined,
+      };
+    } catch (err) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `git fetch failed: ${formatErrorMessage(err)}`,
+        500,
+      );
+    }
+  }
+
+  async pullWorktreeBranch(params: {
+    worktreePath: string;
+    remote?: string;
+    branch?: string;
+    rebase?: boolean;
+  }): Promise<PullWorktreeBranchResponse> {
+    const remote = assertValidGitRemoteName(params.remote ?? 'origin');
+    const currentBranch = await this.getCurrentBranch(params.worktreePath);
+    if (!currentBranch) {
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        'Cannot pull into a detached HEAD. Checkout a branch first.',
+        400,
+      );
+    }
+    assertValidGitBranchName(currentBranch);
+
+    const remoteBranch =
+      params.branch !== undefined ? assertValidGitBranchName(params.branch) : currentBranch;
+
+    await this.assertCleanWorktree(params.worktreePath);
+
+    const rebase = Boolean(params.rebase);
+    const mode: 'ff-only' | 'rebase' = rebase ? 'rebase' : 'ff-only';
+    const gitArgs = rebase
+      ? ['pull', '--rebase', remote, remoteBranch]
+      : ['pull', '--ff-only', remote, remoteBranch];
+
+    const headBefore = await this.getHeadSha(params.worktreePath);
+
+    try {
+      const res = await this.runExec('git', gitArgs, {
+        cwd: params.worktreePath,
+        timeout: GIT_PUSH_TIMEOUT_MS,
+      });
+      const headAfter = await this.getHeadSha(params.worktreePath);
+      const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+      const updated =
+        headBefore !== null && headAfter !== null
+          ? headBefore !== headAfter
+          : !/already up to date/i.test(combined);
+      return {
+        branch: currentBranch,
+        remote,
+        remoteBranch,
+        mode,
+        pulled: true,
+        headBefore,
+        headAfter,
+        updated,
+        output: combined,
+      };
+    } catch (err) {
+      const msg = formatErrorMessage(err);
+      if (
+        !rebase &&
+        /not possible to fast-forward|diverging branches|cannot fast-forward/i.test(msg)
+      ) {
+        throw new GitWorktreeError(
+          'WORKTREE_ERROR',
+          `git pull --ff-only failed because the branch cannot be fast-forwarded (pass rebase: true or use fetch_worktree + git rebase): ${msg}`,
+          409,
+        );
+      }
+      throw new GitWorktreeError(
+        'WORKTREE_ERROR',
+        `git pull ${rebase ? '--rebase' : '--ff-only'} failed: ${msg}`,
+        500,
+      );
+    }
+  }
+
   async pushWorktreeBranch(params: {
     worktreePath: string;
     defaultBranch: string;
     remote?: string;
     force?: boolean;
   }): Promise<PushWorktreeBranchResponse> {
-    const remote = (params.remote ?? 'origin').trim();
-    if (!remote || remote.startsWith('-') || /\s/.test(remote)) {
-      throw new GitWorktreeError('INVALID_PATH', `Invalid git remote name: ${remote}`, 400);
-    }
+    const remote = assertValidGitRemoteName(params.remote ?? 'origin');
 
     const branch = await this.getCurrentBranch(params.worktreePath);
     if (!branch) {
@@ -1352,9 +1553,7 @@ export class GitWorktreeService {
         400,
       );
     }
-    if (branch.startsWith('-') || branch.startsWith('+') || /\s/.test(branch)) {
-      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${branch}`, 400);
-    }
+    assertValidGitBranchName(branch);
 
     const force = Boolean(params.force);
     const gitArgs = force

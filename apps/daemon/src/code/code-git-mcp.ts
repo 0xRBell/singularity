@@ -17,6 +17,58 @@ interface JsonRpcIncoming {
 
 const CODE_GIT_TOOL_DEFINITIONS = [
   {
+    name: 'fetch_worktree',
+    description:
+      'Fetch latest refs from origin for a writable mounted Worktree using host git credentials (outside the sandbox). Updates `origin/*` remote-tracking refs without modifying the working tree or local branches.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktreeId: {
+          type: 'string',
+          description:
+            'Optional mounted Worktree ID. Defaults to the session primary writable Worktree when omitted.',
+        },
+        branch: {
+          type: 'string',
+          description:
+            'Optional remote branch name on origin to fetch (e.g. "main" or a feature branch). Omit to fetch all remote branches.',
+        },
+        prune: {
+          type: 'boolean',
+          description:
+            'Optional. When true, passes `--prune` to remove stale remote-tracking refs under `origin/*`.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'pull_worktree_branch',
+    description:
+      'Pull updates from origin into the current branch of a writable mounted Worktree using host git credentials (outside the sandbox). Defaults to `--ff-only` so it never creates merge commits or discards uncommitted work; set `rebase: true` to run `git pull --rebase`. Refuses dirty worktrees and detached HEAD.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktreeId: {
+          type: 'string',
+          description:
+            'Optional mounted Worktree ID. Defaults to the session primary writable Worktree when omitted.',
+        },
+        branch: {
+          type: 'string',
+          description:
+            'Optional remote branch name on origin to pull (defaults to the current checked-out branch name).',
+        },
+        rebase: {
+          type: 'boolean',
+          description:
+            'Optional. When true, runs `git pull --rebase` instead of the default `--ff-only`.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'push_worktree_branch',
     description:
       'Push a writable mounted Worktree branch to origin using the host git credentials (outside the sandbox). Set force: true after a rebase to run `git push --force-with-lease` (always requires human approval). Refuses to push the Project default branch or a detached HEAD.',
@@ -84,9 +136,10 @@ const CODE_GIT_TOOL_DEFINITIONS = [
 export const CODE_GIT_MCP_SERVER_NAME = 'singularity-code-git';
 
 /**
- * Minimal, session-scoped MCP server exposing only host-side `push_worktree_branch`
- * and `open_pull_request` to Code Sessions. Keeps `~/.ssh` and `~/.config/gh` denied
- * inside Seatbelt and never exposes Bot/Workspace harness tools to Code Sessions.
+ * Minimal, session-scoped MCP server exposing only host-side `fetch_worktree`,
+ * `pull_worktree_branch`, `push_worktree_branch`, and `open_pull_request` to
+ * Code Sessions. Keeps `~/.ssh` and `~/.config/gh` denied inside Seatbelt and
+ * never exposes Bot/Workspace harness tools to Code Sessions.
  */
 export class CodeGitMcpServer {
   private readonly sessions = new Map<string, CodeGitSessionContext>();
@@ -234,6 +287,60 @@ export class CodeGitMcpServer {
         session.codeSessionId,
         rawWorktreeId,
       );
+
+      if (toolName === 'fetch_worktree') {
+        if (args.branch !== undefined && typeof args.branch !== 'string') {
+          throw new Error('fetch_worktree branch must be a string');
+        }
+        if (args.prune !== undefined && typeof args.prune !== 'boolean') {
+          throw new Error('fetch_worktree prune must be a boolean');
+        }
+        const branch = typeof args.branch === 'string' ? args.branch.trim() : undefined;
+        if (args.branch !== undefined && !branch) {
+          throw new Error('fetch_worktree branch must be a non-empty string when provided');
+        }
+        const res = await this.orchestrator.fetchWorktree(
+          session.workspaceId,
+          session.codeSessionId,
+          resolvedWorktreeId,
+          {
+            ...(branch ? { branch } : {}),
+            ...(args.prune === true ? { prune: true } : {}),
+          },
+          { actorKind: 'provider' },
+        );
+        return {
+          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          structured: res,
+        };
+      }
+
+      if (toolName === 'pull_worktree_branch') {
+        if (args.branch !== undefined && typeof args.branch !== 'string') {
+          throw new Error('pull_worktree_branch branch must be a string');
+        }
+        if (args.rebase !== undefined && typeof args.rebase !== 'boolean') {
+          throw new Error('pull_worktree_branch rebase must be a boolean');
+        }
+        const branch = typeof args.branch === 'string' ? args.branch.trim() : undefined;
+        if (args.branch !== undefined && !branch) {
+          throw new Error('pull_worktree_branch branch must be a non-empty string when provided');
+        }
+        const res = await this.orchestrator.pullWorktreeBranch(
+          session.workspaceId,
+          session.codeSessionId,
+          resolvedWorktreeId,
+          {
+            ...(branch ? { branch } : {}),
+            ...(args.rebase === true ? { rebase: true } : {}),
+          },
+          { actorKind: 'provider' },
+        );
+        return {
+          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          structured: res,
+        };
+      }
 
       if (toolName === 'push_worktree_branch') {
         if (args.force !== undefined && typeof args.force !== 'boolean') {

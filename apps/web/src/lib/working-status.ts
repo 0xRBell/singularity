@@ -329,14 +329,32 @@ export function classifyWorkingPhaseFromTool(
 ): { phase: WorkingPhase; label: string; announcement: string } {
   const norm = normalizeToolName(name);
 
-  if (norm === 'open_pull_request' || norm === 'create_pull_request') {
+  if (
+    norm === 'open_pull_request' ||
+    norm === 'create_pull_request' ||
+    norm.endsWith('__open_pull_request')
+  ) {
     return {
       phase: 'running_command',
       label: 'Opening Pull Request…',
       announcement: 'Opening Pull Request',
     };
   }
-  if (norm === 'push_worktree_branch') {
+  if (norm === 'fetch_worktree' || norm.endsWith('__fetch_worktree')) {
+    return {
+      phase: 'running_command',
+      label: 'Fetching updates…',
+      announcement: 'Fetching updates',
+    };
+  }
+  if (norm === 'pull_worktree_branch' || norm.endsWith('__pull_worktree_branch')) {
+    return {
+      phase: 'running_command',
+      label: 'Pulling branch…',
+      announcement: 'Pulling branch',
+    };
+  }
+  if (norm === 'push_worktree_branch' || norm.endsWith('__push_worktree_branch')) {
     return {
       phase: 'running_command',
       label: 'Pushing branch…',
@@ -449,6 +467,20 @@ export function classifyWorkingPhaseFromTool(
           phase: 'running_command',
           label: 'Checking Pull Request…',
           announcement: 'Checking Pull Request',
+        };
+      }
+      if (/^git\s+fetch\b/i.test(cmd)) {
+        return {
+          phase: 'running_command',
+          label: 'Fetching updates…',
+          announcement: 'Fetching updates',
+        };
+      }
+      if (/^git\s+pull\b/i.test(cmd)) {
+        return {
+          phase: 'running_command',
+          label: 'Pulling branch…',
+          announcement: 'Pulling branch',
         };
       }
       if (/^git\s+push\b/i.test(cmd)) {
