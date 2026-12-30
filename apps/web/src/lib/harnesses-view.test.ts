@@ -67,6 +67,7 @@ function makeSession(overrides: Partial<CodeSessionSummary> = {}): CodeSessionSu
     model: 'gpt-5-codex',
     effort: 'medium',
     autonomyPolicy: 'code_default',
+    approvalRules: [],
     codeMode: 'unsupported',
     status: 'active',
     briefJson: null,

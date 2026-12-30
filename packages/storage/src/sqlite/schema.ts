@@ -376,6 +376,7 @@ export const codeSessionsTable = sqliteTable(
     model: text('model'),
     effort: text('effort'),
     autonomyPolicy: text('autonomy_policy').notNull().default('code_default'),
+    approvalRulesJson: text('approval_rules_json'),
     codeMode: text('code_mode').notNull().default('unsupported'),
     status: text('status').notNull().default('active'),
     briefJson: text('brief_json'),

@@ -1107,7 +1107,7 @@ describe('SqliteStorageProvider', () => {
         .prepare('SELECT version FROM _singularity_migrations ORDER BY version')
         .all() as { version: number }[];
       expect(versions.map((v) => v.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
       ]);
 
       const sess = rawDb
@@ -1314,7 +1314,39 @@ describe('SqliteStorageProvider', () => {
       linkedBotId: 'bot_1',
       model: 'claude-sonnet-4',
       effort: 'high',
+      approvalRules: [],
     });
+
+    await storage.repos.codeSessions.setApprovalRules('cs_1', [
+      {
+        id: 'rule_cs_1',
+        effect: 'allow',
+        category: 'shell_prefix',
+        pattern: 'pnpm',
+      },
+    ]);
+    expect((await storage.repos.codeSessions.getById('cs_1'))?.approvalRules).toEqual([
+      {
+        id: 'rule_cs_1',
+        effect: 'allow',
+        category: 'shell_prefix',
+        pattern: 'pnpm',
+      },
+    ]);
+    await storage.repos.codeSessions.upsert({
+      ...loadedCs1!,
+      approvalRules: [],
+      title: 'Fix auth',
+      updatedAt: '2026-12-13T12:03:00.000Z',
+    });
+    expect((await storage.repos.codeSessions.getById('cs_1'))?.approvalRules).toEqual([
+      {
+        id: 'rule_cs_1',
+        effect: 'allow',
+        category: 'shell_prefix',
+        pattern: 'pnpm',
+      },
+    ]);
 
     // Multiple reader mounts on the same worktree are allowed
     await storage.repos.codeSessions.upsertMount({
@@ -1648,7 +1680,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2387,7 +2419,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2609,7 +2641,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -2805,7 +2837,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3203,7 +3235,7 @@ describe('SqliteStorageProvider', () => {
           version: number;
         }[]
       ).map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       raw.close();
 
       const upgraded = createSqliteStorageProvider({ dbPath });
@@ -3763,6 +3795,7 @@ describe('SqliteStorageProvider', () => {
         expect(legacy?.createdByActorId).toBeNull();
         expect(legacy?.externalCwd).toBeNull();
         expect(legacy?.readOnly).toBe(false);
+        expect(legacy?.approvalRules).toEqual([]);
         const legacyMsgs = await upgraded.repos.codeMessages.listByCodeSession('cs_legacy_v16');
         expect(legacyMsgs.messages.map((m) => m.id)).toEqual(['cmsg_legacy_v16']);
 

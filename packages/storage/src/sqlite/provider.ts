@@ -7,6 +7,7 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   BotMemorySettingsSchema,
   ChecklistSchema,
+  PolicyRuleSchema,
   finalizeChecklistInFlight,
   finalizeInFlightBlocks,
   ProviderModelCatalogSchema,
@@ -143,6 +144,17 @@ function parseChecklistJson(raw: string | null | undefined): Checklist | null {
     return result.success ? result.data : null;
   } catch {
     return null;
+  }
+}
+
+function parseApprovalRulesJson(raw: string | null | undefined): PolicyRule[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const result = PolicyRuleSchema.array().safeParse(parsed);
+    return result.success ? result.data : [];
+  } catch {
+    return [];
   }
 }
 
@@ -603,6 +615,7 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     model: row.model,
     effort: row.effort,
     autonomyPolicy: row.autonomyPolicy as CodeAutonomyPolicy,
+    approvalRules: parseApprovalRulesJson(row.approvalRulesJson),
     codeMode: row.codeMode as CodeMode,
     status: row.status as CodeSessionStatus,
     briefJson: row.briefJson,
@@ -3080,6 +3093,7 @@ function buildRepositories(
           model: session.model ?? null,
           effort: session.effort ?? null,
           autonomyPolicy: session.autonomyPolicy,
+          approvalRulesJson: JSON.stringify(session.approvalRules ?? []),
           codeMode: session.codeMode,
           status: session.status,
           briefJson: session.briefJson ?? null,
@@ -3136,6 +3150,7 @@ function buildRepositories(
         const persisted = db
           .select({
             checklistJson: schema.codeSessionsTable.checklistJson,
+            approvalRulesJson: schema.codeSessionsTable.approvalRulesJson,
             lastTurnInitiator: schema.codeSessionsTable.lastTurnInitiator,
             unattendedSpawnCount: schema.codeSessionsTable.unattendedSpawnCount,
             createdByActorKind: schema.codeSessionsTable.createdByActorKind,
@@ -3160,6 +3175,7 @@ function buildRepositories(
           readOnly: persisted !== undefined ? Boolean(persisted.readOnly) : values.readOnly,
           childCount: session.childCount ?? 0,
           checklist: parseChecklistJson(persisted?.checklistJson),
+          approvalRules: parseApprovalRulesJson(persisted?.approvalRulesJson),
         });
       },
       async setChecklist(codeSessionId, checklist) {
@@ -3167,6 +3183,15 @@ function buildRepositories(
           .set({
             checklistJson:
               checklist && checklist.items.length > 0 ? JSON.stringify(checklist) : null,
+          })
+          .where(eq(schema.codeSessionsTable.id, codeSessionId))
+          .run();
+      },
+      async setApprovalRules(codeSessionId, rules) {
+        db.update(schema.codeSessionsTable)
+          .set({
+            approvalRulesJson: JSON.stringify(rules),
+            updatedAt: new Date().toISOString(),
           })
           .where(eq(schema.codeSessionsTable.id, codeSessionId))
           .run();

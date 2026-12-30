@@ -25,6 +25,7 @@ import type {
   Message,
   MessageStatus,
   PluginRecord,
+  PolicyRule,
   Project,
   ProviderProfile,
   PullRequestBindingOrigin,
@@ -286,6 +287,7 @@ export type CodeSessionWrite = Omit<
   | 'createdByActorId'
   | 'externalCwd'
   | 'readOnly'
+  | 'approvalRules'
 > & {
   unattendedSpawnCount?: number;
   childCount?: number;
@@ -293,6 +295,7 @@ export type CodeSessionWrite = Omit<
   createdByActorId?: string | null;
   externalCwd?: string | null;
   readOnly?: boolean;
+  approvalRules?: PolicyRule[];
 };
 
 export interface CodeSessionRepository {
@@ -309,6 +312,7 @@ export interface CodeSessionRepository {
   getById(id: string): Promise<CodeSession | null>;
   upsert(session: CodeSessionWrite): Promise<CodeSession>;
   setChecklist(codeSessionId: string, checklist: Checklist | null): Promise<void>;
+  setApprovalRules(codeSessionId: string, rules: PolicyRule[]): Promise<void>;
   setLastTurnInitiator(
     codeSessionId: string,
     initiator: CodeSessionTurnInitiator | null,

@@ -1125,6 +1125,7 @@ describe('Milestone 3 — Live Agent Checklists (Daemon Orchestration, Recovery 
       briefJson: null,
       linkedConversationId: null,
       linkedBotId: null,
+      approvalRules: [],
       checklist: null,
       createdAt: now,
       updatedAt: now,

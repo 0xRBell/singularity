@@ -42,6 +42,7 @@ function makeSession(overrides: Partial<CodeSessionSummary> = {}): CodeSessionSu
     model: 'claude-sonnet-4',
     effort: 'medium',
     autonomyPolicy: 'code_default',
+    approvalRules: [],
     codeMode: 'unsupported',
     status: 'active',
     briefJson: null,

@@ -228,6 +228,9 @@
               variant="secondary"
               size="sm"
               disabled={isResolving}
+              title={approval.codeSessionId && !approval.botId
+                ? 'Allow matching actions for this Agent only'
+                : 'Allow matching actions for this Bot'}
               onclick={() => handleResolve('approve_always')}
             >
               Approve Always

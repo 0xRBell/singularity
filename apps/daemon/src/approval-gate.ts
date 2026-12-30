@@ -3109,6 +3109,37 @@ export class ApprovalGate {
     input: CodeSessionApprovalRequestInput,
   ): Promise<ApprovalDecision> {
     const normalizedPayload = normalizeApprovalPayload(input.category, input.payload, input.title);
+    const session = await this.storage.repos.codeSessions.getById(input.codeSessionId);
+    const sessionRule = this.firstMatchingRuleEffect(
+      session?.approvalRules ?? [],
+      input.category,
+      normalizedPayload,
+      input.title,
+    );
+    // Session Approve Always rules are explicit allows, matching Bot Autonomy Policy
+    // rules: they apply even when Supervised mode or forceAsk would otherwise prompt.
+    if (sessionRule === 'allow') {
+      await this.storage.repos.auditLogs.append({
+        id: `audit_${crypto.randomUUID()}`,
+        workspaceId: input.workspaceId,
+        actor: { kind: 'service', id: input.codeSessionId, displayName: 'Code Session' },
+        action: 'approval.auto_approved',
+        targetType: 'approval',
+        targetId: input.messageId ?? input.codeSessionId,
+        detail: {
+          codeSessionId: input.codeSessionId,
+          category: input.category,
+          title: input.title,
+          matchedSessionRule: true,
+        },
+        createdAt: new Date().toISOString(),
+      });
+      return 'approve_once';
+    }
+    if (sessionRule === 'deny') {
+      return 'deny';
+    }
+
     const evaluation = evaluateCodeSessionPolicy({
       autonomyPolicy: input.autonomyPolicy,
       category: input.category,
@@ -3267,8 +3298,7 @@ export class ApprovalGate {
 
       if (
         decision === 'approve_always' &&
-        ((existing.codeSessionId !== null && existing.botId === null) ||
-          existing.category === 'project_register' ||
+        (existing.category === 'project_register' ||
           existing.category === 'code_dispatch' ||
           existing.category === 'code_split' ||
           existing.category === 'code_spawn_continue')
@@ -3276,7 +3306,7 @@ export class ApprovalGate {
         return {
           status: 'invalid_decision',
           error:
-            'Approve Always is not supported for Code Session, Dispatch, or Project registration approvals',
+            'Approve Always is not supported for Dispatch, Split, Continue Spawning, or Project registration approvals',
         };
       }
 
@@ -3305,11 +3335,7 @@ export class ApprovalGate {
 
       const saved = await this.storage.repos.approvals.upsert(updated);
 
-      if (
-        effectiveDecision === 'approve_always' &&
-        saved.botId !== null &&
-        saved.category !== 'project_register'
-      ) {
+      if (effectiveDecision === 'approve_always' && saved.category !== 'project_register') {
         await this.persistAlwaysAllowRule(saved);
       }
 
@@ -3495,11 +3521,15 @@ export class ApprovalGate {
     return false;
   }
 
-  private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
-    if (!approval.botId) return;
-    if (approval.category === 'project_register') return;
-    const bot = await this.storage.repos.bots.getById(approval.botId);
-    if (!bot) return;
+  private deriveAlwaysAllowRule(approval: Approval): PolicyRule | null {
+    if (
+      approval.category === 'project_register' ||
+      approval.category === 'code_dispatch' ||
+      approval.category === 'code_split' ||
+      approval.category === 'code_spawn_continue'
+    ) {
+      return null;
+    }
 
     const extracted = extractApprovalFields(approval.category, approval.payload, approval.title);
 
@@ -3520,28 +3550,53 @@ export class ApprovalGate {
       pattern = extracted.targetText || approval.title;
     }
 
-    if (!ruleCategory || !pattern) return;
+    if (!ruleCategory || !pattern) return null;
 
-    const alreadyExists = bot.autonomyPolicy.rules.some(
-      (r) => r.effect === 'allow' && r.category === ruleCategory && r.pattern === pattern,
-    );
-    if (alreadyExists) return;
-
-    const newRule: PolicyRule = {
+    return {
       id: `rule_${crypto.randomUUID()}`,
       effect: 'allow',
       category: ruleCategory,
       pattern,
       note: `Auto-added from approval ${approval.id}`,
     };
+  }
 
-    await this.storage.repos.bots.upsert({
-      ...bot,
-      autonomyPolicy: {
-        ...bot.autonomyPolicy,
-        rules: [...bot.autonomyPolicy.rules, newRule],
-      },
-      updatedAt: new Date().toISOString(),
-    });
+  private ruleAlreadyPresent(rules: PolicyRule[], candidate: PolicyRule): boolean {
+    return rules.some(
+      (rule) =>
+        rule.effect === 'allow' &&
+        rule.category === candidate.category &&
+        rule.pattern === candidate.pattern,
+    );
+  }
+
+  private async persistAlwaysAllowRule(approval: Approval): Promise<void> {
+    const newRule = this.deriveAlwaysAllowRule(approval);
+    if (!newRule) return;
+
+    // Inline Bot consults keep writing to the Bot Autonomy Policy.
+    if (approval.botId) {
+      const bot = await this.storage.repos.bots.getById(approval.botId);
+      if (!bot) return;
+      if (this.ruleAlreadyPresent(bot.autonomyPolicy.rules, newRule)) return;
+
+      await this.storage.repos.bots.upsert({
+        ...bot,
+        autonomyPolicy: {
+          ...bot.autonomyPolicy,
+          rules: [...bot.autonomyPolicy.rules, newRule],
+        },
+        updatedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    // Provider tool approvals on a Code Session persist session-scoped rules only.
+    if (!approval.codeSessionId) return;
+    const session = await this.storage.repos.codeSessions.getById(approval.codeSessionId);
+    if (!session) return;
+    const rules = session.approvalRules ?? [];
+    if (this.ruleAlreadyPresent(rules, newRule)) return;
+    await this.storage.repos.codeSessions.setApprovalRules(session.id, [...rules, newRule]);
   }
 }

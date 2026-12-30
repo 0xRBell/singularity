@@ -1064,7 +1064,7 @@
               class="inline-flex shrink-0 items-center rounded-full border border-base-content/8 bg-base-100/70 p-0.5 text-[10.5px]"
               role="group"
               aria-label="Autonomy Policy"
-              title="Supervised asks Approval for shell commands; Auto allows shell, commit, and non-default push inside the Worktree"
+              title="Supervised asks Approval for shell commands. Approve Always remembers matching actions for this Agent. Auto allows shell, commit, and non-default push inside the Worktree"
             >
               <button
                 type="button"

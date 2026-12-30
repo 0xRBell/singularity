@@ -65,14 +65,14 @@ export interface CodeSessionLockConflict {
 }
 
 /**
- * Rule from designs/archive/07-code-sessions.md §1 & §5 and designs/archive/13-unified-workbench-and-autonomous-sdlc.md §2:
- * Never show "Approve Always" on Code Session approvals, project_register, code_split, or code_dispatch approvals.
- * Persistent loosening for Code Sessions is strictly the human code_default -> code_loose toggle.
+ * Show Approve Always on Bot approvals and Code Session provider tool approvals.
+ * Structural categories stay one-shot: project_register, code_dispatch, code_split,
+ * and code_spawn_continue. Session rules stay on the Code Session; they do not
+ * widen a linked Bot's Autonomy Policy.
  */
 export function shouldShowApproveAlways(
   approval: Pick<Approval, 'codeSessionId' | 'category'> & { botId?: string | null },
 ): boolean {
-  if (approval.codeSessionId && !approval.botId) return false;
   if (approval.category === 'project_register') return false;
   if (
     approval.category === 'code_dispatch' ||
