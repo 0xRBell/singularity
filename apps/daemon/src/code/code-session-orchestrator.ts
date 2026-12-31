@@ -17,8 +17,12 @@ import {
   type Checklist,
   type ChecklistItem,
   CodeAutonomyPolicy,
+  type BuildCodeSessionInput,
+  type BuildCodeSessionResponse,
   type CodeBrief,
   CodeMessage,
+  isPlanBuildEligible,
+  stripPlanTitleSuffix,
   type CodeMode,
   CodeSession,
   CodeSessionMount,
@@ -126,6 +130,13 @@ import {
   ORCHESTRATION_PROTOCOL,
   parseStoredBrief,
 } from './orchestration-protocol.js';
+import {
+  deriveImplementationBrief,
+  extractRecommendedOption,
+  formatPlanBuildContinueMessage,
+  readAllowedPlanArtifact,
+  resolvePlanArtifactPathFromSession,
+} from './plan-build.js';
 import {
   createConcurrencyLimiter,
   normalizePullRequestIdentity,
@@ -600,6 +611,7 @@ function buildInterveningBotConsultContext(params: {
 export class CodeSessionOrchestrator {
   private readonly activeTurns = new Map<string, ActiveCodeTurn>();
   private readonly startingTurns = new Set<string>();
+  private readonly buildingPlanSessions = new Set<string>();
   private readonly sessionMountFingerprint = new Map<string, string>();
   private readonly runtimeStates = new Map<string, CodeSessionRuntimeState>();
   private readonly pendingHandoffs = new Map<string, PendingHandoffMeta>();
@@ -903,8 +915,8 @@ export class CodeSessionOrchestrator {
       model: string | null;
       effort: string | null;
       brief: CodeBrief;
-      linkedBotId: string;
-      linkedConversationId: string;
+      linkedBotId: string | null;
+      linkedConversationId: string | null;
     },
   ): Promise<LaunchedDispatchedSession> {
     const project = params.projectId
@@ -1003,10 +1015,10 @@ export class CodeSessionOrchestrator {
       linkedConversationId: params.linkedConversationId,
       linkedBotId: params.linkedBotId,
       approvalRules: [],
-      createdByActorKind: 'bot',
+      createdByActorKind: params.linkedBotId ? 'bot' : 'human',
       createdByActorId: params.linkedBotId,
       externalCwd: null,
-      lastTurnInitiator: 'bot',
+      lastTurnInitiator: params.linkedBotId ? 'bot' : 'human',
       unattendedSpawnCount: 0,
       childCount: 0,
       createdAt: now,
@@ -1048,10 +1060,15 @@ export class CodeSessionOrchestrator {
         contentMd: formatBriefOpeningContext(params.brief, resolvedSkills),
         writeWorktreeIds: worktree ? [worktree.id] : [],
       },
-      {
-        authorKind: 'bot',
-        authorId: params.linkedBotId,
-      },
+      params.linkedBotId
+        ? {
+            authorKind: 'bot',
+            authorId: params.linkedBotId,
+          }
+        : {
+            authorKind: 'human',
+            authorId: null,
+          },
     );
 
     return {
@@ -1062,6 +1079,294 @@ export class CodeSessionOrchestrator {
       worktreeId: worktree?.id ?? null,
       turnId: sent.turnId,
     };
+  }
+
+  public async buildFromPlan(
+    workspaceId: string,
+    codeSessionId: string,
+    input: BuildCodeSessionInput,
+  ): Promise<BuildCodeSessionResponse> {
+    if (this.buildingPlanSessions.has(codeSessionId)) {
+      throw new CodeSessionError(409, 'INVALID_STATE', 'Build is already starting for this Agent');
+    }
+    this.buildingPlanSessions.add(codeSessionId);
+    try {
+      const detail = await this.getCodeSession(workspaceId, codeSessionId);
+      if (!detail) {
+        throw new CodeSessionError(404, 'NOT_FOUND', `Code Session not found: ${codeSessionId}`);
+      }
+      if (detail.codeSession.status === 'archived') {
+        throw new CodeSessionError(
+          409,
+          'ARCHIVED',
+          'Cannot Build from an archived Agent. Reopen it first.',
+        );
+      }
+      if (detail.runtimeState === 'running' || this.activeTurns.has(codeSessionId)) {
+        throw new CodeSessionError(409, 'TURN_RUNNING', 'A turn is already running for this Agent');
+      }
+
+      const bindings =
+        await this.options.storage.repos.pullRequestBindings.listByCodeSession(codeSessionId);
+      if (
+        !isPlanBuildEligible({
+          status: detail.codeSession.status,
+          runtimeState: detail.runtimeState,
+          pendingApprovalCount: detail.pendingApprovals.length,
+          lastTurnStatus: detail.lastTurnStatus,
+          briefJson: detail.codeSession.briefJson,
+          implementationStartedAt: detail.codeSession.implementationStartedAt ?? null,
+          parentCodeSessionId: detail.codeSession.parentCodeSessionId,
+          pullRequestBindings: bindings,
+        })
+      ) {
+        throw new CodeSessionError(
+          409,
+          'INVALID_STATE',
+          'This Agent is not an idle completed plan Agent',
+        );
+      }
+
+      const planBrief = parseStoredBrief(detail.codeSession.briefJson);
+      if (!planBrief || planBrief.delivery !== 'none') {
+        throw new CodeSessionError(
+          409,
+          'INVALID_STATE',
+          'This Agent is not an idle completed plan Agent',
+        );
+      }
+
+      const lastProviderMessage = await this.getLastProviderMessageText(codeSessionId);
+      const artifactPath = resolvePlanArtifactPathFromSession({
+        briefJson: detail.codeSession.briefJson,
+        lastProviderMessage,
+      });
+      const workspace = await this.options.storage.repos.workspaces.getDefault();
+      const artifact = await readAllowedPlanArtifact({
+        artifactPath,
+        workspaceRoot: workspace?.rootPath ?? null,
+      });
+      const skillEnabled = await this.isSkillEnabled(workspaceId, 'implement-spec');
+      const recommendedOption =
+        (input.note && extractRecommendedOption(input.note)) ||
+        (artifact?.content ? extractRecommendedOption(artifact.content) : null);
+      const mountProjectId = detail.mounts[0]?.worktree.projectId;
+      const projectId = input.projectId ?? mountProjectId ?? planBrief.projectId;
+      const baseBranch = input.baseBranch ?? planBrief.baseBranch;
+      const implementationBrief = deriveImplementationBrief({
+        planBrief,
+        title: input.title?.trim() || detail.codeSession.title,
+        delivery: input.delivery,
+        artifactPath: artifact?.path ?? artifactPath,
+        artifactText: artifact?.content ?? null,
+        note: input.note,
+        skillEnabled,
+        projectId,
+        baseBranch,
+        planAgentTitle: input.mode === 'spawn' ? detail.codeSession.title : undefined,
+      });
+
+      if (input.mode === 'continue') {
+        return await this.continuePlanBuild({
+          workspaceId,
+          detail,
+          input,
+          implementationBrief,
+          artifactPath: artifact?.path ?? artifactPath,
+          recommendedOption,
+        });
+      }
+
+      return await this.spawnPlanBuild({
+        workspaceId,
+        detail,
+        input,
+        implementationBrief,
+        projectId,
+        baseBranch,
+      });
+    } finally {
+      this.buildingPlanSessions.delete(codeSessionId);
+    }
+  }
+
+  private async continuePlanBuild(params: {
+    workspaceId: string;
+    detail: GetCodeSessionResponse;
+    input: BuildCodeSessionInput;
+    implementationBrief: CodeBrief;
+    artifactPath: string | null;
+    recommendedOption: string | null;
+  }): Promise<BuildCodeSessionResponse> {
+    const { workspaceId, detail, input, implementationBrief } = params;
+    const nextTitle =
+      input.title?.trim() ||
+      stripPlanTitleSuffix(detail.codeSession.title) ||
+      detail.codeSession.title;
+    const patch: UpdateCodeSessionInput = { title: nextTitle };
+    if (input.providerProfileId) patch.providerProfileId = input.providerProfileId;
+    if (input.model !== undefined) patch.model = input.model;
+    if (input.effort !== undefined) patch.effort = input.effort;
+    if (
+      patch.title !== detail.codeSession.title ||
+      patch.providerProfileId ||
+      patch.model !== undefined ||
+      patch.effort !== undefined
+    ) {
+      await this.updateCodeSession(workspaceId, detail.codeSession.id, patch);
+    }
+
+    const current = await this.options.storage.repos.codeSessions.getById(detail.codeSession.id);
+    if (!current) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${detail.codeSession.id}`,
+      );
+    }
+    const now = new Date().toISOString();
+    const rewritten: CodeSession = {
+      ...current,
+      title: nextTitle,
+      briefJson: JSON.stringify(implementationBrief),
+      implementationStartedAt: now,
+      implementationCodeSessionId: current.id,
+      updatedAt: now,
+    };
+    await this.options.storage.repos.codeSessions.upsert(rewritten);
+
+    const resolvedSkills =
+      implementationBrief.skills && implementationBrief.skills.length > 0
+        ? await this.resolveBriefSkills(workspaceId, implementationBrief.skills)
+        : [];
+    const sent = await this.sendMessage(
+      workspaceId,
+      current.id,
+      {
+        contentMd: formatPlanBuildContinueMessage({
+          brief: implementationBrief,
+          resolvedSkills,
+          artifactPath: params.artifactPath,
+          recommendedOption: params.recommendedOption,
+          note: input.note,
+        }),
+      },
+      {
+        authorKind: 'human',
+        authorId: null,
+        initiator: current.linkedBotId ? 'bot' : 'human',
+      },
+    );
+    const latest = (await this.options.storage.repos.codeSessions.getById(current.id)) ?? rewritten;
+    await this.broadcastUpdated(workspaceId, latest, { includeMounts: true });
+    const mounts = await this.hydrateMounts(current.id);
+    return {
+      mode: 'continue',
+      planCodeSession: latest,
+      codeSession: latest,
+      mounts,
+      turnId: sent.turnId,
+    };
+  }
+
+  private async spawnPlanBuild(params: {
+    workspaceId: string;
+    detail: GetCodeSessionResponse;
+    input: BuildCodeSessionInput;
+    implementationBrief: CodeBrief;
+    projectId?: string;
+    baseBranch?: string;
+  }): Promise<BuildCodeSessionResponse> {
+    const { workspaceId, detail, input, implementationBrief } = params;
+    const needsRepo = detail.mounts.length > 0 || Boolean(params.projectId);
+    if (needsRepo && !params.projectId) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'A registered Project is required to Build a new Agent',
+      );
+    }
+    if (params.projectId) {
+      const project = await this.options.storage.repos.projects.getById(params.projectId);
+      if (!project || project.workspaceId !== workspaceId) {
+        throw new CodeSessionError(
+          400,
+          'INVALID_STATE',
+          `Project is not registered: ${params.projectId}`,
+        );
+      }
+    }
+
+    const title =
+      input.title?.trim() ||
+      stripPlanTitleSuffix(detail.codeSession.title) ||
+      detail.codeSession.title;
+    const launched = await this.createDispatchedRootSession(workspaceId, {
+      title,
+      projectId: params.projectId,
+      baseBranch: params.baseBranch,
+      providerProfileId: input.providerProfileId ?? detail.codeSession.providerProfileId,
+      model: input.model !== undefined ? input.model : detail.codeSession.model,
+      effort: input.effort !== undefined ? input.effort : detail.codeSession.effort,
+      brief: implementationBrief,
+      linkedBotId: detail.codeSession.linkedBotId,
+      linkedConversationId: detail.codeSession.linkedConversationId,
+    });
+
+    const now = new Date().toISOString();
+    const planSession = await this.options.storage.repos.codeSessions.getById(
+      detail.codeSession.id,
+    );
+    if (!planSession) {
+      throw new CodeSessionError(
+        404,
+        'NOT_FOUND',
+        `Code Session not found: ${detail.codeSession.id}`,
+      );
+    }
+    const marked: CodeSession = {
+      ...planSession,
+      implementationStartedAt: now,
+      implementationCodeSessionId: launched.id,
+      updatedAt: now,
+    };
+    await this.options.storage.repos.codeSessions.upsert(marked);
+    await this.broadcastUpdated(workspaceId, marked, { includeMounts: true });
+
+    const spawned = await this.getCodeSession(workspaceId, launched.id);
+    if (!spawned) {
+      throw new CodeSessionError(500, 'INVALID_STATE', 'Spawned Agent was not created');
+    }
+    return {
+      mode: 'spawn',
+      planCodeSession: marked,
+      codeSession: spawned.codeSession,
+      mounts: spawned.mounts,
+      turnId: launched.turnId,
+    };
+  }
+
+  private async getLastProviderMessageText(codeSessionId: string): Promise<string | null> {
+    const listed = await this.options.storage.repos.codeMessages.listByCodeSession(codeSessionId, {
+      limit: 200,
+    });
+    for (let i = listed.messages.length - 1; i >= 0; i -= 1) {
+      const message = listed.messages[i];
+      if (message?.authorKind === 'provider' && message.contentMd.trim()) {
+        return message.contentMd;
+      }
+    }
+    return null;
+  }
+
+  private async isSkillEnabled(workspaceId: string, skillName: string): Promise<boolean> {
+    if (!this.options.pluginManager) return false;
+    try {
+      const skills = await this.options.pluginManager.listSkills(workspaceId);
+      return skills.some((skill) => skill.name === skillName && skill.enabled && !skill.shadowedBy);
+    } catch {
+      return false;
+    }
   }
 
   public setDaemonBaseUrl(url: string): void {

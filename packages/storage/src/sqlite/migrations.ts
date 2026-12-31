@@ -887,6 +887,14 @@ export const SQLITE_MIGRATIONS: SqliteMigration[] = [
       ALTER TABLE code_sessions ADD COLUMN approval_rules_json TEXT;
     `,
   },
+  {
+    version: 19,
+    name: '0019_code_session_plan_build',
+    sql: `
+      ALTER TABLE code_sessions ADD COLUMN implementation_started_at TEXT;
+      ALTER TABLE code_sessions ADD COLUMN implementation_code_session_id TEXT;
+    `,
+  },
 ];
 
 export function configureSqlitePragmas(db: Database.Database): void {

@@ -173,6 +173,8 @@ export const CodeSessionSchema = z.object({
   readOnly: z.boolean().default(false).optional(),
   checklist: ChecklistSchema.nullable().optional(),
   lastTurnInitiator: CodeSessionTurnInitiatorSchema.nullable().default(null).optional(),
+  implementationStartedAt: z.string().datetime().nullable().default(null).optional(),
+  implementationCodeSessionId: z.string().min(1).nullable().default(null).optional(),
   unattendedSpawnCount: z.number().int().min(0).default(0).optional(),
   childCount: z.number().int().min(0).default(0).optional(),
   createdAt: z.string().datetime(),
@@ -643,6 +645,34 @@ export const SendCodeMessageResponseSchema = z.object({
   botReplyMessages: z.array(CodeMessageSchema).optional(),
 });
 export type SendCodeMessageResponse = z.infer<typeof SendCodeMessageResponseSchema>;
+
+export const PlanBuildDeliverySchema = z.enum(['open_pr', 'draft_pr', 'branch_only']);
+export type PlanBuildDelivery = z.infer<typeof PlanBuildDeliverySchema>;
+
+export const PlanBuildModeSchema = z.enum(['continue', 'spawn']);
+export type PlanBuildMode = z.infer<typeof PlanBuildModeSchema>;
+
+export const BuildCodeSessionInputSchema = z.object({
+  mode: PlanBuildModeSchema,
+  delivery: PlanBuildDeliverySchema.default('open_pr'),
+  projectId: z.string().min(1).optional(),
+  baseBranch: z.string().trim().min(1).optional(),
+  providerProfileId: z.string().min(1).optional(),
+  model: z.string().nullable().optional(),
+  effort: z.string().nullable().optional(),
+  note: z.string().trim().max(2000).optional(),
+  title: z.string().trim().min(1).max(120).optional(),
+});
+export type BuildCodeSessionInput = z.infer<typeof BuildCodeSessionInputSchema>;
+
+export const BuildCodeSessionResponseSchema = z.object({
+  mode: PlanBuildModeSchema,
+  planCodeSession: CodeSessionSchema,
+  codeSession: CodeSessionSchema,
+  mounts: z.array(CodeSessionMountDetailSchema),
+  turnId: z.string().min(1),
+});
+export type BuildCodeSessionResponse = z.infer<typeof BuildCodeSessionResponseSchema>;
 
 export const StopCodeSessionResponseSchema = z.object({
   stopped: z.boolean(),

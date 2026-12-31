@@ -3,6 +3,7 @@ import {
   AddCodeSessionMountInputSchema,
   ArchiveCodeSessionInputSchema,
   BindPullRequestInputSchema,
+  BuildCodeSessionInputSchema,
   CreateCodeSessionInputSchema,
   DeleteCodeSessionInputSchema,
   OpenPullRequestInputSchema,
@@ -275,6 +276,29 @@ export function createCodeSessionRoutes(options: CodeSessionRoutesOptions): Hono
       beforeId,
     });
     return c.json(result);
+  });
+
+  router.post('/:id/build', async (c) => {
+    const ctx = c.get('requestContext');
+    if ((ctx.actor.kind as string) !== 'human') {
+      return c.json(
+        { error: 'Only human actors may Build from a plan Agent', code: 'FORBIDDEN' },
+        403,
+      );
+    }
+    const body = await parseJsonBody(c, BuildCodeSessionInputSchema);
+    if (!body.ok) return body.response;
+    const workspaceId = await resolveWorkspaceId(ctx.workspaceId);
+    try {
+      const result = await options.orchestrator.buildFromPlan(
+        workspaceId,
+        c.req.param('id'),
+        body.data,
+      );
+      return c.json(result, 202);
+    } catch (err) {
+      return handleError(c, err);
+    }
   });
 
   router.post('/:id/messages', async (c) => {

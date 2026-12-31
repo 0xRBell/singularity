@@ -623,6 +623,8 @@ function toCodeSession(row: typeof schema.codeSessionsTable.$inferSelect): CodeS
     linkedBotId: row.linkedBotId,
     checklist: parseChecklistJson(row.checklistJson),
     lastTurnInitiator: (row.lastTurnInitiator as CodeSessionTurnInitiator | null) ?? null,
+    implementationStartedAt: row.implementationStartedAt ?? null,
+    implementationCodeSessionId: row.implementationCodeSessionId ?? null,
     unattendedSpawnCount: row.unattendedSpawnCount ?? 0,
     childCount: 0,
     createdByActorKind: (row.createdByActorKind as ActorKind) ?? 'human',
@@ -3104,6 +3106,8 @@ function buildRepositories(
               ? JSON.stringify(session.checklist)
               : null,
           lastTurnInitiator: session.lastTurnInitiator ?? null,
+          implementationStartedAt: session.implementationStartedAt ?? null,
+          implementationCodeSessionId: session.implementationCodeSessionId ?? null,
           unattendedSpawnCount: session.unattendedSpawnCount ?? 0,
           createdByActorKind: session.createdByActorKind ?? 'human',
           createdByActorId: session.createdByActorId ?? null,
@@ -3126,6 +3130,8 @@ function buildRepositories(
           briefJson: values.briefJson,
           linkedConversationId: values.linkedConversationId,
           linkedBotId: values.linkedBotId,
+          implementationStartedAt: values.implementationStartedAt,
+          implementationCodeSessionId: values.implementationCodeSessionId,
           updatedAt: values.updatedAt,
         };
         if (session.createdByActorKind !== undefined) {
@@ -3152,6 +3158,8 @@ function buildRepositories(
             checklistJson: schema.codeSessionsTable.checklistJson,
             approvalRulesJson: schema.codeSessionsTable.approvalRulesJson,
             lastTurnInitiator: schema.codeSessionsTable.lastTurnInitiator,
+            implementationStartedAt: schema.codeSessionsTable.implementationStartedAt,
+            implementationCodeSessionId: schema.codeSessionsTable.implementationCodeSessionId,
             unattendedSpawnCount: schema.codeSessionsTable.unattendedSpawnCount,
             createdByActorKind: schema.codeSessionsTable.createdByActorKind,
             createdByActorId: schema.codeSessionsTable.createdByActorId,
@@ -3166,6 +3174,14 @@ function buildRepositories(
           lastTurnInitiator:
             (persisted?.lastTurnInitiator as CodeSessionTurnInitiator | null) ??
             values.lastTurnInitiator,
+          implementationStartedAt:
+            persisted !== undefined
+              ? (persisted.implementationStartedAt ?? null)
+              : values.implementationStartedAt,
+          implementationCodeSessionId:
+            persisted !== undefined
+              ? (persisted.implementationCodeSessionId ?? null)
+              : values.implementationCodeSessionId,
           unattendedSpawnCount: persisted?.unattendedSpawnCount ?? values.unattendedSpawnCount,
           createdByActorKind:
             (persisted?.createdByActorKind as ActorKind | undefined) ?? values.createdByActorKind,

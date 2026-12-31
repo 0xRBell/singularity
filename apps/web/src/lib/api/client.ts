@@ -42,6 +42,8 @@ import type {
   ApproveUserLayerItemInput,
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
+  BuildCodeSessionInput,
+  BuildCodeSessionResponse,
   CapabilityReview,
   CodeSession,
   CodeSessionMountDetail,
@@ -1433,6 +1435,16 @@ export class DaemonClient {
     const qs = params.toString();
     return this.request<ListCodeMessagesResponse>(
       `/code-sessions/${encodeURIComponent(id)}/messages${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  buildCodeSession(id: string, input: BuildCodeSessionInput): Promise<BuildCodeSessionResponse> {
+    return this.request<BuildCodeSessionResponse>(
+      `/code-sessions/${encodeURIComponent(id)}/build`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
     );
   }
 

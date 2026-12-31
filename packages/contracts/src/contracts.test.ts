@@ -17,6 +17,7 @@ import {
   BotCycleLimitReachedPayloadSchema,
   BotCyclePausedStateSchema,
   BotDispatchInputSchema,
+  BuildCodeSessionInputSchema,
   BotMemoryFileResponseSchema,
   BotMemoryGardenedPayloadSchema,
   BotMemoryOverviewSchema,
@@ -854,6 +855,9 @@ describe('@singularity/contracts Phase 1 schemas', () => {
     expect(cs.briefJson).toBeNull();
     expect(cs.linkedConversationId).toBeNull();
     expect(cs.linkedBotId).toBeNull();
+    expect(cs.implementationStartedAt).toBeNull();
+    expect(cs.implementationCodeSessionId).toBeNull();
+    expect(BuildCodeSessionInputSchema.parse({ mode: 'continue' }).delivery).toBe('open_pr');
 
     const mountDetail = CodeSessionMountDetailSchema.parse({
       workspaceId: 'ws_1',
