@@ -23,7 +23,8 @@ import {
 export type { ReturnContext };
 export type DaemonConnectionState = 'connecting' | 'locked' | 'online' | 'offline';
 export type AppTheme = 'singularity-dark' | 'singularity-light';
-export type WorkbenchModal = 'settings' | 'routines' | 'providers';
+export type WorkbenchModal =
+  'settings' | 'routines' | 'providers' | 'plugins' | 'usage' | 'services';
 
 export interface ConversationModelSelection {
   providerProfileId: string;
@@ -288,6 +289,18 @@ class UiStore {
 
   openProviders(): void {
     this.openWorkbenchModal('providers');
+  }
+
+  openPlugins(): void {
+    this.openWorkbenchModal('plugins');
+  }
+
+  openUsage(): void {
+    this.openWorkbenchModal('usage');
+  }
+
+  openServices(): void {
+    this.openWorkbenchModal('services');
   }
 
   closeBotModal(): void {
@@ -724,7 +737,7 @@ class UiStore {
 
   openService(serviceId?: string): void {
     if (serviceId) this.selectedServiceId = serviceId;
-    this.setView('services');
+    this.openServices();
   }
 
   toggleLeftRail(): void {
