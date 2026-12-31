@@ -33,6 +33,7 @@
   } from '$lib/attachments';
   import { counterpartJumpTarget, counterpartRowLabel } from '$lib/code-session-tree';
   import { parseAgentWakeMessage } from '$lib/code-session-wakes';
+  import { isPlanBuildEligible } from '$lib/plan-build';
   import { isStandaloneTreeContextKey, resolveStandaloneTreeRootId } from '$lib/workbench-state';
   import { toComposerSkillCandidates } from '$lib/composer';
   import { extractCodePromptHistory } from '$lib/prompt-history';
@@ -45,6 +46,7 @@
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalCard from '$lib/components/approvals/ApprovalCard.svelte';
   import AgentWakeCard from '$lib/components/code/AgentWakeCard.svelte';
+  import PlanBuildPopover from '$lib/components/code/PlanBuildPopover.svelte';
   import ChecklistStrip from '$lib/components/chat/ChecklistStrip.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
   import ComposerAttachmentStrip from '$lib/components/chat/ComposerAttachmentStrip.svelte';
@@ -80,6 +82,7 @@
   let editingTitle = $state(false);
   let titleDraft = $state('');
   let sessionMenuOpen = $state(false);
+  let planBuildOpen = $state(false);
   let sessionMenuTriggerEl = $state<HTMLButtonElement | null>(null);
   let sessionMenuPanelEl = $state<HTMLDivElement | null>(null);
   let scrollContainer = $state<HTMLDivElement | null>(null);
@@ -113,6 +116,7 @@
     }),
   );
   let isArchived = $derived(session.status === 'archived');
+  let canPlanBuild = $derived(isPlanBuildEligible(session));
   let parentSession = $derived(
     session.parentCodeSessionId ? codeSessionsStore.getSession(session.parentCodeSessionId) : null,
   );
@@ -151,6 +155,7 @@
       attachmentError = null;
       editingTitle = false;
       sessionMenuOpen = false;
+      planBuildOpen = false;
       dirtyDialog = null;
       pinnedToBottom = true;
       void codeSessionsStore.openSession(session.id).catch((err) => {
@@ -621,7 +626,31 @@
           <Badge tone="neutral">Archived</Badge>
         {/if}
 
-        <div class="relative ml-auto shrink-0">
+        <div class="relative ml-auto flex shrink-0 items-center gap-1.5">
+          {#if canPlanBuild}
+            <div class="relative">
+              <Button
+                variant="primary"
+                size="sm"
+                aria-label="Build {session.title}"
+                data-testid="plan-build-canvas"
+                onclick={() => (planBuildOpen = !planBuildOpen)}
+              >
+                Build
+              </Button>
+              <PlanBuildPopover
+                {session}
+                open={planBuildOpen}
+                onClose={() => (planBuildOpen = false)}
+                onStarted={(sessionId) => {
+                  planBuildOpen = false;
+                  if (sessionId !== session.id) {
+                    void openCounterpart(sessionId);
+                  }
+                }}
+              />
+            </div>
+          {/if}
           <button
             bind:this={sessionMenuTriggerEl}
             type="button"

@@ -32,6 +32,7 @@
     type ChatCodeSessionRowViewModel,
   } from '$lib/chat-code-sessions';
   import { hasLiveDescendantTurn } from '$lib/code-session-tree';
+  import { isPlanBuildEligible } from '$lib/plan-build';
   import {
     formatPrExtraCount,
     getPullRequestGlanceColorClass,
@@ -48,6 +49,7 @@
   import { conversationsStore } from '$lib/stores/conversations.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
+  import PlanBuildPopover from '$lib/components/code/PlanBuildPopover.svelte';
   import BotAvatar from '$lib/components/ui/BotAvatar.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import WorkingIndicator from '$lib/components/ui/WorkingIndicator.svelte';
@@ -76,6 +78,7 @@
   let showArchived = $state(false);
   let expandedChildrenBySession = $state<Record<string, boolean>>({});
   let busyActionBySession = $state<Record<string, 'stop' | 'unlink' | 'archive'>>({});
+  let planBuildSessionId = $state<string | null>(null);
   let stoppingChildren = $state(false);
   let actionError = $state<string | null>(null);
   let dirtyArchiveConfirm = $state<{
@@ -420,6 +423,7 @@
     uiStore.activeView === 'code_session' && uiStore.selectedCodeSessionId === session.id}
   {@const isOpenInStrip = openTabSet.has(session.id)}
   {@const rowWorking = workingStatusForSession(session, row.pendingApprovalCount)}
+  {@const canPlanBuild = !isArchived && isPlanBuildEligible(session)}
 
   <div
     class="group relative rounded-xl border transition-colors {isActiveTab
@@ -433,7 +437,7 @@
       onclick={() => openSessionCanvas(session.id, row.primaryProjectId)}
       class="block w-full rounded-xl px-3 py-2.5 text-left focus-visible:ring-1 focus-visible:ring-primary/50 focus-visible:outline-none {compactSheet
         ? 'min-h-[44px]'
-        : ''}"
+        : ''} {canPlanBuild ? 'pr-16' : ''}"
     >
       <!-- Line 1: status dot + title + Primary Pull Request glance -->
       <div class="flex items-center justify-between gap-2">
@@ -557,12 +561,40 @@
       {/if}
     </button>
 
+    {#if canPlanBuild}
+      <div class="absolute top-2 right-2 z-10">
+        <Button
+          variant="primary"
+          size="xs"
+          class={compactSheet ? 'min-h-[44px]' : ''}
+          aria-label="Build {session.title}"
+          data-testid="plan-build-row"
+          onclick={(event) => {
+            event.stopPropagation();
+            planBuildSessionId = planBuildSessionId === session.id ? null : session.id;
+          }}
+        >
+          Build
+        </Button>
+        <PlanBuildPopover
+          {session}
+          open={planBuildSessionId === session.id}
+          strategy="fixed"
+          onClose={() => (planBuildSessionId = null)}
+          onStarted={(sessionId) => {
+            planBuildSessionId = null;
+            openSessionCanvas(sessionId, row.primaryProjectId);
+          }}
+        />
+      </div>
+    {/if}
+
     <!-- Hover / touch triage actions -->
     {#if (!isArchived && !isStandaloneTreeMode && Boolean(conversation?.id)) || row.canStop || canUnlink || canArchive}
       <div
-        class="panel-session-actions pointer-events-none absolute top-2 right-2 flex items-center gap-0.5 rounded-lg border border-base-content/8 bg-base-200/95 p-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 {compactSheet
-          ? 'is-compact-sheet'
-          : ''}"
+        class="panel-session-actions pointer-events-none absolute top-2 flex items-center gap-0.5 rounded-lg border border-base-content/8 bg-base-200/95 p-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 {canPlanBuild
+          ? 'right-16'
+          : 'right-2'} {compactSheet ? 'is-compact-sheet' : ''}"
       >
         {#if !isArchived && !isStandaloneTreeMode && conversation?.id}
           <button

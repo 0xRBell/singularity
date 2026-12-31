@@ -403,6 +403,8 @@ export type {
   ArchiveCodeSessionInput,
   ArchiveCodeSessionResponse,
   BindPullRequestInput,
+  BuildCodeSessionInput,
+  BuildCodeSessionResponse,
   CodeAutonomyPolicy,
   CodeMessage,
   CodeMessageAuthorKind,

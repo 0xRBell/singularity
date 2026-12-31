@@ -1,6 +1,8 @@
 import type {
   AddCodeSessionMountInput,
   AgentRun,
+  BuildCodeSessionInput,
+  BuildCodeSessionResponse,
   CodeMessage,
   CodeSessionPrStatusResponse,
   CodeSessionPullRequestsResponse,
@@ -335,6 +337,35 @@ class CodeSessionsStore {
         [id]: false,
       };
     }
+  }
+
+  async buildFromPlan(id: string, input: BuildCodeSessionInput): Promise<BuildCodeSessionResponse> {
+    const res = await daemonClient.buildCodeSession(id, input);
+    const planSummary: CodeSessionSummary = {
+      ...(this.getSession(res.planCodeSession.id) ?? {
+        mounts: [],
+        runtimeState: 'idle' as const,
+        lastTurnStatus: 'completed' as const,
+        pendingApprovalCount: 0,
+        pullRequestBindings: [],
+        pinnedPullRequest: null,
+        primaryPullRequest: null,
+      }),
+      ...res.planCodeSession,
+    };
+    this.sessions = upsertCodeSessionInList(this.sessions, planSummary);
+    const implementing: CodeSessionSummary = {
+      ...res.codeSession,
+      mounts: res.mounts,
+      runtimeState: 'running',
+      lastTurnStatus: null,
+      pendingApprovalCount: 0,
+      pullRequestBindings: [],
+      pinnedPullRequest: null,
+      primaryPullRequest: null,
+    };
+    this.sessions = upsertCodeSessionInList(this.sessions, implementing);
+    return res;
   }
 
   async sendMessage(

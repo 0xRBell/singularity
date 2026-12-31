@@ -390,6 +390,8 @@ export const codeSessionsTable = sqliteTable(
     pinnedPrNumber: integer('pinned_pr_number'),
     checklistJson: text('checklist_json'),
     lastTurnInitiator: text('last_turn_initiator'),
+    implementationStartedAt: text('implementation_started_at'),
+    implementationCodeSessionId: text('implementation_code_session_id'),
     unattendedSpawnCount: integer('unattended_spawn_count').notNull().default(0),
     createdByActorKind: text('created_by_actor_kind').notNull().default('human'),
     createdByActorId: text('created_by_actor_id'),
