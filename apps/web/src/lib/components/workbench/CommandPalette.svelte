@@ -728,7 +728,7 @@
         }
         await conversationsStore.openConversation(parentConversationId).catch(() => {});
       }
-      uiStore.openThread(conversationId);
+      uiStore.openThread(conversationId, parentConversationId);
       await conversationsStore.openConversation(conversationId);
       return;
     }

@@ -195,8 +195,8 @@
     if (activeConvId) {
       await conversationsStore.openConversation(activeConvId).catch(() => {});
     }
-    if (uiStore.activeThreadId) {
-      await conversationsStore.openConversation(uiStore.activeThreadId).catch(() => {});
+    for (const threadId of uiStore.getOpenThreadIds()) {
+      await conversationsStore.openConversation(threadId).catch(() => {});
     }
   }
 
@@ -312,6 +312,11 @@
       );
       workspaceStore.applyWsEvent(event);
       conversationsStore.applyWsEvent(event);
+      if (event.type === 'message.created') {
+        const conversationId = (event.payload as { conversationId?: string } | null)
+          ?.conversationId;
+        if (conversationId) uiStore.noteThreadMessage(conversationId);
+      }
       approvalsStore.applyWsEvent(event);
       routinesStore.applyWsEvent(event);
       servicesStore.applyWsEvent(event);

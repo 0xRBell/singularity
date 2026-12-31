@@ -547,7 +547,7 @@ export function shouldAutoOpenSessionsInspector(params: {
   if (session.parentCodeSessionId !== null) return false;
   if (!session.linkedBotId && !session.linkedConversationId) return false;
 
-  // Never interrupt an active Thread or File viewer in the Right Inspector.
+  // Never interrupt Threads mode or the File viewer while the Right Inspector is open.
   if (inspectorOpen && (inspectorTab === 'thread' || inspectorTab === 'files')) {
     return false;
   }

@@ -149,10 +149,15 @@
     await conversationsStore.openConversation(conversationId).catch(() => {});
     if (conv?.kind === 'thread') {
       if (conv.parentConversationId) {
-        uiStore.selectChannel(conv.parentConversationId);
+        const parent = conversationsStore.findById(conv.parentConversationId);
+        if (parent?.kind === 'direct_chat' && parent.defaultResponderBotId) {
+          uiStore.selectBotChat(parent.defaultResponderBotId, parent.id);
+        } else {
+          uiStore.selectChannel(conv.parentConversationId);
+        }
         await conversationsStore.openConversation(conv.parentConversationId).catch(() => {});
       }
-      uiStore.openThread(conv.id);
+      uiStore.openThread(conv.id, conv.parentConversationId);
     } else if (conv?.kind === 'direct_chat' && conv.defaultResponderBotId) {
       uiStore.selectBotChat(conv.defaultResponderBotId, conv.id);
     } else {

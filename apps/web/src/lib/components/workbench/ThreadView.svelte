@@ -39,9 +39,10 @@
 
   interface Props {
     thread: Conversation;
+    active?: boolean;
   }
 
-  let { thread }: Props = $props();
+  let { thread, active = true }: Props = $props();
 
   let composerText = $state('');
   let attachmentChips = $state<ComposerAttachmentChip[]>([]);
@@ -53,6 +54,8 @@
   let scrollEl = $state<HTMLDivElement | null>(null);
   let composerRef = $state<{ resetAfterSend: () => void } | null>(null);
   let lastThreadId = '';
+  let savedScrollTop = 0;
+  let wasActive = true;
 
   let messages = $derived(conversationsStore.messagesByConversation[thread.id] ?? []);
   let promptHistory = $derived(extractPromptHistory(messages));
@@ -168,7 +171,7 @@
     const targetId = uiStore.highlightedMessageId;
     const len = messages.length;
     void len;
-    if (!targetId || !scrollEl) return;
+    if (!active || !targetId || !scrollEl) return;
     if (!messages.some((m) => m.id === targetId)) return;
     pinnedToBottom = false;
     queueMicrotask(() => {
@@ -186,9 +189,27 @@
     void len;
     void lastLen;
     void approvalLen;
+    if (!active) return;
     if (scrollEl && pinnedToBottom) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
+  });
+
+  $effect(() => {
+    const isActive = active;
+    if (!scrollEl) {
+      wasActive = isActive;
+      return;
+    }
+    if (wasActive && !isActive) {
+      savedScrollTop = scrollEl.scrollTop;
+    } else if (!wasActive && isActive) {
+      const top = pinnedToBottom ? scrollEl.scrollHeight : savedScrollTop;
+      queueMicrotask(() => {
+        if (scrollEl) scrollEl.scrollTop = top;
+      });
+    }
+    wasActive = isActive;
   });
 
   function handleScroll(): void {
@@ -383,7 +404,7 @@
       />
       <button
         type="button"
-        onclick={() => uiStore.closeThread()}
+        onclick={() => uiStore.closeThread(thread.id)}
         class="btn btn-ghost btn-xs btn-circle text-base-content/50 hover:text-base-content"
         title="Close Thread"
         aria-label="Close Thread"
