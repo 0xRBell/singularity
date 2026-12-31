@@ -61,8 +61,8 @@
   let settingsMenuActive = $derived(
     uiStore.workbenchModal === 'settings' ||
       uiStore.workbenchModal === 'providers' ||
-      uiStore.activeView === 'plugins' ||
-      uiStore.activeView === 'usage' ||
+      uiStore.workbenchModal === 'plugins' ||
+      uiStore.workbenchModal === 'usage' ||
       (uiStore.inspectorOpen && uiStore.inspectorTab === 'files'),
   );
 
@@ -592,8 +592,8 @@
 
       <button
         type="button"
-        onclick={() => uiStore.setView('services')}
-        class="relative flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.activeView ===
+        onclick={() => uiStore.openServices()}
+        class="relative flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors {uiStore.workbenchModal ===
         'services'
           ? 'bg-base-300 text-base-content'
           : 'text-base-content/50 hover:bg-base-300/70 hover:text-base-content'}"
@@ -640,9 +640,9 @@
               role="menuitem"
               onclick={() => {
                 settingsMenuOpen = false;
-                uiStore.setView('plugins');
+                uiStore.openPlugins();
               }}
-              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.workbenchModal ===
               'plugins'
                 ? 'bg-base-300/90 font-medium text-base-content'
                 : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"
@@ -670,9 +670,9 @@
               role="menuitem"
               onclick={() => {
                 settingsMenuOpen = false;
-                uiStore.setView('usage');
+                uiStore.openUsage();
               }}
-              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.activeView ===
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors {uiStore.workbenchModal ===
               'usage'
                 ? 'bg-base-300/90 font-medium text-base-content'
                 : 'text-base-content/75 hover:bg-base-300/65 hover:text-base-content'}"

@@ -289,7 +289,7 @@
         label: 'Open Services',
         subtitle: `${servicesStore.runningCount} running · ${servicesStore.services.length} total`,
         iconKind: 'services',
-        run: () => uiStore.setView('services'),
+        run: () => uiStore.openServices(),
       },
       {
         id: 'action:view-files',
@@ -310,7 +310,7 @@
         label: 'Open Plugins & MCP',
         subtitle: 'Manage installed Plugins, MCP Servers, Skills, and Secrets',
         iconKind: 'plugins',
-        run: () => uiStore.setView('plugins'),
+        run: () => uiStore.openPlugins(),
       },
       {
         id: 'action:view-providers',
@@ -326,7 +326,7 @@
         label: 'Open Usage',
         subtitle: 'Reported Provider Profile tokens, session context, and quota',
         iconKind: 'provider',
-        run: () => uiStore.setView('usage'),
+        run: () => uiStore.openUsage(),
       },
       {
         id: 'action:view-settings',

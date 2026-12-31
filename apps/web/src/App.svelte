@@ -25,19 +25,16 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import ApprovalsInbox from '$lib/components/approvals/ApprovalsInbox.svelte';
-  import ServicesView from '$lib/components/automation/ServicesView.svelte';
   import ConversationView from '$lib/components/chat/ConversationView.svelte';
   import CodeSessionCanvas from '$lib/components/code/CodeSessionCanvas.svelte';
   import NewCodeSessionView from '$lib/components/code/NewCodeSessionView.svelte';
   import HarnessesView from '$lib/components/harnesses/HarnessesView.svelte';
   import OnboardingWizard from '$lib/components/onboarding/OnboardingWizard.svelte';
-  import PluginsView from '$lib/components/plugins/PluginsView.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import CommandPalette from '$lib/components/workbench/CommandPalette.svelte';
   import LeftRail from '$lib/components/workbench/LeftRail.svelte';
   import NewBotModal from '$lib/components/workbench/NewBotModal.svelte';
   import NewChannelModal from '$lib/components/workbench/NewChannelModal.svelte';
-  import UsageView from '$lib/components/workbench/UsageView.svelte';
   import RightInspector from '$lib/components/workbench/RightInspector.svelte';
   import UnlockScreen from '$lib/components/workbench/UnlockScreen.svelte';
   import WorkbenchModals from '$lib/components/workbench/WorkbenchModals.svelte';
@@ -419,6 +416,8 @@
           uiStore.openSettings();
         } else if (action.view === 'routines') {
           uiStore.openRoutines();
+        } else if (action.view === 'services') {
+          uiStore.openServices();
         } else {
           uiStore.setView(action.view);
         }
@@ -666,7 +665,7 @@
         {#if servicesStore.crashedCount > 0}
           <button
             type="button"
-            onclick={() => uiStore.setView('services')}
+            onclick={() => uiStore.openServices()}
             class="floating-pill inline-flex items-center gap-1.5 rounded-full border border-error/25 bg-base-200/90 px-2.5 py-1.5 text-[11px] font-medium text-error backdrop-blur-md transition-colors hover:bg-error/12"
             title="Inspect crashed Services"
           >
@@ -704,12 +703,6 @@
         <ApprovalsInbox />
       {:else if uiStore.activeView === 'harnesses'}
         <HarnessesView />
-      {:else if uiStore.activeView === 'services'}
-        <ServicesView />
-      {:else if uiStore.activeView === 'plugins'}
-        <PluginsView />
-      {:else if uiStore.activeView === 'usage'}
-        <UsageView />
       {:else if uiStore.activeView === 'code_session'}
         {#if selectedCodeSession}
           <CodeSessionCanvas session={selectedCodeSession} embeddedInTabBar={hasWorkspaceTabBar} />

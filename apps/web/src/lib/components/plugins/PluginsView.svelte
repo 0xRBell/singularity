@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Blocks, BookOpen, KeyRound, Plug, RefreshCw } from '@lucide/svelte';
+  import { Blocks, BookOpen, KeyRound, Plug, RefreshCw, X } from '@lucide/svelte';
   import { pluginsStore } from '$lib/stores/plugins.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
   import { workspaceStore } from '$lib/stores/workspace.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -56,12 +57,15 @@
   }
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-col">
-  <header
-    class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-16 pb-3"
-  >
+<div class="flex min-h-0 min-w-0 flex-1 flex-col">
+  <header class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-5 pb-3">
     <div class="flex min-w-0 items-center gap-2.5">
-      <h2 class="min-w-0 truncate text-[18px] font-semibold tracking-tight">Plugins &amp; MCP</h2>
+      <h2
+        id="plugins-modal-title"
+        class="min-w-0 truncate text-[18px] font-semibold tracking-tight"
+      >
+        Plugins &amp; MCP
+      </h2>
       {#if pluginsStore.pendingUserLayerReviewCount > 0}
         <Badge tone="warn">
           {pluginsStore.pendingUserLayerReviewCount} pending review
@@ -96,6 +100,14 @@
         <RefreshCw class="h-3.5 w-3.5 {refreshing ? 'animate-spin' : ''}" />
         Refresh
       </Button>
+      <button
+        type="button"
+        onclick={() => uiStore.closeWorkbenchModal()}
+        aria-label="Close"
+        class="btn btn-ghost btn-sm btn-circle text-base-content/55 hover:text-base-content"
+      >
+        <X class="h-4 w-4" />
+      </button>
     </div>
   </header>
 

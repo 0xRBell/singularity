@@ -15,15 +15,7 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-export type MainView =
-  | 'chat'
-  | 'code_session'
-  | 'new_code_session'
-  | 'approvals'
-  | 'harnesses'
-  | 'services'
-  | 'plugins'
-  | 'usage';
+export type MainView = 'chat' | 'code_session' | 'new_code_session' | 'approvals' | 'harnesses';
 
 export type InspectorTab = 'sessions' | 'details' | 'thread' | 'files';
 

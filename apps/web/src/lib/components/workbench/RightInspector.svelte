@@ -819,7 +819,7 @@
             </button>
             <button
               type="button"
-              onclick={() => uiStore.setView('plugins')}
+              onclick={() => uiStore.openPlugins()}
               class="flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium text-base-content/60 transition-colors hover:bg-base-300/60 hover:text-base-content"
             >
               <Blocks class="h-3.5 w-3.5" />
