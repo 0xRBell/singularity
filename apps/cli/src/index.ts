@@ -21,7 +21,7 @@ import {
   type DaemonControlDeps,
 } from './daemon-control.js';
 import { formatMcpConfig, isMcpConfigFormat, MCP_CONFIG_FORMATS } from './mcp-config.js';
-import { runStdioBridge } from './stdio-bridge.js';
+import { assertStdioDaemonTokenTarget, runStdioBridge } from './stdio-bridge.js';
 
 export interface CliDeps {
   stdin?: NodeJS.ReadableStream;
@@ -40,6 +40,8 @@ export interface ResolvedStdioTarget {
   autoStartHost: string;
   autoStartPort: number;
   canAutoStart: boolean;
+  targetHost: string;
+  isLoopback: boolean;
 }
 
 export function resolveStdioTarget(
@@ -56,6 +58,7 @@ export function resolveStdioTarget(
   let mcpUrl = endpoint.mcpUrl;
   let autoStartHost = endpoint.host;
   let autoStartPort = endpoint.port;
+  let targetHost = endpoint.connectHost;
   let canAutoStart = !options.noAutostart && isLoopbackHost(endpoint.connectHost);
 
   if (options.url) {
@@ -66,6 +69,7 @@ export function resolveStdioTarget(
       throw new Error(`Invalid --url "${options.url}".`);
     }
     mcpUrl = parsedUrl.toString();
+    targetHost = parsedUrl.hostname;
     const urlIsLoopback = isLoopbackHost(parsedUrl.hostname);
     canAutoStart = !options.noAutostart && urlIsLoopback;
     if (urlIsLoopback) {
@@ -84,6 +88,8 @@ export function resolveStdioTarget(
     autoStartHost,
     autoStartPort,
     canAutoStart,
+    targetHost,
+    isLoopback: isLoopbackHost(targetHost),
   };
 }
 
@@ -130,7 +136,11 @@ const COMMAND_HELP: Record<string, string> = {
   restart: `Usage: singularity restart [--host <host>] [--port <port>] [--open] [--allow-non-loopback]`,
   status: `Usage: singularity status [--host <host>] [--port <port>] [--json]`,
   logs: `Usage: singularity logs [-f|--follow] [-n|--lines <N>]`,
-  stdio: `Usage: singularity stdio [--url <url>] [--host <host>] [--port <port>] [--no-autostart]`,
+  stdio: `Usage: singularity stdio [--url <url>] [--host <host>] [--port <port>] [--no-autostart] [--allow-non-loopback]
+
+Bridges newline-delimited JSON-RPC on stdin/stdout to the daemon /mcp endpoint.
+By default, daemon.token is sent only to loopback hosts (127.0.0.1, ::1, localhost).
+Pass --allow-non-loopback to opt in to attaching daemon.token to a remote --url or --host.`,
   open: `Usage: singularity open [--host <host>] [--port <port>]`,
   'mcp-config': `Usage: singularity mcp-config [--format claude|cursor|codex|http] [--host <host>] [--port <port>] [--include-token]`,
 };
@@ -440,6 +450,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
             host: { type: 'string' },
             port: { type: 'string' },
             'no-autostart': { type: 'boolean' },
+            'allow-non-loopback': { type: 'boolean' },
             help: { type: 'boolean', short: 'h' },
           },
         });
@@ -457,6 +468,8 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           },
           daemonDeps,
         );
+        const allowNonLoopback = Boolean(values['allow-non-loopback']);
+        assertStdioDaemonTokenTarget(target.mcpUrl, allowNonLoopback);
 
         const ensureRunning =
           deps.ensureRunning ??
@@ -475,6 +488,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           mcpUrl: target.mcpUrl,
           singularityHome: target.singularityHome,
           autoStart: target.canAutoStart,
+          allowNonLoopback,
           stdin,
           stdout,
           ensureRunning,

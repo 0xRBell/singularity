@@ -6,7 +6,11 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SpawnImpl } from './daemon-control.js';
 import { resolveStdioTarget, runCli } from './index.js';
-import { runStdioBridge } from './stdio-bridge.js';
+import {
+  assertStdioDaemonTokenTarget,
+  formatNonLoopbackDaemonTokenError,
+  runStdioBridge,
+} from './stdio-bridge.js';
 
 const tempDirs: string[] = [];
 
@@ -817,17 +821,55 @@ describe('stdio-bridge', () => {
     ]);
   });
 
-  it('skips auto-start when explicit external --url targets a non-loopback host', async () => {
+  it('allows daemon.token on loopback hosts 127.0.0.1, localhost, and ::1', async () => {
     const home = makeTempHome();
-    const ensureRunning = vi.fn(async () => undefined);
-    const fetchMock: typeof fetch = async () =>
-      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
+    fs.writeFileSync(path.join(home, 'daemon.token'), 'loopback-token\n', 'utf8');
+
+    for (const url of [
+      'http://127.0.0.1:43111/mcp',
+      'http://localhost:43111/mcp',
+      'http://[::1]:43111/mcp',
+    ]) {
+      expect(() => assertStdioDaemonTokenTarget(url)).not.toThrow();
+
+      const seenAuthHeaders: Array<string | null> = [];
+      const fetchMock: typeof fetch = async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        seenAuthHeaders.push(headers.get('authorization'));
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
+      const exitCode = await runCli(['stdio', '--url', url, '--no-autostart'], {
+        stdin: io.stdin,
+        stdout: io.stdout,
+        stderr: io.stderr,
+        daemonDeps: {
+          env: { ...process.env, SINGULARITY_HOME: home },
+          fetchImpl: fetchMock,
+        },
       });
 
-    const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
+      expect(exitCode).toBe(0);
+      expect(seenAuthHeaders).toEqual(['Bearer loopback-token']);
+      expect(JSON.parse(io.getStdout().trim())).toEqual({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { ok: true },
+      });
+    }
+  });
 
+  it('refuses to attach daemon.token to a non-loopback --url by default', async () => {
+    const home = makeTempHome();
+    fs.writeFileSync(path.join(home, 'daemon.token'), 'secret-should-not-leave\n', 'utf8');
+    const ensureRunning = vi.fn(async () => undefined);
+    const fetchMock = vi.fn<typeof fetch>();
+
+    const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
     const exitCode = await runCli(['stdio', '--url', 'https://mcp.example.com/mcp'], {
       stdin: io.stdin,
       stdout: io.stdout,
@@ -839,8 +881,99 @@ describe('stdio-bridge', () => {
       },
     });
 
+    expect(exitCode).toBe(1);
+    expect(ensureRunning).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(io.getStderr()).toContain(formatNonLoopbackDaemonTokenError('mcp.example.com'));
+    expect(io.getStdout()).toBe('');
+  });
+
+  it('refuses to attach daemon.token to a non-loopback --host by default', async () => {
+    const home = makeTempHome();
+    fs.writeFileSync(path.join(home, 'daemon.token'), 'secret-should-not-leave\n', 'utf8');
+    const fetchMock = vi.fn<typeof fetch>();
+    const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
+
+    const exitCode = await runCli(['stdio', '--host', '192.168.1.20', '--port', '43111'], {
+      stdin: io.stdin,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      daemonDeps: {
+        env: { ...process.env, SINGULARITY_HOME: home },
+        fetchImpl: fetchMock,
+      },
+    });
+
+    expect(exitCode).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(io.getStderr()).toContain(formatNonLoopbackDaemonTokenError('192.168.1.20'));
+  });
+
+  it('runStdioBridge refuses a non-loopback MCP URL unless allowNonLoopback is set', async () => {
+    const home = makeTempHome();
+    fs.writeFileSync(path.join(home, 'daemon.token'), 'secret-should-not-leave\n', 'utf8');
+    const fetchMock = vi.fn<typeof fetch>();
+    const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
+
+    await expect(
+      runStdioBridge({
+        mcpUrl: 'https://mcp.example.com/mcp',
+        singularityHome: home,
+        autoStart: false,
+        stdin: io.stdin,
+        stdout: io.stdout,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toThrow(formatNonLoopbackDaemonTokenError('mcp.example.com'));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('attaches daemon.token to a remote host only with explicit --allow-non-loopback opt-in', async () => {
+    const home = makeTempHome();
+    fs.writeFileSync(path.join(home, 'daemon.token'), 'remote-opt-in-token\n', 'utf8');
+    const ensureRunning = vi.fn(async () => undefined);
+    const seenAuthHeaders: Array<string | null> = [];
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      seenAuthHeaders.push(headers.get('authorization'));
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const io = makeIoStreams([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })]);
+    const exitCode = await runCli(
+      ['stdio', '--url', 'https://mcp.example.com/mcp', '--allow-non-loopback'],
+      {
+        stdin: io.stdin,
+        stdout: io.stdout,
+        stderr: io.stderr,
+        ensureRunning,
+        daemonDeps: {
+          env: { ...process.env, SINGULARITY_HOME: home },
+          fetchImpl: fetchMock,
+        },
+      },
+    );
+
     expect(exitCode).toBe(0);
     expect(ensureRunning).not.toHaveBeenCalled();
+    expect(seenAuthHeaders).toEqual(['Bearer remote-opt-in-token']);
+  });
+
+  it('documents the remote daemon.token opt-in on stdio --help', async () => {
+    const io = makeIoStreams([]);
+    const exitCode = await runCli(['stdio', '--help'], {
+      stdin: io.stdin,
+      stdout: io.stdout,
+      stderr: io.stderr,
+    });
+
+    expect(exitCode).toBe(0);
+    expect(io.getStdout()).toContain('--allow-non-loopback');
+    expect(io.getStdout()).toContain('daemon.token is sent only to loopback hosts');
+    expect(io.getStdout()).toContain('127.0.0.1, ::1, localhost');
   });
 
   it('derives scheme default port (80/443) for loopback --url without explicit port rather than falling back to 43010', async () => {
@@ -855,6 +988,8 @@ describe('stdio-bridge', () => {
       autoStartHost: '127.0.0.1',
       autoStartPort: 80,
       canAutoStart: true,
+      targetHost: '127.0.0.1',
+      isLoopback: true,
     });
 
     const httpsTarget = resolveStdioTarget(
