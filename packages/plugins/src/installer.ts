@@ -4,7 +4,6 @@ import fsSync, { type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   PluginCatalogSchema,
@@ -74,36 +73,87 @@ function assertSafeGitRef(ref: string): string {
   return trimmed;
 }
 
+const REMOTE_CATALOG_URI_ERROR = 'Plugin catalog source must be an http:// or https:// URL';
+const CATALOG_FETCH_ERROR = 'Failed to fetch plugin catalog';
+const CATALOG_JSON_ERROR = 'Plugin catalog is not valid JSON';
+const CATALOG_SCHEMA_ERROR = 'Plugin catalog does not match the expected schema';
+
 /**
- * Loads and validates a JSON Plugin Catalog from `http://`, `https://`, `file://`,
- * or a local filesystem path.
+ * Catalog sources are remote HTTP(S) URLs only. Local paths and `file://` URIs
+ * are rejected so a catalog load cannot read arbitrary files such as `daemon.token`.
+ */
+export function assertRemotePluginCatalogUri(sourceUri: string): string {
+  const trimmed = sourceUri.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(REMOTE_CATALOG_URI_ERROR);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(REMOTE_CATALOG_URI_ERROR);
+  }
+  return parsed.href;
+}
+
+/**
+ * Loads and validates a JSON Plugin Catalog from an `http://` or `https://` URL.
+ * Errors never include response bodies or `JSON.parse` prefixes.
  */
 export async function loadPluginCatalog(
   sourceUri: string,
   opts?: { fetchImpl?: typeof fetch },
 ): Promise<PluginCatalog> {
-  const trimmed = sourceUri.trim();
+  const catalogUrl = assertRemotePluginCatalogUri(sourceUri);
+  const fetchFn = opts?.fetchImpl ?? fetch;
   let rawText: string;
-
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    const fetchFn = opts?.fetchImpl ?? fetch;
-    const response = await fetchFn(trimmed, {
+  try {
+    const response = await fetchFn(catalogUrl, {
       headers: { accept: 'application/json' },
     });
     if (!response.ok) {
-      throw new Error(`Failed to fetch plugin catalog (${response.status} ${response.statusText})`);
+      throw new Error(`${CATALOG_FETCH_ERROR} (${response.status} ${response.statusText})`);
     }
     rawText = await response.text();
-  } else if (trimmed.startsWith('file://')) {
-    const filePath = fileURLToPath(trimmed);
-    rawText = await fs.readFile(filePath, 'utf8');
-  } else {
-    const localPath = path.resolve(expandHome(trimmed));
-    rawText = await fs.readFile(localPath, 'utf8');
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith(CATALOG_FETCH_ERROR)) {
+      throw err;
+    }
+    throw new Error(CATALOG_FETCH_ERROR, { cause: err });
   }
 
-  const parsedJson = JSON.parse(rawText) as unknown;
-  return PluginCatalogSchema.parse(parsedJson);
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawText) as unknown;
+  } catch {
+    throw new Error(CATALOG_JSON_ERROR);
+  }
+
+  const parsed = PluginCatalogSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new Error(CATALOG_SCHEMA_ERROR);
+  }
+  return parsed.data;
+}
+
+/**
+ * Maps catalog load failures to messages that cannot echo file contents.
+ */
+export function pluginCatalogErrorMessage(err: unknown): string {
+  if (!(err instanceof Error)) {
+    return CATALOG_FETCH_ERROR;
+  }
+  const message = err.message;
+  if (
+    message === REMOTE_CATALOG_URI_ERROR ||
+    message === CATALOG_FETCH_ERROR ||
+    message.startsWith(`${CATALOG_FETCH_ERROR} (`) ||
+    message === CATALOG_JSON_ERROR ||
+    message === CATALOG_SCHEMA_ERROR
+  ) {
+    return message;
+  }
+  return CATALOG_FETCH_ERROR;
 }
 
 function selectCatalogEntry(catalog: PluginCatalog, pluginId?: string): PluginCatalogEntry {

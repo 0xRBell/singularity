@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { McpServerRecord, PluginRecord, UserLayerItemRecord } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,6 +13,7 @@ import {
   cleanupInstalledPluginFiles,
   installPluginSource,
   loadPluginCatalog,
+  pluginCatalogErrorMessage,
   previewPluginSource,
   updateGitPlugin,
 } from './installer.js';
@@ -35,6 +37,18 @@ async function makeTempDir(prefix = 'singularity-plugins-test-'): Promise<string
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+async function serveCatalogBody(body: string): Promise<string> {
+  const server = http.createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(body);
+  });
+  activeServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+  return `http://127.0.0.1:${address.port}/catalog.json`;
 }
 
 afterEach(async () => {
@@ -234,10 +248,8 @@ describe('@singularity/plugins loader, capability review & installer', () => {
     await execFileAsync('git', ['add', '.'], { cwd: gitSrcDir });
     await execFileAsync('git', ['commit', '-m', 'v1'], { cwd: gitSrcDir });
 
-    // Create a JSON catalog pointing to the git repo
-    const catalogPath = path.join(root, 'catalog.json');
-    await fs.writeFile(
-      catalogPath,
+    // Serve a JSON catalog pointing to the git repo over HTTP
+    const catalogUrl = await serveCatalogBody(
       JSON.stringify({
         name: 'Test Catalog',
         plugins: [
@@ -252,12 +264,12 @@ describe('@singularity/plugins loader, capability review & installer', () => {
       }),
     );
 
-    const catalog = await loadPluginCatalog(catalogPath);
+    const catalog = await loadPluginCatalog(catalogUrl);
     expect(catalog.plugins).toHaveLength(1);
 
     const preview = await previewPluginSource({
       sourceKind: 'catalog',
-      sourceUri: catalogPath,
+      sourceUri: catalogUrl,
       pluginId: 'acme.git-pack',
     });
     expect(preview.review.pluginId).toBe('acme.git-pack');
@@ -265,7 +277,7 @@ describe('@singularity/plugins loader, capability review & installer', () => {
 
     const installed = await installPluginSource({
       sourceKind: 'catalog',
-      sourceUri: catalogPath,
+      sourceUri: catalogUrl,
       pluginId: 'acme.git-pack',
       pluginsDir,
     });
@@ -380,6 +392,58 @@ describe('@singularity/plugins loader, capability review & installer', () => {
     // User's local dev folder MUST remain untouched
     const stillExists = await fs.stat(path.join(localDevDir, 'singularity-plugin.json'));
     expect(stillExists.isFile()).toBe(true);
+  });
+
+  it('refuses local and file:// catalog sources and redacts parse errors', async () => {
+    const root = await makeTempDir();
+    const tokenPath = path.join(root, 'daemon.token');
+    const tokenValue = 'sin21-secret-token-prefix-ABCDEF012345';
+    await fs.writeFile(tokenPath, tokenValue, 'utf8');
+    const tokenPrefix = tokenValue.slice(0, 12);
+
+    await expect(loadPluginCatalog(tokenPath)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(loadPluginCatalog(pathToFileURL(tokenPath).href)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(loadPluginCatalog(`file://${tokenPath}`)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(
+      previewPluginSource({ sourceKind: 'catalog', sourceUri: tokenPath }),
+    ).rejects.toThrow('Plugin catalog source must be an http:// or https:// URL');
+    await expect(
+      installPluginSource({
+        sourceKind: 'catalog',
+        sourceUri: pathToFileURL(tokenPath).href,
+        pluginsDir: path.join(root, 'plugins'),
+      }),
+    ).rejects.toThrow('Plugin catalog source must be an http:// or https:// URL');
+
+    const leakedParse = await loadPluginCatalog(tokenPath).catch((err: unknown) => err);
+    expect(pluginCatalogErrorMessage(leakedParse)).not.toContain(tokenPrefix);
+    expect(pluginCatalogErrorMessage(leakedParse)).not.toContain(tokenValue);
+    expect(String(leakedParse)).not.toContain(tokenPrefix);
+
+    const invalidJsonUrl = await serveCatalogBody(tokenValue);
+    const parseErr = await loadPluginCatalog(invalidJsonUrl).catch((err: unknown) => err);
+    expect(parseErr).toBeInstanceOf(Error);
+    expect((parseErr as Error).message).toBe('Plugin catalog is not valid JSON');
+    expect((parseErr as Error).message).not.toContain(tokenPrefix);
+    expect((parseErr as Error).message).not.toContain('Unexpected token');
+    expect(pluginCatalogErrorMessage(parseErr)).toBe('Plugin catalog is not valid JSON');
+
+    const schemaUrl = await serveCatalogBody(
+      JSON.stringify({ plugins: tokenValue, name: tokenValue }),
+    );
+    const schemaErr = await loadPluginCatalog(schemaUrl).catch((err: unknown) => err);
+    expect((schemaErr as Error).message).toBe('Plugin catalog does not match the expected schema');
+    expect((schemaErr as Error).message).not.toContain(tokenPrefix);
+
+    expect(pluginCatalogErrorMessage(new Error(`Unexpected token 's', "${tokenPrefix}"...`))).toBe(
+      'Failed to fetch plugin catalog',
+    );
   });
 });
 

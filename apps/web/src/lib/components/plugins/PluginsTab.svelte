@@ -127,7 +127,7 @@
   async function handleFetchCatalog(): Promise<void> {
     const uri = sourceUri.trim();
     if (!uri) {
-      actionError = 'Enter a JSON Catalog URL or file path.';
+      actionError = 'Enter a JSON Catalog URL.';
       return;
     }
     actionError = null;
@@ -469,7 +469,7 @@
               class="block text-[11px] font-medium text-base-content/60"
               for="plugin-catalog-uri"
             >
-              JSON Catalog URL or Local Index Path
+              JSON Catalog URL
             </label>
             <div class="mt-1 flex flex-wrap items-center gap-2">
               <input
