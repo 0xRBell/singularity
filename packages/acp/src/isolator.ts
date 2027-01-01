@@ -2038,6 +2038,226 @@ function resolveGuardedPath(
   return check.resolvedPath;
 }
 
+/** macOS `open(2)` flag: fail if any path component is a symlink. */
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+
+function errnoCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+function isSymlinkOpenError(err: unknown): boolean {
+  const code = errnoCode(err);
+  return code === 'ELOOP' || code === 'EMLINK';
+}
+
+function denyGuardedPath(resolvedPath: string, reason: string): never {
+  throw new PathAccessDeniedError({
+    allowed: false,
+    resolvedPath,
+    reason,
+  });
+}
+
+function linuxFdChildPath(fd: number, child: string): string {
+  return `/proc/self/fd/${fd}/${child}`;
+}
+
+async function realpathOfOpenHandle(handle: fs.promises.FileHandle): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    return fs.promises.realpath(`/proc/self/fd/${handle.fd}`);
+  }
+  return undefined;
+}
+
+async function assertOpenedHandleAllowed(
+  handle: fs.promises.FileHandle,
+  mode: 'read' | 'write',
+  policy: IsolationPolicy,
+  checkedPath: string,
+): Promise<string> {
+  const stat = await handle.stat();
+  if (!stat.isFile()) {
+    denyGuardedPath(checkedPath, `Guarded ${mode} requires a regular file: ${checkedPath}`);
+  }
+
+  const openedPath = await realpathOfOpenHandle(handle);
+  if (!openedPath) {
+    return checkedPath;
+  }
+  const check = checkPathAccess(openedPath, mode, policy);
+  if (!check.allowed) {
+    throw new PathAccessDeniedError(check);
+  }
+  return check.resolvedPath;
+}
+
+async function ensureLinuxParentDirs(canonicalFile: string): Promise<void> {
+  const parent = path.dirname(canonicalFile);
+  const parts = parent.split('/').filter(Boolean);
+  let dir = await fs.promises.open('/', fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try {
+    for (const part of parts) {
+      const child = linuxFdChildPath(dir.fd, part);
+      let next: fs.promises.FileHandle;
+      try {
+        next = await fs.promises.open(
+          child,
+          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+        );
+      } catch (err) {
+        if (errnoCode(err) !== 'ENOENT') {
+          if (isSymlinkOpenError(err)) {
+            denyGuardedPath(
+              canonicalFile,
+              `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+            );
+          }
+          throw err;
+        }
+        await fs.promises.mkdir(child);
+        next = await fs.promises.open(
+          child,
+          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+        );
+      }
+      await dir.close();
+      dir = next;
+    }
+  } finally {
+    await dir.close();
+  }
+}
+
+async function ensureDarwinParentDirs(canonicalFile: string): Promise<void> {
+  const parent = path.dirname(canonicalFile);
+  const parts = parent.split(path.sep).filter(Boolean);
+  let current: string = path.sep;
+  for (const part of parts) {
+    current = path.join(current, part);
+    try {
+      const existing = await fs.promises.lstat(current);
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+    } catch (err) {
+      if (errnoCode(err) !== 'ENOENT') throw err;
+      await fs.promises.mkdir(current);
+      const created = await fs.promises.lstat(current);
+      if (created.isSymbolicLink() || !created.isDirectory()) {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+    }
+
+    try {
+      const dirHandle = await fs.promises.open(
+        current,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | DARWIN_O_NOFOLLOW_ANY,
+      );
+      await dirHandle.close();
+    } catch (err) {
+      if (isSymlinkOpenError(err) || errnoCode(err) === 'ENOTDIR') {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+      throw err;
+    }
+  }
+}
+
+async function ensureGuardedParentDirs(canonicalFile: string): Promise<void> {
+  if (process.platform === 'linux') {
+    await ensureLinuxParentDirs(canonicalFile);
+    return;
+  }
+  if (process.platform === 'darwin') {
+    await ensureDarwinParentDirs(canonicalFile);
+    return;
+  }
+  await fs.promises.mkdir(path.dirname(canonicalFile), { recursive: true });
+}
+
+function guardedOpenFlags(baseFlags: number): number {
+  if (process.platform === 'darwin') {
+    return baseFlags | DARWIN_O_NOFOLLOW_ANY;
+  }
+  if (process.platform === 'linux') {
+    return baseFlags | fs.constants.O_NOFOLLOW;
+  }
+  return baseFlags;
+}
+
+async function openGuardedExistingFile(
+  canonicalPath: string,
+  mode: 'read' | 'write',
+): Promise<fs.promises.FileHandle> {
+  const access = mode === 'read' ? fs.constants.O_RDONLY : fs.constants.O_RDWR;
+  try {
+    return await fs.promises.open(canonicalPath, guardedOpenFlags(access));
+  } catch (err) {
+    if (isSymlinkOpenError(err)) {
+      denyGuardedPath(
+        canonicalPath,
+        `${mode === 'write' ? 'Write' : 'Read'} access denied after symlink swap: ${canonicalPath}`,
+      );
+    }
+    throw err;
+  }
+}
+
+async function openGuardedFileForWrite(canonicalPath: string): Promise<fs.promises.FileHandle> {
+  try {
+    return await openGuardedExistingFile(canonicalPath, 'write');
+  } catch (err) {
+    if (errnoCode(err) !== 'ENOENT') throw err;
+  }
+
+  try {
+    return await fs.promises.open(
+      canonicalPath,
+      guardedOpenFlags(fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL),
+      0o666,
+    );
+  } catch (err) {
+    if (isSymlinkOpenError(err)) {
+      denyGuardedPath(canonicalPath, `Write access denied after symlink swap: ${canonicalPath}`);
+    }
+    if (errnoCode(err) === 'EEXIST') {
+      return openGuardedExistingFile(canonicalPath, 'write');
+    }
+    throw err;
+  }
+}
+
+async function withGuardedFileHandle<T>(
+  canonicalPath: string,
+  mode: 'read' | 'write',
+  policy: IsolationPolicy,
+  fn: (handle: fs.promises.FileHandle, openedPath: string) => Promise<T>,
+): Promise<T> {
+  const handle =
+    mode === 'read'
+      ? await openGuardedExistingFile(canonicalPath, 'read')
+      : await openGuardedFileForWrite(canonicalPath);
+  try {
+    const openedPath = await assertOpenedHandleAllowed(handle, mode, policy, canonicalPath);
+    return await fn(handle, openedPath);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readGuardedTextFile(params: {
   targetPath: string;
   baseDir: string;
@@ -2046,11 +2266,21 @@ export async function readGuardedTextFile(params: {
   limit?: number;
 }): Promise<{ content: string; resolvedPath: string }> {
   const resolvedPath = resolveGuardedPath(params.targetPath, 'read', params.baseDir, params.policy);
-  const raw = await fs.promises.readFile(resolvedPath, 'utf8');
-  return {
-    content: sliceTextFileLines(raw, params.line, params.limit),
-    resolvedPath,
-  };
+  if (!params.policy) {
+    const raw = await fs.promises.readFile(resolvedPath, 'utf8');
+    return {
+      content: sliceTextFileLines(raw, params.line, params.limit),
+      resolvedPath,
+    };
+  }
+
+  return withGuardedFileHandle(resolvedPath, 'read', params.policy, async (handle, openedPath) => {
+    const raw = await handle.readFile('utf8');
+    return {
+      content: sliceTextFileLines(raw, params.line, params.limit),
+      resolvedPath: openedPath,
+    };
+  });
 }
 
 export async function writeGuardedTextFile(params: {
@@ -2065,7 +2295,16 @@ export async function writeGuardedTextFile(params: {
     params.baseDir,
     params.policy,
   );
-  await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
-  await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
-  return { resolvedPath };
+  if (!params.policy) {
+    await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
+    await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
+    return { resolvedPath };
+  }
+
+  await ensureGuardedParentDirs(resolvedPath);
+  return withGuardedFileHandle(resolvedPath, 'write', params.policy, async (handle, openedPath) => {
+    await handle.truncate(0);
+    await handle.writeFile(params.content, 'utf8');
+    return { resolvedPath: openedPath };
+  });
 }

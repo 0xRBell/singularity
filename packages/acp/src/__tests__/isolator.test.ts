@@ -332,6 +332,183 @@ describe('ExecutionIsolator & Path ACL', () => {
     ).rejects.toBeInstanceOf(PathAccessDeniedError);
   });
 
+  it('readGuardedTextFile / writeGuardedTextFile succeed for nested Worktree paths', async () => {
+    const { policy: botPolicy } = makeTempWorkspace();
+    const managedWorktree = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'nested-io',
+    );
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: [],
+    });
+
+    const nestedFile = path.join(managedWorktree, 'src', 'lib', 'notes.md');
+    await writeGuardedTextFile({
+      targetPath: nestedFile,
+      baseDir: managedWorktree,
+      content: 'nested-ok\nline-2\n',
+      policy: codePolicy,
+    });
+    expect(fs.readFileSync(nestedFile, 'utf8')).toBe('nested-ok\nline-2\n');
+
+    const readBack = await readGuardedTextFile({
+      targetPath: nestedFile,
+      baseDir: managedWorktree,
+      policy: codePolicy,
+      line: 2,
+      limit: 1,
+    });
+    expect(readBack.content).toBe('line-2');
+  });
+
+  function installPostCheckSwap(swap: () => void): () => void {
+    const originalOpen = fs.promises.open.bind(fs.promises);
+    const originalReadFile = fs.promises.readFile.bind(fs.promises);
+    const originalWriteFile = fs.promises.writeFile.bind(fs.promises);
+    let swapped = false;
+    const runSwap = () => {
+      if (swapped) return;
+      swapped = true;
+      swap();
+    };
+
+    fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+      runSwap();
+      return originalOpen(...args);
+    }) as typeof fs.promises.open;
+    fs.promises.readFile = (async (...args: Parameters<typeof fs.promises.readFile>) => {
+      runSwap();
+      return originalReadFile(...args);
+    }) as typeof fs.promises.readFile;
+    fs.promises.writeFile = (async (...args: Parameters<typeof fs.promises.writeFile>) => {
+      runSwap();
+      return originalWriteFile(...args);
+    }) as typeof fs.promises.writeFile;
+
+    return () => {
+      fs.promises.open = originalOpen;
+      fs.promises.readFile = originalReadFile;
+      fs.promises.writeFile = originalWriteFile;
+    };
+  }
+
+  it('readGuardedTextFile refuses a post-check symlink swap outside allowed roots', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const target = path.join(policy.botHomeDir, 'race-read.txt');
+    const secret = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(target, 'safe-read\n', 'utf8');
+    fs.writeFileSync(secret, 'SECRET_READ\n', 'utf8');
+
+    const restore = installPostCheckSwap(() => {
+      fs.unlinkSync(target);
+      fs.symlinkSync(secret, target);
+    });
+
+    try {
+      await expect(
+        readGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restore();
+    }
+
+    expect(fs.readFileSync(secret, 'utf8')).toBe('SECRET_READ\n');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+  });
+
+  it('writeGuardedTextFile refuses a post-check symlink swap outside allowed roots', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const target = path.join(policy.botHomeDir, 'race-write.txt');
+    const secret = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(target, 'safe-write\n', 'utf8');
+    fs.writeFileSync(secret, 'SECRET_WRITE\n', 'utf8');
+
+    const restore = installPostCheckSwap(() => {
+      fs.unlinkSync(target);
+      fs.symlinkSync(secret, target);
+    });
+
+    try {
+      await expect(
+        writeGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          content: 'pwned\n',
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restore();
+    }
+
+    expect(fs.readFileSync(secret, 'utf8')).toBe('SECRET_WRITE\n');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+  });
+
+  it('guarded file I/O refuses a post-check parent directory symlink swap', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const nestedDir = path.join(policy.botHomeDir, 'nested-race');
+    const target = path.join(nestedDir, 'file.txt');
+    const outsideDir = path.join(root, 'outside-dir');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(target, 'safe-nested\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'file.txt'), 'SECRET_NESTED\n', 'utf8');
+
+    const restoreRead = installPostCheckSwap(() => {
+      fs.rmSync(nestedDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, nestedDir);
+    });
+
+    try {
+      await expect(
+        readGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restoreRead();
+    }
+
+    expect(fs.readFileSync(path.join(outsideDir, 'file.txt'), 'utf8')).toBe('SECRET_NESTED\n');
+
+    fs.unlinkSync(nestedDir);
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(target, 'safe-nested\n', 'utf8');
+
+    const restoreWrite = installPostCheckSwap(() => {
+      fs.rmSync(nestedDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, nestedDir);
+    });
+
+    try {
+      await expect(
+        writeGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          content: 'pwned-nested\n',
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restoreWrite();
+    }
+
+    expect(fs.readFileSync(path.join(outsideDir, 'file.txt'), 'utf8')).toBe('SECRET_NESTED\n');
+  });
+
   it('buildCodeSessionIsolationPolicy emits last-match-wins Seatbelt rules allowing managed worktrees after appInternalRoot deny', () => {
     const { root, policy: botPolicy } = makeTempWorkspace();
     const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'fix-bug');
