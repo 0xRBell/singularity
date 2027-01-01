@@ -6491,8 +6491,9 @@ export class CodeSessionOrchestrator {
         400,
       );
     }
-    if (liveBranch.startsWith('-') || liveBranch.startsWith('+') || /\s/.test(liveBranch)) {
-      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${liveBranch}`, 400);
+    assertValidGitBranchName(liveBranch);
+    if (input.base !== undefined) {
+      assertValidGitBranchName(input.base, 'base branch');
     }
 
     const shouldForcePush = Boolean(input.pushFirst && input.forcePush);
