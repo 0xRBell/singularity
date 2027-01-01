@@ -113,5 +113,36 @@ describe('uiStore Thread working set', () => {
     expect(uiStore.consumeThreadPickerRequest()).toBe(false);
     expect(uiStore.getOpenThreadIds('chan_a')).toHaveLength(6);
     expect(uiStore.activeThreadId).toBeNull();
+    expect(uiStore.inspectorTab).toBe('details');
+  });
+
+  it('closes the previous Thread in the Inspector when switching conversations', () => {
+    resetStores();
+    uiStore.selectChannel('chan_a');
+    expect(uiStore.openThread('thr_a1', 'chan_a')).toEqual({ opened: true });
+    expect(uiStore.inspectorOpen).toBe(true);
+    expect(uiStore.inspectorTab).toBe('thread');
+    expect(uiStore.activeThreadId).toBe('thr_a1');
+
+    uiStore.selectChannel('chan_b');
+    expect(uiStore.inspectorTab).toBe('details');
+    expect(uiStore.activeThreadId).toBeNull();
+    expect(uiStore.getOpenThreadIds('chan_a')).toEqual(['thr_a1']);
+
+    uiStore.selectChannel('chan_a');
+    expect(uiStore.openThread('thr_a1', 'chan_a')).toEqual({ opened: true });
+    uiStore.selectBotChat('bot_1', 'dm_1');
+    expect(uiStore.inspectorTab).toBe('details');
+    expect(uiStore.activeThreadId).toBeNull();
+  });
+
+  it('keeps the Thread Inspector open when reselecting the same conversation', () => {
+    resetStores();
+    uiStore.selectChannel('chan_a');
+    expect(uiStore.openThread('thr_a1', 'chan_a')).toEqual({ opened: true });
+
+    uiStore.selectChannel('chan_a');
+    expect(uiStore.inspectorTab).toBe('thread');
+    expect(uiStore.activeThreadId).toBe('thr_a1');
   });
 });
