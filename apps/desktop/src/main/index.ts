@@ -9,7 +9,10 @@ import {
 } from './daemon-lifecycle';
 import { DaemonSyncClient } from './daemon-sync';
 import {
+  buildAttachmentTempPath,
   isAllowedWindowNavigation,
+  isSafeAttachmentOpenPath,
+  resolveAttachmentOpenFilename,
   resolveAuthoritativeWorkspaceRoot,
   resolveTargetWorkbenchUrl,
   seedWindowSessionCookie,
@@ -55,7 +58,9 @@ function getDaemonBaseUrl(port = activeDaemonPort): string {
 }
 
 function getTargetWorkbenchUrl(port = activeDaemonPort): string {
-  return resolveTargetWorkbenchUrl(port, process.env.ELECTRON_RENDERER_URL);
+  return resolveTargetWorkbenchUrl(port, process.env.ELECTRON_RENDERER_URL, {
+    packaged: app.isPackaged,
+  });
 }
 
 function getTargetOrigin(port = activeDaemonPort): string {
@@ -277,13 +282,22 @@ function createWindow(): BrowserWindow {
     return { action: 'deny' };
   });
 
-  win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedWindowNavigation(url, getTargetOrigin(), OFFLINE_HTML_PATH)) {
-      event.preventDefault();
-      if (isSafeExternalUrl(url)) {
-        void shell.openExternal(url);
-      }
+  const blockDisallowedNavigation = (event: Electron.Event, url: string): boolean => {
+    if (isAllowedWindowNavigation(url, getTargetOrigin(), OFFLINE_HTML_PATH)) {
+      return false;
     }
+    event.preventDefault();
+    return true;
+  };
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (blockDisallowedNavigation(event, url) && isSafeExternalUrl(url)) {
+      void shell.openExternal(url);
+    }
+  });
+
+  win.webContents.on('will-redirect', (event, url) => {
+    blockDisallowedNavigation(event, url);
   });
 
   win.webContents.on(
@@ -520,7 +534,6 @@ app.whenReady().then(async () => {
       }
       const token = readLocalDaemonToken();
       if (!token) return false;
-      const safeName = path.basename(filename).replace(/[^\w.\- ()[\]]+/g, '_') || 'attachment';
       const res = await fetch(
         `${getDaemonBaseUrl()}/api/v1/attachments/${encodeURIComponent(attachmentId)}`,
         {
@@ -528,8 +541,16 @@ app.whenReady().then(async () => {
         },
       );
       if (!res.ok) return false;
-      const tempPath = path.join(os.tmpdir(), `singularity-attachment-${attachmentId}-${safeName}`);
+      const safeName = resolveAttachmentOpenFilename(
+        filename,
+        res.headers.get('content-disposition'),
+      );
+      const tempPath = buildAttachmentTempPath(attachmentId, safeName);
       fs.writeFileSync(tempPath, Buffer.from(await res.arrayBuffer()));
+      if (!isSafeAttachmentOpenPath(tempPath)) {
+        shell.showItemInFolder(tempPath);
+        return true;
+      }
       const opened = await shell.openPath(tempPath);
       return opened === '';
     },
