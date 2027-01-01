@@ -45,13 +45,20 @@ import {
   loadPluginFromDirectory,
   parseMcpJsonSnippet,
   previewPluginSource,
+  mcpConfigHasRawSecrets,
+  pluginManifestHasRawMcpSecrets,
   probeMcpServer,
   readRulesDocument,
+  redactCapabilityReviewSecrets,
+  redactMcpServerRecordSecrets,
+  redactPluginRecordSecrets,
   resolveBotMcpServers,
   resolveDefaultUserAgentsDir,
   resolveSecretPlaceholders,
   scanUserLayer,
   updateGitPlugin,
+  vaultMcpServerConfigSecrets,
+  vaultPluginManifestSecrets,
   writeRulesDocument,
   type GitCommandRunner,
   type HookRunOutcome,
@@ -138,6 +145,7 @@ export class PluginManager {
   }
 
   public async initialize(workspaceId: string): Promise<void> {
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
     await this.scanWorkspaceUserLayer(workspaceId, { force: true, silent: true });
     await this.syncUserLayerWatcher(workspaceId);
     await this.refreshHooks(workspaceId);
@@ -547,17 +555,57 @@ export class PluginManager {
     }
     try {
       const bundle = await loadPluginFromDirectory(existing.installPath);
-      const updated: PluginRecord = {
+      const updated = await this.vaultPluginRecord({
         ...existing,
         version: bundle.manifest.version,
         manifest: bundle.manifest,
-      };
+      });
       await this.options.storage.repos.plugins.upsertPlugin(updated);
       await this.syncPluginMcpServers(meta.workspaceId, updated);
       await this.refreshHooks(meta.workspaceId);
       await this.invalidateSessions();
     } catch {
       // Ignore transient parse errors during active local file saves
+    }
+  }
+
+  private async vaultPluginRecord(record: PluginRecord): Promise<PluginRecord> {
+    const secretStore = this.getSecretStore(record.workspaceId);
+    const manifest = await vaultPluginManifestSecrets(
+      record.manifest,
+      secretStore,
+      record.pluginId,
+      this.redactor,
+    );
+    return { ...record, manifest };
+  }
+
+  private async vaultAndSaveMcpServer(record: McpServerRecord): Promise<McpServerRecord> {
+    const secretStore = this.getSecretStore(record.workspaceId);
+    const config = await vaultMcpServerConfigSecrets(
+      record.config,
+      secretStore,
+      record.id,
+      this.redactor,
+    );
+    return this.options.storage.repos.plugins.upsertMcpServer({ ...record, config });
+  }
+
+  private async migrateWorkspaceMcpSecrets(workspaceId: string): Promise<void> {
+    const [plugins, mcpServers] = await Promise.all([
+      this.options.storage.repos.plugins.listPlugins(workspaceId),
+      this.options.storage.repos.plugins.listMcpServers(workspaceId),
+    ]);
+
+    for (const plugin of plugins) {
+      if (!pluginManifestHasRawMcpSecrets(plugin.manifest)) continue;
+      const vaulted = await this.vaultPluginRecord(plugin);
+      await this.options.storage.repos.plugins.upsertPlugin(vaulted);
+    }
+
+    for (const server of mcpServers) {
+      if (!mcpConfigHasRawSecrets(server.config)) continue;
+      await this.vaultAndSaveMcpServer(server);
     }
   }
 
@@ -592,7 +640,18 @@ export class PluginManager {
   // ---------------------------------------------------------------------------
 
   public async listPlugins(workspaceId: string): Promise<PluginRecord[]> {
-    return this.options.storage.repos.plugins.listPlugins(workspaceId);
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
+    const plugins = await this.options.storage.repos.plugins.listPlugins(workspaceId);
+    return plugins.map(redactPluginRecordSecrets);
+  }
+
+  public async getPlugin(workspaceId: string, id: string): Promise<PluginRecord | null> {
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
+    const existing = await this.options.storage.repos.plugins.getPluginById(id);
+    if (!existing || existing.workspaceId !== workspaceId) {
+      return null;
+    }
+    return redactPluginRecordSecrets(existing);
   }
 
   public async fetchCatalog(sourceUri: string): Promise<PluginCatalog> {
@@ -613,7 +672,7 @@ export class PluginManager {
       gitRunner: this.options.gitRunner,
       fetchImpl: this.options.fetchImpl,
     });
-    return review;
+    return redactCapabilityReviewSecrets(review);
   }
 
   public async installPlugin(
@@ -635,7 +694,7 @@ export class PluginManager {
     });
 
     if (preview.review.requiresReview && input.approvedCapabilities !== true) {
-      throw new CapabilityReviewRequiredError(preview.review);
+      throw new CapabilityReviewRequiredError(redactCapabilityReviewSecrets(preview.review));
     }
 
     const installed = await installPluginSource({
@@ -667,7 +726,9 @@ export class PluginManager {
       installedAt: existing?.installedAt ?? now,
     };
 
-    const saved = await this.options.storage.repos.plugins.upsertPlugin(record);
+    const saved = await this.options.storage.repos.plugins.upsertPlugin(
+      await this.vaultPluginRecord(record),
+    );
     await this.syncPluginMcpServers(workspaceId, saved);
     await this.refreshHooks(workspaceId);
 
@@ -686,7 +747,10 @@ export class PluginManager {
     });
 
     await this.invalidateSessions();
-    return { plugin: saved, review: installed.review };
+    return {
+      plugin: redactPluginRecordSecrets(saved),
+      review: redactCapabilityReviewSecrets(installed.review),
+    };
   }
 
   public async updatePluginEnabled(
@@ -717,7 +781,7 @@ export class PluginManager {
       enabled: saved.enabled,
     });
     await this.invalidateSessions();
-    return saved;
+    return redactPluginRecordSecrets(saved);
   }
 
   public async updateInstalledPlugin(
@@ -750,11 +814,13 @@ export class PluginManager {
       secretStore,
     });
 
-    const saved = await this.options.storage.repos.plugins.upsertPlugin({
-      ...existing,
-      version: bundle.manifest.version,
-      manifest: bundle.manifest,
-    });
+    const saved = await this.options.storage.repos.plugins.upsertPlugin(
+      await this.vaultPluginRecord({
+        ...existing,
+        version: bundle.manifest.version,
+        manifest: bundle.manifest,
+      }),
+    );
 
     await this.syncPluginMcpServers(workspaceId, saved);
     await this.refreshHooks(workspaceId);
@@ -763,7 +829,10 @@ export class PluginManager {
       version: saved.version,
     });
     await this.invalidateSessions();
-    return { plugin: saved, review };
+    return {
+      plugin: redactPluginRecordSecrets(saved),
+      review: redactCapabilityReviewSecrets(review),
+    };
   }
 
   public async uninstallPlugin(workspaceId: string, id: string, actor: ActorRef): Promise<boolean> {
@@ -805,7 +874,7 @@ export class PluginManager {
     for (const cfg of plugin.manifest.contributes.mcpServers) {
       nextConfigIds.add(cfg.id);
       const prev = existingByConfigId.get(cfg.id);
-      await this.options.storage.repos.plugins.upsertMcpServer({
+      await this.vaultAndSaveMcpServer({
         id: prev?.id ?? `mcp_${crypto.randomUUID()}`,
         workspaceId,
         pluginId: plugin.pluginId,
@@ -830,7 +899,9 @@ export class PluginManager {
   // ---------------------------------------------------------------------------
 
   public async listMcpServers(workspaceId: string): Promise<McpServerRecord[]> {
-    return this.options.storage.repos.plugins.listMcpServers(workspaceId);
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
+    const servers = await this.options.storage.repos.plugins.listMcpServers(workspaceId);
+    return servers.map(redactMcpServerRecordSecrets);
   }
 
   public async createMcpServer(
@@ -850,14 +921,14 @@ export class PluginManager {
       createdAt: now,
       updatedAt: now,
     };
-    const saved = await this.options.storage.repos.plugins.upsertMcpServer(record);
+    const saved = await this.vaultAndSaveMcpServer(record);
     this.userLayerCache.delete(workspaceId);
     await this.appendAudit(workspaceId, actor, 'mcp_server.created', 'mcp_server', saved.id, {
       name: saved.name,
       transport: saved.config.transport,
     });
     await this.invalidateSessions();
-    return saved;
+    return redactMcpServerRecordSecrets(saved);
   }
 
   public async importMcpJson(
@@ -875,7 +946,7 @@ export class PluginManager {
 
     for (const config of configs) {
       const prev = standaloneByConfigId.get(config.id);
-      const saved = await this.options.storage.repos.plugins.upsertMcpServer({
+      const saved = await this.vaultAndSaveMcpServer({
         id: prev?.id ?? `mcp_${crypto.randomUUID()}`,
         workspaceId,
         pluginId: null,
@@ -886,7 +957,7 @@ export class PluginManager {
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       });
-      imported.push(saved);
+      imported.push(redactMcpServerRecordSecrets(saved));
     }
 
     this.userLayerCache.delete(workspaceId);
@@ -909,7 +980,7 @@ export class PluginManager {
       return null;
     }
 
-    const saved = await this.options.storage.repos.plugins.upsertMcpServer({
+    const saved = await this.vaultAndSaveMcpServer({
       ...existing,
       name: input.name ?? existing.name,
       config: input.config ?? existing.config,
@@ -923,7 +994,7 @@ export class PluginManager {
       enabled: saved.enabled,
     });
     await this.invalidateSessions();
-    return saved;
+    return redactMcpServerRecordSecrets(saved);
   }
 
   public async deleteMcpServer(
@@ -958,14 +1029,18 @@ export class PluginManager {
       return null;
     }
 
+    const vaulted = mcpConfigHasRawSecrets(existing.config)
+      ? await this.vaultAndSaveMcpServer(existing)
+      : existing;
+
     const secretStore = this.getSecretStore(workspaceId);
-    const health = await probeMcpServer(existing.config, secretStore, {
+    const health = await probeMcpServer(vaulted.config, secretStore, {
       redactor: this.redactor,
       fetchImpl: this.options.fetchImpl,
     });
 
     const saved = await this.options.storage.repos.plugins.upsertMcpServer({
-      ...existing,
+      ...vaulted,
       lastHealth: health,
       updatedAt: new Date().toISOString(),
     });
@@ -976,7 +1051,7 @@ export class PluginManager {
       toolCount: health.toolCount,
     });
 
-    return { mcpServer: saved, health };
+    return { mcpServer: redactMcpServerRecordSecrets(saved), health };
   }
 
   public async resolveMcpServersForBot(
@@ -984,6 +1059,7 @@ export class PluginManager {
     bot: Bot,
     supportsMcpHttp: boolean,
   ): Promise<McpServerConfig[]> {
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
     const [servers, plugins, scanned] = await Promise.all([
       this.options.storage.repos.plugins.listMcpServers(workspaceId),
       this.options.storage.repos.plugins.listPlugins(workspaceId),
@@ -1006,6 +1082,7 @@ export class PluginManager {
     workspaceId: string,
     supportsMcpHttp: boolean,
   ): Promise<McpServerConfig[]> {
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
     const [servers, plugins, scanned] = await Promise.all([
       this.options.storage.repos.plugins.listMcpServers(workspaceId),
       this.options.storage.repos.plugins.listPlugins(workspaceId),
@@ -1151,6 +1228,7 @@ export class PluginManager {
   // ---------------------------------------------------------------------------
 
   public async listSecretsMetadata(workspaceId: string): Promise<SecretMetadata[]> {
+    await this.migrateWorkspaceMcpSecrets(workspaceId);
     const secretStore = this.getSecretStore(workspaceId);
     const [storedRefs, plugins, mcpServers, profiles] = await Promise.all([
       secretStore.listRefs ? secretStore.listRefs() : Promise.resolve([]),

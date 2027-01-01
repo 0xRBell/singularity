@@ -19,6 +19,11 @@ import {
 } from './installer.js';
 import { buildCapabilityReview, loadPluginFromDirectory, parseMcpJsonSnippet } from './loader.js';
 import { buildMcpProbeEnv, probeMcpServer, resolveBotMcpServers } from './mcp.js';
+import {
+  mcpSecretRef,
+  redactMcpServerConfigSecrets,
+  vaultMcpServerConfigSecrets,
+} from './mcp-secrets.js';
 import { readRulesDocument, resolveRulesPath, writeRulesDocument } from './rules.js';
 import { InMemorySecretStore, SecretRedactor } from './secrets.js';
 import { discoverSkills, parseRulesFrontmatter, parseSkillFrontmatter } from './skills.js';
@@ -1754,5 +1759,67 @@ describe('@singularity/plugins Skills discovery, AGENTS.md rules & Lifecycle Hoo
       scanned.summary.executables.find((e) => e.itemKey === 'plugin:evil-compat'),
     ).toBeUndefined();
     expect(scanned.pluginSkills.find((s) => s.pluginId === 'skill.evil-skill')).toBeUndefined();
+  });
+});
+
+describe('MCP env/header secret vaulting', () => {
+  it('vaults raw env and header literals into SecretStore refs and redacts leftovers', async () => {
+    const store = new InMemorySecretStore();
+    const redactor = new SecretRedactor();
+    const rawEnv = 'stdio_raw_secret_token_111';
+    const rawHeader = 'http_raw_header_secret_222';
+
+    const vaultedStdio = await vaultMcpServerConfigSecrets(
+      {
+        id: 'github',
+        transport: 'stdio',
+        command: 'npx',
+        args: [],
+        env: {
+          GITHUB_TOKEN: rawEnv,
+          ALREADY_REF: '${secret:EXISTING}',
+        },
+      },
+      store,
+      'mcp_stdio_1',
+      redactor,
+    );
+    expect(vaultedStdio.transport).toBe('stdio');
+    if (vaultedStdio.transport !== 'stdio') throw new Error('expected stdio');
+    const envRef = mcpSecretRef('mcp_stdio_1', 'env', 'GITHUB_TOKEN');
+    expect(vaultedStdio.env.GITHUB_TOKEN).toBe(`\${secret:${envRef}}`);
+    expect(vaultedStdio.env.ALREADY_REF).toBe('${secret:EXISTING}');
+    expect(await store.get(envRef)).toBe(rawEnv);
+    expect(JSON.stringify(vaultedStdio)).not.toContain(rawEnv);
+
+    const vaultedHttp = await vaultMcpServerConfigSecrets(
+      {
+        id: 'linear',
+        transport: 'http',
+        url: 'https://mcp.example/mcp',
+        headers: { Authorization: `Bearer ${rawHeader}` },
+      },
+      store,
+      'mcp_http_1',
+      redactor,
+    );
+    expect(vaultedHttp.transport).toBe('http');
+    if (vaultedHttp.transport !== 'http') throw new Error('expected http');
+    const headerRef = mcpSecretRef('mcp_http_1', 'header', 'Authorization');
+    expect(vaultedHttp.headers.Authorization).toBe(`Bearer \${secret:${headerRef}}`);
+    expect(await store.get(headerRef)).toBe(rawHeader);
+    expect(JSON.stringify(vaultedHttp)).not.toContain(rawHeader);
+
+    const redacted = redactMcpServerConfigSecrets({
+      id: 'legacy',
+      transport: 'stdio',
+      command: 'node',
+      args: [],
+      env: { TOKEN: rawEnv, SAFE: '${secret:SAFE_REF}' },
+    });
+    expect(redacted.transport).toBe('stdio');
+    if (redacted.transport !== 'stdio') throw new Error('expected stdio');
+    expect(redacted.env.TOKEN).toBe('[REDACTED]');
+    expect(redacted.env.SAFE).toBe('${secret:SAFE_REF}');
   });
 });
