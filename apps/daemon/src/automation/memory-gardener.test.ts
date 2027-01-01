@@ -2,13 +2,15 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type {
-  AcpSessionHandle,
-  DetectionResult,
-  PermissionRequest,
-  PermissionResolution,
-  ProviderDriver,
-  SpawnSessionParams,
+import {
+  checkPathAccess,
+  type AcpSessionHandle,
+  type DetectionResult,
+  type IsolationPolicy,
+  type PermissionRequest,
+  type PermissionResolution,
+  type ProviderDriver,
+  type SpawnSessionParams,
 } from '@singularity/acp';
 import {
   AutonomyPolicySchema,
@@ -844,5 +846,135 @@ describe('MemoryGardener & Bot Memory HTTP API', () => {
       { headers },
     );
     expect(symlinkFileRes.status).toBe(403);
+  });
+
+  it('8. confines gardening isolation to the target Bot memory tree and denies peer private dirs', async () => {
+    const memDir = path.join(workspaceRoot, 'bots', bot.slug, 'memory');
+    const privateDir = path.join(workspaceRoot, 'bots', bot.slug, 'private');
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), '# Memory\n- Durable fact\n', 'utf8');
+    await fs.writeFile(path.join(privateDir, 'secret.md'), 'OWN PRIVATE', 'utf8');
+
+    const now = new Date().toISOString();
+    const peer = await storage.repos.bots.upsert({
+      id: 'bot_peer',
+      workspaceId: workspace.id,
+      slug: 'peer',
+      name: 'Peer',
+      description: 'Peer Bot',
+      avatar: { kind: 'emoji', value: '🔒' },
+      defaultProviderProfileId: profile.id,
+      defaultModel: null,
+      defaultReasoningLevel: null,
+      instructions: '',
+      overrideBasePrompt: false,
+      autonomyPolicy: AutonomyPolicySchema.parse({}),
+      isolationEnabled: false,
+      mcpOverrides: {},
+      skillOverrides: {},
+      memorySettings: {
+        rotationOverride: null,
+        gardening: {
+          enabled: true,
+          cron: '0 3 * * 0',
+          notifyOnContradictions: true,
+        },
+      },
+      lastGardenedAt: null,
+      lastGardenSummary: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await initBotHomeDirectory(workspaceRoot, peer.slug);
+    const peerPrivateDir = path.join(workspaceRoot, 'bots', peer.slug, 'private');
+    await fs.writeFile(path.join(peerPrivateDir, 'peer-secret.md'), 'PEER PRIVATE', 'utf8');
+
+    const archivedPeer = await storage.repos.bots.upsert({
+      id: 'bot_archived_peer',
+      workspaceId: workspace.id,
+      slug: 'archived-peer',
+      name: 'Archived Peer',
+      description: 'Archived Peer Bot',
+      avatar: { kind: 'emoji', value: '📦' },
+      defaultProviderProfileId: profile.id,
+      defaultModel: null,
+      defaultReasoningLevel: null,
+      instructions: '',
+      overrideBasePrompt: false,
+      autonomyPolicy: AutonomyPolicySchema.parse({}),
+      isolationEnabled: false,
+      mcpOverrides: {},
+      skillOverrides: {},
+      memorySettings: {
+        rotationOverride: null,
+        gardening: {
+          enabled: false,
+          cron: '0 3 * * 0',
+          notifyOnContradictions: true,
+        },
+      },
+      lastGardenedAt: null,
+      lastGardenSummary: null,
+      archivedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await initBotHomeDirectory(workspaceRoot, archivedPeer.slug);
+    const archivedPeerPrivateDir = path.join(workspaceRoot, 'bots', archivedPeer.slug, 'private');
+    await fs.writeFile(
+      path.join(archivedPeerPrivateDir, 'archived-secret.md'),
+      'ARCHIVED PEER PRIVATE',
+      'utf8',
+    );
+
+    let capturedPolicy: IsolationPolicy | undefined;
+    const scripted = createScriptedGardenDriver({
+      onPrompt: async ({ params, emitDelta, emitCompleted }) => {
+        capturedPolicy = params.isolationPolicy;
+        emitDelta('Isolation policy captured.');
+        emitCompleted();
+      },
+    });
+    const runtime: ProviderRuntimeAdapter = {
+      listDrivers: () => [scripted.driver],
+      getDriver: (id) => (id === scripted.driver.id ? scripted.driver : undefined),
+    };
+
+    const gardener = new MemoryGardener({ storage, runtime, wsHub });
+    const run = await gardener.runGardenForBot(workspace.id, bot.id, 'manual');
+    expect(run.status).toBe('completed');
+    expect(capturedPolicy).toBeDefined();
+
+    const policy = capturedPolicy!;
+    const realMemoryDir = await fs.realpath(memDir);
+    expect(policy.botHomeDir).toBe(realMemoryDir);
+    expect(policy.botPrivateDir).toBe('');
+    expect(policy.otherBotPrivateDirs).toEqual(
+      expect.arrayContaining([peerPrivateDir, archivedPeerPrivateDir]),
+    );
+    expect(policy.otherBotPrivateDirs).toHaveLength(2);
+    expect(policy.otherBotPrivateDirs).not.toContain(privateDir);
+
+    expect(checkPathAccess(path.join(memDir, 'MEMORY.md'), 'write', policy).allowed).toBe(true);
+    expect(
+      checkPathAccess(path.join(memDir, 'semantic', 'prefs.md'), 'write', policy).allowed,
+    ).toBe(true);
+    expect(checkPathAccess(path.join(privateDir, 'secret.md'), 'write', policy).allowed).toBe(
+      false,
+    );
+    expect(
+      checkPathAccess(path.join(peerPrivateDir, 'peer-secret.md'), 'read', policy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(peerPrivateDir, 'peer-secret.md'), 'write', policy).allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(archivedPeerPrivateDir, 'archived-secret.md'), 'read', policy)
+        .allowed,
+    ).toBe(false);
+    expect(
+      checkPathAccess(path.join(archivedPeerPrivateDir, 'archived-secret.md'), 'write', policy)
+        .allowed,
+    ).toBe(false);
   });
 });
