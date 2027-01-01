@@ -61,19 +61,89 @@ export class InMemorySecretStore implements SecretStore {
   }
 }
 
+export interface KeychainCommandOptions {
+  /** Written to the child stdin. Used so Keychain set never puts the secret on argv. */
+  stdin?: string;
+}
+
 export type KeychainCommandExecutor = (
   command: string,
   args: string[],
+  options?: KeychainCommandOptions,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-const defaultKeychainExecutor: KeychainCommandExecutor = async (command, args) => {
-  const { stdout, stderr } = await execFileAsync(command, args, {
-    encoding: 'utf8',
-    timeout: 10_000,
-    maxBuffer: 1024 * 1024,
+/** Apple SecurityTool interactive mode reads one command per line into a 4096-byte buffer. */
+const SECURITY_INTERACTIVE_MAX_LINE = 4095;
+
+const defaultKeychainExecutor: KeychainCommandExecutor = async (command, args, options) => {
+  if (options?.stdin === undefined) {
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      encoding: 'utf8',
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+    });
+    return { stdout, stderr };
+  }
+
+  const stdin = options.stdin;
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    const child = execFile(
+      command,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: 10_000,
+        maxBuffer: 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          settle(() => reject(error));
+          return;
+        }
+        settle(() => resolve({ stdout, stderr }));
+      },
+    );
+    if (!child.stdin) {
+      child.kill();
+      settle(() => reject(new Error('Keychain command stdin is unavailable')));
+      return;
+    }
+    child.stdin.on('error', (err) => settle(() => reject(err)));
+    child.stdin.end(stdin, 'utf8');
   });
-  return { stdout, stderr };
 };
+
+/**
+ * Quote one argument for `security -i`. The tool's split_line parser treats a
+ * backslash inside double quotes as escaping the next character.
+ */
+function quoteSecurityInteractiveArg(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function buildKeychainAddInteractiveCommand(
+  service: string,
+  account: string,
+  password: string,
+): string {
+  if (/[\0\r\n]/.test(password)) {
+    throw new Error('Keychain secret values cannot contain NUL or newline characters.');
+  }
+  const line = `add-generic-password -U -s ${quoteSecurityInteractiveArg(service)} -a ${quoteSecurityInteractiveArg(account)} -w ${quoteSecurityInteractiveArg(password)}`;
+  if (line.length > SECURITY_INTERACTIVE_MAX_LINE) {
+    throw new Error(
+      `Keychain secret is too large for the macOS security tool ${SECURITY_INTERACTIVE_MAX_LINE}-byte command line.`,
+    );
+  }
+  // Interactive readline drops a final line that is not newline-terminated.
+  return `${line}\n`;
+}
 
 interface SecretRefIndexFile {
   refs: Record<string, string>;
@@ -122,16 +192,10 @@ export class MacOsKeychainSecretStore implements SecretStore {
 
   async set(secretRef: string, value: string): Promise<void> {
     const ref = assertValidSecretRef(secretRef);
-    await this.executor('security', [
-      'add-generic-password',
-      '-U',
-      '-s',
-      this.service,
-      '-a',
-      ref,
-      '-w',
-      value,
-    ]);
+    // `security -i` keeps argv as `security -i`; the password rides on stdin.
+    await this.executor('security', ['-i'], {
+      stdin: buildKeychainAddInteractiveCommand(this.service, ref, value),
+    });
     await this.recordRef(ref, new Date().toISOString());
   }
 
