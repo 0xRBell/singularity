@@ -735,7 +735,7 @@ export class GitWorktreeService {
       : generateManagedWorktreeName();
 
     if (opts.explicitBranch) {
-      const explicitBranch = opts.explicitBranch.trim();
+      const explicitBranch = assertValidGitBranchName(opts.explicitBranch);
       const existingWorktrees = await this.listGitWorktrees(opts.project.rootPath);
       const checkedOut = existingWorktrees.find((wt) => wt.branch === explicitBranch);
       if (checkedOut) {
@@ -755,13 +755,16 @@ export class GitWorktreeService {
           opts.project.rootPath,
           'worktree',
           'add',
+          '--',
           targetPath,
           explicitBranch,
         ]);
       } else {
-        const baseRef = opts.baseBranch
-          ? await this.requireExplicitBaseRef(opts.project.rootPath, opts.baseBranch)
-          : await this.resolveBaseRef(opts.project.rootPath, opts.project.defaultBranch);
+        const baseRef = await this.resolveManagedWorktreeBaseRef(
+          opts.project.rootPath,
+          opts.baseBranch,
+          opts.project.defaultBranch,
+        );
         await this.runExec('git', [
           '-C',
           opts.project.rootPath,
@@ -769,6 +772,7 @@ export class GitWorktreeService {
           'add',
           '-b',
           explicitBranch,
+          '--',
           targetPath,
           baseRef,
         ]);
@@ -799,9 +803,11 @@ export class GitWorktreeService {
       targetPath = path.join(managedParent, candidate);
     }
 
-    const baseRef = opts.baseBranch
-      ? await this.requireExplicitBaseRef(opts.project.rootPath, opts.baseBranch)
-      : await this.resolveBaseRef(opts.project.rootPath, opts.project.defaultBranch);
+    const baseRef = await this.resolveManagedWorktreeBaseRef(
+      opts.project.rootPath,
+      opts.baseBranch,
+      opts.project.defaultBranch,
+    );
 
     try {
       await this.runExec('git', [
@@ -811,6 +817,7 @@ export class GitWorktreeService {
         'add',
         '-b',
         branchName,
+        '--',
         targetPath,
         baseRef,
       ]);
@@ -942,21 +949,22 @@ export class GitWorktreeService {
       };
     }
 
+    const branch = assertValidGitBranchName(opts.branch);
     const existingWorktrees = await this.listGitWorktrees(opts.project.rootPath);
-    const checkedOut = existingWorktrees.find((wt) => wt.branch === opts.branch);
+    const checkedOut = existingWorktrees.find((wt) => wt.branch === branch);
     if (checkedOut) {
       return {
         kind: 'mounted_existing',
         path: checkedOut.path,
-        branch: opts.branch,
+        branch,
       };
     }
 
-    const existsLocally = await this.localBranchExists(opts.project.rootPath, opts.branch);
+    const existsLocally = await this.localBranchExists(opts.project.rootPath, branch);
     if (!existsLocally) {
       return {
         kind: 'missing_branch',
-        warning: `Branch "${opts.branch}" no longer exists`,
+        warning: `Branch "${branch}" no longer exists`,
       };
     }
 
@@ -966,8 +974,9 @@ export class GitWorktreeService {
       opts.project.rootPath,
       'worktree',
       'add',
+      '--',
       opts.worktreePath,
-      opts.branch,
+      branch,
     ]);
 
     const includeResult = await this.copyWorktreeIncludes(opts.project.rootPath, opts.worktreePath);
@@ -975,7 +984,7 @@ export class GitWorktreeService {
     return {
       kind: 'recreated',
       path: realPath,
-      branch: opts.branch,
+      branch,
       warnings: includeResult.warnings,
     };
   }
@@ -1597,18 +1606,20 @@ export class GitWorktreeService {
       throw new GitWorktreeError('WORKTREE_ERROR', 'forcePush requires pushFirst: true.', 400);
     }
 
-    const branch = await this.getCurrentBranch(params.worktreePath);
-    if (!branch) {
+    const currentBranch = await this.getCurrentBranch(params.worktreePath);
+    if (!currentBranch) {
       throw new GitWorktreeError(
         'WORKTREE_ERROR',
         'Cannot open a pull request from a detached HEAD.',
         400,
       );
     }
-    if (branch === params.defaultBranch) {
+    const branch = assertValidGitBranchName(currentBranch);
+    const defaultBranch = assertValidGitBranchName(params.defaultBranch, 'base branch');
+    if (branch === defaultBranch) {
       throw new GitWorktreeError(
         'WORKTREE_ERROR',
-        `Refusing to open a pull request from default branch "${params.defaultBranch}".`,
+        `Refusing to open a pull request from default branch "${defaultBranch}".`,
         400,
       );
     }
@@ -1633,7 +1644,7 @@ export class GitWorktreeService {
         args.push('--body', params.body);
       }
       if (params.base) {
-        args.push('--base', params.base);
+        args.push('--base', assertValidGitBranchName(params.base, 'base branch'));
       }
       try {
         await this.runExec('gh', args, {
@@ -1648,7 +1659,7 @@ export class GitWorktreeService {
         );
       }
     } else {
-      const baseBranch = (params.base ?? params.defaultBranch).trim();
+      const baseBranch = assertValidGitBranchName(params.base ?? defaultBranch, 'base branch');
       const args = [
         'pr',
         'create',
@@ -2003,8 +2014,20 @@ export class GitWorktreeService {
     }
   }
 
+  private async resolveManagedWorktreeBaseRef(
+    repoRoot: string,
+    baseBranch: string | undefined,
+    defaultBranch: string,
+  ): Promise<string> {
+    if (baseBranch) {
+      return this.requireExplicitBaseRef(repoRoot, baseBranch);
+    }
+    const preferred = assertValidGitBranchName(defaultBranch, 'base branch');
+    return assertValidGitBranchName(await this.resolveBaseRef(repoRoot, preferred), 'base branch');
+  }
+
   private async requireExplicitBaseRef(repoRoot: string, explicitRef: string): Promise<string> {
-    const trimmed = explicitRef.trim();
+    const trimmed = assertValidGitBranchName(explicitRef, 'base branch');
     if (!(await this.refExists(repoRoot, trimmed))) {
       throw new GitWorktreeError('WORKTREE_ERROR', `Base branch or ref not found: ${trimmed}`, 400);
     }

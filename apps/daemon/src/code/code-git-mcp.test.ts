@@ -168,6 +168,119 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(editCall?.args).toEqual(['pr', 'edit', '42', '--title', 'feat: updated title']);
   });
 
+  it('rejects invalid Pull Request base names on gh pr create and gh pr edit', async () => {
+    let hasOpenPr = false;
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const runner: ExecFileRunner = async (file, args) => {
+      calls.push({ file, args });
+      if (file === 'git' && args.includes('symbolic-ref')) {
+        return { stdout: 'singularity/feat-x\n', stderr: '' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        if (!hasOpenPr) {
+          throw new Error('no pull requests found for branch');
+        }
+        return {
+          stdout: JSON.stringify({
+            number: 42,
+            title: 'feat: native git',
+            url: 'https://github.com/org/repo/pull/42',
+            state: 'OPEN',
+            isDraft: false,
+          }),
+          stderr: '',
+        };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'create') {
+        hasOpenPr = true;
+        return { stdout: 'https://github.com/org/repo/pull/42\n', stderr: '' };
+      }
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'edit') {
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const svc = new GitWorktreeService({ execFile: runner });
+    const invalidBases = [
+      '-v',
+      '--upload-pack=evil',
+      '+main',
+      'main:refs/heads/main',
+      'main..HEAD',
+      'feat branch',
+      'HEAD~1',
+      '@',
+      '.hidden',
+      'foo.lock',
+    ];
+
+    for (const badBase of invalidBases) {
+      await expect(
+        svc.openOrEditPullRequest({
+          worktreePath: '/tmp/wt',
+          defaultBranch: 'main',
+          title: 'feat: bad base',
+          base: badBase,
+        }),
+      ).rejects.toThrow(/invalid base branch/i);
+    }
+    expect(
+      calls.some((c) => c.file === 'gh' && (c.args[1] === 'create' || c.args[1] === 'edit')),
+    ).toBe(false);
+
+    const created = await svc.openOrEditPullRequest({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+      title: 'feat: valid base',
+      base: 'develop',
+    });
+    expect(created.action).toBe('created');
+    const createCall = calls.find((c) => c.file === 'gh' && c.args[1] === 'create');
+    expect(createCall?.args).toEqual([
+      'pr',
+      'create',
+      '--title',
+      'feat: valid base',
+      '--body',
+      '',
+      '--base',
+      'develop',
+      '--head',
+      'singularity/feat-x',
+    ]);
+
+    for (const badBase of invalidBases) {
+      await expect(
+        svc.openOrEditPullRequest({
+          worktreePath: '/tmp/wt',
+          defaultBranch: 'main',
+          title: 'feat: bad edit base',
+          base: badBase,
+        }),
+      ).rejects.toThrow(/invalid base branch/i);
+    }
+    expect(calls.filter((c) => c.file === 'gh' && c.args[1] === 'edit')).toHaveLength(0);
+
+    const updated = await svc.openOrEditPullRequest({
+      worktreePath: '/tmp/wt',
+      defaultBranch: 'main',
+      title: 'feat: valid edit base',
+      base: 'develop',
+    });
+    expect(updated.action).toBe('updated');
+    const editCall = calls.find((c) => c.file === 'gh' && c.args[1] === 'edit');
+    expect(editCall?.args).toEqual([
+      'pr',
+      'edit',
+      '42',
+      '--title',
+      'feat: valid edit base',
+      '--base',
+      'develop',
+    ]);
+  });
+
   it('supports fetchWorktree and pullWorktreeBranch with ref/branch validation, dirty/detached/ff-only guards', async () => {
     let currentBranch = 'singularity/feat-x';
     let porcelainStatus = '';
