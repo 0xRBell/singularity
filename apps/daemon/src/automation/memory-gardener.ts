@@ -925,13 +925,18 @@ export class MemoryGardener {
         activeFiles: activeFileList,
       });
 
+      const allBots = await this.options.storage.repos.bots.list(ws.id, {
+        includeArchived: true,
+      });
       const isolationPolicy: IsolationPolicy = {
         workspaceRoot: ws.rootPath,
         appInternalRoot: this.appInternalRoot,
         botHomeDir: realMemoryDir,
-        botPrivateDir: path.join(ws.rootPath, 'bots', bot.slug, 'private'),
+        botPrivateDir: '',
         otherBotHomes: [],
-        otherBotPrivateDirs: [],
+        otherBotPrivateDirs: allBots
+          .filter((other) => other.id !== bot.id)
+          .map((other) => path.join(ws.rootPath, 'bots', other.slug, 'private')),
         sharedDir: '',
         extraReadWritePaths: [],
       };
