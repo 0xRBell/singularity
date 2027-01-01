@@ -2184,44 +2184,61 @@ export class CodeSessionOrchestrator {
     } else if (project && input.createWorktree === false) {
       initialWorktree = await this.ensurePrimaryWorktreeForProject(workspaceId, project);
     } else if (project) {
+      const requestedBranch = input.branch?.trim();
+      const existingWorktrees = requestedBranch
+        ? await this.options.gitWorktree.listGitWorktrees(project.rootPath)
+        : [];
+      if (requestedBranch) {
+        const checkedOut = existingWorktrees.find((wt) => wt.branch === requestedBranch);
+        if (checkedOut) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Branch ${requestedBranch} is already checked out in another Worktree`,
+          );
+        }
+      }
+
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
         baseBranch: input.baseBranch,
         explicitBranch: input.branch,
       });
+      if (created.reusedExisting) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      const reusedCheckout = existingWorktrees.find(
+        (wt) => wt.branch === created.branch || wt.path === created.path,
+      );
+      if (reusedCheckout) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
       const existingByPath = await this.options.storage.repos.worktrees.getByPath(
         workspaceId,
         created.path,
       );
-      if (created.reusedExisting) {
-        initialWorktree =
-          existingByPath ??
-          (await this.options.storage.repos.worktrees.upsert({
-            id: `wt_${crypto.randomUUID()}`,
-            workspaceId,
-            projectId: project.id,
-            origin: 'mounted',
-            path: created.path,
-            branch: created.branch,
-            createdByCodeSessionId: null,
-            createdAt: now,
-          }));
-      } else {
-        // Persist session row first only when setting FK createdByCodeSessionId
-        initialWorktree =
-          existingByPath ??
-          ({
-            id: `wt_${crypto.randomUUID()}`,
-            workspaceId,
-            projectId: project.id,
-            origin: 'managed',
-            path: created.path,
-            branch: created.branch,
-            createdByCodeSessionId: codeSessionId,
-            createdAt: now,
-          } satisfies Worktree);
-      }
+      // Persist session row first only when setting FK createdByCodeSessionId
+      initialWorktree =
+        existingByPath ??
+        ({
+          id: `wt_${crypto.randomUUID()}`,
+          workspaceId,
+          projectId: project.id,
+          origin: 'managed',
+          path: created.path,
+          branch: created.branch,
+          createdByCodeSessionId: codeSessionId,
+          createdAt: now,
+        } satisfies Worktree);
     } else if (!opts?.externalCwd) {
       await fs.promises.mkdir(this.getAgentScratchDir(codeSessionId), { recursive: true });
     }
@@ -5097,12 +5114,44 @@ export class CodeSessionOrchestrator {
       }
       worktree = wt;
     } else if (input.createWorktree) {
+      const requestedBranch = input.branch?.trim();
+      const existingWorktrees = requestedBranch
+        ? await this.options.gitWorktree.listGitWorktrees(project.rootPath)
+        : [];
+      if (requestedBranch) {
+        const checkedOut = existingWorktrees.find((wt) => wt.branch === requestedBranch);
+        if (checkedOut) {
+          throw new CodeSessionError(
+            409,
+            'BRANCH_CHECKED_OUT',
+            `Branch ${requestedBranch} is already checked out in another Worktree`,
+          );
+        }
+      }
+
       const created = await this.options.gitWorktree.createManagedWorktree({
         project,
         appInternalRoot: this.appInternalRoot,
         baseBranch: input.baseBranch,
         explicitBranch: input.branch,
       });
+      if (created.reusedExisting) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
+      const reusedCheckout = existingWorktrees.find(
+        (wt) => wt.branch === created.branch || wt.path === created.path,
+      );
+      if (reusedCheckout) {
+        throw new CodeSessionError(
+          409,
+          'BRANCH_CHECKED_OUT',
+          `Branch ${created.branch} is already checked out in another Worktree`,
+        );
+      }
       const existingByPath = await this.options.storage.repos.worktrees.getByPath(
         workspaceId,
         created.path,
@@ -5114,10 +5163,10 @@ export class CodeSessionOrchestrator {
           id: `wt_${crypto.randomUUID()}`,
           workspaceId,
           projectId: project.id,
-          origin: created.reusedExisting ? 'mounted' : 'managed',
+          origin: 'managed',
           path: created.path,
           branch: created.branch,
-          createdByCodeSessionId: created.reusedExisting ? null : codeSession.id,
+          createdByCodeSessionId: codeSession.id,
           createdAt: now,
         });
       }
