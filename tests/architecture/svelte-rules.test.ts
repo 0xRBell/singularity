@@ -80,6 +80,20 @@ describe('Svelte 5 pure-runes ESLint enforcement', () => {
     expect(errors.some((m) => /createEventDispatcher/i.test(m.message))).toBe(true);
   });
 
+  it('rejects {@html} in apps/web Svelte components', async () => {
+    const result = await lintSyntheticSvelte(`
+<script lang="ts">
+  let { html = '' }: { html?: string } = $props();
+</script>
+<div>{@html html}</div>
+`);
+    const errors = result.messages.filter((m) => m.severity === 2);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(
+      errors.some((m) => /html|at-html/i.test(m.message) || m.ruleId === 'svelte/no-at-html-tags'),
+    ).toBe(true);
+  });
+
   it('accepts a valid Svelte 5 runes component with zero errors and warnings', async () => {
     const result = await lintSyntheticSvelte(`
 <script lang="ts">

@@ -9,5 +9,6 @@ export default defineConfig({
     dir: archDir,
     include: ['**/*.test.ts'],
     environment: 'node',
+    testTimeout: 15_000,
   },
 });

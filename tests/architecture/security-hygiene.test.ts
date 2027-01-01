@@ -55,7 +55,11 @@ function collectNonTestCodeFiles(absDir: string): Array<{ relPath: string; conte
   return results;
 }
 
+const parsedAstCache = new Map<string, AstNode>();
+
 function parseTsAst(code: string): AstNode {
+  const cached = parsedAstCache.get(code);
+  if (cached) return cached;
   const parsed = tsParser.parseForESLint(code, {
     ecmaVersion: 'latest',
     sourceType: 'module',
@@ -63,7 +67,9 @@ function parseTsAst(code: string): AstNode {
     comment: false,
     tokens: false,
   });
-  return parsed.ast as unknown as AstNode;
+  const ast = parsed.ast as unknown as AstNode;
+  parsedAstCache.set(code, ast);
+  return ast;
 }
 
 function walkAst(
@@ -376,6 +382,24 @@ function isHttpResponseSerializationCall(node: AstNode): boolean {
   );
 }
 
+function isJsonStringifyCall(node: AstNode): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const callee = node.callee as AstNode | undefined;
+  if (!callee || callee.type !== 'MemberExpression' || callee.computed) return false;
+  const obj = callee.object as AstNode | undefined;
+  const prop = callee.property as AstNode | undefined;
+  return (
+    obj?.type === 'Identifier' &&
+    obj.name === 'JSON' &&
+    prop?.type === 'Identifier' &&
+    prop.name === 'stringify'
+  );
+}
+
+function isDaemonResponseSerializationCall(node: AstNode): boolean {
+  return isHttpResponseSerializationCall(node) || isJsonStringifyCall(node);
+}
+
 export function findDaemonRouteSecretViolations(
   files: Array<{ relPath: string; content: string }>,
 ): SecurityViolation[] {
@@ -435,7 +459,7 @@ export function findDaemonRouteSecretViolations(
     }
 
     walkAst(ast, (node) => {
-      if (!isHttpResponseSerializationCall(node)) return;
+      if (!isDaemonResponseSerializationCall(node)) return;
       const args = Array.isArray(node.arguments) ? (node.arguments as AstNode[]) : [];
       for (const arg of args) {
         const taint = detectTaintInSubtree(arg, tokenPathVars, secretStoreVars, taintedVars);
@@ -582,7 +606,7 @@ function getPropertyValue(obj: AstNode, propName: string): AstNode | undefined {
   return undefined;
 }
 
-export function findAcpSpawnEnvViolations(
+export function findSpawnEnvViolations(
   files: Array<{ relPath: string; content: string }>,
 ): SecurityViolation[] {
   const violations: SecurityViolation[] = [];
@@ -635,7 +659,7 @@ export function findAcpSpawnEnvViolations(
         violations.push({
           file: file.relPath,
           line: node.loc?.start.line ?? 1,
-          rule: 'acp-sanitized-spawn-env',
+          rule: 'sanitized-spawn-env',
           detail: `${fnName}(...) must pass an explicit sanitized env object`,
         });
         return;
@@ -646,7 +670,7 @@ export function findAcpSpawnEnvViolations(
         violations.push({
           file: file.relPath,
           line: node.loc?.start.line ?? 1,
-          rule: 'acp-sanitized-spawn-env',
+          rule: 'sanitized-spawn-env',
           detail: `${fnName}(...) omits options.env and would inherit unfiltered process.env`,
         });
         return;
@@ -656,7 +680,7 @@ export function findAcpSpawnEnvViolations(
         violations.push({
           file: file.relPath,
           line: node.loc?.start.line ?? 1,
-          rule: 'acp-sanitized-spawn-env',
+          rule: 'sanitized-spawn-env',
           detail: `${fnName}(...) passes unfiltered process.env without using a sanitization helper`,
         });
       }
@@ -666,12 +690,54 @@ export function findAcpSpawnEnvViolations(
   return violations;
 }
 
+const MCP_SECRET_PLACEHOLDER_RE = /\$\{secret:[A-Za-z0-9._:/-]+\}/;
+const MCP_REDACTED_VALUE_RE = /^(?:\[redacted\]|\*\*\*|<redacted>)$/i;
+
+export function isAllowedMcpSecretFieldValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (MCP_REDACTED_VALUE_RE.test(trimmed)) return true;
+  if (MCP_SECRET_PLACEHOLDER_RE.test(trimmed)) {
+    const withoutRefs = trimmed.replace(/\$\{secret:[A-Za-z0-9._:/-]+\}/g, '').trim();
+    return withoutRefs === '' || /^(?:Bearer|Basic|Token)$/i.test(withoutRefs);
+  }
+  return false;
+}
+
+export function findMcpEnvHeaderRecordViolations(
+  records: Array<{
+    id?: string;
+    config?: { env?: Record<string, string>; headers?: Record<string, string> };
+  }>,
+): string[] {
+  const violations: string[] = [];
+  for (const record of records) {
+    const id = record.id ?? 'unknown';
+    for (const [key, value] of Object.entries(record.config?.env ?? {})) {
+      if (!isAllowedMcpSecretFieldValue(value)) {
+        violations.push(`${id}.env.${key}`);
+      }
+    }
+    for (const [key, value] of Object.entries(record.config?.headers ?? {})) {
+      if (!isAllowedMcpSecretFieldValue(value)) {
+        violations.push(`${id}.headers.${key}`);
+      }
+    }
+  }
+  return violations;
+}
+
+function collectSpawnEnvScanFiles(): Array<{ relPath: string; content: string }> {
+  const roots = ['packages/acp/src', 'packages/plugins/src', 'apps/daemon/src/automation'];
+  return roots.flatMap((rel) => collectNonTestCodeFiles(path.join(REPO_ROOT, rel)));
+}
+
 describe('Security hygiene fitness gates', () => {
-  describe('Daemon HTTP routes never return raw daemon.token or secretStore.get(...) values', () => {
-    it('passes on all real apps/daemon/src/routes/** files', () => {
-      const routeFiles = collectNonTestCodeFiles(path.join(REPO_ROOT, 'apps/daemon/src/routes'));
-      expect(routeFiles.length).toBeGreaterThan(0);
-      expect(findDaemonRouteSecretViolations(routeFiles)).toEqual([]);
+  describe('Daemon HTTP and MCP serializers never return raw daemon.token or secretStore.get(...) values', () => {
+    it('passes on all real apps/daemon/src/** non-test files', () => {
+      const daemonFiles = collectNonTestCodeFiles(path.join(REPO_ROOT, 'apps/daemon/src'));
+      expect(daemonFiles.length).toBeGreaterThan(0);
+      expect(findDaemonRouteSecretViolations(daemonFiles)).toEqual([]);
     });
 
     it('rejects synthetic daemon route returning raw daemon.token contents in c.json or c.text', () => {
@@ -789,11 +855,61 @@ describe('Security hygiene fitness gates', () => {
     });
   });
 
-  describe('ACP subprocess spawners never pass raw unfiltered process.env', () => {
-    it('passes on all real packages/acp/src/** non-test files', () => {
-      const acpFiles = collectNonTestCodeFiles(path.join(REPO_ROOT, 'packages/acp/src'));
-      expect(acpFiles.length).toBeGreaterThan(0);
-      expect(findAcpSpawnEnvViolations(acpFiles)).toEqual([]);
+  describe('MCP env and headers returned to clients are secret refs or redacted', () => {
+    it('accepts secret refs and redacted placeholders and rejects raw values', () => {
+      expect(isAllowedMcpSecretFieldValue('${secret:LINEAR_TOKEN}')).toBe(true);
+      expect(isAllowedMcpSecretFieldValue('Bearer ${secret:LINEAR_TOKEN}')).toBe(true);
+      expect(isAllowedMcpSecretFieldValue('[redacted]')).toBe(true);
+      expect(isAllowedMcpSecretFieldValue('[REDACTED]')).toBe(true);
+      expect(isAllowedMcpSecretFieldValue('')).toBe(true);
+      expect(isAllowedMcpSecretFieldValue('lin_api_ultra_secret_value_777')).toBe(false);
+      expect(
+        findMcpEnvHeaderRecordViolations([
+          {
+            id: 'ok',
+            config: {
+              env: { TOKEN: '${secret:TOKEN}' },
+              headers: { Authorization: 'Bearer ${secret:TOKEN}' },
+            },
+          },
+          {
+            id: 'bad',
+            config: {
+              env: { TOKEN: 'raw-secret' },
+              headers: { Authorization: 'Bearer raw-secret' },
+            },
+          },
+        ]),
+      ).toEqual(['bad.env.TOKEN', 'bad.headers.Authorization']);
+    });
+
+    it('requires daemon MCP serializers to redact env and headers before responding', () => {
+      const pluginManager = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps/daemon/src/plugin-manager.ts'),
+        'utf8',
+      );
+      const mcpSecrets = fs.readFileSync(
+        path.join(REPO_ROOT, 'packages/plugins/src/mcp-secrets.ts'),
+        'utf8',
+      );
+      const harness = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps/daemon/src/harness-control-plane.ts'),
+        'utf8',
+      );
+      expect(mcpSecrets).toContain('export function redactMcpServerRecordSecrets');
+      expect(mcpSecrets).toContain('export function redactMcpServerConfigSecrets');
+      expect(pluginManager).toContain('return servers.map(redactMcpServerRecordSecrets)');
+      expect(pluginManager).toContain('return redactMcpServerRecordSecrets(saved)');
+      expect(pluginManager).toContain('mcpServer: redactMcpServerRecordSecrets(saved)');
+      expect(harness).toContain('redactMcpServerConfigSecrets');
+    });
+  });
+
+  describe('Plugin, hook, Service, health-check, and ACP spawners never pass raw unfiltered process.env', () => {
+    it('passes on real ACP, plugins, and daemon automation spawners', () => {
+      const spawnFiles = collectSpawnEnvScanFiles();
+      expect(spawnFiles.length).toBeGreaterThan(0);
+      expect(findSpawnEnvViolations(spawnFiles)).toEqual([]);
     });
 
     it('rejects synthetic ACP spawners passing raw process.env or spreading ...process.env', () => {
@@ -877,7 +993,7 @@ describe('Security hygiene fitness gates', () => {
         },
       ];
 
-      const violations = findAcpSpawnEnvViolations(synthetic);
+      const violations = findSpawnEnvViolations(synthetic);
       expect(violations).toHaveLength(6);
       expect(violations.map((v) => v.file)).toEqual([
         'packages/acp/src/bad-direct.ts',

@@ -91,7 +91,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(pushRes.forced).toBeUndefined();
     expect(pushRes.branch).toBe('singularity/feat-x');
     const pushCall = calls.find((c) => c.file === 'git' && c.args[0] === 'push');
-    expect(pushCall?.args).toEqual(['push', '-u', 'origin', 'singularity/feat-x']);
+    expect(pushCall?.args).toEqual(['push', '-u', '--', 'origin', 'singularity/feat-x']);
 
     // Force-pushes feature branch using --force-with-lease (never bare --force/-f)
     const forcePushRes = await svc.pushWorktreeBranch({
@@ -106,6 +106,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       'push',
       '--force-with-lease',
       '-u',
+      '--',
       'origin',
       'singularity/feat-x',
     ]);
@@ -149,6 +150,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
       'push',
       '--force-with-lease',
       '-u',
+      '--',
       'origin',
       'singularity/feat-x',
     ]);
@@ -325,7 +327,11 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(fetchAll).toMatchObject({ remote: 'origin', fetched: true });
     expect(fetchAll.branch).toBeUndefined();
     expect(fetchAll.pruned).toBeUndefined();
-    expect(calls.filter((c) => c.args[0] === 'fetch').at(-1)?.args).toEqual(['fetch', 'origin']);
+    expect(calls.filter((c) => c.args[0] === 'fetch').at(-1)?.args).toEqual([
+      'fetch',
+      '--',
+      'origin',
+    ]);
 
     // fetchWorktree with branch and prune
     const fetchBranch = await svc.fetchWorktree({
@@ -342,6 +348,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(calls.filter((c) => c.args[0] === 'fetch').at(-1)?.args).toEqual([
       'fetch',
       '--prune',
+      '--',
       'origin',
       'main',
     ]);
@@ -402,6 +409,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(calls.filter((c) => c.args[0] === 'pull').at(-1)?.args).toEqual([
       'pull',
       '--ff-only',
+      '--',
       'origin',
       'singularity/feat-x',
     ]);
@@ -424,6 +432,7 @@ describe('GitWorktreeService push/PR helpers & CodeGitMcpServer', () => {
     expect(calls.filter((c) => c.args[0] === 'pull').at(-1)?.args).toEqual([
       'pull',
       '--rebase',
+      '--',
       'origin',
       'main',
     ]);

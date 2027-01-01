@@ -3268,7 +3268,13 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     );
     expect(normalPush.pushed).toBe(true);
     expect(normalPush.forced).toBeUndefined();
-    expect(gitPushCalls.at(-1)).toEqual(['push', '-u', 'origin', 'singularity/rebased-branch']);
+    expect(gitPushCalls.at(-1)).toEqual([
+      'push',
+      '-u',
+      '--',
+      'origin',
+      'singularity/rebased-branch',
+    ]);
 
     // 4. Force-push provider call in code_loose ALWAYS raises a forceAsk Approval; approving executes --force-with-lease
     const forcePushPromise = daemon.codeSessionOrchestrator.pushWorktreeBranch(
@@ -3307,6 +3313,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       'push',
       '--force-with-lease',
       '-u',
+      '--',
       'origin',
       'singularity/rebased-branch',
     ]);
@@ -3370,6 +3377,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       'push',
       '--force-with-lease',
       '-u',
+      '--',
       'origin',
       'singularity/rebased-branch',
     ]);
@@ -3732,7 +3740,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       pruned: true,
       fetched: true,
     });
-    expect(fetchCalls.at(-1)).toEqual(['fetch', '--prune', 'origin', 'main']);
+    expect(fetchCalls.at(-1)).toEqual(['fetch', '--prune', '--', 'origin', 'main']);
 
     const autoFetch = await daemon.codeSessionOrchestrator.fetchWorktree(
       'ws_default',
@@ -3742,7 +3750,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       { actorKind: 'provider' },
     );
     expect(autoFetch).toMatchObject({ remote: 'origin', fetched: true });
-    expect(fetchCalls.at(-1)).toEqual(['fetch', 'origin']);
+    expect(fetchCalls.at(-1)).toEqual(['fetch', '--', 'origin']);
     expect((await storage.repos.approvals.list('ws_default')).length).toBe(approvalsBeforeFetch);
 
     // 2. pull_worktree_branch runs WITHOUT Approval in code_loose (default --ff-only and rebase: true)
@@ -3762,6 +3770,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(pullCalls.at(-1)).toEqual([
       'pull',
       '--ff-only',
+      '--',
       'origin',
       'singularity/fetch-pull-test',
     ]);
@@ -3779,7 +3788,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       mode: 'rebase',
       pulled: true,
     });
-    expect(pullCalls.at(-1)).toEqual(['pull', '--rebase', 'origin', 'main']);
+    expect(pullCalls.at(-1)).toEqual(['pull', '--rebase', '--', 'origin', 'main']);
     expect((await storage.repos.approvals.list('ws_default')).length).toBe(approvalsBeforeFetch);
 
     // 3. pull_worktree_branch in code_default raises an Approval; approving executes git pull
@@ -3817,7 +3826,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
       mode: 'ff-only',
       pulled: true,
     });
-    expect(pullCalls.at(-1)).toEqual(['pull', '--ff-only', 'origin', 'main']);
+    expect(pullCalls.at(-1)).toEqual(['pull', '--ff-only', '--', 'origin', 'main']);
 
     // 4. Denying pull_worktree_branch Approval in code_default rejects with 403 and does NOT run git pull
     const pullCountBeforeDeny = pullCalls.length;

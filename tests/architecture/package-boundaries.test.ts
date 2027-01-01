@@ -108,7 +108,11 @@ function extractSvelteScriptBlocks(content: string): Array<{ code: string; lineO
   return blocks;
 }
 
+const parsedAstCache = new Map<string, AstNode>();
+
 function parseTsAst(code: string): AstNode {
+  const cached = parsedAstCache.get(code);
+  if (cached) return cached;
   const parsed = tsParser.parseForESLint(code, {
     ecmaVersion: 'latest',
     sourceType: 'module',
@@ -116,7 +120,9 @@ function parseTsAst(code: string): AstNode {
     comment: false,
     tokens: false,
   });
-  return parsed.ast as unknown as AstNode;
+  const ast = parsed.ast as unknown as AstNode;
+  parsedAstCache.set(code, ast);
+  return ast;
 }
 
 export function extractModuleSpecifiers(
@@ -680,6 +686,132 @@ function loadWorkspaceManifests(): WorkspacePackageManifest[] {
   return manifests;
 }
 
+export const PACKAGE_LAYERING_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
+  '@singularity/contracts': [],
+  '@singularity/storage': ['@singularity/contracts'],
+  '@singularity/acp': ['@singularity/contracts'],
+  '@singularity/plugins': ['@singularity/contracts'],
+  '@singularity/browser': ['@singularity/contracts'],
+  '@singularity/web': ['@singularity/contracts'],
+  '@singularity/cli': ['@singularity/contracts'],
+  '@singularity/daemon': [
+    '@singularity/acp',
+    '@singularity/browser',
+    '@singularity/contracts',
+    '@singularity/plugins',
+    '@singularity/storage',
+  ],
+  '@singularity/desktop': [],
+};
+
+const SQLITE_PACKAGE_NAMES = new Set([
+  'better-sqlite3',
+  'drizzle-orm',
+  'sqlite3',
+  '@libsql/client',
+]);
+
+export function workspacePackageNameFromRelPath(relPath: string): string | null {
+  const match = relPath.match(/^(apps|packages)\/([^/]+)\//);
+  if (!match) return null;
+  return `@singularity/${match[2]}`;
+}
+
+export function findPackageLayeringViolations(
+  manifests: WorkspacePackageManifest[],
+  files: Array<{ relPath: string; content: string }>,
+): BoundaryViolation[] {
+  const violations: BoundaryViolation[] = [];
+
+  for (const manifest of manifests) {
+    const allowed = new Set(PACKAGE_LAYERING_ALLOWLIST[manifest.name] ?? []);
+    if (!(manifest.name in PACKAGE_LAYERING_ALLOWLIST)) {
+      for (const dep of manifest.deps) {
+        if (dep.startsWith('@singularity/')) {
+          violations.push({
+            file: manifest.relPath,
+            line: 1,
+            detail: `Unknown workspace package "${manifest.name}" cannot depend on "${dep}" until it is added to the layering allowlist`,
+          });
+        }
+      }
+      continue;
+    }
+    for (const dep of manifest.deps) {
+      if (dep.startsWith('@singularity/') && !allowed.has(dep)) {
+        violations.push({
+          file: manifest.relPath,
+          line: 1,
+          detail: `"${manifest.name}" cannot depend on "${dep}"`,
+        });
+      }
+    }
+  }
+
+  for (const file of files) {
+    const owner = workspacePackageNameFromRelPath(file.relPath);
+    if (!owner) continue;
+    if (!file.content.includes('@singularity/')) continue;
+    const allowed = new Set(PACKAGE_LAYERING_ALLOWLIST[owner] ?? []);
+    const hits = extractModuleSpecifiers(file.content, {
+      filePath: file.relPath,
+      includeTypeOnly: true,
+    });
+    for (const hit of hits) {
+      if (!hit.specifier.startsWith('@singularity/')) continue;
+      const depName = hit.specifier.split('/').slice(0, 2).join('/');
+      if (depName === owner) continue;
+      if (!(owner in PACKAGE_LAYERING_ALLOWLIST) || !allowed.has(depName)) {
+        violations.push({
+          file: file.relPath,
+          line: hit.line,
+          detail: `"${owner}" cannot import "${hit.specifier}"`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+export function findSqliteManifestViolations(manifests: WorkspacePackageManifest[]): string[] {
+  const bad: string[] = [];
+  for (const manifest of manifests) {
+    if (manifest.relPath.startsWith('packages/storage/')) continue;
+    for (const dep of manifest.deps) {
+      if (SQLITE_PACKAGE_NAMES.has(dep) || dep.startsWith('drizzle-orm')) {
+        bad.push(`${manifest.relPath}: ${dep}`);
+      }
+    }
+  }
+  return bad.sort();
+}
+
+export function listAdrFileNames(adrDir = path.join(REPO_ROOT, 'docs/adr')): string[] {
+  if (!fs.existsSync(adrDir)) return [];
+  return fs
+    .readdirSync(adrDir)
+    .filter((name) => name.endsWith('.md'))
+    .sort();
+}
+
+export function findDuplicateAdrNumbers(
+  fileNames: string[],
+): Array<{ number: string; files: string[] }> {
+  const byNumber = new Map<string, string[]>();
+  for (const fileName of fileNames) {
+    const match = fileName.match(/^(\d{4})-/);
+    if (!match?.[1]) continue;
+    const list = byNumber.get(match[1]) ?? [];
+    list.push(fileName);
+    byNumber.set(match[1], list);
+  }
+  return Array.from(byNumber.entries())
+    .filter(([, files]) => files.length > 1)
+    .map(([number, files]) => ({ number, files: files.sort() }))
+    .sort((a, b) => a.number.localeCompare(b.number));
+}
+
 function isNonTestRuntimeModule(relPath: string): boolean {
   if (!/^(?:apps|packages)\/[^/]+\/src\//.test(relPath)) return false;
   if (relPath.includes('/__tests__/')) return false;
@@ -1015,6 +1147,136 @@ describe('Package & architectural boundaries', () => {
           'packages/demo/src/sub/child.ts',
           'packages/demo/src/index.ts',
         ],
+      ]);
+    });
+  });
+
+  describe('Workspace package layering allowlist', () => {
+    it('passes on the real repository manifests and @singularity/* imports', () => {
+      const manifests = loadWorkspaceManifests();
+      expect(findPackageLayeringViolations(manifests, repoFiles)).toEqual([]);
+    });
+
+    it('rejects synthetic upward or sideways @singularity/* imports and manifest deps', () => {
+      const manifests: WorkspacePackageManifest[] = [
+        {
+          name: '@singularity/contracts',
+          relPath: 'packages/contracts/package.json',
+          deps: ['@singularity/storage'],
+        },
+        {
+          name: '@singularity/web',
+          relPath: 'apps/web/package.json',
+          deps: ['@singularity/daemon'],
+        },
+        {
+          name: '@singularity/plugins',
+          relPath: 'packages/plugins/package.json',
+          deps: ['@singularity/acp'],
+        },
+      ];
+      const files = [
+        {
+          relPath: 'packages/storage/src/bad.ts',
+          content: `import { start } from '@singularity/daemon';\nexport const x = start;\n`,
+        },
+        {
+          relPath: 'apps/cli/src/bad.ts',
+          content: `import type { StorageProvider } from '@singularity/storage';\nexport type Bad = StorageProvider;\n`,
+        },
+        {
+          relPath: 'apps/web/src/lib/ok.ts',
+          content: `import type { Bot } from '@singularity/contracts';\nexport type Ok = Bot;\n`,
+        },
+      ];
+      const violations = findPackageLayeringViolations(manifests, files);
+      expect(violations.map((v) => v.file).sort()).toEqual([
+        'apps/cli/src/bad.ts',
+        'apps/web/package.json',
+        'packages/contracts/package.json',
+        'packages/plugins/package.json',
+        'packages/storage/src/bad.ts',
+      ]);
+    });
+  });
+
+  describe('drizzle-orm and SQLite deps stay inside packages/storage', () => {
+    it('passes on the real repository', () => {
+      const importViolations = [
+        ...findForbiddenImportViolations(repoFiles, {
+          forbiddenPackage: 'drizzle-orm',
+          includePath: () => true,
+          excludePath: (relPath) => relPath.startsWith('packages/storage/'),
+        }),
+        ...findForbiddenImportViolations(repoFiles, {
+          forbiddenPackage: 'sqlite3',
+          includePath: () => true,
+          excludePath: (relPath) => relPath.startsWith('packages/storage/'),
+        }),
+      ];
+      expect(importViolations).toEqual([]);
+      expect(findSqliteManifestViolations(loadWorkspaceManifests())).toEqual([]);
+    });
+
+    it('rejects synthetic drizzle-orm imports and SQLite manifest deps outside packages/storage', () => {
+      const synthetic = [
+        {
+          relPath: 'apps/daemon/src/bad-drizzle.ts',
+          content: `import { eq } from 'drizzle-orm';\nexport const x = eq;\n`,
+        },
+        {
+          relPath: 'packages/storage/src/ok-drizzle.ts',
+          content: `import { eq } from 'drizzle-orm';\nexport const x = eq;\n`,
+        },
+      ];
+      const importViolations = findForbiddenImportViolations(synthetic, {
+        forbiddenPackage: 'drizzle-orm',
+        includePath: () => true,
+        excludePath: (relPath) => relPath.startsWith('packages/storage/'),
+      });
+      expect(importViolations).toHaveLength(1);
+      expect(importViolations[0]?.file).toBe('apps/daemon/src/bad-drizzle.ts');
+
+      expect(
+        findSqliteManifestViolations([
+          {
+            name: '@singularity/daemon',
+            relPath: 'apps/daemon/package.json',
+            deps: ['drizzle-orm', 'better-sqlite3'],
+          },
+          {
+            name: '@singularity/storage',
+            relPath: 'packages/storage/package.json',
+            deps: ['drizzle-orm', 'better-sqlite3'],
+          },
+        ]),
+      ).toEqual([
+        'apps/daemon/package.json: better-sqlite3',
+        'apps/daemon/package.json: drizzle-orm',
+      ]);
+    });
+  });
+
+  describe('ADR numbers are unique', () => {
+    it('passes on the real docs/adr directory', () => {
+      expect(findDuplicateAdrNumbers(listAdrFileNames())).toEqual([]);
+    });
+
+    it('rejects two ADR files that share the same number', () => {
+      expect(
+        findDuplicateAdrNumbers([
+          '0018-bot-memory-lifecycle-and-session-rotation.md',
+          '0018-sandboxed-providers-use-login-keychain.md',
+          '0019-daemon-cdp-headless-browser.md',
+        ]),
+      ).toEqual([
+        {
+          number: '0018',
+          files: [
+            '0018-bot-memory-lifecycle-and-session-rotation.md',
+            '0018-sandboxed-providers-use-login-keychain.md',
+          ],
+        },
       ]);
     });
   });

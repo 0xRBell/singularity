@@ -172,6 +172,15 @@ describe('shell-helpers', () => {
       expect(resolveTargetWorkbenchUrl(44000, '')).toBe('http://127.0.0.1:44000');
       expect(resolveTargetWorkbenchUrl(43010, 'file:///etc/passwd')).toBe('http://127.0.0.1:43010');
       expect(resolveTargetWorkbenchUrl(43010, 'not-a-url')).toBe('http://127.0.0.1:43010');
+      expect(resolveTargetWorkbenchUrl(43010, 'http://localhost:5173')).toBe(
+        'http://localhost:5173',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'https://evil.example/ui')).toBe(
+        'http://127.0.0.1:43010',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'http://192.168.1.10:5173')).toBe(
+        'http://127.0.0.1:43010',
+      );
     });
 
     it('ignores non-loopback ELECTRON_RENDERER_URL values', () => {

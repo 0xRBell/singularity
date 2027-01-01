@@ -75,12 +75,19 @@ export type KeychainCommandExecutor = (
 /** Apple SecurityTool interactive mode reads one command per line into a 4096-byte buffer. */
 const SECURITY_INTERACTIVE_MAX_LINE = 4095;
 
+const KEYCHAIN_SPAWN_ENV = {
+  PATH: process.env.PATH ?? '',
+  HOME: process.env.HOME ?? '',
+  TMPDIR: process.env.TMPDIR ?? '',
+};
+
 const defaultKeychainExecutor: KeychainCommandExecutor = async (command, args, options) => {
   if (options?.stdin === undefined) {
     const { stdout, stderr } = await execFileAsync(command, args, {
       encoding: 'utf8',
       timeout: 10_000,
       maxBuffer: 1024 * 1024,
+      env: KEYCHAIN_SPAWN_ENV,
     });
     return { stdout, stderr };
   }
@@ -100,6 +107,7 @@ const defaultKeychainExecutor: KeychainCommandExecutor = async (command, args, o
         encoding: 'utf8',
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
+        env: KEYCHAIN_SPAWN_ENV,
       },
       (error, stdout, stderr) => {
         if (error) {

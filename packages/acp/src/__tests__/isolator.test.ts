@@ -593,6 +593,52 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(rwAllowIdx).toBeGreaterThan(internalDenyIdx);
   });
 
+  it('keeps sensitive trees denied after every allow, including poisoned runtime, git, and compaction paths', () => {
+    const { policy: botPolicy } = makeTempWorkspace();
+    const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'poison');
+    fs.mkdirSync(managedWritable, { recursive: true });
+    const sshDir = path.resolve(os.homedir(), '.ssh');
+    const previousGrokHome = process.env.GROK_HOME;
+    process.env.GROK_HOME = sshDir;
+
+    try {
+      const codePolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [managedWritable],
+        readOnlyWorktreePaths: [],
+        sandboxRuntimeWritePaths: [sshDir],
+        gitMetadataWritePaths: [sshDir],
+      });
+      const botPoisoned: IsolationPolicy = {
+        ...botPolicy,
+        sandboxRuntimeWritePaths: [sshDir],
+      };
+
+      for (const profile of [buildSeatbeltProfile(codePolicy), buildSeatbeltProfile(botPoisoned)]) {
+        const sshDeny = `(deny file-read* file-write* (subpath "${sshDir}"))`;
+        const lastDenyIdx = profile.lastIndexOf(sshDeny);
+        const lastWriteAllowIdx = profile.lastIndexOf(`(allow file-write* (subpath "${sshDir}"))`);
+        const lastRwAllowIdx = profile.lastIndexOf(
+          `(allow file-read* file-write* (subpath "${sshDir}"))`,
+        );
+        const lastCompactionAllowIdx = profile.lastIndexOf('compaction');
+        expect(lastDenyIdx).toBeGreaterThan(-1);
+        expect(lastDenyIdx).toBeGreaterThan(lastWriteAllowIdx);
+        expect(lastDenyIdx).toBeGreaterThan(lastRwAllowIdx);
+        if (lastCompactionAllowIdx >= 0) {
+          expect(lastDenyIdx).toBeGreaterThan(lastCompactionAllowIdx);
+        }
+      }
+    } finally {
+      if (previousGrokHome === undefined) {
+        delete process.env.GROK_HOME;
+      } else {
+        process.env.GROK_HOME = previousGrokHome;
+      }
+    }
+  });
+
   it('checkPathAccess enforces Code Session worktree boundaries including managed worktrees under appInternalRoot', () => {
     const { root, policy: botPolicy } = makeTempWorkspace();
     const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'feat-x');

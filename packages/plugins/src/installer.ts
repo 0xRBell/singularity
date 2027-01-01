@@ -32,6 +32,11 @@ const defaultGitRunner: GitCommandRunner = async (args, opts) => {
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 4 * 1024 * 1024,
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: process.env.HOME ?? '',
+      TMPDIR: process.env.TMPDIR ?? '',
+    },
   });
   return { stdout, stderr };
 };

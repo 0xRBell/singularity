@@ -77,6 +77,87 @@ export function isBoundaryPath(relPath) {
   return false;
 }
 
+/**
+ * True when markdown mentions `token` as a path, glob, or standalone identifier.
+ * @param {string} text
+ * @param {string} token
+ * @returns {boolean}
+ */
+function mentionsPathToken(text, token) {
+  if (text.includes(`${token}/`) || text.includes(`${token}/**`) || text.includes(`\`${token}\``)) {
+    return true;
+  }
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^A-Za-z0-9_./-])${escaped}(?:[^A-Za-z0-9_./-]|$)`, 'm').test(text);
+}
+
+/**
+ * Return true when a spec's markdown names the architectural boundary at `relPath`.
+ * A Ready/In Progress spec unlocks only the boundaries it actually names.
+ * @param {string} specContent
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function specNamesBoundary(specContent, relPath) {
+  if (!specContent || !relPath) {
+    return false;
+  }
+  const text = specContent;
+  if (text.includes(relPath)) {
+    return true;
+  }
+
+  if (relPath.startsWith('packages/contracts/src/') && !relPath.endsWith('.test.ts')) {
+    return (
+      mentionsPathToken(text, 'packages/contracts/src') ||
+      mentionsPathToken(text, 'packages/contracts')
+    );
+  }
+
+  if (
+    relPath === 'packages/storage/src/sqlite/schema.ts' ||
+    relPath === 'packages/storage/src/sqlite/migrations.ts'
+  ) {
+    return (
+      mentionsPathToken(text, 'packages/storage/src/sqlite') ||
+      mentionsPathToken(text, 'packages/storage')
+    );
+  }
+
+  if (relPath.startsWith('docs/adr/')) {
+    return mentionsPathToken(text, 'docs/adr');
+  }
+
+  const packageJsonMatch = relPath.match(/^((?:apps|packages)\/[^/]+)\/package\.json$/);
+  if (packageJsonMatch) {
+    return mentionsPathToken(text, packageJsonMatch[1]);
+  }
+
+  return false;
+}
+
+/**
+ * Collect Ready/In Progress specs that name `relPath`.
+ * @param {string[]} activeSpecPaths
+ * @param {string} relPath
+ * @returns {string[]}
+ */
+export function findActiveSpecsNamingBoundary(activeSpecPaths, relPath) {
+  const matching = [];
+  for (const specPath of activeSpecPaths) {
+    let content;
+    try {
+      content = fs.readFileSync(specPath, 'utf8');
+    } catch {
+      continue;
+    }
+    if (specNamesBoundary(content, relPath)) {
+      matching.push(specPath);
+    }
+  }
+  return matching;
+}
+
 function safeResolveBranch(root) {
   try {
     return resolveGitBranch(root);
@@ -111,7 +192,11 @@ export function evaluatePreEdit(options) {
 
   const runSpecCheck = options.checkSpecDir ?? checkDesignsDir;
   const specResult = runSpecCheck({ dir: path.join(root, 'designs') });
-  if (specResult.ok && specResult.activeSpecs.length > 0) {
+  const namingSpecs =
+    specResult.ok && specResult.activeSpecs.length > 0
+      ? findActiveSpecsNamingBoundary(specResult.activeSpecs, relPath)
+      : [];
+  if (namingSpecs.length > 0) {
     return { allowed: true, exitCode: 0, relPath, reason: 'active-spec' };
   }
 
@@ -162,13 +247,15 @@ export function evaluatePreEdit(options) {
     details.push(`Spec check failed (${sample}).`);
   } else if (specResult.activeSpecs.length === 0) {
     details.push('No active Ready or In Progress spec found in designs/*.md.');
+  } else {
+    details.push(`Active Ready/In Progress specs do not name architectural boundary "${relPath}".`);
   }
 
   const message = [
     `[gate:pre-edit] Blocked edit to architectural boundary "${relPath}".`,
     ...details,
     'To proceed, either:',
-    '  1. Add or update a spec in designs/*.md with "**Status:** Ready" or "**Status:** In Progress" that passes "mise exec -- pnpm gate:spec", OR',
+    '  1. Add or update a spec in designs/*.md with "**Status:** Ready" or "**Status:** In Progress" that names this boundary and passes "mise exec -- pnpm gate:spec", OR',
     '  2. For small intentional maintenance changes, run: mise exec -- pnpm gate:ack --reason "<why>"',
   ].join('\n');
 

@@ -82,6 +82,7 @@ export default tseslint.config(
     rules: {
       'svelte/require-each-key': 'error',
       'svelte/valid-compile': 'error',
+      'svelte/no-at-html-tags': 'error',
       'no-restricted-syntax': [
         'error',
         {
