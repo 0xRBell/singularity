@@ -1137,7 +1137,7 @@ export class BotSdlcOrchestrator {
         commitSummary = null;
       }
       try {
-        const diff = await this.options.gitWorktree.getWorktreeDiff(defaultWt.path);
+        const diff = await this.options.gitWorktree.getWorktreeDiffSummary(defaultWt.path);
         const files = diff.summary.filesChanged;
         if (files > 0) {
           diffStat = `${files} uncommitted file${files === 1 ? '' : 's'} (+${diff.summary.insertions}/-${diff.summary.deletions})`;

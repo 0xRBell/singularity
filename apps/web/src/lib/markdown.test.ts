@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseFileRef, parseGitHubPrUrl, parseMarkdownBlocks } from './markdown';
+import {
+  parseFileRef,
+  parseGitHubPrUrl,
+  parseMarkdownBlocks,
+  parseMarkdownBlocksCached,
+} from './markdown';
 
 describe('parseMarkdownBlocks', () => {
   it('parses headings, lists, paragraphs, and fenced code blocks', () => {
@@ -554,5 +559,21 @@ describe('parseFileRef', () => {
     expect(parseFileRef('.ts')).toBeNull();
     expect(parseFileRef('foo bar.ts')).toBeNull();
     expect(parseFileRef('archive.zip')).toBeNull();
+  });
+});
+
+describe('parseMarkdownBlocksCached', () => {
+  it('matches a full parse while reusing completed blocks across streaming appends', () => {
+    const chunks = [
+      '# Title\n\nHello',
+      '# Title\n\nHello world',
+      '# Title\n\nHello world\n\n- one',
+      '# Title\n\nHello world\n\n- one\n- two',
+    ];
+    let cache = parseMarkdownBlocksCached(null, '');
+    for (const chunk of chunks) {
+      cache = parseMarkdownBlocksCached(cache, chunk);
+      expect(cache.blocks).toEqual(parseMarkdownBlocks(chunk));
+    }
   });
 });

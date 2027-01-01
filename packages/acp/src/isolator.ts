@@ -2258,6 +2258,60 @@ async function withGuardedFileHandle<T>(
   }
 }
 
+async function readTextFileLineRange(
+  source: string | fs.promises.FileHandle,
+  line?: number,
+  limit?: number,
+): Promise<string> {
+  if (line === undefined && limit === undefined) {
+    return typeof source === 'string'
+      ? fs.promises.readFile(source, 'utf8')
+      : source.readFile('utf8');
+  }
+
+  const start = Math.max(0, (line ?? 1) - 1);
+  const end = limit !== undefined ? start + limit : Number.POSITIVE_INFINITY;
+  const stream =
+    typeof source === 'string'
+      ? fs.createReadStream(source, { encoding: 'utf8' })
+      : source.createReadStream({ encoding: 'utf8', autoClose: false });
+  const collected: string[] = [];
+  let currentLine = 0;
+  let remainder = '';
+  let sawAnyByte = false;
+
+  try {
+    for await (const chunk of stream) {
+      sawAnyByte = true;
+      remainder += chunk;
+      let newlineAt = remainder.indexOf('\n');
+      while (newlineAt !== -1) {
+        if (currentLine >= start && currentLine < end) {
+          collected.push(remainder.slice(0, newlineAt));
+        }
+        currentLine += 1;
+        remainder = remainder.slice(newlineAt + 1);
+        if (currentLine >= end) {
+          stream.destroy();
+          return collected.join('\n');
+        }
+        newlineAt = remainder.indexOf('\n');
+      }
+    }
+  } finally {
+    stream.destroy();
+  }
+
+  // Match String.prototype.split('\n'): a trailing newline yields a final empty line,
+  // and an empty file yields a single empty line.
+  if (currentLine >= start && currentLine < end) {
+    collected.push(remainder);
+  } else if (!sawAnyByte && start === 0 && (limit === undefined || limit > 0)) {
+    collected.push('');
+  }
+  return collected.join('\n');
+}
+
 export async function readGuardedTextFile(params: {
   targetPath: string;
   baseDir: string;
@@ -2267,17 +2321,15 @@ export async function readGuardedTextFile(params: {
 }): Promise<{ content: string; resolvedPath: string }> {
   const resolvedPath = resolveGuardedPath(params.targetPath, 'read', params.baseDir, params.policy);
   if (!params.policy) {
-    const raw = await fs.promises.readFile(resolvedPath, 'utf8');
     return {
-      content: sliceTextFileLines(raw, params.line, params.limit),
+      content: await readTextFileLineRange(resolvedPath, params.line, params.limit),
       resolvedPath,
     };
   }
 
   return withGuardedFileHandle(resolvedPath, 'read', params.policy, async (handle, openedPath) => {
-    const raw = await handle.readFile('utf8');
     return {
-      content: sliceTextFileLines(raw, params.line, params.limit),
+      content: await readTextFileLineRange(handle, params.line, params.limit),
       resolvedPath: openedPath,
     };
   });

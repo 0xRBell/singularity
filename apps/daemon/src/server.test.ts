@@ -525,9 +525,20 @@ describe('Daemon Control Plane API', () => {
     expect(msgsBody.messages[1]?.blocks.some((b) => b.kind === 'thought')).toBe(true);
 
     // 6. Test WS ?afterSeq replay ordering & sequence_reset
-    const replay = await connectWs(`${wsUrl}?afterSeq=1`, token);
+    // Token deltas stay live-only, so reconnecting from before the last delta
+    // must resync instead of silently skipping streamed text.
+    const missedDeltaReplay = await connectWs(`${wsUrl}?afterSeq=1`, token);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(missedDeltaReplay.rawFrames).toContainEqual(
+      expect.objectContaining({ type: 'resync_required', reason: 'replay_buffer_overflow' }),
+    );
+
+    const lastDelta = [...events].reverse().find((e) => e.type === 'turn.delta');
+    expect(lastDelta).toBeDefined();
+    const replay = await connectWs(`${wsUrl}?afterSeq=${lastDelta!.seq}`, token);
     await waitForWsEvent(replay.events, (e) => e.type === 'turn.completed');
-    expect(replay.events.every((e) => e.seq > 1)).toBe(true);
+    expect(replay.events.every((e) => e.seq > lastDelta!.seq)).toBe(true);
+    expect(replay.events.some((e) => e.type === 'turn.delta')).toBe(false);
     for (let i = 1; i < replay.events.length; i += 1) {
       expect(replay.events[i]!.seq).toBeGreaterThan(replay.events[i - 1]!.seq);
     }
@@ -539,6 +550,7 @@ describe('Daemon Control Plane API', () => {
     );
 
     ws.close();
+    missedDeltaReplay.ws.close();
     replay.ws.close();
     futureReplay.ws.close();
   });

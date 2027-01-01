@@ -464,7 +464,7 @@ export class CodeTreeOrchestrator {
           commitSummary = null;
         }
         try {
-          const diff = await this.host.gitWorktree.getWorktreeDiff(defaultWt.path);
+          const diff = await this.host.gitWorktree.getWorktreeDiffSummary(defaultWt.path);
           if (diff.summary.filesChanged > 0) {
             diffStat = `${diff.summary.filesChanged} uncommitted file${diff.summary.filesChanged === 1 ? '' : 's'} (+${diff.summary.insertions}/-${diff.summary.deletions})`;
           }

@@ -833,6 +833,30 @@ function buildRepositories(
     return { ...session, childCount: row.count };
   };
 
+  const withChildCounts = (
+    sessions: Array<Omit<CodeSession, 'childCount'> & { childCount?: number }>,
+  ): CodeSession[] => {
+    if (sessions.length === 0) return [];
+    const counts = new Map<string, number>();
+    for (const session of sessions) counts.set(session.id, 0);
+    const ids = sessions.map((session) => session.id);
+    const chunkSize = 400;
+    for (let offset = 0; offset < ids.length; offset += chunkSize) {
+      const chunk = ids.slice(offset, offset + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = sqlite
+        .prepare(
+          `SELECT parent_code_session_id AS parentId, COUNT(*) AS count
+           FROM code_sessions
+           WHERE parent_code_session_id IN (${placeholders})
+           GROUP BY parent_code_session_id`,
+        )
+        .all(...chunk) as Array<{ parentId: string; count: number }>;
+      for (const row of rows) counts.set(row.parentId, row.count);
+    }
+    return sessions.map((session) => ({ ...session, childCount: counts.get(session.id) ?? 0 }));
+  };
+
   return {
     workspaces: {
       async getById(id) {
@@ -3064,7 +3088,7 @@ function buildRepositories(
             )`,
           );
         }
-        return db
+        const sessions = db
           .select()
           .from(schema.codeSessionsTable)
           .where(and(...conds))
@@ -3073,7 +3097,8 @@ function buildRepositories(
             desc(schema.codeSessionsTable.createdAt),
           )
           .all()
-          .map((row) => withChildCount(toCodeSession(row)));
+          .map((row) => toCodeSession(row));
+        return withChildCounts(sessions);
       },
       async getById(id) {
         const row = db
@@ -3394,13 +3419,14 @@ function buildRepositories(
         if (!opts?.includeArchived) {
           conds.push(eq(schema.codeSessionsTable.status, 'active'));
         }
-        return db
+        const sessions = db
           .select()
           .from(schema.codeSessionsTable)
           .where(and(...conds))
           .orderBy(asc(schema.codeSessionsTable.createdAt), asc(schema.codeSessionsTable.id))
           .all()
-          .map((row) => withChildCount(toCodeSession(row)));
+          .map((row) => toCodeSession(row));
+        return withChildCounts(sessions);
       },
       async listSubtree(rootCodeSessionId, opts) {
         const root = db
@@ -3409,7 +3435,7 @@ function buildRepositories(
           .where(eq(schema.codeSessionsTable.id, rootCodeSessionId))
           .get();
         if (!root) return [];
-        const collected: CodeSession[] = [];
+        const collected: Array<Omit<CodeSession, 'childCount'> & { childCount?: number }> = [];
         const queue = [rootCodeSessionId];
         const seen = new Set<string>();
         while (queue.length > 0) {
@@ -3423,7 +3449,7 @@ function buildRepositories(
             .get();
           if (!row) continue;
           if (opts?.includeArchived || row.status === 'active' || row.id === rootCodeSessionId) {
-            collected.push(withChildCount(toCodeSession(row)));
+            collected.push(toCodeSession(row));
           }
           const children = db
             .select({ id: schema.codeSessionsTable.id })
@@ -3435,7 +3461,7 @@ function buildRepositories(
             queue.push(child.id);
           }
         }
-        return collected;
+        return withChildCounts(collected);
       },
       async getRoot(codeSessionId) {
         let currentId: string | null = codeSessionId;
@@ -4437,79 +4463,69 @@ function buildRepositories(
         const limit = opts?.limit ?? 500;
         if (limit <= 0) return [];
 
-        const conversationFilters = [
-          eq(schema.messagesTable.workspaceId, workspaceId),
-          isNotNull(schema.messagesTable.usageJson),
-          isNotNull(schema.messagesTable.providerProfileId),
-        ];
-        if (opts?.providerProfileId) {
-          conversationFilters.push(
-            eq(schema.messagesTable.providerProfileId, opts.providerProfileId),
-          );
-        }
+        const profileFilter = opts?.providerProfileId ? 'AND provider_profile_id = ?' : '';
+        const codeProfileFilter = opts?.providerProfileId ? 'AND cs.provider_profile_id = ?' : '';
+        const params: Array<string | number> = [workspaceId];
+        if (opts?.providerProfileId) params.push(opts.providerProfileId);
+        params.push(workspaceId);
+        if (opts?.providerProfileId) params.push(opts.providerProfileId);
+        params.push(limit);
 
-        const conversationRows = db
-          .select({
-            messageId: schema.messagesTable.id,
-            providerProfileId: schema.messagesTable.providerProfileId,
-            recordedAt: schema.messagesTable.createdAt,
-            usageJson: schema.messagesTable.usageJson,
-          })
-          .from(schema.messagesTable)
-          .where(and(...conversationFilters))
-          .all();
-
-        const codeFilters = [
-          eq(schema.codeMessagesTable.workspaceId, workspaceId),
-          isNotNull(schema.codeMessagesTable.usageJson),
-        ];
-        if (opts?.providerProfileId) {
-          codeFilters.push(eq(schema.codeSessionsTable.providerProfileId, opts.providerProfileId));
-        }
-
-        const codeRows = db
-          .select({
-            messageId: schema.codeMessagesTable.id,
-            providerProfileId: schema.codeSessionsTable.providerProfileId,
-            recordedAt: schema.codeMessagesTable.createdAt,
-            usageJson: schema.codeMessagesTable.usageJson,
-          })
-          .from(schema.codeMessagesTable)
-          .innerJoin(
-            schema.codeSessionsTable,
-            eq(schema.codeMessagesTable.codeSessionId, schema.codeSessionsTable.id),
+        const rows = sqlite
+          .prepare(
+            `SELECT message_id AS messageId,
+                    provider_profile_id AS providerProfileId,
+                    recorded_at AS recordedAt,
+                    usage_json AS usageJson,
+                    source
+             FROM (
+               SELECT id AS message_id,
+                      provider_profile_id,
+                      created_at AS recorded_at,
+                      usage_json,
+                      'conversation' AS source
+               FROM messages
+               WHERE workspace_id = ?
+                 AND usage_json IS NOT NULL
+                 AND provider_profile_id IS NOT NULL
+                 ${profileFilter}
+               UNION ALL
+               SELECT cm.id AS message_id,
+                      cs.provider_profile_id,
+                      cm.created_at AS recorded_at,
+                      cm.usage_json,
+                      'code_session' AS source
+               FROM code_messages cm
+               INNER JOIN code_sessions cs ON cm.code_session_id = cs.id
+               WHERE cm.workspace_id = ?
+                 AND cm.usage_json IS NOT NULL
+                 ${codeProfileFilter}
+             )
+             ORDER BY recorded_at DESC, message_id DESC
+             LIMIT ?`,
           )
-          .where(and(...codeFilters))
-          .all();
+          .all(...params) as Array<{
+          messageId: string;
+          providerProfileId: string | null;
+          recordedAt: string;
+          usageJson: string | null;
+          source: 'conversation' | 'code_session';
+        }>;
 
         const points: ProviderUsagePoint[] = [];
-        for (const row of conversationRows) {
+        for (const row of rows) {
           const usage = parseTurnUsageJson(row.usageJson);
           if (!usage || !row.providerProfileId) continue;
           points.push({
             messageId: row.messageId,
             providerProfileId: row.providerProfileId,
-            source: 'conversation',
+            source: row.source,
             recordedAt: row.recordedAt,
             usage,
           });
         }
-        for (const row of codeRows) {
-          const usage = parseTurnUsageJson(row.usageJson);
-          if (!usage) continue;
-          points.push({
-            messageId: row.messageId,
-            providerProfileId: row.providerProfileId,
-            source: 'code_session',
-            recordedAt: row.recordedAt,
-            usage,
-          });
-        }
-        points.sort(
-          (a, b) =>
-            a.recordedAt.localeCompare(b.recordedAt) || a.messageId.localeCompare(b.messageId),
-        );
-        return points.slice(-limit);
+        points.reverse();
+        return points;
       },
 
       async upsertContext(snapshot) {

@@ -12,9 +12,10 @@
     Square,
   } from '@lucide/svelte';
   import {
-    buildTurnTimeline,
+    buildTurnTimelineCached,
     computeVisibleWorkSteps,
     formatDurationMs,
+    type TurnTimelineCache,
     type TurnWorkStep,
   } from '$lib/turn-timeline';
   import {
@@ -74,7 +75,12 @@
     lastResetKey = key;
   });
 
-  let timeline = $derived(buildTurnTimeline({ blocks, contentMd, status }));
+  const timelineCache: { current: TurnTimelineCache | null } = { current: null };
+  let timeline = $derived.by(() => {
+    const next = buildTurnTimelineCached(timelineCache.current, { blocks, contentMd, status });
+    timelineCache.current = next;
+    return next.timeline;
+  });
   let visibility = $derived(
     computeVisibleWorkSteps({
       workSteps: timeline.workSteps,

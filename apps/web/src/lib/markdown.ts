@@ -67,6 +67,83 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
   return mapBlocks(lexer(input, LEXER_OPTIONS));
 }
 
+export interface MarkdownParseCache {
+  content: string;
+  blocks: MarkdownBlock[];
+  stablePrefix: string;
+  stableBlocks: MarkdownBlock[];
+}
+
+function tokenRaw(token: Token): string {
+  return typeof token.raw === 'string' ? token.raw : '';
+}
+
+function buildMarkdownParseCache(
+  input: string,
+  tokens: Token[],
+  blocks: MarkdownBlock[],
+): MarkdownParseCache {
+  const lastRaw = tokens.length > 0 ? tokenRaw(tokens[tokens.length - 1]!) : '';
+  if (!lastRaw || !input.endsWith(lastRaw) || tokens.length < 2) {
+    return { content: input, blocks, stablePrefix: '', stableBlocks: [] };
+  }
+  const stablePrefix = input.slice(0, input.length - lastRaw.length);
+  return {
+    content: input,
+    blocks,
+    stablePrefix,
+    stableBlocks: mapBlocks(tokens.slice(0, -1)),
+  };
+}
+
+/**
+ * Reuses completed markdown blocks when `input` is a streaming append of the
+ * previous parse. Falls back to a full parse when the prefix is not stable.
+ */
+export function parseMarkdownBlocksCached(
+  cache: MarkdownParseCache | null,
+  input: string,
+): MarkdownParseCache {
+  if (cache && cache.content === input) return cache;
+  if (!input) {
+    return { content: '', blocks: [], stablePrefix: '', stableBlocks: [] };
+  }
+
+  if (
+    cache &&
+    cache.stablePrefix.length > 0 &&
+    input.startsWith(cache.content) &&
+    input.startsWith(cache.stablePrefix)
+  ) {
+    const tail = input.slice(cache.stablePrefix.length);
+    const tailTokens = lexer(tail, LEXER_OPTIONS);
+    const tailBlocks = mapBlocks(tailTokens);
+    const blocks = [...cache.stableBlocks, ...tailBlocks];
+    const lastRaw = tailTokens.length > 0 ? tokenRaw(tailTokens[tailTokens.length - 1]!) : '';
+    if (lastRaw && tail.endsWith(lastRaw) && tailTokens.length >= 1) {
+      const stableTailPrefix = tail.slice(0, tail.length - lastRaw.length);
+      return {
+        content: input,
+        blocks,
+        stablePrefix: `${cache.stablePrefix}${stableTailPrefix}`,
+        stableBlocks:
+          tailTokens.length >= 2
+            ? [...cache.stableBlocks, ...mapBlocks(tailTokens.slice(0, -1))]
+            : cache.stableBlocks,
+      };
+    }
+    return {
+      content: input,
+      blocks,
+      stablePrefix: cache.stablePrefix,
+      stableBlocks: cache.stableBlocks,
+    };
+  }
+
+  const tokens = lexer(input, LEXER_OPTIONS);
+  return buildMarkdownParseCache(input, tokens, mapBlocks(tokens));
+}
+
 function mapBlocks(tokens: Token[]): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   for (const token of tokens) {
