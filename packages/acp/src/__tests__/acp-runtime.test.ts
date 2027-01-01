@@ -134,6 +134,75 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(deltas[2]).toBe('model=mock-pro;thought_level=low');
   });
 
+  it('isolated Agent spawns do not inherit host credentials or SINGULARITY_* overrides', async () => {
+    const driver = new CustomAcpDriver();
+    const root = makeTempDir();
+    const appInternalRoot = path.join(root, '.singularity');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+
+    const previous = {
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      SINGULARITY_HOME: process.env.SINGULARITY_HOME,
+      AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    };
+    process.env.SSH_AUTH_SOCK = '/tmp/host-ssh-agent.sock';
+    process.env.SINGULARITY_HOME = '/tmp/daemon-home';
+    process.env.AWS_SECRET_ACCESS_KEY = 'aws-host-secret';
+    process.env.GITHUB_TOKEN = 'ghp_host_token';
+    process.env.ANTHROPIC_API_KEY = 'provider-key';
+
+    const deltas: string[] = [];
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir: path.join(root, 'workspace', 'shared'),
+      extraReadWritePaths: [],
+    };
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: new NoopIsolator(),
+      isolationPolicy: policy,
+      env: {
+        SINGULARITY_HOME: '/tmp/override-home',
+        SSH_AUTH_SOCK: '/tmp/override.sock',
+      },
+      onEvent: (ev) => {
+        if (ev.type === 'message.delta') deltas.push(ev.delta);
+      },
+    });
+
+    try {
+      await handle.prompt('echo-env', 't-env-1');
+    } finally {
+      await handle.close();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
+    expect(deltas[0]).toContain('SSH_AUTH_SOCK=;');
+    expect(deltas[0]).toContain('SINGULARITY_HOME=;');
+    expect(deltas[0]).toContain('AWS_SECRET_ACCESS_KEY=;');
+    expect(deltas[0]).toContain('GITHUB_TOKEN=;');
+    expect(deltas[0]).toContain('ANTHROPIC_API_KEY=provider-key');
+    expect(deltas[0]).toMatch(/PATH=.+/);
+    expect(deltas[0]).toMatch(/HOME=.+/);
+  });
+
   it('classifies read-only ACP tool calls separately from file_write and verifies read paths cleanly', () => {
     const root = makeTempDir();
     const appInternalRoot = path.join(root, '.singularity');
@@ -232,6 +301,29 @@ describe('ACP Session Runtime & Driver Integration', () => {
         'file_write',
       ),
     ).toBe(true);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        {
+          outsideWorkspace: true,
+          path: '/tmp/out.md',
+          toolName: 'singularity-harness__write_text_file',
+        },
+        'mcp_tool',
+      ),
+    ).toBe(true);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess(
+        {
+          outsideWorkspace: false,
+          path: path.join(botHomeDir, 'notes.md'),
+          toolName: 'singularity-harness__write_text_file',
+        },
+        'mcp_tool',
+      ),
+    ).toBe(false);
+    expect(
+      shouldHardDenyIsolatedFilesystemAccess({ toolName: 'github.create_issue' }, 'mcp_tool'),
+    ).toBe(false);
 
     const compactionPath = path.join(
       os.homedir(),
@@ -742,6 +834,62 @@ describe('ACP Session Runtime & Driver Integration', () => {
     }
   });
 
+  it('hard-denies mutating MCP writes outside isolation without asking AutonomyPolicy', async () => {
+    const root = makeTempDir();
+    const appInternalRoot = path.join(root, '.singularity');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    const sharedDir = path.join(root, 'workspace', 'shared');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+
+    const forbiddenFile = path.join(appInternalRoot, 'secret.txt');
+    fs.writeFileSync(forbiddenFile, 'top-secret', 'utf8');
+
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir,
+      extraReadWritePaths: [],
+    };
+
+    let permissionHandlerCalls = 0;
+    const driver = new CustomAcpDriver();
+    const events: AcpTurnEvent[] = [];
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: new NoopIsolator(),
+      isolationPolicy: policy,
+      env: { MOCK_FORBIDDEN_PATH: forbiddenFile },
+      onEvent: (ev) => events.push(ev),
+      // Stand-in for Bot full_auto: always approve if the request reaches AutonomyPolicy.
+      onPermissionRequest: async () => {
+        permissionHandlerCalls += 1;
+        return { decision: 'approve_once' };
+      },
+    });
+
+    await handle.prompt('trigger-mutating-mcp-escape', 'turn-mcp-write');
+    await handle.close();
+
+    expect(permissionHandlerCalls).toBe(0);
+    expect(events.some((e) => e.type === 'approval.requested')).toBe(false);
+    const msgDelta = events.find((e) => e.type === 'message.delta');
+    expect(msgDelta?.type).toBe('message.delta');
+    if (msgDelta?.type === 'message.delta') {
+      expect(msgDelta.delta).toContain('mutating-mcp-outcome=selected:deny-1');
+    }
+  });
+
   it('surfaces diagnostic error and marks session dead when subprocess crashes mid-turn', async () => {
     const driver = new CustomAcpDriver();
     const events: AcpTurnEvent[] = [];
@@ -997,6 +1145,33 @@ describe('ACP Session Runtime & Driver Integration', () => {
     });
     expect(agyMutatePayload.toolName).toBe('singularity-harness__write_text_file');
     expect(agyMutatePayload.readOnly).toBeUndefined();
+    expect(agyMutatePayload.outsideWorkspace).toBe(false);
+    expect(shouldHardDenyIsolatedFilesystemAccess(agyMutatePayload, 'mcp_tool')).toBe(false);
+
+    // Mutating MCP write outside the workspace stays mcp_tool and is hard-denied
+    const agyMutateEscape = {
+      toolCallId: 'call_write_escape',
+      title: 'MCP Tool write_text_file',
+      kind: 'execute',
+      rawInput: {
+        ServerName: 'singularity-harness',
+        ToolName: 'write_text_file',
+        Arguments: { path: '/etc/passwd', content: 'pwn' },
+      },
+    };
+    expect(
+      inferApprovalCategory(agyMutateEscape.kind, agyMutateEscape.title, agyMutateEscape),
+    ).toBe('mcp_tool');
+    const agyMutateEscapePayload = normalizePermissionPayload({
+      category: 'mcp_tool',
+      cwd: botHomeDir,
+      isolationPolicy: policy,
+      toolCall: agyMutateEscape,
+    });
+    expect(agyMutateEscapePayload.toolName).toBe('singularity-harness__write_text_file');
+    expect(agyMutateEscapePayload.readOnly).toBeUndefined();
+    expect(agyMutateEscapePayload.outsideWorkspace).toBe(true);
+    expect(shouldHardDenyIsolatedFilesystemAccess(agyMutateEscapePayload, 'mcp_tool')).toBe(true);
   });
 
   it('resolves bare binary commands to absolute paths before passing them to ExecutionIsolator', async () => {

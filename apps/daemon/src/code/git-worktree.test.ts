@@ -377,6 +377,108 @@ describe('GitWorktreeService & /projects routes', () => {
     );
   });
 
+  it('rejects invalid branch/base names before worktree add and still creates valid Worktrees', async () => {
+    const project = makeProject();
+    const invalidNames = [
+      '-v',
+      '--upload-pack=evil',
+      '+main',
+      'main:refs/heads/main',
+      'main..HEAD',
+      'feat branch',
+      'HEAD~1',
+      '@',
+      '.hidden',
+      'foo.lock',
+      '   ',
+    ];
+
+    for (const bad of invalidNames) {
+      await expect(
+        service.createManagedWorktree({
+          project,
+          appInternalRoot,
+          slug: 'bad-branch',
+          explicitBranch: bad,
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_PATH', status: 400 });
+      await expect(
+        service.createManagedWorktree({
+          project,
+          appInternalRoot,
+          slug: 'bad-base',
+          baseBranch: bad,
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_PATH', status: 400 });
+      await expect(
+        service.recreateManagedWorktree({
+          project,
+          worktreePath: path.join(appInternalRoot, 'worktrees', project.id, 'bad-recreate'),
+          branch: bad,
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_PATH', status: 400 });
+    }
+
+    await runGit(repoRoot, ['branch', 'existing-local']);
+    await runGit(repoRoot, ['branch', 'develop']);
+
+    const gitCalls: string[][] = [];
+    const tracing = new GitWorktreeService({
+      execFile: async (file, args, options) => {
+        if (file === 'git') gitCalls.push(args);
+        const res = await execFileAsync(file, args, {
+          cwd: options?.cwd,
+          timeout: options?.timeout,
+          encoding: 'utf8',
+        });
+        return {
+          stdout: typeof res.stdout === 'string' ? res.stdout : String(res.stdout),
+          stderr: typeof res.stderr === 'string' ? res.stderr : String(res.stderr),
+        };
+      },
+    });
+
+    const checkedOut = await tracing.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'existing-valid',
+      explicitBranch: 'existing-local',
+    });
+    expect(checkedOut.branch).toBe('existing-local');
+    expect(await runGit(checkedOut.path, ['symbolic-ref', '--short', 'HEAD'])).toBe(
+      'existing-local',
+    );
+    const checkoutAdd = gitCalls.find(
+      (args) =>
+        args.includes('worktree') && args.includes('add') && args.includes('existing-local'),
+    );
+    expect(checkoutAdd).toBeDefined();
+    const checkoutDash = checkoutAdd!.indexOf('--');
+    expect(checkoutDash).toBeGreaterThan(-1);
+    expect(checkoutAdd!.slice(checkoutDash)).toEqual(['--', checkedOut.path, 'existing-local']);
+
+    gitCalls.length = 0;
+    const fromDevelop = await tracing.createManagedWorktree({
+      project,
+      appInternalRoot,
+      slug: 'from-develop',
+      explicitBranch: 'feature/from-develop',
+      baseBranch: 'develop',
+    });
+    expect(fromDevelop.branch).toBe('feature/from-develop');
+    expect(await runGit(fromDevelop.path, ['symbolic-ref', '--short', 'HEAD'])).toBe(
+      'feature/from-develop',
+    );
+    const createAdd = gitCalls.find(
+      (args) =>
+        args.includes('worktree') && args.includes('add') && args.includes('feature/from-develop'),
+    );
+    expect(createAdd).toBeDefined();
+    const createDash = createAdd!.indexOf('--');
+    expect(createDash).toBeGreaterThan(-1);
+    expect(createAdd!.slice(createDash)).toEqual(['--', fromDevelop.path, 'develop']);
+  });
+
   it('inspects dirty worktree, refuses removing non-managed worktrees, removes managed keeping branch, and recreates', async () => {
     const project = makeProject();
     const created = await service.createManagedWorktree({

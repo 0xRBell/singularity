@@ -5,16 +5,71 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import type { Workspace } from '@singularity/contracts';
 import {
   createSqliteStorageProvider,
   expandHomePath,
   initAppInternalDirectory,
   readDaemonConfig,
+  type StorageProvider,
 } from '@singularity/storage';
 import { ensureLocalDaemonToken, LocalTokenAuthStrategy } from './auth.js';
-import { runBootCrashRecovery } from './recovery.js';
+import { runBootCrashRecovery, type BootCrashRecoverySummary } from './recovery.js';
 import { formatHostForUrl, isLoopbackHost } from './security.js';
-import { startDaemonServer } from './server.js';
+import { startDaemonServer, type DaemonServerOptions, type RunningDaemon } from './server.js';
+
+export interface BootDaemonRuntimeOptions {
+  storage: StorageProvider;
+  workspace: Workspace | null;
+  server: DaemonServerOptions;
+  onPrepared?: (daemon: RunningDaemon) => void;
+}
+
+export interface BootDaemonRuntimeResult {
+  daemon: RunningDaemon;
+  recovery: BootCrashRecoverySummary | null;
+}
+
+/**
+ * Builds the daemon runtime, finishes boot crash recovery, then accepts traffic.
+ * HTTP/WS, webhook ingress, and Memory Gardener stay down until recovery completes.
+ */
+export async function bootDaemonRuntime(
+  options: BootDaemonRuntimeOptions,
+): Promise<BootDaemonRuntimeResult> {
+  const daemon = await startDaemonServer({
+    ...options.server,
+    deferListen: true,
+  });
+  options.onPrepared?.(daemon);
+
+  let recovery: BootCrashRecoverySummary | null = null;
+  try {
+    if (options.workspace) {
+      await daemon.pluginManager.initialize(options.workspace.id);
+      recovery = await runBootCrashRecovery({
+        storage: options.storage,
+        workspaceId: options.workspace.id,
+        approvalGate: daemon.approvalGate,
+        codeSessionOrchestrator: daemon.codeSessionOrchestrator,
+        botSdlcOrchestrator: daemon.botSdlcOrchestrator,
+      });
+    }
+
+    await daemon.listen();
+
+    if (options.workspace) {
+      await daemon.serviceManager.initialize(options.workspace.id);
+      await daemon.routineScheduler.initialize(options.workspace.id);
+      daemon.agentVacuum.start(options.workspace.id);
+    }
+
+    return { daemon, recovery };
+  } catch (error) {
+    await daemon.close();
+    throw error;
+  }
+}
 
 export interface ParsedDaemonCliArgs {
   host: string;
@@ -209,28 +264,27 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
-  const daemon = await startDaemonServer({
-    host: cli.host,
-    port: cli.port,
-    ...(cli.webDir !== undefined ? { webDir: cli.webDir } : {}),
-    webhookPort: envWebhookPort ?? workspace?.settings.webhookPort ?? 43020,
-    buildMtimeMs,
-    onShutdown: () => shutdown('HTTP_SHUTDOWN'),
+  const { daemon, recovery } = await bootDaemonRuntime({
     storage,
-    auth,
-    appInternalRoot: internalRoot,
+    workspace,
+    onPrepared: (prepared) => {
+      daemonRef = prepared;
+    },
+    server: {
+      host: cli.host,
+      port: cli.port,
+      ...(cli.webDir !== undefined ? { webDir: cli.webDir } : {}),
+      webhookPort: envWebhookPort ?? workspace?.settings.webhookPort ?? 43020,
+      buildMtimeMs,
+      onShutdown: () => shutdown('HTTP_SHUTDOWN'),
+      storage,
+      auth,
+      appInternalRoot: internalRoot,
+    },
   });
   daemonRef = daemon;
 
-  if (workspace) {
-    await daemon.pluginManager.initialize(workspace.id);
-    const recovery = await runBootCrashRecovery({
-      storage,
-      workspaceId: workspace.id,
-      approvalGate: daemon.approvalGate,
-      codeSessionOrchestrator: daemon.codeSessionOrchestrator,
-      botSdlcOrchestrator: daemon.botSdlcOrchestrator,
-    });
+  if (recovery) {
     if (recovery.interruptedMessages > 0) {
       console.log(
         `[daemon] Marked ${recovery.interruptedMessages} interrupted in-flight turn(s) on boot.`,
@@ -249,10 +303,6 @@ async function main(): Promise<void> {
         `[daemon] Expired ${recovery.expiredApprovals} orphaned pending approval(s) on boot.`,
       );
     }
-
-    await daemon.serviceManager.initialize(workspace.id);
-    await daemon.routineScheduler.initialize(workspace.id);
-    daemon.agentVacuum.start(workspace.id);
   }
 
   console.log(`[daemon] Singularity control plane listening at ${daemon.url}`);

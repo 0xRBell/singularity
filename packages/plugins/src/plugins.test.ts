@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { McpServerRecord, PluginRecord, UserLayerItemRecord } from '@singularity/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,11 +13,12 @@ import {
   cleanupInstalledPluginFiles,
   installPluginSource,
   loadPluginCatalog,
+  pluginCatalogErrorMessage,
   previewPluginSource,
   updateGitPlugin,
 } from './installer.js';
 import { buildCapabilityReview, loadPluginFromDirectory, parseMcpJsonSnippet } from './loader.js';
-import { probeMcpServer, resolveBotMcpServers } from './mcp.js';
+import { buildMcpProbeEnv, probeMcpServer, resolveBotMcpServers } from './mcp.js';
 import {
   mcpSecretRef,
   redactMcpServerConfigSecrets,
@@ -40,6 +42,18 @@ async function makeTempDir(prefix = 'singularity-plugins-test-'): Promise<string
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+async function serveCatalogBody(body: string): Promise<string> {
+  const server = http.createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(body);
+  });
+  activeServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+  return `http://127.0.0.1:${address.port}/catalog.json`;
 }
 
 afterEach(async () => {
@@ -239,10 +253,8 @@ describe('@singularity/plugins loader, capability review & installer', () => {
     await execFileAsync('git', ['add', '.'], { cwd: gitSrcDir });
     await execFileAsync('git', ['commit', '-m', 'v1'], { cwd: gitSrcDir });
 
-    // Create a JSON catalog pointing to the git repo
-    const catalogPath = path.join(root, 'catalog.json');
-    await fs.writeFile(
-      catalogPath,
+    // Serve a JSON catalog pointing to the git repo over HTTP
+    const catalogUrl = await serveCatalogBody(
       JSON.stringify({
         name: 'Test Catalog',
         plugins: [
@@ -257,12 +269,12 @@ describe('@singularity/plugins loader, capability review & installer', () => {
       }),
     );
 
-    const catalog = await loadPluginCatalog(catalogPath);
+    const catalog = await loadPluginCatalog(catalogUrl);
     expect(catalog.plugins).toHaveLength(1);
 
     const preview = await previewPluginSource({
       sourceKind: 'catalog',
-      sourceUri: catalogPath,
+      sourceUri: catalogUrl,
       pluginId: 'acme.git-pack',
     });
     expect(preview.review.pluginId).toBe('acme.git-pack');
@@ -270,7 +282,7 @@ describe('@singularity/plugins loader, capability review & installer', () => {
 
     const installed = await installPluginSource({
       sourceKind: 'catalog',
-      sourceUri: catalogPath,
+      sourceUri: catalogUrl,
       pluginId: 'acme.git-pack',
       pluginsDir,
     });
@@ -385,6 +397,58 @@ describe('@singularity/plugins loader, capability review & installer', () => {
     // User's local dev folder MUST remain untouched
     const stillExists = await fs.stat(path.join(localDevDir, 'singularity-plugin.json'));
     expect(stillExists.isFile()).toBe(true);
+  });
+
+  it('refuses local and file:// catalog sources and redacts parse errors', async () => {
+    const root = await makeTempDir();
+    const tokenPath = path.join(root, 'daemon.token');
+    const tokenValue = 'sin21-secret-token-prefix-ABCDEF012345';
+    await fs.writeFile(tokenPath, tokenValue, 'utf8');
+    const tokenPrefix = tokenValue.slice(0, 12);
+
+    await expect(loadPluginCatalog(tokenPath)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(loadPluginCatalog(pathToFileURL(tokenPath).href)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(loadPluginCatalog(`file://${tokenPath}`)).rejects.toThrow(
+      'Plugin catalog source must be an http:// or https:// URL',
+    );
+    await expect(
+      previewPluginSource({ sourceKind: 'catalog', sourceUri: tokenPath }),
+    ).rejects.toThrow('Plugin catalog source must be an http:// or https:// URL');
+    await expect(
+      installPluginSource({
+        sourceKind: 'catalog',
+        sourceUri: pathToFileURL(tokenPath).href,
+        pluginsDir: path.join(root, 'plugins'),
+      }),
+    ).rejects.toThrow('Plugin catalog source must be an http:// or https:// URL');
+
+    const leakedParse = await loadPluginCatalog(tokenPath).catch((err: unknown) => err);
+    expect(pluginCatalogErrorMessage(leakedParse)).not.toContain(tokenPrefix);
+    expect(pluginCatalogErrorMessage(leakedParse)).not.toContain(tokenValue);
+    expect(String(leakedParse)).not.toContain(tokenPrefix);
+
+    const invalidJsonUrl = await serveCatalogBody(tokenValue);
+    const parseErr = await loadPluginCatalog(invalidJsonUrl).catch((err: unknown) => err);
+    expect(parseErr).toBeInstanceOf(Error);
+    expect((parseErr as Error).message).toBe('Plugin catalog is not valid JSON');
+    expect((parseErr as Error).message).not.toContain(tokenPrefix);
+    expect((parseErr as Error).message).not.toContain('Unexpected token');
+    expect(pluginCatalogErrorMessage(parseErr)).toBe('Plugin catalog is not valid JSON');
+
+    const schemaUrl = await serveCatalogBody(
+      JSON.stringify({ plugins: tokenValue, name: tokenValue }),
+    );
+    const schemaErr = await loadPluginCatalog(schemaUrl).catch((err: unknown) => err);
+    expect((schemaErr as Error).message).toBe('Plugin catalog does not match the expected schema');
+    expect((schemaErr as Error).message).not.toContain(tokenPrefix);
+
+    expect(pluginCatalogErrorMessage(new Error(`Unexpected token 's', "${tokenPrefix}"...`))).toBe(
+      'Failed to fetch plugin catalog',
+    );
   });
 });
 
@@ -544,6 +608,97 @@ describe('@singularity/plugins MCP resolution, HTTP-to-stdio shim & health probe
       expect(observedAuthHeader).toBe('Bearer secret_http_bearer_token');
     }
     expect(redactor.redact('leaked secret_http_bearer_token here')).toBe('leaked [REDACTED] here');
+  });
+
+  it('stdio MCP health probes use an explicit env that does not inherit the daemon environment', async () => {
+    const dir = await makeTempDir();
+    const dumpPath = path.join(dir, 'probe-env.json');
+    const serverPath = path.join(dir, 'stdio-mcp.mjs');
+    await fs.writeFile(
+      serverPath,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify({
+  SINGULARITY_HOME: process.env.SINGULARITY_HOME ?? null,
+  SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK ?? null,
+  DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER ?? null,
+  MCP_DECLARED: process.env.MCP_DECLARED ?? null,
+  PATH: process.env.PATH ?? null,
+}));
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: '2024-11-05', capabilities: {} },
+    }) + '\\n');
+    return;
+  }
+  if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { tools: [] },
+    }) + '\\n');
+  }
+});
+`,
+      'utf8',
+    );
+
+    const previous = {
+      SINGULARITY_HOME: process.env.SINGULARITY_HOME,
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER,
+    };
+    process.env.SINGULARITY_HOME = '/tmp/daemon-home';
+    process.env.SSH_AUTH_SOCK = '/tmp/host-ssh-agent.sock';
+    process.env.DAEMON_SECRET_MARKER = 'daemon-secret';
+
+    try {
+      const built = buildMcpProbeEnv({ MCP_DECLARED: 'from-config' });
+      expect(built.SINGULARITY_HOME).toBeUndefined();
+      expect(built.SSH_AUTH_SOCK).toBeUndefined();
+      expect(built.DAEMON_SECRET_MARKER).toBeUndefined();
+      expect(built.MCP_DECLARED).toBe('from-config');
+      expect(built.PATH).toBe(process.env.PATH);
+
+      const store = new InMemorySecretStore();
+      const health = await probeMcpServer(
+        {
+          id: 'stdio_probe',
+          transport: 'stdio',
+          command: process.execPath,
+          args: [serverPath],
+          env: { MCP_DECLARED: 'from-config' },
+        },
+        store,
+      );
+      expect(health.ok).toBe(true);
+
+      const dumped = JSON.parse(await fs.readFile(dumpPath, 'utf8')) as {
+        SINGULARITY_HOME: string | null;
+        SSH_AUTH_SOCK: string | null;
+        DAEMON_SECRET_MARKER: string | null;
+        MCP_DECLARED: string | null;
+        PATH: string | null;
+      };
+      expect(dumped.SINGULARITY_HOME).toBeNull();
+      expect(dumped.SSH_AUTH_SOCK).toBeNull();
+      expect(dumped.DAEMON_SECRET_MARKER).toBeNull();
+      expect(dumped.MCP_DECLARED).toBe('from-config');
+      expect(dumped.PATH).toBeTruthy();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });
 

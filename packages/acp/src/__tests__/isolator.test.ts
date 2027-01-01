@@ -332,6 +332,183 @@ describe('ExecutionIsolator & Path ACL', () => {
     ).rejects.toBeInstanceOf(PathAccessDeniedError);
   });
 
+  it('readGuardedTextFile / writeGuardedTextFile succeed for nested Worktree paths', async () => {
+    const { policy: botPolicy } = makeTempWorkspace();
+    const managedWorktree = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'nested-io',
+    );
+    fs.mkdirSync(managedWorktree, { recursive: true });
+    const codePolicy = buildCodeSessionIsolationPolicy({
+      workspaceRoot: botPolicy.workspaceRoot,
+      appInternalRoot: botPolicy.appInternalRoot,
+      writableWorktreePaths: [managedWorktree],
+      readOnlyWorktreePaths: [],
+    });
+
+    const nestedFile = path.join(managedWorktree, 'src', 'lib', 'notes.md');
+    await writeGuardedTextFile({
+      targetPath: nestedFile,
+      baseDir: managedWorktree,
+      content: 'nested-ok\nline-2\n',
+      policy: codePolicy,
+    });
+    expect(fs.readFileSync(nestedFile, 'utf8')).toBe('nested-ok\nline-2\n');
+
+    const readBack = await readGuardedTextFile({
+      targetPath: nestedFile,
+      baseDir: managedWorktree,
+      policy: codePolicy,
+      line: 2,
+      limit: 1,
+    });
+    expect(readBack.content).toBe('line-2');
+  });
+
+  function installPostCheckSwap(swap: () => void): () => void {
+    const originalOpen = fs.promises.open.bind(fs.promises);
+    const originalReadFile = fs.promises.readFile.bind(fs.promises);
+    const originalWriteFile = fs.promises.writeFile.bind(fs.promises);
+    let swapped = false;
+    const runSwap = () => {
+      if (swapped) return;
+      swapped = true;
+      swap();
+    };
+
+    fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+      runSwap();
+      return originalOpen(...args);
+    }) as typeof fs.promises.open;
+    fs.promises.readFile = (async (...args: Parameters<typeof fs.promises.readFile>) => {
+      runSwap();
+      return originalReadFile(...args);
+    }) as typeof fs.promises.readFile;
+    fs.promises.writeFile = (async (...args: Parameters<typeof fs.promises.writeFile>) => {
+      runSwap();
+      return originalWriteFile(...args);
+    }) as typeof fs.promises.writeFile;
+
+    return () => {
+      fs.promises.open = originalOpen;
+      fs.promises.readFile = originalReadFile;
+      fs.promises.writeFile = originalWriteFile;
+    };
+  }
+
+  it('readGuardedTextFile refuses a post-check symlink swap outside allowed roots', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const target = path.join(policy.botHomeDir, 'race-read.txt');
+    const secret = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(target, 'safe-read\n', 'utf8');
+    fs.writeFileSync(secret, 'SECRET_READ\n', 'utf8');
+
+    const restore = installPostCheckSwap(() => {
+      fs.unlinkSync(target);
+      fs.symlinkSync(secret, target);
+    });
+
+    try {
+      await expect(
+        readGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restore();
+    }
+
+    expect(fs.readFileSync(secret, 'utf8')).toBe('SECRET_READ\n');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+  });
+
+  it('writeGuardedTextFile refuses a post-check symlink swap outside allowed roots', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const target = path.join(policy.botHomeDir, 'race-write.txt');
+    const secret = path.join(root, 'outside-secret.txt');
+    fs.writeFileSync(target, 'safe-write\n', 'utf8');
+    fs.writeFileSync(secret, 'SECRET_WRITE\n', 'utf8');
+
+    const restore = installPostCheckSwap(() => {
+      fs.unlinkSync(target);
+      fs.symlinkSync(secret, target);
+    });
+
+    try {
+      await expect(
+        writeGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          content: 'pwned\n',
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restore();
+    }
+
+    expect(fs.readFileSync(secret, 'utf8')).toBe('SECRET_WRITE\n');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+  });
+
+  it('guarded file I/O refuses a post-check parent directory symlink swap', async () => {
+    const { root, policy } = makeTempWorkspace();
+    const nestedDir = path.join(policy.botHomeDir, 'nested-race');
+    const target = path.join(nestedDir, 'file.txt');
+    const outsideDir = path.join(root, 'outside-dir');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(target, 'safe-nested\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'file.txt'), 'SECRET_NESTED\n', 'utf8');
+
+    const restoreRead = installPostCheckSwap(() => {
+      fs.rmSync(nestedDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, nestedDir);
+    });
+
+    try {
+      await expect(
+        readGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restoreRead();
+    }
+
+    expect(fs.readFileSync(path.join(outsideDir, 'file.txt'), 'utf8')).toBe('SECRET_NESTED\n');
+
+    fs.unlinkSync(nestedDir);
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(target, 'safe-nested\n', 'utf8');
+
+    const restoreWrite = installPostCheckSwap(() => {
+      fs.rmSync(nestedDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, nestedDir);
+    });
+
+    try {
+      await expect(
+        writeGuardedTextFile({
+          targetPath: target,
+          baseDir: policy.botHomeDir,
+          content: 'pwned-nested\n',
+          policy,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      restoreWrite();
+    }
+
+    expect(fs.readFileSync(path.join(outsideDir, 'file.txt'), 'utf8')).toBe('SECRET_NESTED\n');
+  });
+
   it('buildCodeSessionIsolationPolicy emits last-match-wins Seatbelt rules allowing managed worktrees after appInternalRoot deny', () => {
     const { root, policy: botPolicy } = makeTempWorkspace();
     const managedWritable = path.join(botPolicy.appInternalRoot, 'worktrees', 'proj_1', 'fix-bug');
@@ -2114,6 +2291,134 @@ describe('ExecutionIsolator & Path ACL', () => {
         } finally {
           sshProbe.cleanup?.();
         }
+      }
+    }
+  });
+
+  function lastSubpathRuleIndex(profile: string, action: 'allow' | 'deny', target: string): number {
+    const escaped = target.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const patterns =
+      action === 'allow'
+        ? [
+            `(allow file-read* (subpath "${escaped}"))`,
+            `(allow file-write* (subpath "${escaped}"))`,
+            `(allow file-read* file-write* (subpath "${escaped}"))`,
+          ]
+        : [
+            `(deny file-read* (subpath "${escaped}"))`,
+            `(deny file-write* (subpath "${escaped}"))`,
+            `(deny file-read* file-write* (subpath "${escaped}"))`,
+          ];
+    return Math.max(...patterns.map((pattern) => profile.lastIndexOf(pattern)));
+  }
+
+  function expectLastMatchDeny(profile: string, target: string): void {
+    const lastAllow = lastSubpathRuleIndex(profile, 'allow', target);
+    const lastDeny = lastSubpathRuleIndex(profile, 'deny', target);
+    expect(lastDeny, `deny ${target}`).toBeGreaterThan(-1);
+    expect(lastDeny, `last-match deny ${target}`).toBeGreaterThan(lastAllow);
+  }
+
+  it('Bot Seatbelt profiles re-deny sensitive trees after runtime and extraReadWritePath reallows', () => {
+    const { policy } = makeTempWorkspace();
+    const sshDir = path.resolve(os.homedir(), '.ssh');
+    const documentsDir = path.resolve(os.homedir(), 'Documents');
+    const poisonedBotPolicy: IsolationPolicy = {
+      ...policy,
+      extraReadWritePaths: [...policy.extraReadWritePaths, sshDir, documentsDir],
+      sandboxRuntimeWritePaths: [sshDir, documentsDir],
+    };
+
+    const profile = buildSeatbeltProfile(poisonedBotPolicy);
+    const lastRuntimeAllow = Math.max(
+      profile.lastIndexOf(`(allow file-read* (subpath "${sshDir}"))`),
+      profile.lastIndexOf(`(allow file-write* (subpath "${sshDir}"))`),
+      profile.lastIndexOf(`(allow file-read* file-write* (subpath "${sshDir}"))`),
+    );
+    expect(lastRuntimeAllow).toBeGreaterThan(-1);
+    expectLastMatchDeny(profile, sshDir);
+    expectLastMatchDeny(profile, documentsDir);
+    expectLastMatchDeny(profile, path.resolve(os.homedir(), '.aws'));
+    expect(
+      profile.lastIndexOf(`(deny file-read* file-write* (subpath "${sshDir}"))`),
+    ).toBeGreaterThan(
+      profile.lastIndexOf(
+        `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
+      ),
+    );
+  });
+
+  it('Agent Seatbelt profiles keep sensitive trees denied after git, compaction, and Keychain allows', () => {
+    const { root, policy: botPolicy } = makeTempWorkspace();
+    const managedWritable = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-last',
+    );
+    fs.mkdirSync(managedWritable, { recursive: true });
+    const sshDir = path.resolve(os.homedir(), '.ssh');
+    const previousGrokHome = process.env.GROK_HOME;
+    process.env.GROK_HOME = sshDir;
+
+    try {
+      const codePolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [managedWritable],
+        readOnlyWorktreePaths: [],
+        gitMetadataWritePaths: [sshDir, botPolicy.appInternalRoot],
+        sandboxRuntimeWritePaths: [sshDir],
+      });
+
+      const profile = buildSeatbeltProfile(codePolicy);
+      const realWritable = fs.realpathSync(managedWritable);
+      const keychainAllow = `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`;
+      const sshProjects = path.join(sshDir, 'agent-host', 'projects');
+
+      expect(profile).toContain(`(allow file-read* file-write* (subpath "${realWritable}"))`);
+      expect(profile).toContain(keychainAllow);
+      expect(profile).not.toContain(`(allow file-read* file-write* (subpath "${sshDir}"))`);
+      expect(profile).not.toContain(
+        `(allow file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+      );
+      expect(profile).not.toContain(sshProjects);
+      expectLastMatchDeny(profile, sshDir);
+      expectLastMatchDeny(profile, path.resolve(os.homedir(), '.gnupg'));
+      expect(
+        profile.lastIndexOf(`(deny file-read* file-write* (subpath "${sshDir}"))`),
+      ).toBeGreaterThan(profile.lastIndexOf(keychainAllow));
+      expect(
+        profile.lastIndexOf(
+          `(deny file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+        ),
+      ).toBeGreaterThan(profile.lastIndexOf(keychainAllow));
+      expect(
+        profile.lastIndexOf(`(allow file-read* file-write* (subpath "${realWritable}"))`),
+      ).toBeGreaterThan(
+        profile.lastIndexOf(
+          `(deny file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+        ),
+      );
+
+      const gitPointerWorktree = path.join(root, 'poisoned-git-worktree');
+      fs.mkdirSync(gitPointerWorktree, { recursive: true });
+      fs.writeFileSync(path.join(gitPointerWorktree, '.git'), `gitdir: ${sshDir}\n`, 'utf8');
+      const pointerPolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [gitPointerWorktree],
+        readOnlyWorktreePaths: [],
+        gitMetadataWritePaths: [sshDir],
+      });
+      const pointerProfile = buildSeatbeltProfile(pointerPolicy);
+      expect(pointerProfile).not.toContain(`(allow file-read* file-write* (subpath "${sshDir}"))`);
+      expectLastMatchDeny(pointerProfile, sshDir);
+    } finally {
+      if (previousGrokHome === undefined) {
+        delete process.env.GROK_HOME;
+      } else {
+        process.env.GROK_HOME = previousGrokHome;
       }
     }
   });

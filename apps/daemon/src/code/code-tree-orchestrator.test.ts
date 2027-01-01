@@ -506,6 +506,9 @@ describe('Code Session tree runtime (Phase 7 Milestone 2)', () => {
     await waitIdle(daemon, childId);
     const mounts = await storage.repos.codeSessions.listMounts(childId);
     const worktree = await storage.repos.worktrees.getById(mounts[0]!.worktreeId);
+    expect(await storage.repos.codeSessions.claimWriterLocks(childId, [worktree!.id])).toEqual({
+      ok: true,
+    });
 
     const pendingBefore = await storage.repos.approvals.list('ws_default', { status: 'pending' });
     const pushed = await daemon.codeSessionOrchestrator.pushWorktreeBranch(

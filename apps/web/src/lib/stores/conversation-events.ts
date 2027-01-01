@@ -202,6 +202,79 @@ export function mergeResumedMessageInMap(
   );
 }
 
+function compareConversationMessages(a: Message, b: Message): number {
+  return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+}
+
+function mergeFetchedConversationMessage(
+  localMsg: Message | undefined,
+  serverMsg: Message,
+): Message {
+  if (!localMsg) return serverMsg;
+  if (localMsg.turnId && serverMsg.turnId && localMsg.turnId !== serverMsg.turnId) {
+    return serverMsg;
+  }
+  if (localMsg.status !== 'streaming' && serverMsg.status === 'streaming') {
+    return localMsg;
+  }
+  if (
+    localMsg.status === 'streaming' &&
+    serverMsg.status === 'streaming' &&
+    serverMsg.turnId &&
+    localMsg.turnId === serverMsg.turnId
+  ) {
+    return {
+      ...serverMsg,
+      contentMd:
+        localMsg.contentMd.length >= serverMsg.contentMd.length
+          ? localMsg.contentMd
+          : serverMsg.contentMd,
+      blocks:
+        localMsg.blocks.length >= serverMsg.blocks.length ? localMsg.blocks : serverMsg.blocks,
+    };
+  }
+  if (localMsg.status !== 'streaming' && serverMsg.status !== 'streaming') {
+    return {
+      ...serverMsg,
+      contentMd:
+        localMsg.contentMd.length > serverMsg.contentMd.length
+          ? localMsg.contentMd
+          : serverMsg.contentMd,
+      blocks: localMsg.blocks.length > serverMsg.blocks.length ? localMsg.blocks : serverMsg.blocks,
+      status: serverMsg.status,
+    };
+  }
+  return serverMsg;
+}
+
+/**
+ * Merges a latest-page fetch with cached conversation messages so older pages
+ * and in-flight WS deltas survive `loadMessages`.
+ */
+export function mergeConversationMessages(existing: Message[], fetched: Message[]): Message[] {
+  const byId = new Map<string, Message>();
+  for (const msg of existing) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of fetched) {
+    byId.set(msg.id, mergeFetchedConversationMessage(byId.get(msg.id), msg));
+  }
+  return Array.from(byId.values()).sort(compareConversationMessages);
+}
+
+export function conversationMessagesHaveOlderThanFetched(
+  existing: readonly Message[],
+  fetched: readonly Message[],
+): boolean {
+  const oldestFetched = fetched[0];
+  if (!oldestFetched) return false;
+  return existing.some(
+    (msg) =>
+      msg.createdAt < oldestFetched.createdAt ||
+      (msg.createdAt === oldestFetched.createdAt && msg.id < oldestFetched.id),
+  );
+}
+
 export function upsertMessageInMap(
   map: Record<string, Message[]>,
   conversationId: string,

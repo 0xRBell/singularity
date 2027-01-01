@@ -20,6 +20,8 @@ import type { BotRuntimeStatus } from '../api/types';
 import {
   applyConversationChecklistUpdate,
   applyConversationWsEvent,
+  conversationMessagesHaveOlderThanFetched,
+  mergeConversationMessages,
   mergeInitialMessageInMap,
   mergeResumedMessageInMap,
   upsertMessageInMap,
@@ -180,6 +182,7 @@ class ConversationsStore {
   }
 
   private modelSelectionGeneration: Record<string, number> = {};
+  private loadMessagesGeneration: Record<string, number> = {};
 
   /**
    * Persist the composer's model and effort for a conversation.
@@ -300,47 +303,30 @@ class ConversationsStore {
   }
 
   async loadMessages(conversationId: string): Promise<void> {
+    const generation = (this.loadMessagesGeneration[conversationId] ?? 0) + 1;
+    this.loadMessagesGeneration[conversationId] = generation;
     this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: true };
     try {
       const res = await daemonClient.listMessages(conversationId, { limit: 100 });
-      const existingById = new Map(
-        (this.messagesByConversation[conversationId] ?? []).map((m) => [m.id, m]),
-      );
-      const mergedMessages = res.messages.map((serverMsg) => {
-        const localMsg = existingById.get(serverMsg.id);
-        if (
-          localMsg &&
-          serverMsg.status === 'streaming' &&
-          localMsg.status === 'streaming' &&
-          serverMsg.turnId &&
-          localMsg.turnId === serverMsg.turnId
-        ) {
-          return {
-            ...serverMsg,
-            contentMd:
-              localMsg.contentMd.length >= serverMsg.contentMd.length
-                ? localMsg.contentMd
-                : serverMsg.contentMd,
-            blocks:
-              localMsg.blocks.length >= serverMsg.blocks.length
-                ? localMsg.blocks
-                : serverMsg.blocks,
-          };
-        }
-        return serverMsg;
-      });
+      if (this.loadMessagesGeneration[conversationId] !== generation) {
+        return;
+      }
+      const existing = this.messagesByConversation[conversationId] ?? [];
+      const mergedMessages = mergeConversationMessages(existing, res.messages);
       this.messagesByConversation = {
         ...this.messagesByConversation,
         [conversationId]: mergedMessages,
       };
-      this.nextCursorByConversation = {
-        ...this.nextCursorByConversation,
-        [conversationId]: res.nextCursor,
-      };
+      if (!conversationMessagesHaveOlderThanFetched(existing, res.messages)) {
+        this.nextCursorByConversation = {
+          ...this.nextCursorByConversation,
+          [conversationId]: res.nextCursor,
+        };
+      }
       const queuedTurnIds = new Set(
         (this.queuedTurnsByConversation[conversationId] ?? []).map((q) => q.turnId),
       );
-      const streamingMsgs = res.messages.filter(
+      const streamingMsgs = mergedMessages.filter(
         (m) => m.status === 'streaming' && m.turnId && !queuedTurnIds.has(m.turnId),
       );
       const activeList: ActiveTurnInfo[] = streamingMsgs.map((m) => ({
@@ -358,7 +344,9 @@ class ConversationsStore {
         [conversationId]: activeList[activeList.length - 1],
       };
     } finally {
-      this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: false };
+      if (this.loadMessagesGeneration[conversationId] === generation) {
+        this.loadingByConversation = { ...this.loadingByConversation, [conversationId]: false };
+      }
     }
   }
 
@@ -371,12 +359,12 @@ class ConversationsStore {
     };
     try {
       const res = await daemonClient.listMessages(conversationId, { cursor, limit: 100 });
-      const existing = this.messagesByConversation[conversationId] ?? [];
-      const seen = new Set(existing.map((m) => m.id));
+      const current = this.messagesByConversation[conversationId] ?? [];
+      const seen = new Set(current.map((m) => m.id));
       const older = res.messages.filter((m) => !seen.has(m.id));
       this.messagesByConversation = {
         ...this.messagesByConversation,
-        [conversationId]: [...older, ...existing],
+        [conversationId]: [...older, ...current],
       };
       this.nextCursorByConversation = {
         ...this.nextCursorByConversation,

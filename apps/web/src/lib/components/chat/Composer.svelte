@@ -225,8 +225,9 @@
     const key = resetKey;
     if (key === lastResetKey) return;
     lastResetKey = key;
+    value = '';
     promptHistoryState = createPromptHistoryState();
-    cursorPos = value.length;
+    cursorPos = 0;
     scrollTop = 0;
     mentionIndex = 0;
     skillIndex = 0;

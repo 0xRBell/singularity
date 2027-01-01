@@ -262,29 +262,88 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
     const installedPlugin = installRes.json.plugin as { id: string; pluginId: string };
     expect(installedPlugin.pluginId).toBe('acme.linear-pack');
 
-    // Catalog endpoint test
-    const catalogPath = path.join(tempRoot, 'catalog.json');
-    await fs.writeFile(
-      catalogPath,
-      JSON.stringify({
-        name: 'Local Catalog',
-        plugins: [
-          {
-            id: 'acme.linear-pack',
-            name: 'Linear Pack',
-            version: '1.0.0',
-            sourceKind: 'local',
-            sourceUri: pluginDir,
-          },
-        ],
-      }),
-    );
-    const catalogRes = await api('/plugins/catalog', {
-      method: 'POST',
-      body: JSON.stringify({ sourceUri: catalogPath }),
+    // Catalog endpoint test — catalogs load from HTTP(S) only
+    const catalogBody = JSON.stringify({
+      name: 'Remote Catalog',
+      plugins: [
+        {
+          id: 'acme.linear-pack',
+          name: 'Linear Pack',
+          version: '1.0.0',
+          sourceKind: 'local',
+          sourceUri: pluginDir,
+        },
+      ],
     });
-    expect(catalogRes.status).toBe(200);
-    expect((catalogRes.json.catalog as { plugins: unknown[] }).plugins).toHaveLength(1);
+    const catalogServer = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(catalogBody);
+    });
+    await new Promise<void>((resolve) => catalogServer.listen(0, '127.0.0.1', () => resolve()));
+    const catalogAddr = catalogServer.address();
+    if (!catalogAddr || typeof catalogAddr === 'string') throw new Error('Expected TCP port');
+    const catalogUrl = `http://127.0.0.1:${catalogAddr.port}/catalog.json`;
+    try {
+      const catalogRes = await api('/plugins/catalog', {
+        method: 'POST',
+        body: JSON.stringify({ sourceUri: catalogUrl }),
+      });
+      expect(catalogRes.status).toBe(200);
+      expect((catalogRes.json.catalog as { plugins: unknown[] }).plugins).toHaveLength(1);
+
+      const catalogPath = path.join(tempRoot, 'catalog.json');
+      await fs.writeFile(catalogPath, catalogBody, 'utf8');
+      const localCatalogRes = await api('/plugins/catalog', {
+        method: 'POST',
+        body: JSON.stringify({ sourceUri: catalogPath }),
+      });
+      expect(localCatalogRes.status).toBe(400);
+      expect(String(localCatalogRes.json.error)).toBe(
+        'Plugin catalog source must be an http:// or https:// URL',
+      );
+
+      const tokenPath = path.join(internalRoot, 'daemon.token');
+      const tokenValue = 'sin21-daemon-token-prefix-XYZ987';
+      await fs.writeFile(tokenPath, tokenValue, 'utf8');
+      const tokenPrefix = tokenValue.slice(0, 12);
+
+      const tokenPathRes = await api('/plugins/catalog', {
+        method: 'POST',
+        body: JSON.stringify({ sourceUri: tokenPath }),
+      });
+      expect(tokenPathRes.status).toBe(400);
+      expect(JSON.stringify(tokenPathRes.json)).not.toContain(tokenPrefix);
+      expect(JSON.stringify(tokenPathRes.json)).not.toContain(tokenValue);
+
+      const tokenFileUrlRes = await api('/plugins/catalog', {
+        method: 'POST',
+        body: JSON.stringify({ sourceUri: `file://${tokenPath}` }),
+      });
+      expect(tokenFileUrlRes.status).toBe(400);
+      expect(JSON.stringify(tokenFileUrlRes.json)).not.toContain(tokenPrefix);
+
+      const leakServer = http.createServer((_req, res) => {
+        res.setHeader('content-type', 'text/plain');
+        res.end(tokenValue);
+      });
+      await new Promise<void>((resolve) => leakServer.listen(0, '127.0.0.1', () => resolve()));
+      const leakAddr = leakServer.address();
+      if (!leakAddr || typeof leakAddr === 'string') throw new Error('Expected TCP port');
+      try {
+        const leakRes = await api('/plugins/catalog', {
+          method: 'POST',
+          body: JSON.stringify({ sourceUri: `http://127.0.0.1:${leakAddr.port}/catalog.json` }),
+        });
+        expect(leakRes.status).toBe(400);
+        expect(String(leakRes.json.error)).toBe('Plugin catalog is not valid JSON');
+        expect(JSON.stringify(leakRes.json)).not.toContain(tokenPrefix);
+        expect(JSON.stringify(leakRes.json)).not.toContain('Unexpected token');
+      } finally {
+        await new Promise<void>((resolve) => leakServer.close(() => resolve()));
+      }
+    } finally {
+      await new Promise<void>((resolve) => catalogServer.close(() => resolve()));
+    }
 
     // 4. Secrets API: store secret, verify metadata & usedBy, and verify raw value NEVER appears
     const putSecRes = await api('/secrets/LINEAR_TOKEN', {

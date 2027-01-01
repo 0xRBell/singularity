@@ -349,6 +349,7 @@ class UiStore {
     if (switching) {
       this.inspectorDismissedForVisit = false;
       this.sessionsScopeConversationId = null;
+      this.closeThreadInspectorOnConversationSwitch();
     }
     this.selectedBotId = botId;
     this.selectedConversationId = conversationId;
@@ -370,6 +371,7 @@ class UiStore {
     if (switching) {
       this.inspectorDismissedForVisit = false;
       this.sessionsScopeConversationId = null;
+      this.closeThreadInspectorOnConversationSwitch();
     }
     this.selectedBotId = null;
     this.selectedConversationId = conversationId;
@@ -836,6 +838,12 @@ class UiStore {
   private clearThreadTabChrome(): void {
     this.threadTabCapNotice = false;
     this.threadPickerNonceSeen = this.threadPickerNonce;
+  }
+
+  private closeThreadInspectorOnConversationSwitch(): void {
+    if (this.inspectorTab === 'thread') {
+      this.inspectorTab = 'details';
+    }
   }
 
   closeThread(threadId?: string): void {

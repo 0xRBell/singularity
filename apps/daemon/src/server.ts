@@ -75,6 +75,8 @@ export interface DaemonServerOptions {
   webhookPort?: number;
   startWebhookListener?: boolean;
   startMemoryGardener?: boolean;
+  /** When true, construct the runtime without binding HTTP/WS, webhooks, or Memory Gardener. */
+  deferListen?: boolean;
   version?: string;
   buildMtimeMs?: number;
   onShutdown?: () => Promise<void> | void;
@@ -127,6 +129,7 @@ export interface RunningDaemon {
   readonly memoryGardener: MemoryGardener;
   readonly serviceManager: ServiceManager;
   readonly webhookServer: WebhookReceiverServer;
+  listen(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -961,147 +964,187 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
 
   attachmentSweeper.start();
 
-  const server = await new Promise<http.Server>((resolve) => {
-    const srv = serve(
-      {
-        fetch: app.fetch,
-        hostname: host,
-        port: options.port,
-      },
-      () => {
-        const addr = (srv as http.Server).address();
-        boundPort = typeof addr === 'object' && addr ? addr.port : options.port;
-        resolve(srv as http.Server);
-      },
-    );
-  });
+  let server: http.Server | null = null;
+  let wss: WebSocketServer | null = null;
+  let listenPromise: Promise<void> | null = null;
+  let baseUrl = '';
+  let actualPort = options.port;
+  let webhookUrl: string | null = null;
+  let webhookPort: number | null = null;
+  const shouldStartWebhook = options.startWebhookListener ?? true;
+  const shouldStartMemoryGardener = options.startMemoryGardener ?? true;
 
-  const wss = new WebSocketServer({ noServer: true });
+  const listen = async (): Promise<void> => {
+    if (listenPromise) {
+      await listenPromise;
+      return;
+    }
 
-  server.on('upgrade', (req, socket, head) => {
-    void (async () => {
-      try {
-        const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
-        const allowlist = resolveAllowedHosts({
-          boundHost: host,
-          port: boundPort,
-          extraAllowedHosts: options.allowedHosts ?? process.env.SINGULARITY_ALLOWED_HOSTS,
-        });
-        if (!validateHostHeader(hostHeader, allowlist)) {
-          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-          socket.destroy();
-          return;
-        }
+    listenPromise = (async () => {
+      const boundServer = await new Promise<http.Server>((resolve) => {
+        const srv = serve(
+          {
+            fetch: app.fetch,
+            hostname: host,
+            port: options.port,
+          },
+          () => {
+            const addr = (srv as http.Server).address();
+            boundPort = typeof addr === 'object' && addr ? addr.port : options.port;
+            resolve(srv as http.Server);
+          },
+        );
+      });
+      server = boundServer;
 
-        const url = new URL(req.url ?? '/', `http://${hostHeader}`);
-        if (url.pathname !== '/api/v1/ws') {
-          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-          socket.destroy();
-          return;
-        }
+      const boundWss = new WebSocketServer({ noServer: true });
+      wss = boundWss;
 
-        let ctx: RequestContext | null = null;
-        const authHeader =
-          typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+      boundServer.on('upgrade', (req, socket, head) => {
+        void (async () => {
+          try {
+            const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+            const allowlist = resolveAllowedHosts({
+              boundHost: host,
+              port: boundPort,
+              extraAllowedHosts: options.allowedHosts ?? process.env.SINGULARITY_ALLOWED_HOSTS,
+            });
+            if (!validateHostHeader(hostHeader, allowlist)) {
+              socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+              socket.destroy();
+              return;
+            }
 
-        if (authHeader && authHeader.trim().length > 0) {
-          const bearerToken = extractBearerToken(authHeader);
-          const authenticated = await options.auth.authenticate(bearerToken);
-          if (!authenticated) {
-            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-          ctx = { ...authenticated, authMode: 'bearer' };
-        } else {
-          const cookieHeader =
-            typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
-          const rawCookie = sessionCookies.parseSessionCookie(cookieHeader);
-          if (rawCookie) {
-            const claims = sessionCookies.verify(rawCookie);
-            if (claims && options.auth.resolveSessionContext) {
-              const resolved = await options.auth.resolveSessionContext();
-              if (resolved) {
-                const originHeader =
-                  typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-                const secFetchSiteHeader =
-                  typeof req.headers['sec-fetch-site'] === 'string'
-                    ? req.headers['sec-fetch-site']
-                    : undefined;
-                const csrfOk = validateCookieCsrf({
-                  method: 'GET',
-                  originHeader,
-                  secFetchSiteHeader,
-                  validatedHost: hostHeader!,
-                  isWebSocketUpgrade: true,
-                });
-                if (!csrfOk) {
-                  socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-                  socket.destroy();
-                  return;
+            const url = new URL(req.url ?? '/', `http://${hostHeader}`);
+            if (url.pathname !== '/api/v1/ws') {
+              socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+              socket.destroy();
+              return;
+            }
+
+            let ctx: RequestContext | null = null;
+            const authHeader =
+              typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+
+            if (authHeader && authHeader.trim().length > 0) {
+              const bearerToken = extractBearerToken(authHeader);
+              const authenticated = await options.auth.authenticate(bearerToken);
+              if (!authenticated) {
+                socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+                socket.destroy();
+                return;
+              }
+              ctx = { ...authenticated, authMode: 'bearer' };
+            } else {
+              const cookieHeader =
+                typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
+              const rawCookie = sessionCookies.parseSessionCookie(cookieHeader);
+              if (rawCookie) {
+                const claims = sessionCookies.verify(rawCookie);
+                if (claims && options.auth.resolveSessionContext) {
+                  const resolved = await options.auth.resolveSessionContext();
+                  if (resolved) {
+                    const originHeader =
+                      typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+                    const secFetchSiteHeader =
+                      typeof req.headers['sec-fetch-site'] === 'string'
+                        ? req.headers['sec-fetch-site']
+                        : undefined;
+                    const csrfOk = validateCookieCsrf({
+                      method: 'GET',
+                      originHeader,
+                      secFetchSiteHeader,
+                      validatedHost: hostHeader!,
+                      isWebSocketUpgrade: true,
+                    });
+                    if (!csrfOk) {
+                      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+                      socket.destroy();
+                      return;
+                    }
+                    ctx = { ...resolved, authMode: 'cookie' };
+                  }
                 }
-                ctx = { ...resolved, authMode: 'cookie' };
               }
             }
+
+            if (!ctx) {
+              socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+              socket.destroy();
+              return;
+            }
+
+            const wsRecord = await options.storage.repos.workspaces.getDefault();
+            const workspaceId = wsRecord?.id ?? ctx.workspaceId;
+
+            const afterSeqParam = url.searchParams.get('afterSeq');
+            let afterSeq: number | undefined;
+            if (afterSeqParam !== null && afterSeqParam !== '') {
+              const parsed = Number(afterSeqParam);
+              if (Number.isInteger(parsed) && parsed >= 0) {
+                afterSeq = parsed;
+              }
+            }
+
+            boundWss.handleUpgrade(req, socket, head, (ws) => {
+              wsHub.handleConnection(ws, workspaceId, afterSeq);
+            });
+          } catch {
+            socket.destroy();
           }
-        }
+        })();
+      });
 
-        if (!ctx) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-          socket.destroy();
-          return;
-        }
+      actualPort = boundPort;
+      const trimmedHost = host.trim();
+      const internalCallbackHost =
+        trimmedHost === '0.0.0.0'
+          ? '127.0.0.1'
+          : trimmedHost === '::' || trimmedHost === '[::]'
+            ? '[::1]'
+            : formatHostForUrl(trimmedHost);
+      baseUrl = `http://${internalCallbackHost}:${actualPort}`;
+      orchestrator.setDaemonBaseUrl(baseUrl);
+      codeSessionOrchestrator.setDaemonBaseUrl(baseUrl);
+      agentRunManager.setDaemonBaseUrl(baseUrl);
+      serviceManager.setDaemonBaseUrl(baseUrl);
 
-        const wsRecord = await options.storage.repos.workspaces.getDefault();
-        const workspaceId = wsRecord?.id ?? ctx.workspaceId;
+      if (shouldStartWebhook) {
+        await webhookServer.start();
+        webhookUrl = webhookServer.url;
+        webhookPort = webhookServer.port;
+      }
 
-        const afterSeqParam = url.searchParams.get('afterSeq');
-        let afterSeq: number | undefined;
-        if (afterSeqParam !== null && afterSeqParam !== '') {
-          const parsed = Number(afterSeqParam);
-          if (Number.isInteger(parsed) && parsed >= 0) {
-            afterSeq = parsed;
-          }
-        }
-
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          wsHub.handleConnection(ws, workspaceId, afterSeq);
-        });
-      } catch {
-        socket.destroy();
+      if (shouldStartMemoryGardener) {
+        await memoryGardener.start();
       }
     })();
-  });
 
-  const actualPort = boundPort;
-  const trimmedHost = host.trim();
-  const internalCallbackHost =
-    trimmedHost === '0.0.0.0'
-      ? '127.0.0.1'
-      : trimmedHost === '::' || trimmedHost === '[::]'
-        ? '[::1]'
-        : formatHostForUrl(trimmedHost);
-  const baseUrl = `http://${internalCallbackHost}:${actualPort}`;
-  orchestrator.setDaemonBaseUrl(baseUrl);
-  codeSessionOrchestrator.setDaemonBaseUrl(baseUrl);
-  agentRunManager.setDaemonBaseUrl(baseUrl);
-  serviceManager.setDaemonBaseUrl(baseUrl);
+    try {
+      await listenPromise;
+    } catch (error) {
+      listenPromise = null;
+      throw error;
+    }
+  };
 
-  const shouldStartWebhook = options.startWebhookListener ?? true;
-  if (shouldStartWebhook) {
-    await webhookServer.start();
-  }
-
-  const shouldStartMemoryGardener = options.startMemoryGardener ?? true;
-  if (shouldStartMemoryGardener) {
-    await memoryGardener.start();
+  if (!options.deferListen) {
+    await listen();
   }
 
   return {
-    url: baseUrl,
-    port: actualPort,
-    webhookUrl: shouldStartWebhook ? webhookServer.url : null,
-    webhookPort: shouldStartWebhook ? webhookServer.port : null,
+    get url() {
+      return baseUrl;
+    },
+    get port() {
+      return actualPort;
+    },
+    get webhookUrl() {
+      return webhookUrl;
+    },
+    get webhookPort() {
+      return webhookPort;
+    },
     sessionCookies,
     bootstrapCodes,
     wsHub,
@@ -1122,6 +1165,7 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
     memoryGardener,
     serviceManager,
     webhookServer,
+    listen,
     async close() {
       attachmentSweeper.stop();
       memoryGardener.stop();
@@ -1135,12 +1179,23 @@ export async function startDaemonServer(options: DaemonServerOptions): Promise<R
       await codeSessionOrchestrator.closeAllSessions();
       await orchestrator.closeAllSessions();
       wsHub.closeAll();
-      wss.close();
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-        server.closeIdleConnections?.();
-        server.closeAllConnections?.();
-      });
+      wss?.close();
+      wss = null;
+      if (server) {
+        const boundServer = server;
+        server = null;
+        await new Promise<void>((resolve, reject) => {
+          boundServer.close((err) => {
+            if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+              reject(err);
+              return;
+            }
+            resolve();
+          });
+          boundServer.closeIdleConnections?.();
+          boundServer.closeAllConnections?.();
+        });
+      }
     },
   };
 }

@@ -3240,6 +3240,7 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     const csId = created.codeSession.id;
     const wtId = created.mounts[0]!.worktree.id;
+    expect(await storage.repos.codeSessions.claimWriterLocks(csId, [wtId])).toEqual({ ok: true });
 
     // 1. System prompt includes fetch, pull, force-push guidance and Workspace Skill path
     const spawn = capturedSpawns[0]!;
@@ -3709,6 +3710,12 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     const supWtId = supervised.mounts[0]!.worktree.id;
     const autoCsId = auto.codeSession.id;
     const autoWtId = auto.mounts[0]!.worktree.id;
+    expect(await storage.repos.codeSessions.claimWriterLocks(supCsId, [supWtId])).toEqual({
+      ok: true,
+    });
+    expect(await storage.repos.codeSessions.claimWriterLocks(autoCsId, [autoWtId])).toEqual({
+      ok: true,
+    });
 
     // 1. fetch_worktree runs WITHOUT raising an Approval in BOTH code_default and code_loose
     const approvalsBeforeFetch = (await storage.repos.approvals.list('ws_default')).length;
@@ -3889,4 +3896,226 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   });
+
+  it('keeps git MCP fetch, pull, and push writer-only after a turn ends', async () => {
+    const gitCalls: string[][] = [];
+    const customRunner: ExecFileRunner = async (file, args, options) => {
+      if (file === 'git' && (args[0] === 'fetch' || args[0] === 'pull' || args[0] === 'push')) {
+        gitCalls.push([...args]);
+        return { stdout: 'ok\n', stderr: '' };
+      }
+      const res = await execFileAsync(file, args, {
+        cwd: options?.cwd,
+        timeout: options?.timeout,
+        encoding: 'utf8',
+      });
+      return { stdout: res.stdout, stderr: res.stderr };
+    };
+
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    let capturedSpawn: SpawnSessionParams | undefined;
+    const driver = createMockDriver({
+      id: 'mock-git-mcp-writer',
+      onSpawn: (params) => {
+        capturedSpawn = params;
+      },
+      onPrompt: async (_text, params, turnId) => {
+        await turnGate;
+        params.onEvent?.({
+          type: 'turn.completed',
+          turnId: turnId ?? 't1',
+        });
+      },
+    });
+
+    const daemon = await bootDaemon({
+      drivers: [driver],
+      gitWorktree: new GitWorktreeService({ execFile: customRunner }),
+    });
+    const prof = await createProfile(daemon, 'mock-git-mcp-writer', 'Git MCP Writer Driver');
+    const repoDir = await initTempGitRepo(tmpDir, 'git-mcp-writer-repo');
+    const proj = await registerProject(daemon, repoDir, 'Git MCP Writer Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const createRes = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: proj.project.id,
+        providerProfileId: prof.id,
+        prompt: 'Hold the turn for git MCP writer checks',
+        autonomyPolicy: 'code_loose',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateCodeSessionResponse;
+    const csId = created.codeSession.id;
+    const wtId = created.mounts[0]!.worktree.id;
+
+    const writerDeadline = Date.now() + 5_000;
+    while (Date.now() < writerDeadline) {
+      const mounts = await storage.repos.codeSessions.listMounts(csId);
+      if (capturedSpawn && mounts.some((m) => m.worktreeId === wtId && m.role === 'writer')) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(capturedSpawn).toBeDefined();
+    expect(
+      (await storage.repos.codeSessions.listMounts(csId)).find((m) => m.worktreeId === wtId)?.role,
+    ).toBe('writer');
+
+    const gitMcp = capturedSpawn!.mcpServers.find(
+      (server) => server.id === 'singularity-code-git' && server.transport === 'http',
+    );
+    expect(gitMcp?.transport).toBe('http');
+    const gitMcpToken =
+      gitMcp && gitMcp.transport === 'http'
+        ? gitMcp.headers.Authorization?.replace(/^Bearer\s+/i, '')
+        : undefined;
+    expect(gitMcpToken).toBeTruthy();
+
+    const callGitMcp = async (name: string) => {
+      const res = await fetch(`${daemon.url}/internal/mcp/code-git`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${gitMcpToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: { worktreeId: wtId } },
+        }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result?: { isError?: boolean; content?: Array<{ text?: string }> };
+      };
+    };
+
+    const fetchDuringTurn = await daemon.codeSessionOrchestrator.fetchWorktree(
+      'ws_default',
+      csId,
+      wtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(fetchDuringTurn.fetched).toBe(true);
+    const pullDuringTurn = await daemon.codeSessionOrchestrator.pullWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(pullDuringTurn.pulled).toBe(true);
+    const pushDuringTurn = await daemon.codeSessionOrchestrator.pushWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      { actorKind: 'provider' },
+    );
+    expect(pushDuringTurn.pushed).toBe(true);
+
+    const mcpFetchDuringTurn = await callGitMcp('fetch_worktree');
+    expect(mcpFetchDuringTurn.result?.isError).toBeUndefined();
+    const mcpPullDuringTurn = await callGitMcp('pull_worktree_branch');
+    expect(mcpPullDuringTurn.result?.isError).toBeUndefined();
+    const mcpPushDuringTurn = await callGitMcp('push_worktree_branch');
+    expect(mcpPushDuringTurn.result?.isError).toBeUndefined();
+
+    releaseTurn();
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { turnId: string }).turnId === created.turnId,
+    );
+    expect(
+      (await storage.repos.codeSessions.listMounts(csId)).find((m) => m.worktreeId === wtId)?.role,
+    ).toBe('reader');
+
+    const gitCallsAfterTurn = gitCalls.length;
+    await expect(
+      daemon.codeSessionOrchestrator.fetchWorktree(
+        'ws_default',
+        csId,
+        wtId,
+        {},
+        { actorKind: 'provider' },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    await expect(
+      daemon.codeSessionOrchestrator.pullWorktreeBranch(
+        'ws_default',
+        csId,
+        wtId,
+        {},
+        { actorKind: 'provider' },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    await expect(
+      daemon.codeSessionOrchestrator.pushWorktreeBranch('ws_default', csId, wtId, {
+        actorKind: 'provider',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    const mcpFetchAfterTurn = await callGitMcp('fetch_worktree');
+    expect(mcpFetchAfterTurn.result?.isError).toBe(true);
+    expect(mcpFetchAfterTurn.result?.content?.[0]?.text ?? '').toMatch(/read-only|writable/i);
+    const mcpPullAfterTurn = await callGitMcp('pull_worktree_branch');
+    expect(mcpPullAfterTurn.result?.isError).toBe(true);
+    expect(mcpPullAfterTurn.result?.content?.[0]?.text ?? '').toMatch(/read-only|writable/i);
+    const mcpPushAfterTurn = await callGitMcp('push_worktree_branch');
+    expect(mcpPushAfterTurn.result?.isError).toBe(true);
+    expect(mcpPushAfterTurn.result?.content?.[0]?.text ?? '').toMatch(/read-only|writable/i);
+    expect(gitCalls.length).toBe(gitCallsAfterTurn);
+
+    const humanFetch = await daemon.codeSessionOrchestrator.fetchWorktree('ws_default', csId, wtId);
+    expect(humanFetch.fetched).toBe(true);
+    const humanPushRes = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${csId}/worktrees/${wtId}/push`,
+      { method: 'POST', headers, body: JSON.stringify({}) },
+    );
+    expect(humanPushRes.status).toBe(200);
+
+    expect(await storage.repos.codeSessions.claimWriterLocks(csId, [wtId])).toEqual({ ok: true });
+    const fetchAsWriter = await daemon.codeSessionOrchestrator.fetchWorktree(
+      'ws_default',
+      csId,
+      wtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(fetchAsWriter.fetched).toBe(true);
+    const pullAsWriter = await daemon.codeSessionOrchestrator.pullWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      {},
+      { actorKind: 'provider' },
+    );
+    expect(pullAsWriter.pulled).toBe(true);
+    const pushAsWriter = await daemon.codeSessionOrchestrator.pushWorktreeBranch(
+      'ws_default',
+      csId,
+      wtId,
+      { actorKind: 'provider' },
+    );
+    expect(pushAsWriter.pushed).toBe(true);
+
+    const mcpFetchAsWriter = await callGitMcp('fetch_worktree');
+    expect(mcpFetchAsWriter.result?.isError).toBeUndefined();
+    const mcpPullAsWriter = await callGitMcp('pull_worktree_branch');
+    expect(mcpPullAsWriter.result?.isError).toBeUndefined();
+    const mcpPushAsWriter = await callGitMcp('push_worktree_branch');
+    expect(mcpPushAsWriter.result?.isError).toBeUndefined();
+
+    ws.close();
+  }, 30_000);
 });

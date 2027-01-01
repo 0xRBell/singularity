@@ -6149,21 +6149,21 @@ export class CodeSessionOrchestrator {
           `Worktree ${requestedWorktreeId} is not mounted on Code Session ${codeSessionId}`,
         );
       }
-      if (this.activeTurns.has(codeSessionId) && mount.role !== 'writer') {
+      if (mount.role !== 'writer') {
         throw new CodeSessionError(
           403,
           'FORBIDDEN',
-          `Worktree ${requestedWorktreeId} is mounted read-only during this turn`,
+          `Worktree ${requestedWorktreeId} is mounted read-only`,
         );
       }
       return mount.worktreeId;
     }
     const writer = mounts.find((m) => m.role === 'writer');
     if (writer) return writer.worktreeId;
-    const managed = mounts.find((m) => m.worktree.origin === 'managed');
-    if (managed) return managed.worktreeId;
-    if (mounts[0]) return mounts[0].worktreeId;
-    throw new CodeSessionError(400, 'INVALID_STATE', 'Code Session has no mounted worktrees');
+    if (mounts.length === 0) {
+      throw new CodeSessionError(400, 'INVALID_STATE', 'Code Session has no mounted worktrees');
+    }
+    throw new CodeSessionError(403, 'FORBIDDEN', 'Code Session has no writable mounted Worktree');
   }
 
   public async fetchWorktree(
@@ -6187,11 +6187,7 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (
-      actorKind === 'provider' &&
-      this.activeTurns.has(codeSessionId) &&
-      mount.role !== 'writer'
-    ) {
+    if (actorKind === 'provider' && mount.role !== 'writer') {
       throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot fetch a read-only mounted Worktree');
     }
 
@@ -6225,11 +6221,7 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (
-      actorKind === 'provider' &&
-      this.activeTurns.has(codeSessionId) &&
-      mount.role !== 'writer'
-    ) {
+    if (actorKind === 'provider' && mount.role !== 'writer') {
       throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot pull into a read-only mounted Worktree');
     }
 
@@ -6335,11 +6327,7 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (
-      actorKind === 'provider' &&
-      this.activeTurns.has(codeSessionId) &&
-      mount.role !== 'writer'
-    ) {
+    if (actorKind === 'provider' && mount.role !== 'writer') {
       throw new CodeSessionError(403, 'FORBIDDEN', 'Cannot push a read-only mounted Worktree');
     }
 
@@ -6462,11 +6450,7 @@ export class CodeSessionOrchestrator {
       );
     }
     const actorKind = opts?.actorKind ?? 'human';
-    if (
-      actorKind === 'provider' &&
-      this.activeTurns.has(codeSessionId) &&
-      mount.role !== 'writer'
-    ) {
+    if (actorKind === 'provider' && mount.role !== 'writer') {
       throw new CodeSessionError(
         403,
         'FORBIDDEN',
@@ -6491,8 +6475,9 @@ export class CodeSessionOrchestrator {
         400,
       );
     }
-    if (liveBranch.startsWith('-') || liveBranch.startsWith('+') || /\s/.test(liveBranch)) {
-      throw new GitWorktreeError('INVALID_PATH', `Invalid branch name: ${liveBranch}`, 400);
+    assertValidGitBranchName(liveBranch);
+    if (input.base !== undefined) {
+      assertValidGitBranchName(input.base, 'base branch');
     }
 
     const shouldForcePush = Boolean(input.pushFirst && input.forcePush);

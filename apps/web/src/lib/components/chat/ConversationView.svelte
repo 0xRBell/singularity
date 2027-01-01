@@ -241,6 +241,7 @@
     const key = conversation?.id ?? activeBot?.id ?? '';
     if (key !== lastContextKey) {
       lastContextKey = key;
+      composerText = '';
       sendError = null;
       revokeComposerAttachmentPreviews(attachmentChips);
       attachmentChips = [];
@@ -342,6 +343,7 @@
 
   async function uploadComposerFiles(files: File[]): Promise<void> {
     if (!conversation) return;
+    const targetConversationId = conversation.id;
     const { accepted, error } = validateComposerFiles(attachmentChips, files);
     attachmentError = error;
     for (const file of accepted) {
@@ -349,11 +351,19 @@
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
       attachmentChips = [...attachmentChips, { localId, file, status: 'uploading', previewUrl }];
       try {
-        const attachment = await daemonClient.uploadAttachment(conversation.id, file);
+        const attachment = await daemonClient.uploadAttachment(targetConversationId, file);
+        if (conversation?.id !== targetConversationId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
         attachmentChips = attachmentChips.map((chip) =>
           chip.localId === localId ? { ...chip, status: 'ready', attachment } : chip,
         );
       } catch (err) {
+        if (conversation?.id !== targetConversationId) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          continue;
+        }
         attachmentChips = attachmentChips.map((chip) =>
           chip.localId === localId
             ? {
@@ -370,15 +380,18 @@
   async function retryComposerAttachment(localId: string): Promise<void> {
     const chip = attachmentChips.find((item) => item.localId === localId);
     if (!chip || !conversation) return;
+    const targetConversationId = conversation.id;
     attachmentChips = attachmentChips.map((item) =>
       item.localId === localId ? { ...item, status: 'uploading', error: undefined } : item,
     );
     try {
-      const attachment = await daemonClient.uploadAttachment(conversation.id, chip.file);
+      const attachment = await daemonClient.uploadAttachment(targetConversationId, chip.file);
+      if (conversation?.id !== targetConversationId) return;
       attachmentChips = attachmentChips.map((item) =>
         item.localId === localId ? { ...item, status: 'ready', attachment } : item,
       );
     } catch (err) {
+      if (conversation?.id !== targetConversationId) return;
       attachmentChips = attachmentChips.map((item) =>
         item.localId === localId
           ? {

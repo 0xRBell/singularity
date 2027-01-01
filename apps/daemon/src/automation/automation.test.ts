@@ -28,6 +28,7 @@ import { createSqliteStorageProvider, type StorageProvider } from '@singularity/
 import { LocalTokenAuthStrategy } from '../auth.js';
 import type { ProviderRuntimeAdapter } from '../routes/providers.js';
 import { startDaemonServer, type RunningDaemon } from '../server.js';
+import { buildServiceHealthCheckEnv } from './service-manager.js';
 
 function createMockDriver(opts?: {
   id?: string;
@@ -1045,4 +1046,120 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     expect(deleted.status).toBe(200);
     expect((await api('GET', `/api/v1/routines/${intervalRoutine.id}`)).status).toBe(404);
   });
+
+  it('Service script health checks do not inherit the daemon environment', async () => {
+    const previous = {
+      SINGULARITY_HOME: process.env.SINGULARITY_HOME,
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER,
+    };
+    process.env.SINGULARITY_HOME = appInternalRoot;
+    process.env.SSH_AUTH_SOCK = '/tmp/host-ssh-agent.sock';
+    process.env.DAEMON_SECRET_MARKER = 'daemon-secret';
+
+    const built = buildServiceHealthCheckEnv(43123);
+    expect(built.SINGULARITY_HOME).toBeUndefined();
+    expect(built.SSH_AUTH_SOCK).toBeUndefined();
+    expect(built.DAEMON_SECRET_MARKER).toBeUndefined();
+    expect(built.PORT).toBe('43123');
+    expect(built.PATH).toBeTruthy();
+
+    const svcDir = path.join(workspaceRoot, 'services', 'health-env-svc');
+    await fs.mkdir(svcDir, { recursive: true });
+    const dumpPath = path.join(svcDir, 'health-env.json');
+    await fs.writeFile(
+      path.join(svcDir, 'index.mjs'),
+      `
+import http from 'node:http';
+const port = Number(process.env.PORT);
+const server = http.createServer((_req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: true }));
+});
+server.listen(port, '127.0.0.1');
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(svcDir, 'health.mjs'),
+      `
+import fs from 'node:fs';
+const dump = {
+  SINGULARITY_HOME: process.env.SINGULARITY_HOME ?? null,
+  SINGULARITY_SERVICE_EVENT_TOKEN: process.env.SINGULARITY_SERVICE_EVENT_TOKEN ?? null,
+  SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK ?? null,
+  DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER ?? null,
+  PATH: process.env.PATH ?? null,
+  PORT: process.env.PORT ?? null,
+};
+fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify(dump));
+const leaked =
+  dump.SINGULARITY_HOME ||
+  dump.SINGULARITY_SERVICE_EVENT_TOKEN ||
+  dump.SSH_AUTH_SOCK ||
+  dump.DAEMON_SECRET_MARKER;
+process.exit(leaked ? 1 : 0);
+`,
+      'utf8',
+    );
+
+    try {
+      const createSvc = await api<ServiceDetailResponse>('POST', '/api/v1/services', {
+        manifest: {
+          id: 'health-env-svc',
+          name: 'Health Env Service',
+          description: 'Checks health probe env isolation',
+          runtime: 'node',
+          command: process.execPath,
+          args: ['index.mjs'],
+          autostart: false,
+          portMode: 'auto',
+          healthCheck: {
+            kind: 'script',
+            command: process.execPath,
+            args: [path.join(svcDir, 'health.mjs')],
+            intervalMs: 1000,
+            timeoutMs: 2000,
+          },
+          restartPolicy: { maxRestarts: 1, windowMs: 30_000, backoffBaseMs: 100 },
+          secrets: [],
+        },
+      });
+      expect(createSvc.status).toBe(201);
+      const serviceId = createSvc.data.service.id;
+
+      const started = await api<ServiceRecord>('POST', `/api/v1/services/${serviceId}/start`);
+      expect(started.status).toBe(200);
+
+      const dumped = await waitFor(async () => {
+        try {
+          return JSON.parse(await fs.readFile(dumpPath, 'utf8')) as {
+            SINGULARITY_HOME: string | null;
+            SINGULARITY_SERVICE_EVENT_TOKEN: string | null;
+            SSH_AUTH_SOCK: string | null;
+            DAEMON_SECRET_MARKER: string | null;
+            PATH: string | null;
+            PORT: string | null;
+          };
+        } catch {
+          return null;
+        }
+      });
+
+      expect(dumped.SINGULARITY_HOME).toBeNull();
+      expect(dumped.SINGULARITY_SERVICE_EVENT_TOKEN).toBeNull();
+      expect(dumped.SSH_AUTH_SOCK).toBeNull();
+      expect(dumped.DAEMON_SECRET_MARKER).toBeNull();
+      expect(dumped.PATH).toBeTruthy();
+      expect(dumped.PORT).toBe(String(started.data.assignedPort));
+
+      await api('POST', `/api/v1/services/${serviceId}/stop`);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }, 15_000);
 });

@@ -53,6 +53,9 @@ export async function runBootCrashRecovery(
   const pendingDispatches = allPendingBeforeBoot.filter(
     (approval) => approval.category === 'code_dispatch',
   );
+  const pendingSpawnContinues = allPendingBeforeBoot.filter(
+    (approval) => approval.category === 'code_spawn_continue',
+  );
 
   const interruptedMessages = await storage.repos.messages.markInFlightInterrupted(workspaceId);
   const interruptedCodeMessages =
@@ -150,6 +153,45 @@ export async function runBootCrashRecovery(
         category: 'code_dispatch',
         title: dispatch.title,
         payload: dispatch.payload,
+      });
+    }
+    for (const spawnContinue of pendingSpawnContinues) {
+      const isBotDispatchPause =
+        spawnContinue.payload.kind === 'bot_dispatch' ||
+        (spawnContinue.botId !== null && spawnContinue.codeSessionId === null);
+      if (isBotDispatchPause) {
+        const botId =
+          typeof spawnContinue.payload.botId === 'string'
+            ? spawnContinue.payload.botId
+            : spawnContinue.botId;
+        const conversationId =
+          typeof spawnContinue.payload.conversationId === 'string'
+            ? spawnContinue.payload.conversationId
+            : spawnContinue.conversationId;
+        if (!botId || !conversationId) continue;
+        await approvalGate.createStandaloneApproval({
+          workspaceId,
+          botId,
+          codeSessionId: null,
+          conversationId,
+          category: 'code_spawn_continue',
+          title: spawnContinue.title,
+          payload: spawnContinue.payload,
+        });
+        continue;
+      }
+      const parentId =
+        typeof spawnContinue.payload.parentCodeSessionId === 'string'
+          ? spawnContinue.payload.parentCodeSessionId
+          : spawnContinue.codeSessionId;
+      if (!parentId) continue;
+      await approvalGate.createStandaloneApproval({
+        workspaceId,
+        botId: null,
+        codeSessionId: parentId,
+        category: 'code_spawn_continue',
+        title: spawnContinue.title,
+        payload: spawnContinue.payload,
       });
     }
   }

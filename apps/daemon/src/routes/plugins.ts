@@ -12,6 +12,7 @@ import {
   UpdateRulesDocumentInputSchema,
   UpdateUserLayerItemInputSchema,
 } from '@singularity/contracts';
+import { pluginCatalogErrorMessage } from '@singularity/plugins';
 import type { StorageProvider } from '@singularity/storage';
 import { CapabilityReviewRequiredError, type PluginManager } from '../plugin-manager.js';
 import { parseJsonBody, type DaemonAppEnv } from './helpers.js';
@@ -49,10 +50,7 @@ export function createPluginRoutes(options: PluginRoutesOptions): Hono<DaemonApp
       const catalog = await options.pluginManager.fetchCatalog(body.data.sourceUri);
       return c.json({ catalog });
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Failed to load plugin catalog' },
-        400,
-      );
+      return c.json({ error: pluginCatalogErrorMessage(err) }, 400);
     }
   });
 

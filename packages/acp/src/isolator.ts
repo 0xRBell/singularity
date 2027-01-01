@@ -432,6 +432,143 @@ function appendLoginKeychainSeatbeltRules(lines: string[]): void {
   }
 }
 
+/**
+ * Last-match-wins Seatbelt denies for credential/personal host trees and
+ * sensitive `/etc` files. Login Keychains stay omitted so the later Keychain
+ * grant can remain in effect.
+ */
+function appendSeatbeltSensitiveHardDenies(lines: string[]): void {
+  const sensitive = sensitiveHostReadDenyPaths();
+  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+}
+
+function seatbeltGrantContainsHardDeniedRoot(
+  resolvedGrant: string,
+  policy: IsolationPolicy,
+): boolean {
+  const sensitive = sensitiveHostReadDenyPaths();
+  const protectedRoots = [
+    ...sensitive.subpaths,
+    ...sensitive.literals,
+    ...HARD_DENIED_SYSTEM_LITERALS,
+    policy.appInternalRoot,
+    ...(policy.otherBotPrivateDirs ?? []),
+  ].filter(Boolean);
+
+  for (const root of protectedRoots) {
+    try {
+      const resolvedRoot = resolveRealPathSafe(root);
+      if (
+        isSubpath(resolvedRoot, resolvedGrant) &&
+        !matchesLiteralPath(resolvedGrant, resolvedRoot)
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore unresolvable optional roots
+    }
+  }
+  return false;
+}
+
+function isUnsafeSeatbeltGrantPath(candidate: string, policy: IsolationPolicy): boolean {
+  if (!candidate) return true;
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(candidate);
+  } catch {
+    return true;
+  }
+  return (
+    isHardDeniedPath(resolved, policy) || seatbeltGrantContainsHardDeniedRoot(resolved, policy)
+  );
+}
+
+function resolveSafeGitMetadataSeatbeltPaths(
+  gitMetadataWritePaths: string[] | undefined,
+  policy: IsolationPolicy,
+): string[] {
+  const safe: string[] = [];
+  for (const raw of gitMetadataWritePaths ?? []) {
+    if (!raw) continue;
+    escapeSeatbeltString(raw);
+    if (!isUnsafeSeatbeltGrantPath(raw, policy)) {
+      safe.push(raw);
+    }
+  }
+  return expandCanonicalPaths(safe);
+}
+
+function appendMountedWorktreeSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
+  const readOnlyRoots = resolveSafeWorktreeSeatbeltPaths(policy.readOnlyWorktreePaths, policy);
+  const writableRoots = resolveSafeWorktreeSeatbeltPaths(policy.writableWorktreePaths, policy);
+  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
+
+  for (const resolved of readOnlyRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  for (const resolved of writableRoots) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+}
+
+/**
+ * Seatbelt is last-match-wins. Re-apply hard denies after every later allow
+ * (runtime/extra reallows, worktrees, git metadata, attachments, compaction,
+ * Keychain) so poisoned grants cannot reopen sensitive trees.
+ *
+ * Managed worktrees live under `appInternalRoot`, so they are re-granted after
+ * the internal deny and before the final sensitive denies.
+ */
+function appendLastMatchIsolationDenies(lines: string[], policy: IsolationPolicy): void {
+  if (policy.appInternalRoot) {
+    for (const resolved of expandCanonicalPaths([policy.appInternalRoot])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  if (policy.mode !== 'code_session') {
+    for (const resolved of expandCanonicalPaths(policy.otherBotHomes ?? [])) {
+      lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  appendMountedWorktreeSeatbeltRules(lines, policy);
+
+  // Worktree allows would otherwise reopen writes to `.git/hooks` and `.git/config`
+  // when the git dir lives inside a writable mount. Re-apply scoped git grants last.
+  if (policy.mode === 'code_session') {
+    appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths, policy);
+  }
+
+  if (hasLinkedBotHome(policy)) {
+    if (policy.botPrivateDir) {
+      for (const resolved of expandCanonicalPaths([policy.botPrivateDir])) {
+        lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      }
+    }
+    for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  appendSeatbeltSensitiveHardDenies(lines);
+}
+
 function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
@@ -604,18 +741,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // <appInternalRoot>/worktrees/<projectId>/<slug>/.
   // Filter out any dangerous/hard-denied roots defensively so misconfigured writableRoots
   // can never override appInternalRoot or sensitive host denies.
-  const readOnlyRoots = resolveSafeWorktreeSeatbeltPaths(policy.readOnlyWorktreePaths, policy);
-  const writableRoots = resolveSafeWorktreeSeatbeltPaths(policy.writableWorktreePaths, policy);
-  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
-
-  for (const resolved of readOnlyRoots) {
-    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-
-  for (const resolved of writableRoots) {
-    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
+  appendMountedWorktreeSeatbeltRules(lines, policy);
 
   if (hasLinkedBotHome(policy)) {
     if (policy.botPrivateDir) {
@@ -628,25 +754,20 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     }
   }
 
-  // Defense-in-depth final denies for sensitive credential/personal host trees and system literals
-  // AFTER writable/read-only worktree subpath rules so last-match-wins always keeps them denied.
-  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
-    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
-    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
-  }
-  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
-    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
-  }
+  // Defense-in-depth denies for sensitive credential/personal host trees and system literals
+  // AFTER writable/read-only worktree subpath rules so last-match-wins keeps them denied
+  // until later git/attachment/compaction/Keychain grants. Those grants are followed by
+  // appendLastMatchIsolationDenies so they cannot reopen hard-denied trees.
+  appendSeatbeltSensitiveHardDenies(lines);
 
   // Linked git worktrees store index/refs/objects/logs in the repo's common .git dir.
   // Allow scoped writes there while keeping hooks/ and config write-denied (last-match-wins)
   // so a sandboxed agent cannot plant host-executed hooks or rewrite remotes/helpers.
-  appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
+  appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths, policy);
   appendConversationAttachmentSeatbeltRules(lines, policy);
-  appendGrokCompactionSeatbeltRules(lines);
+  appendGrokCompactionSeatbeltRules(lines, policy);
   appendLoginKeychainSeatbeltRules(lines);
+  appendLastMatchIsolationDenies(lines, policy);
 
   return `${lines.join('\n')}\n`;
 }
@@ -696,8 +817,9 @@ function appendAncestorMetadataAllows(
 function appendGitMetadataSeatbeltRules(
   lines: string[],
   gitMetadataWritePaths: string[] | undefined,
+  policy: IsolationPolicy,
 ): void {
-  const gitDirs = expandCanonicalPaths(gitMetadataWritePaths ?? []);
+  const gitDirs = resolveSafeGitMetadataSeatbeltPaths(gitMetadataWritePaths, policy);
   for (const resolved of gitDirs) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(
@@ -820,30 +942,14 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
 
   // Last-match-wins: explicitly grant read-only or read-write access to attached Code Session
   // Worktrees / Project roots (including managed worktrees under <appInternalRoot>/worktrees/...).
-  const readOnlyWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
-    policy.readOnlyWorktreePaths,
-    policy,
-  );
-  const writableWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
-    policy.writableWorktreePaths,
-    policy,
-  );
-  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [
-    ...readOnlyWorktreeRoots,
-    ...writableWorktreeRoots,
-  ]);
-  for (const resolved of readOnlyWorktreeRoots) {
-    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-
-  for (const resolved of writableWorktreeRoots) {
-    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
+  appendMountedWorktreeSeatbeltRules(lines, policy);
 
   appendConversationAttachmentSeatbeltRules(lines, policy);
-  appendGrokCompactionSeatbeltRules(lines);
+  appendGrokCompactionSeatbeltRules(lines, policy);
   appendLoginKeychainSeatbeltRules(lines);
+  // Re-deny sensitive trees after runtime/extra reallows, worktrees, attachments,
+  // compaction, and Keychain grants so later allows cannot reopen hard-denied paths.
+  appendLastMatchIsolationDenies(lines, policy);
 
   return `${lines.join('\n')}\n`;
 }
@@ -1429,10 +1535,19 @@ export function isGrokCompactionPath(candidatePath: string): boolean {
   return false;
 }
 
-function appendGrokCompactionSeatbeltRules(lines: string[]): void {
+function appendGrokCompactionSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
   for (const home of grokHomeDirs()) {
+    if (isUnsafeSeatbeltGrantPath(home, policy)) {
+      continue;
+    }
     const projectsRoot = path.join(home, 'agent-host', 'projects');
+    if (isUnsafeSeatbeltGrantPath(projectsRoot, policy)) {
+      continue;
+    }
     for (const resolved of expandCanonicalPaths([projectsRoot])) {
+      if (isUnsafeSeatbeltGrantPath(resolved, policy)) {
+        continue;
+      }
       const escaped = escapeSeatbeltRegex(resolved);
       lines.push(
         `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/compaction(/.*)?$"))`,
@@ -1923,6 +2038,226 @@ function resolveGuardedPath(
   return check.resolvedPath;
 }
 
+/** macOS `open(2)` flag: fail if any path component is a symlink. */
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+
+function errnoCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+function isSymlinkOpenError(err: unknown): boolean {
+  const code = errnoCode(err);
+  return code === 'ELOOP' || code === 'EMLINK';
+}
+
+function denyGuardedPath(resolvedPath: string, reason: string): never {
+  throw new PathAccessDeniedError({
+    allowed: false,
+    resolvedPath,
+    reason,
+  });
+}
+
+function linuxFdChildPath(fd: number, child: string): string {
+  return `/proc/self/fd/${fd}/${child}`;
+}
+
+async function realpathOfOpenHandle(handle: fs.promises.FileHandle): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    return fs.promises.realpath(`/proc/self/fd/${handle.fd}`);
+  }
+  return undefined;
+}
+
+async function assertOpenedHandleAllowed(
+  handle: fs.promises.FileHandle,
+  mode: 'read' | 'write',
+  policy: IsolationPolicy,
+  checkedPath: string,
+): Promise<string> {
+  const stat = await handle.stat();
+  if (!stat.isFile()) {
+    denyGuardedPath(checkedPath, `Guarded ${mode} requires a regular file: ${checkedPath}`);
+  }
+
+  const openedPath = await realpathOfOpenHandle(handle);
+  if (!openedPath) {
+    return checkedPath;
+  }
+  const check = checkPathAccess(openedPath, mode, policy);
+  if (!check.allowed) {
+    throw new PathAccessDeniedError(check);
+  }
+  return check.resolvedPath;
+}
+
+async function ensureLinuxParentDirs(canonicalFile: string): Promise<void> {
+  const parent = path.dirname(canonicalFile);
+  const parts = parent.split('/').filter(Boolean);
+  let dir = await fs.promises.open('/', fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try {
+    for (const part of parts) {
+      const child = linuxFdChildPath(dir.fd, part);
+      let next: fs.promises.FileHandle;
+      try {
+        next = await fs.promises.open(
+          child,
+          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+        );
+      } catch (err) {
+        if (errnoCode(err) !== 'ENOENT') {
+          if (isSymlinkOpenError(err)) {
+            denyGuardedPath(
+              canonicalFile,
+              `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+            );
+          }
+          throw err;
+        }
+        await fs.promises.mkdir(child);
+        next = await fs.promises.open(
+          child,
+          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+        );
+      }
+      await dir.close();
+      dir = next;
+    }
+  } finally {
+    await dir.close();
+  }
+}
+
+async function ensureDarwinParentDirs(canonicalFile: string): Promise<void> {
+  const parent = path.dirname(canonicalFile);
+  const parts = parent.split(path.sep).filter(Boolean);
+  let current: string = path.sep;
+  for (const part of parts) {
+    current = path.join(current, part);
+    try {
+      const existing = await fs.promises.lstat(current);
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+    } catch (err) {
+      if (errnoCode(err) !== 'ENOENT') throw err;
+      await fs.promises.mkdir(current);
+      const created = await fs.promises.lstat(current);
+      if (created.isSymbolicLink() || !created.isDirectory()) {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+    }
+
+    try {
+      const dirHandle = await fs.promises.open(
+        current,
+        fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | DARWIN_O_NOFOLLOW_ANY,
+      );
+      await dirHandle.close();
+    } catch (err) {
+      if (isSymlinkOpenError(err) || errnoCode(err) === 'ENOTDIR') {
+        denyGuardedPath(
+          canonicalFile,
+          `Write access denied after symlink swap in parent path: ${canonicalFile}`,
+        );
+      }
+      throw err;
+    }
+  }
+}
+
+async function ensureGuardedParentDirs(canonicalFile: string): Promise<void> {
+  if (process.platform === 'linux') {
+    await ensureLinuxParentDirs(canonicalFile);
+    return;
+  }
+  if (process.platform === 'darwin') {
+    await ensureDarwinParentDirs(canonicalFile);
+    return;
+  }
+  await fs.promises.mkdir(path.dirname(canonicalFile), { recursive: true });
+}
+
+function guardedOpenFlags(baseFlags: number): number {
+  if (process.platform === 'darwin') {
+    return baseFlags | DARWIN_O_NOFOLLOW_ANY;
+  }
+  if (process.platform === 'linux') {
+    return baseFlags | fs.constants.O_NOFOLLOW;
+  }
+  return baseFlags;
+}
+
+async function openGuardedExistingFile(
+  canonicalPath: string,
+  mode: 'read' | 'write',
+): Promise<fs.promises.FileHandle> {
+  const access = mode === 'read' ? fs.constants.O_RDONLY : fs.constants.O_RDWR;
+  try {
+    return await fs.promises.open(canonicalPath, guardedOpenFlags(access));
+  } catch (err) {
+    if (isSymlinkOpenError(err)) {
+      denyGuardedPath(
+        canonicalPath,
+        `${mode === 'write' ? 'Write' : 'Read'} access denied after symlink swap: ${canonicalPath}`,
+      );
+    }
+    throw err;
+  }
+}
+
+async function openGuardedFileForWrite(canonicalPath: string): Promise<fs.promises.FileHandle> {
+  try {
+    return await openGuardedExistingFile(canonicalPath, 'write');
+  } catch (err) {
+    if (errnoCode(err) !== 'ENOENT') throw err;
+  }
+
+  try {
+    return await fs.promises.open(
+      canonicalPath,
+      guardedOpenFlags(fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL),
+      0o666,
+    );
+  } catch (err) {
+    if (isSymlinkOpenError(err)) {
+      denyGuardedPath(canonicalPath, `Write access denied after symlink swap: ${canonicalPath}`);
+    }
+    if (errnoCode(err) === 'EEXIST') {
+      return openGuardedExistingFile(canonicalPath, 'write');
+    }
+    throw err;
+  }
+}
+
+async function withGuardedFileHandle<T>(
+  canonicalPath: string,
+  mode: 'read' | 'write',
+  policy: IsolationPolicy,
+  fn: (handle: fs.promises.FileHandle, openedPath: string) => Promise<T>,
+): Promise<T> {
+  const handle =
+    mode === 'read'
+      ? await openGuardedExistingFile(canonicalPath, 'read')
+      : await openGuardedFileForWrite(canonicalPath);
+  try {
+    const openedPath = await assertOpenedHandleAllowed(handle, mode, policy, canonicalPath);
+    return await fn(handle, openedPath);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readGuardedTextFile(params: {
   targetPath: string;
   baseDir: string;
@@ -1931,11 +2266,21 @@ export async function readGuardedTextFile(params: {
   limit?: number;
 }): Promise<{ content: string; resolvedPath: string }> {
   const resolvedPath = resolveGuardedPath(params.targetPath, 'read', params.baseDir, params.policy);
-  const raw = await fs.promises.readFile(resolvedPath, 'utf8');
-  return {
-    content: sliceTextFileLines(raw, params.line, params.limit),
-    resolvedPath,
-  };
+  if (!params.policy) {
+    const raw = await fs.promises.readFile(resolvedPath, 'utf8');
+    return {
+      content: sliceTextFileLines(raw, params.line, params.limit),
+      resolvedPath,
+    };
+  }
+
+  return withGuardedFileHandle(resolvedPath, 'read', params.policy, async (handle, openedPath) => {
+    const raw = await handle.readFile('utf8');
+    return {
+      content: sliceTextFileLines(raw, params.line, params.limit),
+      resolvedPath: openedPath,
+    };
+  });
 }
 
 export async function writeGuardedTextFile(params: {
@@ -1950,7 +2295,16 @@ export async function writeGuardedTextFile(params: {
     params.baseDir,
     params.policy,
   );
-  await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
-  await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
-  return { resolvedPath };
+  if (!params.policy) {
+    await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
+    await fs.promises.writeFile(resolvedPath, params.content, 'utf8');
+    return { resolvedPath };
+  }
+
+  await ensureGuardedParentDirs(resolvedPath);
+  return withGuardedFileHandle(resolvedPath, 'write', params.policy, async (handle, openedPath) => {
+    await handle.truncate(0);
+    await handle.writeFile(params.content, 'utf8');
+    return { resolvedPath: openedPath };
+  });
 }
