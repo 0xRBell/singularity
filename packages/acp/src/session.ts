@@ -427,8 +427,9 @@ export function normalizePermissionPayload(params: {
 /**
  * Isolated Bots may only touch the filesystem through ACP `fs/*` or harness
  * `read_text_file` / `write_text_file`, both of which run `checkPathAccess`.
- * Native Read/Write that resolved outside the IsolationPolicy is hard-denied
- * here so AutonomyPolicy (including `full_auto`) cannot approve an escape.
+ * Native Read/Write and mutating MCP tools that resolved outside the
+ * IsolationPolicy are hard-denied here so AutonomyPolicy (including
+ * `full_auto`) cannot approve an escape. Read-only MCP stays `mcp_tool`.
  */
 export function shouldHardDenyIsolatedFilesystemAccess(
   payload: Record<string, unknown>,
@@ -436,7 +437,8 @@ export function shouldHardDenyIsolatedFilesystemAccess(
 ): boolean {
   if (category === 'shell') return false;
   if (payload.outsideWorkspace !== true) return false;
-  return category === 'file_write' || payload.readOnly === true;
+  // Mutating MCP tools stay classified as `mcp_tool` but are writes for isolation.
+  return category === 'file_write' || category === 'mcp_tool' || payload.readOnly === true;
 }
 
 export function inferApprovalCategory(
