@@ -1,5 +1,11 @@
-import { Hono } from 'hono';
-import { ApprovalStatusSchema, ResolveApprovalInputSchema } from '@singularity/contracts';
+import { Hono, type Context } from 'hono';
+import {
+  ApprovalStatusSchema,
+  ResolveApprovalInputSchema,
+  type Approval,
+  type ApprovalDecision,
+  type EditedSplitPayload,
+} from '@singularity/contracts';
 import type { StorageProvider } from '@singularity/storage';
 import type { ApprovalGate } from '../approval-gate.js';
 import type { BotSdlcOrchestrator } from '../bot-sdlc-orchestrator.js';
@@ -15,6 +21,8 @@ export interface ApprovalRoutesOptions {
   codeSessionOrchestrator?: CodeSessionOrchestrator;
   botSdlcOrchestrator?: BotSdlcOrchestrator;
 }
+
+type LaunchApprovalDecision = Extract<ApprovalDecision, 'approve_once' | 'deny'>;
 
 export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<DaemonAppEnv> {
   const router = new Hono<DaemonAppEnv>();
@@ -71,113 +79,27 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
           existing!.category === 'code_split' ||
           existing!.category === 'code_spawn_continue');
 
-      if (
-        existing &&
-        existing.workspaceId === workspaceId &&
-        existing.status === 'pending' &&
-        existing.category === 'code_dispatch' &&
-        options.botSdlcOrchestrator
-      ) {
-        if (body.data.decision === 'approve_always') {
-          return c.json(
-            {
-              error:
-                'Approve Always is not supported for Dispatch or Project registration approvals',
-            },
-            400,
-          );
-        }
+      const launchDecision: LaunchApprovalDecision | null =
+        body.data.decision === 'approve_once' || body.data.decision === 'deny'
+          ? body.data.decision
+          : null;
+
+      const specialLaunch = isSpecialResolution ? classifySpecialLaunch(existing!, options) : null;
+
+      if (specialLaunch && body.data.decision === 'approve_always') {
+        return c.json({ error: specialLaunch.approveAlwaysError }, 400);
+      }
+
+      if (specialLaunch && launchDecision) {
         try {
-          await options.botSdlcOrchestrator.resolveCodeDispatch(
+          await specialLaunch.preflight(
             workspaceId,
-            existing.id,
-            body.data.decision,
+            existing!.id,
+            launchDecision,
             body.data.editedSplit,
           );
         } catch (err) {
-          if (err instanceof CodeSessionError) {
-            return c.json(err.toResponseBody(), err.status);
-          }
-          return c.json(
-            { error: err instanceof Error ? err.message : 'Failed to resolve dispatch Approval' },
-            500,
-          );
-        }
-      } else if (
-        existing &&
-        existing.workspaceId === workspaceId &&
-        existing.status === 'pending' &&
-        existing.category === 'code_spawn_continue' &&
-        (existing.payload.kind === 'bot_dispatch' ||
-          (existing.botId !== null && existing.codeSessionId === null)) &&
-        options.botSdlcOrchestrator
-      ) {
-        if (body.data.decision === 'approve_always') {
-          return c.json(
-            {
-              error:
-                'Approve Always is not supported for Dispatch or Project registration approvals',
-            },
-            400,
-          );
-        }
-        try {
-          await options.botSdlcOrchestrator.resolveBotSpawnContinue(
-            workspaceId,
-            existing.id,
-            body.data.decision,
-          );
-        } catch (err) {
-          if (err instanceof CodeSessionError) {
-            return c.json(err.toResponseBody(), err.status);
-          }
-          return c.json(
-            {
-              error:
-                err instanceof Error ? err.message : 'Failed to resolve dispatch continue Approval',
-            },
-            500,
-          );
-        }
-      } else if (
-        existing &&
-        existing.workspaceId === workspaceId &&
-        existing.status === 'pending' &&
-        (existing.category === 'code_split' || existing.category === 'code_spawn_continue') &&
-        options.codeSessionOrchestrator
-      ) {
-        if (body.data.decision === 'approve_always') {
-          return c.json(
-            {
-              error:
-                'Approve Always is not supported for Split, Continue Spawning, or Project registration approvals',
-            },
-            400,
-          );
-        }
-        try {
-          if (existing.category === 'code_split') {
-            await options.codeSessionOrchestrator.treeOrchestrator.resolveCodeSplit(
-              workspaceId,
-              existing.id,
-              body.data.decision,
-              body.data.editedSplit,
-            );
-          } else {
-            await options.codeSessionOrchestrator.treeOrchestrator.resolveSpawnContinue(
-              workspaceId,
-              existing.id,
-              body.data.decision,
-            );
-          }
-        } catch (err) {
-          if (err instanceof CodeSessionError) {
-            return c.json(err.toResponseBody(), err.status);
-          }
-          return c.json(
-            { error: err instanceof Error ? err.message : 'Failed to resolve tree Approval' },
-            500,
-          );
+          return specialLaunchError(c, err, specialLaunch.failureMessage);
         }
       }
 
@@ -199,7 +121,18 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
         return c.json({ error: result.error }, 400);
       }
 
-      if (!isSpecialResolution) {
+      if (specialLaunch && launchDecision) {
+        try {
+          await specialLaunch.launch(
+            workspaceId,
+            existing!.id,
+            launchDecision,
+            body.data.editedSplit,
+          );
+        } catch (err) {
+          return specialLaunchError(c, err, specialLaunch.failureMessage);
+        }
+      } else if (!isSpecialResolution) {
         if (result.approval.codeSessionId && options.codeSessionOrchestrator) {
           await options.codeSessionOrchestrator.treeOrchestrator.resetUnattendedCount(
             result.approval.codeSessionId,
@@ -219,4 +152,84 @@ export function createApprovalRoutes(options: ApprovalRoutesOptions): Hono<Daemo
   });
 
   return router;
+}
+
+function classifySpecialLaunch(
+  approval: Approval,
+  options: ApprovalRoutesOptions,
+): {
+  approveAlwaysError: string;
+  failureMessage: string;
+  preflight: (
+    workspaceId: string,
+    approvalId: string,
+    decision: LaunchApprovalDecision,
+    editedSplit?: EditedSplitPayload,
+  ) => Promise<void>;
+  launch: (
+    workspaceId: string,
+    approvalId: string,
+    decision: LaunchApprovalDecision,
+    editedSplit?: EditedSplitPayload,
+  ) => Promise<unknown>;
+} | null {
+  if (approval.category === 'code_dispatch' && options.botSdlcOrchestrator) {
+    const orchestrator = options.botSdlcOrchestrator;
+    return {
+      approveAlwaysError:
+        'Approve Always is not supported for Dispatch or Project registration approvals',
+      failureMessage: 'Failed to resolve dispatch Approval',
+      preflight: (workspaceId, approvalId, decision, editedSplit) =>
+        orchestrator.preflightCodeDispatch(workspaceId, approvalId, decision, editedSplit),
+      launch: (workspaceId, approvalId, decision, editedSplit) =>
+        orchestrator.resolveCodeDispatch(workspaceId, approvalId, decision, editedSplit),
+    };
+  }
+
+  if (
+    approval.category === 'code_spawn_continue' &&
+    (approval.payload.kind === 'bot_dispatch' ||
+      (approval.botId !== null && approval.codeSessionId === null)) &&
+    options.botSdlcOrchestrator
+  ) {
+    const orchestrator = options.botSdlcOrchestrator;
+    return {
+      approveAlwaysError:
+        'Approve Always is not supported for Dispatch or Project registration approvals',
+      failureMessage: 'Failed to resolve dispatch continue Approval',
+      preflight: (workspaceId, approvalId, decision) =>
+        orchestrator.preflightBotSpawnContinue(workspaceId, approvalId, decision),
+      launch: (workspaceId, approvalId, decision) =>
+        orchestrator.resolveBotSpawnContinue(workspaceId, approvalId, decision),
+    };
+  }
+
+  if (
+    (approval.category === 'code_split' || approval.category === 'code_spawn_continue') &&
+    options.codeSessionOrchestrator
+  ) {
+    const tree = options.codeSessionOrchestrator.treeOrchestrator;
+    return {
+      approveAlwaysError:
+        'Approve Always is not supported for Split, Continue Spawning, or Project registration approvals',
+      failureMessage: 'Failed to resolve tree Approval',
+      preflight: (workspaceId, approvalId, decision, editedSplit) =>
+        approval.category === 'code_split'
+          ? tree.preflightCodeSplit(workspaceId, approvalId, decision, editedSplit)
+          : tree.preflightSpawnContinue(workspaceId, approvalId, decision),
+      launch: (workspaceId, approvalId, decision, editedSplit) =>
+        approval.category === 'code_split'
+          ? tree.resolveCodeSplit(workspaceId, approvalId, decision, editedSplit)
+          : tree.resolveSpawnContinue(workspaceId, approvalId, decision),
+    };
+  }
+
+  return null;
+}
+
+function specialLaunchError(c: Context<DaemonAppEnv>, err: unknown, fallback: string): Response {
+  if (err instanceof CodeSessionError) {
+    return c.json(err.toResponseBody(), err.status);
+  }
+  return c.json({ error: err instanceof Error ? err.message : fallback }, 500);
 }

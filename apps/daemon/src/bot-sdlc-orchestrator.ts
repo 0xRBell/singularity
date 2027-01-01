@@ -5,6 +5,7 @@ import {
   BotDispatchSessionSpecSchema,
   CodeBriefSchema,
   summarizeChecklistProgress,
+  type Approval,
   type Bot,
   type BotCyclePausedState,
   type BotDispatchSessionSpec,
@@ -287,6 +288,23 @@ export class BotSdlcOrchestrator {
     });
   }
 
+  public async preflightCodeDispatch(
+    workspaceId: string,
+    approvalId: string,
+    decision: 'approve_once' | 'deny',
+    editedSplit?: EditedSplitPayload,
+  ): Promise<void> {
+    const { approval, botId } = await this.requireDispatchApproval(workspaceId, approvalId);
+    if (decision === 'deny') return;
+    await this.prepareDispatchLaunch(
+      workspaceId,
+      botId,
+      editedSplit?.children ?? approval.payload.children,
+      (issues) =>
+        `Dispatch requires 1–12 valid sessions with projectId: ${issues.map((i) => i.message).join('; ')}`,
+    );
+  }
+
   public async resolveCodeDispatch(
     workspaceId: string,
     approvalId: string,
@@ -296,6 +314,100 @@ export class BotSdlcOrchestrator {
     status: 'launched' | 'denied';
     sessions: LaunchedDispatchedSession[];
     overlapWarnings: string[];
+  }> {
+    const { approval, botId, conversationId } = await this.requireDispatchApproval(
+      workspaceId,
+      approvalId,
+    );
+
+    if (decision === 'deny') {
+      await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
+      return { status: 'denied', sessions: [], overlapWarnings: [] };
+    }
+
+    const { bot, sessions, overlapWarnings } = await this.prepareDispatchLaunch(
+      workspaceId,
+      botId,
+      editedSplit?.children ?? approval.payload.children,
+      (issues) =>
+        `Dispatch requires 1–12 valid sessions with projectId: ${issues.map((i) => i.message).join('; ')}`,
+    );
+
+    await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
+    const launched = await this.launchDispatchedBatch(workspaceId, bot, conversationId, sessions);
+
+    const actuallyEdited =
+      Boolean(editedSplit) &&
+      normalizeSpecsForComparison(editedSplit!.children) !==
+        normalizeSpecsForComparison(approval.payload.children);
+    if (actuallyEdited && this.options.conversationHost.appendSystemNote) {
+      await this.options.conversationHost
+        .appendSystemNote(workspaceId, conversationId, formatBotDispatchNote(sessions, true))
+        .catch(() => undefined);
+    }
+
+    return { status: 'launched', sessions: launched, overlapWarnings };
+  }
+
+  public async preflightBotSpawnContinue(
+    workspaceId: string,
+    approvalId: string,
+    decision: 'approve_once' | 'deny',
+  ): Promise<void> {
+    const { approval, botId } = await this.requireBotSpawnContinueApproval(workspaceId, approvalId);
+    if (decision === 'deny') return;
+    await this.prepareDispatchLaunch(
+      workspaceId,
+      botId,
+      approval.payload.children,
+      () => 'Paused dispatch payload is invalid',
+    );
+  }
+
+  public async resolveBotSpawnContinue(
+    workspaceId: string,
+    approvalId: string,
+    decision: 'approve_once' | 'deny',
+  ): Promise<{
+    status: 'launched' | 'denied';
+    sessions: LaunchedDispatchedSession[];
+    overlapWarnings: string[];
+  }> {
+    const { approval, botId, conversationId } = await this.requireBotSpawnContinueApproval(
+      workspaceId,
+      approvalId,
+    );
+
+    if (decision === 'deny') {
+      await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
+      return { status: 'denied', sessions: [], overlapWarnings: [] };
+    }
+
+    const { bot, sessions, overlapWarnings } = await this.prepareDispatchLaunch(
+      workspaceId,
+      botId,
+      approval.payload.children,
+      () => 'Paused dispatch payload is invalid',
+    );
+
+    await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
+    const launched = await this.launchDispatchedBatch(workspaceId, bot, conversationId, sessions);
+    await this.options.storage.repos.botAutonomousState.incrementUnattendedDispatchCount(
+      workspaceId,
+      bot.id,
+      conversationId,
+      launched.length,
+    );
+    return { status: 'launched', sessions: launched, overlapWarnings };
+  }
+
+  private async requireDispatchApproval(
+    workspaceId: string,
+    approvalId: string,
+  ): Promise<{
+    approval: Approval;
+    botId: string;
+    conversationId: string;
   }> {
     const approval = await this.options.storage.repos.approvals.getById(approvalId);
     if (
@@ -318,55 +430,16 @@ export class BotSdlcOrchestrator {
         'Dispatch Approval is missing botId or conversationId',
       );
     }
-
-    if (decision === 'deny') {
-      await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
-      return { status: 'denied', sessions: [], overlapWarnings: [] };
-    }
-
-    const bot = await this.options.storage.repos.bots.getById(botId);
-    if (!bot || bot.workspaceId !== workspaceId) {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Bot not found: ${botId}`);
-    }
-
-    const rawSessions = editedSplit?.children ?? approval.payload.children;
-    const parsed = BotDispatchInputSchema.safeParse({ sessions: rawSessions });
-    if (!parsed.success) {
-      throw new CodeSessionError(
-        400,
-        'INVALID_STATE',
-        `Dispatch requires 1–12 valid sessions with projectId: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
-      );
-    }
-
-    const sessions = parsed.data.sessions;
-    const overlapWarnings = detectOwnsOverlapWarnings(sessions);
-    await this.validateDispatchSpecs(workspaceId, bot, sessions);
-
-    await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
-    const launched = await this.launchDispatchedBatch(workspaceId, bot, conversationId, sessions);
-
-    const actuallyEdited =
-      Boolean(editedSplit) &&
-      normalizeSpecsForComparison(editedSplit!.children) !==
-        normalizeSpecsForComparison(approval.payload.children);
-    if (actuallyEdited && this.options.conversationHost.appendSystemNote) {
-      await this.options.conversationHost
-        .appendSystemNote(workspaceId, conversationId, formatBotDispatchNote(sessions, true))
-        .catch(() => undefined);
-    }
-
-    return { status: 'launched', sessions: launched, overlapWarnings };
+    return { approval, botId, conversationId };
   }
 
-  public async resolveBotSpawnContinue(
+  private async requireBotSpawnContinueApproval(
     workspaceId: string,
     approvalId: string,
-    decision: 'approve_once' | 'deny',
   ): Promise<{
-    status: 'launched' | 'denied';
-    sessions: LaunchedDispatchedSession[];
-    overlapWarnings: string[];
+    approval: Approval;
+    botId: string;
+    conversationId: string;
   }> {
     const approval = await this.options.storage.repos.approvals.getById(approvalId);
     if (
@@ -393,35 +466,33 @@ export class BotSdlcOrchestrator {
         'Dispatch pause Approval is missing botId or conversationId',
       );
     }
+    return { approval, botId, conversationId };
+  }
 
-    if (decision === 'deny') {
-      await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
-      return { status: 'denied', sessions: [], overlapWarnings: [] };
-    }
-
+  private async prepareDispatchLaunch(
+    workspaceId: string,
+    botId: string,
+    rawSessions: unknown,
+    invalidMessage: (issues: Array<{ message: string }>) => string,
+  ): Promise<{
+    bot: Bot;
+    sessions: BotDispatchSessionSpec[];
+    overlapWarnings: string[];
+  }> {
     const bot = await this.options.storage.repos.bots.getById(botId);
     if (!bot || bot.workspaceId !== workspaceId) {
       throw new CodeSessionError(404, 'NOT_FOUND', `Bot not found: ${botId}`);
     }
 
-    const parsed = BotDispatchInputSchema.safeParse({ sessions: approval.payload.children });
+    const parsed = BotDispatchInputSchema.safeParse({ sessions: rawSessions });
     if (!parsed.success) {
-      throw new CodeSessionError(400, 'INVALID_STATE', 'Paused dispatch payload is invalid');
+      throw new CodeSessionError(400, 'INVALID_STATE', invalidMessage(parsed.error.issues));
     }
 
     const sessions = parsed.data.sessions;
     const overlapWarnings = detectOwnsOverlapWarnings(sessions);
     await this.validateDispatchSpecs(workspaceId, bot, sessions);
-
-    await this.resetAutonomousStateForTarget(workspaceId, botId, conversationId);
-    const launched = await this.launchDispatchedBatch(workspaceId, bot, conversationId, sessions);
-    await this.options.storage.repos.botAutonomousState.incrementUnattendedDispatchCount(
-      workspaceId,
-      bot.id,
-      conversationId,
-      launched.length,
-    );
-    return { status: 'launched', sessions: launched, overlapWarnings };
+    return { bot, sessions, overlapWarnings };
   }
 
   public async handleMessageManager(
