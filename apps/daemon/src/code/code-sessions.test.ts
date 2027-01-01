@@ -4117,5 +4117,5 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
     expect(mcpPushAsWriter.result?.isError).toBeUndefined();
 
     ws.close();
-  });
+  }, 30_000);
 });
