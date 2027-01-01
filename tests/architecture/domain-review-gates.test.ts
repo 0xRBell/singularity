@@ -50,7 +50,9 @@ describe('Domain-review mechanical gates', () => {
       const cli = readRepoFile('apps/cli/src/index.ts');
       expect(bridge).toMatch(/isLoopbackHost|loopback/);
       expect(bridge).toContain('Authorization');
-      expect(cli).toMatch(/allow-non-loopback|allowNonLoopback|allow-remote-token|allowRemoteToken/);
+      expect(cli).toMatch(
+        /allow-non-loopback|allowNonLoopback|allow-remote-token|allowRemoteToken/,
+      );
     });
   });
 
