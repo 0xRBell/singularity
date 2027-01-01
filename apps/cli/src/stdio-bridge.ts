@@ -1,10 +1,11 @@
 import readline from 'node:readline';
-import { readDaemonToken } from './daemon-control.js';
+import { isLoopbackHost, readDaemonToken } from './daemon-control.js';
 
 export interface StdioBridgeOptions {
   mcpUrl: string;
   singularityHome: string;
   autoStart: boolean;
+  allowNonLoopback?: boolean;
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;
   ensureRunning?: () => Promise<void>;
@@ -14,6 +15,40 @@ export interface StdioBridgeOptions {
   sseReconnectInitialDelayMs?: number;
   sseReconnectMaxDelayMs?: number;
   deleteSessionTimeoutMs?: number;
+}
+
+export function mcpUrlHostname(mcpUrl: string): string {
+  try {
+    return new URL(mcpUrl).hostname;
+  } catch {
+    throw new Error(`Invalid MCP URL "${mcpUrl}".`);
+  }
+}
+
+export function formatNonLoopbackDaemonTokenError(host: string): string {
+  return `Refusing to send daemon.token to non-loopback host "${host}". Pass --allow-non-loopback to opt in to a remote host.`;
+}
+
+export function assertStdioDaemonTokenTarget(mcpUrl: string, allowNonLoopback = false): void {
+  const host = mcpUrlHostname(mcpUrl);
+  if (isLoopbackHost(host) || allowNonLoopback) {
+    return;
+  }
+  throw new Error(formatNonLoopbackDaemonTokenError(host));
+}
+
+function daemonTokenForTarget(
+  mcpUrl: string,
+  token: string | null,
+  allowNonLoopback: boolean,
+): string | null {
+  if (!token) {
+    return null;
+  }
+  if (allowNonLoopback || isLoopbackHost(mcpUrlHostname(mcpUrl))) {
+    return token;
+  }
+  return null;
 }
 
 const DEFAULT_SSE_RECONNECT_INITIAL_DELAY_MS = 250;
@@ -84,6 +119,7 @@ async function closeRemoteSession(
   token: string | null,
   fetchImpl: typeof fetch,
   timeoutMs: number,
+  allowNonLoopback: boolean,
 ): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -91,8 +127,9 @@ async function closeRemoteSession(
     const headers: Record<string, string> = {
       'Mcp-Session-Id': sessionId,
     };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    const attachableToken = daemonTokenForTarget(mcpUrl, token, allowNonLoopback);
+    if (attachableToken) {
+      headers.Authorization = `Bearer ${attachableToken}`;
     }
     const res = await fetchImpl(mcpUrl, {
       method: 'DELETE',
@@ -233,6 +270,9 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
     return;
   }
 
+  const allowNonLoopback = Boolean(options.allowNonLoopback);
+  assertStdioDaemonTokenTarget(options.mcpUrl, allowNonLoopback);
+
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
@@ -299,8 +339,9 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
         Accept: 'text/event-stream',
         'Mcp-Session-Id': targetSessionId,
       };
-      if (state.token) {
-        headers.Authorization = `Bearer ${state.token}`;
+      const sseToken = daemonTokenForTarget(options.mcpUrl, state.token, allowNonLoopback);
+      if (sseToken) {
+        headers.Authorization = `Bearer ${sseToken}`;
       }
 
       let res: Response;
@@ -433,8 +474,9 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     };
-    if (state.token) {
-      headers.Authorization = `Bearer ${state.token}`;
+    const postToken = daemonTokenForTarget(options.mcpUrl, state.token, allowNonLoopback);
+    if (postToken) {
+      headers.Authorization = `Bearer ${postToken}`;
     }
     if (requestSessionId) {
       headers['Mcp-Session-Id'] = requestSessionId;
@@ -625,6 +667,7 @@ export async function runStdioBridge(options: StdioBridgeOptions): Promise<void>
         state.token ?? readToken(),
         fetchImpl,
         deleteSessionTimeoutMs,
+        allowNonLoopback,
       );
     }
 
