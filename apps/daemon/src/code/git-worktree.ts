@@ -1187,6 +1187,50 @@ export class GitWorktreeService {
     };
   }
 
+  async getWorktreeDiffSummary(worktreePath: string): Promise<{
+    branch: string | null;
+    headSha: string | null;
+    untracked: string[];
+    changedFiles: string[];
+    summary: WorktreeDiffResponse['summary'];
+  }> {
+    const [branch, headSha, stagedStatRes, unstagedStatRes, statusRes] = await Promise.all([
+      this.getCurrentBranch(worktreePath),
+      this.getHeadSha(worktreePath),
+      this.runExec('git', ['-C', worktreePath, 'diff', '--cached', '--numstat']).catch(() => ({
+        stdout: '',
+        stderr: '',
+      })),
+      this.runExec('git', ['-C', worktreePath, 'diff', '--numstat']).catch(() => ({
+        stdout: '',
+        stderr: '',
+      })),
+      this.runExec('git', ['-C', worktreePath, 'status', '--porcelain=v1']).catch(() => ({
+        stdout: '',
+        stderr: '',
+      })),
+    ]);
+
+    const parsedStatus = parsePorcelainStatus(statusRes.stdout);
+    const changedFiles = new Set<string>();
+    const stagedNum = parseNumstat(stagedStatRes.stdout, changedFiles);
+    const unstagedNum = parseNumstat(unstagedStatRes.stdout, changedFiles);
+    for (const filePath of parsedStatus.untracked) changedFiles.add(filePath);
+    const orderedChangedFiles = [...changedFiles];
+
+    return {
+      branch,
+      headSha,
+      untracked: parsedStatus.untracked,
+      changedFiles: orderedChangedFiles,
+      summary: {
+        filesChanged: changedFiles.size,
+        insertions: stagedNum.insertions + unstagedNum.insertions,
+        deletions: stagedNum.deletions + unstagedNum.deletions,
+      },
+    };
+  }
+
   async getPullRequestStatus(
     worktreePath: string,
     opts?: { refresh?: boolean },

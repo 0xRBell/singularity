@@ -31,6 +31,7 @@ const DEFAULT_RING_BUFFER_SIZE = 1000;
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per service
 const STOP_GRACE_MS = 4000;
 const MAX_BACKOFF_MS = 60_000;
+export const HEALTH_PERSIST_MIN_INTERVAL_MS = 60_000;
 
 export interface ServiceManagerOptions {
   storage: StorageProvider;
@@ -40,6 +41,7 @@ export interface ServiceManagerOptions {
   ringBufferSize?: number;
   stopGraceMs?: number;
   fetchImpl?: typeof fetch;
+  healthPersistMinIntervalMs?: number;
   onServiceEvent?: (params: {
     workspaceId: string;
     serviceId: string;
@@ -63,6 +65,7 @@ interface ManagedProcess {
   restartTimer: ReturnType<typeof setTimeout> | null;
   healthTimer: ReturnType<typeof setInterval> | null;
   consecutiveHealthFailures: number;
+  lastHealthPersistAtMs: number;
   exitPromise: Promise<void> | null;
 }
 
@@ -518,6 +521,7 @@ export class ServiceManager {
       restartTimer: null,
       healthTimer: null,
       consecutiveHealthFailures: 0,
+      lastHealthPersistAtMs: 0,
       exitPromise: null,
     };
     this.managed.set(id, managed);
@@ -1039,6 +1043,15 @@ export class ServiceManager {
       if (managed.stopping || this.closed) return;
       if (healthy) {
         managed.consecutiveHealthFailures = 0;
+        const persistMinIntervalMs =
+          this.options.healthPersistMinIntervalMs ?? HEALTH_PERSIST_MIN_INTERVAL_MS;
+        const nowMs = Date.now();
+        if (
+          managed.lastHealthPersistAtMs !== 0 &&
+          nowMs - managed.lastHealthPersistAtMs < persistMinIntervalMs
+        ) {
+          return;
+        }
         const latest = await this.options.storage.repos.services.getById(record.id);
         if (latest && latest.runtimeStatus === 'running') {
           const updated: ServiceRecord = {
@@ -1047,6 +1060,7 @@ export class ServiceManager {
             updatedAt: new Date().toISOString(),
           };
           await this.options.storage.repos.services.upsert(updated);
+          managed.lastHealthPersistAtMs = nowMs;
           this.broadcastStatus(updated);
         }
       } else {

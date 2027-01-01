@@ -306,6 +306,25 @@ describe('ExecutionIsolator & Path ACL', () => {
     expect(sliced.content).toBe('b\nc');
     expect(sliceTextFileLines('a\nb\nc', 1, 2)).toBe('a\nb');
 
+    const rangedCases: Array<{ raw: string; line?: number; limit?: number }> = [
+      { raw: 'a\nb\nc\nd\n', line: 2, limit: 2 },
+      { raw: 'a\nb\nc', line: 3, limit: 5 },
+      { raw: 'only-one', limit: 1 },
+      { raw: '', line: 1, limit: 1 },
+      { raw: 'keep\nall\nlines\n', line: 2 },
+    ];
+    for (const testCase of rangedCases) {
+      fs.writeFileSync(notes, testCase.raw, 'utf8');
+      const ranged = await readGuardedTextFile({
+        targetPath: notes,
+        baseDir: policy.botHomeDir,
+        policy,
+        line: testCase.line,
+        limit: testCase.limit,
+      });
+      expect(ranged.content).toBe(sliceTextFileLines(testCase.raw, testCase.line, testCase.limit));
+    }
+
     await writeGuardedTextFile({
       targetPath: path.join(policy.sharedDir, 'out.md'),
       baseDir: policy.botHomeDir,

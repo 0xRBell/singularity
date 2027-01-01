@@ -544,29 +544,6 @@ export function buildCodeSessionHandoffContext(params: {
 
 const MAX_DIFF_SUMMARY_FILES = 25;
 
-function extractChangedFilesFromDiff(diff: WorktreeDiffResponse): string[] {
-  const files: string[] = [];
-  const seen = new Set<string>();
-  const add = (f: string) => {
-    const clean = f.trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    files.push(clean);
-  };
-  for (const patchText of [diff.staged, diff.unstaged]) {
-    for (const line of patchText.split(/\r?\n/)) {
-      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-      if (m?.[2]) {
-        add(m[2]);
-      }
-    }
-  }
-  for (const untracked of diff.untracked) {
-    add(untracked);
-  }
-  return files.slice(0, MAX_DIFF_SUMMARY_FILES);
-}
-
 function buildInterveningBotConsultContext(params: {
   messages: CodeMessage[];
   botLabelById: Map<string, string>;
@@ -1507,13 +1484,13 @@ export class CodeSessionOrchestrator {
         let diffSummary: CodeSessionDiffSummary | null;
         let branchCommitSummary: BranchCommitSummary | null;
         try {
-          const diff = await this.options.gitWorktree.getWorktreeDiff(mount.worktree.path);
+          const diff = await this.options.gitWorktree.getWorktreeDiffSummary(mount.worktree.path);
           diffSummary = {
             branch: diff.branch,
             filesChanged: diff.summary.filesChanged,
             insertions: diff.summary.insertions,
             deletions: diff.summary.deletions,
-            changedFiles: extractChangedFilesFromDiff(diff),
+            changedFiles: diff.changedFiles.slice(0, MAX_DIFF_SUMMARY_FILES),
           };
         } catch {
           diffSummary = null;
@@ -6021,7 +5998,7 @@ export class CodeSessionOrchestrator {
     },
   ): Promise<void> {
     const sessions = await this.options.storage.repos.codeSessions.list(workspaceId, {
-      status: opts?.status ?? 'all',
+      status: opts?.status ?? 'active',
     });
     const repo = this.options.storage.repos.pullRequestBindings;
     const limiter = createConcurrencyLimiter(4);

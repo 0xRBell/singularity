@@ -2,10 +2,11 @@
   import { Check, Copy, GitPullRequest, Users } from '@lucide/svelte';
   import {
     parseFileRef,
-    parseMarkdownBlocks,
+    parseMarkdownBlocksCached,
     type InlineNode,
     type MarkdownBlock,
     type MarkdownListItem,
+    type MarkdownParseCache,
     type TableAlign,
   } from '$lib/markdown';
   import { segmentBotMentions } from '$lib/mentions';
@@ -21,7 +22,12 @@
 
   let { content, streaming = false }: Props = $props();
 
-  let blocks = $derived(parseMarkdownBlocks(content));
+  const parseCache: { current: MarkdownParseCache | null } = { current: null };
+  let blocks = $derived.by(() => {
+    const next = parseMarkdownBlocksCached(parseCache.current, content);
+    parseCache.current = next;
+    return next.blocks;
+  });
   let copiedKey = $state<string | null>(null);
 
   async function copyCode(code: string, key: string): Promise<void> {

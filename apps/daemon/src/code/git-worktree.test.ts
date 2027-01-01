@@ -577,6 +577,13 @@ describe('GitWorktreeService & /projects routes', () => {
     expect(diff.summary.filesChanged).toBe(3);
     expect(diff.summary.insertions).toBeGreaterThanOrEqual(2);
     expect(diff.summary.deletions).toBeGreaterThanOrEqual(1);
+
+    const summary = await service.getWorktreeDiffSummary(repoRoot);
+    expect(summary.summary).toEqual(diff.summary);
+    expect(summary.untracked).toEqual(diff.untracked);
+    expect(summary.changedFiles).toEqual(
+      expect.arrayContaining(['src/index.ts', 'README.md', 'extra.txt']),
+    );
   });
 
   it('caches getPullRequestStatus for 30s, bypasses on refresh, enforces 5s timeout, and degrades when gh is absent', async () => {

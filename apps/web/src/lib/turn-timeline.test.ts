@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MessageBlock } from '@singularity/contracts';
 import {
   buildTurnTimeline,
+  buildTurnTimelineCached,
   computeVisibleWorkSteps,
   formatDurationMs,
   formatSessionRotationDivider,
@@ -510,5 +511,55 @@ describe('formatSessionRotationDivider & session_rotation timeline handling', ()
 
     expect(model.workSteps).toEqual([]);
     expect(model.finalResponseMd).toBe('Continuing with a fresh context.');
+  });
+});
+
+describe('buildTurnTimelineCached', () => {
+  it('matches a full rebuild when streaming appends grow the final text block', () => {
+    const first = buildTurnTimelineCached(null, {
+      blocks: [
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          status: 'completed',
+          input: { path: 'a.ts' },
+        },
+        { kind: 'text', text: 'Hel' },
+      ],
+      contentMd: 'Hel',
+      status: 'streaming',
+    });
+    const second = buildTurnTimelineCached(first, {
+      blocks: [
+        {
+          kind: 'tool_call',
+          callId: 'c1',
+          name: 'read_file',
+          status: 'completed',
+          input: { path: 'a.ts' },
+        },
+        { kind: 'text', text: 'Hello' },
+      ],
+      contentMd: 'Hello',
+      status: 'streaming',
+    });
+    expect(second.timeline).toEqual(
+      buildTurnTimeline({
+        blocks: [
+          {
+            kind: 'tool_call',
+            callId: 'c1',
+            name: 'read_file',
+            status: 'completed',
+            input: { path: 'a.ts' },
+          },
+          { kind: 'text', text: 'Hello' },
+        ],
+        contentMd: 'Hello',
+        status: 'streaming',
+      }),
+    );
+    expect(second.timeline.workSteps).toBe(first.timeline.workSteps);
   });
 });

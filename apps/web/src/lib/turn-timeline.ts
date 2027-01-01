@@ -405,6 +405,136 @@ function applyLegacyErrorFallback(
   return { finalResponseMd, errorMessage };
 }
 
+export interface TurnTimelineCache {
+  blocks: readonly MessageBlock[];
+  contentMd: string;
+  status: MessageStatus;
+  timeline: TurnTimelineModel;
+}
+
+function sameWorkBlock(a: MessageBlock, b: MessageBlock): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'text' && b.kind === 'text') return a.text === b.text;
+  if (a.kind === 'thought' && b.kind === 'thought') return a.text === b.text;
+  if (a.kind === 'tool_call' && b.kind === 'tool_call') {
+    return (
+      a.callId === b.callId &&
+      a.status === b.status &&
+      a.name === b.name &&
+      a.output === b.output &&
+      a.durationMs === b.durationMs
+    );
+  }
+  if (a.kind === 'diff' && b.kind === 'diff') {
+    return a.path === b.path && a.unifiedDiff === b.unifiedDiff;
+  }
+  return false;
+}
+
+function canReuseStreamingTimeline(
+  cache: TurnTimelineCache,
+  params: { blocks: readonly MessageBlock[]; contentMd: string; status: MessageStatus },
+): boolean {
+  if (cache.status !== params.status) return false;
+  if (params.blocks.length !== cache.blocks.length) return false;
+  if (params.blocks.length === 0) {
+    return params.contentMd.startsWith(cache.contentMd) || params.contentMd === cache.contentMd;
+  }
+  for (let i = 0; i < params.blocks.length - 1; i += 1) {
+    if (!sameWorkBlock(cache.blocks[i]!, params.blocks[i]!)) return false;
+  }
+  const prevLast = cache.blocks[params.blocks.length - 1]!;
+  const nextLast = params.blocks[params.blocks.length - 1]!;
+  if (prevLast.kind !== 'text' || nextLast.kind !== 'text') return false;
+  if (!nextLast.text.startsWith(prevLast.text)) return false;
+  return params.contentMd.startsWith(cache.contentMd) || params.contentMd === nextLast.text;
+}
+
+export function buildTurnTimelineCached(
+  cache: TurnTimelineCache | null,
+  params: {
+    blocks: readonly MessageBlock[];
+    contentMd: string;
+    status: MessageStatus;
+  },
+): TurnTimelineCache {
+  if (
+    cache &&
+    cache.status === params.status &&
+    cache.contentMd === params.contentMd &&
+    cache.blocks === params.blocks
+  ) {
+    return cache;
+  }
+
+  if (cache && canReuseStreamingTimeline(cache, params)) {
+    return {
+      blocks: params.blocks,
+      contentMd: params.contentMd,
+      status: params.status,
+      timeline: refreshStreamingTimelineTail(cache.timeline, params),
+    };
+  }
+
+  return {
+    blocks: params.blocks,
+    contentMd: params.contentMd,
+    status: params.status,
+    timeline: buildTurnTimeline(params),
+  };
+}
+
+function trailingTextAfterWork(blocks: readonly MessageBlock[]): string {
+  const pendingNarration: string[] = [];
+  let sawWork = false;
+  for (const block of blocks) {
+    if (block.kind === 'text') {
+      pendingNarration.push(block.text);
+    } else if (isStepWorkBlock(block)) {
+      sawWork = true;
+      pendingNarration.length = 0;
+    }
+  }
+  if (!sawWork) {
+    const textFromBlocks = blocks
+      .filter((block): block is Extract<MessageBlock, { kind: 'text' }> => block.kind === 'text')
+      .map((block) => block.text)
+      .join('\n\n');
+    return textFromBlocks;
+  }
+  return pendingNarration.join('\n\n').trim();
+}
+
+function refreshStreamingTimelineTail(
+  previous: TurnTimelineModel,
+  params: {
+    blocks: readonly MessageBlock[];
+    contentMd: string;
+    status: MessageStatus;
+  },
+): TurnTimelineModel {
+  const { blocks, contentMd, status } = params;
+  let errorMessage: string | null = previous.errorMessage;
+  for (const block of blocks) {
+    if (block.kind === 'error') errorMessage = block.message;
+  }
+  const hasWorkBlock = previous.workSteps.length > 0;
+  const textFromBlocks = trailingTextAfterWork(blocks);
+  const resolved = applyLegacyErrorFallback(
+    hasWorkBlock ? textFromBlocks : textFromBlocks.length > 0 ? textFromBlocks : contentMd,
+    contentMd,
+    status,
+    errorMessage,
+  );
+  return {
+    ...previous,
+    finalResponseMd: resolved.finalResponseMd,
+    activeStatusLabel: deriveActiveStatusLabel(blocks, status),
+    errorMessage: resolved.errorMessage,
+  };
+}
+
 export function buildTurnTimeline(params: {
   blocks: readonly MessageBlock[];
   contentMd: string;

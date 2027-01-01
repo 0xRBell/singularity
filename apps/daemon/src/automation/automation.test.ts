@@ -820,6 +820,14 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
       undeclaredPresent: false,
     });
 
+    const firstHealthy = await waitFor(async () => {
+      const current = await storage.repos.services.getById(serviceId);
+      return current?.lastHealthAt ? current : false;
+    }, 3000);
+    const persistedHealthAt = firstHealthy.lastHealthAt;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect((await storage.repos.services.getById(serviceId))?.lastHealthAt).toBe(persistedHealthAt);
+
     // Verify secret redaction in GET /logs AND WS chunks AND rotating log file
     const logsRes = await api<ServiceLogsResponse>(
       'GET',

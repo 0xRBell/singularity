@@ -3714,6 +3714,139 @@ describe('SqliteStorageProvider', () => {
     ]);
   });
 
+  it('lists turn usage with SQL ORDER BY/LIMIT and batches Agent child counts', async () => {
+    const workspaceId = 'ws_perf';
+    const t0 = '2026-12-20T10:00:00.000Z';
+    const t1 = '2026-12-20T10:01:00.000Z';
+    const t2 = '2026-12-20T10:02:00.000Z';
+    await storage.repos.workspaces.upsert({
+      id: workspaceId,
+      name: 'Perf Workspace',
+      rootPath: '/tmp/singularity-perf',
+      baseSystemPrompt: DEFAULT_APP_BASE_PROMPT,
+      maxAutonomousHops: 6,
+      isolationGlobalEnabled: true,
+      settings: {
+        keepDaemonOnQuit: true,
+        launchAtLogin: false,
+        webhookPort: 43020,
+        tunnelProvider: 'none',
+        tunnelConfig: {},
+        userAgentsEnabled: true,
+        codeSpawnPause: 8,
+        botAutonomousCycleLimit: 6,
+        autoVacuumMergedPullRequests: true,
+        agentIdleVacuumHours: 24,
+      },
+      initialized: true,
+      createdAt: t0,
+      updatedAt: t0,
+    });
+    await storage.repos.providerProfiles.upsert({
+      id: 'prof_perf',
+      workspaceId,
+      driverId: 'agy',
+      name: 'Perf Profile',
+      commandOverride: null,
+      args: ['acp', '--stdio'],
+      defaultModel: null,
+      envSecretRefs: {},
+      capabilities: {
+        supportsLoadSession: true,
+        supportsSystemPrompt: 'append',
+        supportsMcpStdio: true,
+        supportsMcpHttp: false,
+        supportsMultimodal: true,
+        supportsModelSelection: true,
+        supportsPermissionRequests: true,
+      },
+      authStatus: 'authenticated',
+      createdAt: t0,
+      updatedAt: t0,
+    });
+    await storage.repos.conversations.upsert({
+      id: 'conv_perf',
+      workspaceId,
+      kind: 'direct_chat',
+      title: 'Perf chat',
+      topic: '',
+      parentConversationId: null,
+      parentMessageId: null,
+      defaultResponderBotId: null,
+      archivedAt: null,
+      createdAt: t0,
+      updatedAt: t0,
+    });
+    for (const [id, createdAt, total] of [
+      ['msg_old', t0, 1],
+      ['msg_mid', t1, 2],
+      ['msg_new', t2, 3],
+    ] as const) {
+      await storage.repos.messages.upsert({
+        id,
+        workspaceId,
+        conversationId: 'conv_perf',
+        actor: { kind: 'bot', id: 'bot_perf', displayName: 'Perf Bot' },
+        turnId: `turn_${id}`,
+        providerProfileId: 'prof_perf',
+        status: 'completed',
+        contentMd: id,
+        blocks: [],
+        traceId: null,
+        hopCount: 0,
+        parentDelegationId: null,
+        usage: { inputTokens: total, outputTokens: 1, totalTokens: total + 1 },
+        createdAt,
+        updatedAt: createdAt,
+      });
+    }
+
+    const limited = await storage.repos.providerUsage.listTurnUsage(workspaceId, { limit: 2 });
+    expect(limited.map((point) => point.messageId)).toEqual(['msg_mid', 'msg_new']);
+
+    const parent = await storage.repos.codeSessions.upsert({
+      id: 'cs_parent',
+      workspaceId,
+      parentCodeSessionId: null,
+      title: 'Parent',
+      slug: 'parent',
+      lifecycle: 'collaborative',
+      providerProfileId: 'prof_perf',
+      model: null,
+      effort: null,
+      autonomyPolicy: 'code_default',
+      codeMode: 'off',
+      status: 'active',
+      briefJson: null,
+      linkedConversationId: null,
+      linkedBotId: null,
+      createdAt: t0,
+      updatedAt: t0,
+    });
+    await storage.repos.codeSessions.upsert({
+      ...parent,
+      id: 'cs_child_a',
+      parentCodeSessionId: parent.id,
+      title: 'Child A',
+      slug: 'child-a',
+      createdAt: t1,
+      updatedAt: t1,
+    });
+    await storage.repos.codeSessions.upsert({
+      ...parent,
+      id: 'cs_child_b',
+      parentCodeSessionId: parent.id,
+      title: 'Child B',
+      slug: 'child-b',
+      createdAt: t2,
+      updatedAt: t2,
+    });
+
+    const listed = await storage.repos.codeSessions.list(workspaceId);
+    expect(listed.find((session) => session.id === 'cs_parent')?.childCount).toBe(2);
+    expect(listed.find((session) => session.id === 'cs_child_a')?.childCount).toBe(0);
+  });
+
   it('migrates v16 databases idempotently to 0017, round-trips codeSessions actor/cwd, and supports agentRuns CRUD & boot recovery', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'singularity-m1-v16-'));
     const dbPath = path.join(tmpDir, 'v16.db');
