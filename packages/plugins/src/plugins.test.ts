@@ -16,7 +16,7 @@ import {
   updateGitPlugin,
 } from './installer.js';
 import { buildCapabilityReview, loadPluginFromDirectory, parseMcpJsonSnippet } from './loader.js';
-import { probeMcpServer, resolveBotMcpServers } from './mcp.js';
+import { buildMcpProbeEnv, probeMcpServer, resolveBotMcpServers } from './mcp.js';
 import { readRulesDocument, resolveRulesPath, writeRulesDocument } from './rules.js';
 import { InMemorySecretStore, SecretRedactor } from './secrets.js';
 import { discoverSkills, parseRulesFrontmatter, parseSkillFrontmatter } from './skills.js';
@@ -539,6 +539,97 @@ describe('@singularity/plugins MCP resolution, HTTP-to-stdio shim & health probe
       expect(observedAuthHeader).toBe('Bearer secret_http_bearer_token');
     }
     expect(redactor.redact('leaked secret_http_bearer_token here')).toBe('leaked [REDACTED] here');
+  });
+
+  it('stdio MCP health probes use an explicit env that does not inherit the daemon environment', async () => {
+    const dir = await makeTempDir();
+    const dumpPath = path.join(dir, 'probe-env.json');
+    const serverPath = path.join(dir, 'stdio-mcp.mjs');
+    await fs.writeFile(
+      serverPath,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify({
+  SINGULARITY_HOME: process.env.SINGULARITY_HOME ?? null,
+  SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK ?? null,
+  DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER ?? null,
+  MCP_DECLARED: process.env.MCP_DECLARED ?? null,
+  PATH: process.env.PATH ?? null,
+}));
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: '2024-11-05', capabilities: {} },
+    }) + '\\n');
+    return;
+  }
+  if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { tools: [] },
+    }) + '\\n');
+  }
+});
+`,
+      'utf8',
+    );
+
+    const previous = {
+      SINGULARITY_HOME: process.env.SINGULARITY_HOME,
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      DAEMON_SECRET_MARKER: process.env.DAEMON_SECRET_MARKER,
+    };
+    process.env.SINGULARITY_HOME = '/tmp/daemon-home';
+    process.env.SSH_AUTH_SOCK = '/tmp/host-ssh-agent.sock';
+    process.env.DAEMON_SECRET_MARKER = 'daemon-secret';
+
+    try {
+      const built = buildMcpProbeEnv({ MCP_DECLARED: 'from-config' });
+      expect(built.SINGULARITY_HOME).toBeUndefined();
+      expect(built.SSH_AUTH_SOCK).toBeUndefined();
+      expect(built.DAEMON_SECRET_MARKER).toBeUndefined();
+      expect(built.MCP_DECLARED).toBe('from-config');
+      expect(built.PATH).toBe(process.env.PATH);
+
+      const store = new InMemorySecretStore();
+      const health = await probeMcpServer(
+        {
+          id: 'stdio_probe',
+          transport: 'stdio',
+          command: process.execPath,
+          args: [serverPath],
+          env: { MCP_DECLARED: 'from-config' },
+        },
+        store,
+      );
+      expect(health.ok).toBe(true);
+
+      const dumped = JSON.parse(await fs.readFile(dumpPath, 'utf8')) as {
+        SINGULARITY_HOME: string | null;
+        SSH_AUTH_SOCK: string | null;
+        DAEMON_SECRET_MARKER: string | null;
+        MCP_DECLARED: string | null;
+        PATH: string | null;
+      };
+      expect(dumped.SINGULARITY_HOME).toBeNull();
+      expect(dumped.SSH_AUTH_SOCK).toBeNull();
+      expect(dumped.DAEMON_SECRET_MARKER).toBeNull();
+      expect(dumped.MCP_DECLARED).toBe('from-config');
+      expect(dumped.PATH).toBeTruthy();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });
 

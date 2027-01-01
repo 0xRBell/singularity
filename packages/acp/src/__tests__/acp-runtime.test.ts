@@ -134,6 +134,75 @@ describe('ACP Session Runtime & Driver Integration', () => {
     expect(deltas[2]).toBe('model=mock-pro;thought_level=low');
   });
 
+  it('isolated Agent spawns do not inherit host credentials or SINGULARITY_* overrides', async () => {
+    const driver = new CustomAcpDriver();
+    const root = makeTempDir();
+    const appInternalRoot = path.join(root, '.singularity');
+    const botHomeDir = path.join(root, 'workspace', 'bots', 'alpha');
+    const botPrivateDir = path.join(botHomeDir, 'private');
+    fs.mkdirSync(appInternalRoot, { recursive: true });
+    fs.mkdirSync(botPrivateDir, { recursive: true });
+
+    const previous = {
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+      SINGULARITY_HOME: process.env.SINGULARITY_HOME,
+      AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    };
+    process.env.SSH_AUTH_SOCK = '/tmp/host-ssh-agent.sock';
+    process.env.SINGULARITY_HOME = '/tmp/daemon-home';
+    process.env.AWS_SECRET_ACCESS_KEY = 'aws-host-secret';
+    process.env.GITHUB_TOKEN = 'ghp_host_token';
+    process.env.ANTHROPIC_API_KEY = 'provider-key';
+
+    const deltas: string[] = [];
+    const policy: IsolationPolicy = {
+      workspaceRoot: path.join(root, 'workspace'),
+      appInternalRoot,
+      botHomeDir,
+      botPrivateDir,
+      otherBotHomes: [],
+      otherBotPrivateDirs: [],
+      sharedDir: path.join(root, 'workspace', 'shared'),
+      extraReadWritePaths: [],
+    };
+
+    const handle = await driver.spawnSession({
+      profile: makeMockProfile(),
+      botId: 'bot-1',
+      cwd: botHomeDir,
+      mcpServers: [],
+      isolator: new NoopIsolator(),
+      isolationPolicy: policy,
+      env: {
+        SINGULARITY_HOME: '/tmp/override-home',
+        SSH_AUTH_SOCK: '/tmp/override.sock',
+      },
+      onEvent: (ev) => {
+        if (ev.type === 'message.delta') deltas.push(ev.delta);
+      },
+    });
+
+    try {
+      await handle.prompt('echo-env', 't-env-1');
+    } finally {
+      await handle.close();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
+    expect(deltas[0]).toContain('SSH_AUTH_SOCK=;');
+    expect(deltas[0]).toContain('SINGULARITY_HOME=;');
+    expect(deltas[0]).toContain('AWS_SECRET_ACCESS_KEY=;');
+    expect(deltas[0]).toContain('GITHUB_TOKEN=;');
+    expect(deltas[0]).toContain('ANTHROPIC_API_KEY=provider-key');
+    expect(deltas[0]).toMatch(/PATH=.+/);
+    expect(deltas[0]).toMatch(/HOME=.+/);
+  });
+
   it('classifies read-only ACP tool calls separately from file_write and verifies read paths cleanly', () => {
     const root = makeTempDir();
     const appInternalRoot = path.join(root, '.singularity');

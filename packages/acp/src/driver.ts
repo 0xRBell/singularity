@@ -1216,10 +1216,14 @@ export class BaseAcpDriver implements ProviderDriver {
       child = spawn(resolvedBin, wrapped.args, {
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: sanitizeSpawnEnv(process.env, {
-          ...env,
-          PATH: mergedPath,
-        }),
+        env: sanitizeSpawnEnv(
+          process.env,
+          {
+            ...env,
+            PATH: mergedPath,
+          },
+          { stripHostCredentials: Boolean(effectiveIsolationPolicy) },
+        ),
       });
     } catch (err) {
       runCleanupOnce();
