@@ -4118,4 +4118,120 @@ describe('Code Sessions (Phase 6 Milestone 3)', () => {
 
     ws.close();
   }, 30_000);
+
+  it('refuses human create and addMount reuse of the Default Worktree or another Agent checkout', async () => {
+    const daemon = await bootDaemon({ drivers: [createMockDriver({ id: 'mock-reuse' })] });
+    await createProfile(daemon, 'mock-reuse', 'Reuse Driver');
+    const repoPath = await initTempGitRepo(tmpDir, 'reuse-repo');
+    const registered = await registerProject(daemon, repoPath, 'Reuse Repo');
+    const { ws, events } = await connectWs(daemon.url, token);
+
+    const defaultCreate = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        title: 'Remount Default',
+        prompt: 'Should refuse Default Worktree',
+        branch: 'main',
+      }),
+    });
+    expect(defaultCreate.status).toBe(409);
+    expect(((await defaultCreate.json()) as { code: string }).code).toBe('BRANCH_CHECKED_OUT');
+    expect(await storage.repos.codeSessions.list('ws_default')).toHaveLength(0);
+
+    const createdA = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: registered.project.id,
+          title: 'Owner Agent',
+          prompt: 'Hold managed checkout',
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(events, (e) => e.type === 'code_session.turn_completed');
+    const ownerBranch = createdA.mounts[0]!.worktree.branch;
+    expect(ownerBranch).toBeTruthy();
+
+    const remountOwner = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        title: 'Remount Owner',
+        prompt: 'Should refuse another Agent checkout',
+        branch: ownerBranch,
+      }),
+    });
+    expect(remountOwner.status).toBe(409);
+    expect(((await remountOwner.json()) as { code: string }).code).toBe('BRANCH_CHECKED_OUT');
+    expect(await storage.repos.codeSessions.list('ws_default')).toHaveLength(1);
+
+    const createdB = (await (
+      await fetch(`${daemon.url}/api/v1/code-sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: registered.project.id,
+          title: 'Mount Target',
+          prompt: 'Ready for addMount',
+        }),
+      })
+    ).json()) as CreateCodeSessionResponse;
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'code_session.turn_completed' &&
+        (e.payload as { codeSessionId?: string }).codeSessionId === createdB.codeSession.id,
+    );
+
+    const addOwner = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdB.codeSession.id}/mounts`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: registered.project.id,
+          createWorktree: true,
+          branch: ownerBranch,
+        }),
+      },
+    );
+    expect(addOwner.status).toBe(409);
+    expect(((await addOwner.json()) as { code: string }).code).toBe('BRANCH_CHECKED_OUT');
+
+    const addDefault = await fetch(
+      `${daemon.url}/api/v1/code-sessions/${createdB.codeSession.id}/mounts`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: registered.project.id,
+          createWorktree: true,
+          branch: 'main',
+        }),
+      },
+    );
+    expect(addDefault.status).toBe(409);
+    expect(((await addDefault.json()) as { code: string }).code).toBe('BRANCH_CHECKED_OUT');
+
+    const mountsB = await storage.repos.codeSessions.listMounts(createdB.codeSession.id);
+    expect(mountsB).toHaveLength(1);
+
+    const primaryMount = await fetch(`${daemon.url}/api/v1/code-sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projectId: registered.project.id,
+        title: 'Primary Mount',
+        prompt: 'Intentional Default Worktree mount',
+        createWorktree: false,
+      }),
+    });
+    expect(primaryMount.status).toBe(201);
+
+    ws.close();
+  });
 });
