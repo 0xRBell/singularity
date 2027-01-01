@@ -389,6 +389,237 @@ describe('Phase 3 Daemon Plugins, MCP, Skills, Rules, Secrets & Hooks', () => {
     expect(JSON.stringify(auditLogs)).not.toContain('lin_api_ultra_secret_value_777');
   });
 
+  it('vaults raw MCP env/headers on write and never returns them from REST or harness serializers', async () => {
+    const rawEnvSecret = 'mcp_stdio_raw_secret_aaa111';
+    const rawHeaderSecret = 'mcp_http_raw_secret_bbb222';
+    const rawPluginSecret = 'mcp_plugin_raw_secret_ccc333';
+    const leftoverSecret = 'mcp_legacy_raw_secret_ddd444';
+
+    const createStdio = await api('/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Raw Env MCP',
+        config: {
+          id: 'raw_stdio',
+          transport: 'stdio',
+          command: 'node',
+          args: ['-e', 'process.exit(0)'],
+          env: { API_TOKEN: rawEnvSecret },
+        },
+      }),
+    });
+    expect(createStdio.status).toBe(201);
+    expect(JSON.stringify(createStdio.json)).not.toContain(rawEnvSecret);
+
+    const createHttp = await api('/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Raw Header MCP',
+        config: {
+          id: 'raw_http',
+          transport: 'http',
+          url: mockHttpMcpUrl,
+          headers: { Authorization: `Bearer ${rawHeaderSecret}` },
+        },
+      }),
+    });
+    expect(createHttp.status).toBe(201);
+    expect(JSON.stringify(createHttp.json)).not.toContain(rawHeaderSecret);
+
+    const httpId = (createHttp.json.mcpServer as { id: string }).id;
+    const testRes = await api(`/mcp-servers/${httpId}/test`, { method: 'POST' });
+    expect(testRes.status).toBe(200);
+    expect(JSON.stringify(testRes.json)).not.toContain(rawHeaderSecret);
+    expect(mockHttpMcpLastAuth).toBe(`Bearer ${rawHeaderSecret}`);
+
+    const patchRes = await api(`/mcp-servers/${httpId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        config: {
+          id: 'raw_http',
+          transport: 'http',
+          url: mockHttpMcpUrl,
+          headers: { Authorization: `Bearer ${rawHeaderSecret}_rotated` },
+        },
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(JSON.stringify(patchRes.json)).not.toContain(`${rawHeaderSecret}_rotated`);
+
+    const importRes = await api('/mcp-servers/import', {
+      method: 'POST',
+      body: JSON.stringify({
+        mcpServers: {
+          imported_raw: {
+            command: 'node',
+            args: ['-e', 'process.exit(0)'],
+            env: { IMPORTED_TOKEN: rawEnvSecret },
+          },
+        },
+      }),
+    });
+    expect(importRes.status).toBe(201);
+    expect(JSON.stringify(importRes.json)).not.toContain(rawEnvSecret);
+
+    const pluginDir = path.join(tempRoot, 'raw-secret-plugin');
+    await fs.mkdir(pluginDir, { recursive: true });
+    await fs.writeFile(
+      path.join(pluginDir, 'singularity-plugin.json'),
+      JSON.stringify({
+        id: 'acme.raw-pack',
+        name: 'Raw Pack',
+        version: '1.0.0',
+        contributes: {
+          mcpServers: [
+            {
+              id: 'raw_plugin_http',
+              transport: 'http',
+              url: mockHttpMcpUrl,
+              headers: { Authorization: `Bearer ${rawPluginSecret}` },
+            },
+          ],
+        },
+      }),
+    );
+    const previewRes = await api('/plugins/preview', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKind: 'local', sourceUri: pluginDir }),
+    });
+    expect(previewRes.status).toBe(200);
+    expect(JSON.stringify(previewRes.json)).not.toContain(rawPluginSecret);
+
+    const installRes = await api('/plugins/install', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceKind: 'local',
+        sourceUri: pluginDir,
+        approvedCapabilities: true,
+      }),
+    });
+    expect(installRes.status).toBe(201);
+    expect(JSON.stringify(installRes.json)).not.toContain(rawPluginSecret);
+
+    const ws = await storage.repos.workspaces.getDefault();
+    expect(ws).toBeTruthy();
+    const now = new Date().toISOString();
+    await storage.repos.plugins.upsertMcpServer({
+      id: 'mcp_legacy_raw',
+      workspaceId: ws!.id,
+      pluginId: null,
+      name: 'Legacy Raw MCP',
+      config: {
+        id: 'legacy_raw',
+        transport: 'stdio',
+        command: 'node',
+        args: [],
+        env: { LEGACY_TOKEN: leftoverSecret },
+      },
+      enabled: true,
+      lastHealth: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const listRes = await api('/mcp-servers');
+    expect(listRes.status).toBe(200);
+    const listed = JSON.stringify(listRes.json);
+    expect(listed).not.toContain(rawEnvSecret);
+    expect(listed).not.toContain(rawHeaderSecret);
+    expect(listed).not.toContain(`${rawHeaderSecret}_rotated`);
+    expect(listed).not.toContain(rawPluginSecret);
+    expect(listed).not.toContain(leftoverSecret);
+
+    const pluginsRes = await api('/plugins');
+    expect(JSON.stringify(pluginsRes.json)).not.toContain(rawPluginSecret);
+
+    const installedPluginId = (installRes.json.plugin as { id: string }).id;
+    const leftoverPluginSecret = 'mcp_legacy_plugin_secret_eee555';
+    const storedPlugin = (await storage.repos.plugins.listPlugins(ws!.id)).find(
+      (plugin) => plugin.id === installedPluginId,
+    );
+    expect(storedPlugin).toBeTruthy();
+    await storage.repos.plugins.upsertPlugin({
+      ...storedPlugin!,
+      manifest: {
+        ...storedPlugin!.manifest,
+        contributes: {
+          ...storedPlugin!.manifest.contributes,
+          mcpServers: storedPlugin!.manifest.contributes.mcpServers.map((config) =>
+            config.transport === 'http'
+              ? { ...config, headers: { Authorization: `Bearer ${leftoverPluginSecret}` } }
+              : config,
+          ),
+        },
+      },
+    });
+    const pluginPatchRes = await api(`/plugins/${installedPluginId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({}),
+    });
+    expect(pluginPatchRes.status).toBe(200);
+    expect(JSON.stringify(pluginPatchRes.json)).not.toContain(leftoverPluginSecret);
+    expect(JSON.stringify(await api('/plugins'))).not.toContain(leftoverPluginSecret);
+
+    const storedServers = await storage.repos.plugins.listMcpServers(ws!.id);
+    const storedJson = JSON.stringify(storedServers);
+    expect(storedJson).not.toContain(rawEnvSecret);
+    expect(storedJson).not.toContain(rawHeaderSecret);
+    expect(storedJson).not.toContain(`${rawHeaderSecret}_rotated`);
+    expect(storedJson).not.toContain(rawPluginSecret);
+    expect(storedJson).not.toContain(leftoverSecret);
+
+    const storedPlugins = await storage.repos.plugins.listPlugins(ws!.id);
+    expect(JSON.stringify(storedPlugins)).not.toContain(rawPluginSecret);
+    expect(JSON.stringify(storedPlugins)).not.toContain(leftoverPluginSecret);
+
+    const profRes = await api('/providers/profiles', {
+      method: 'POST',
+      body: JSON.stringify({
+        driverId: 'mock-acp',
+        name: 'MCP Secret Profile',
+      }),
+    });
+    expect(profRes.status).toBe(201);
+    const botRes = await api('/bots', {
+      method: 'POST',
+      body: JSON.stringify({
+        slug: 'mcp-secret-bot',
+        name: 'MCP Secret Bot',
+        avatar: { kind: 'icon', value: 'key' },
+        defaultProviderProfileId: profRes.json.id,
+        autonomyPolicy: { mode: 'full_auto', rules: [] },
+      }),
+    });
+    expect(botRes.status).toBe(201);
+    const bot = botRes.json as { id: string; slug: string };
+    const convRes = await api('/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'direct_chat', botId: bot.id }),
+    });
+    expect(convRes.status).toBe(201);
+    const convId = (convRes.json as { id: string }).id;
+    const harnessToken = daemon.harnessMcp.issueToken({
+      workspaceId: ws!.id,
+      botId: bot.id,
+      botSlug: bot.slug,
+      conversationId: convId,
+      messageId: null,
+      traceId: null,
+      hopCount: 0,
+    });
+    const harnessRes = await daemon.harnessMcp.callTool(harnessToken, 'list_plugins_and_mcp', {
+      include: ['plugins', 'mcp_servers'],
+    });
+    expect(harnessRes.isError).toBeUndefined();
+    const harnessJson = JSON.stringify(harnessRes);
+    expect(harnessJson).not.toContain(rawEnvSecret);
+    expect(harnessJson).not.toContain(rawHeaderSecret);
+    expect(harnessJson).not.toContain(`${rawHeaderSecret}_rotated`);
+    expect(harnessJson).not.toContain(rawPluginSecret);
+    expect(harnessJson).not.toContain(leftoverSecret);
+    expect(harnessJson).not.toContain(leftoverPluginSecret);
+  });
+
   it('wires Skills, AGENTS.md, scoped MCP + HTTP-to-stdio shim, Provider env secrets, redaction, and Lifecycle Hooks into Orchestrator turns', async () => {
     // Store secrets for Provider Profile and HTTP MCP Server
     await api('/secrets/PROVIDER_KEY', {

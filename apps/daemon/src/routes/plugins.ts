@@ -114,8 +114,8 @@ export function createPluginRoutes(options: PluginRoutesOptions): Hono<DaemonApp
     const reqCtx = c.get('requestContext');
     const workspaceId = await resolveWorkspaceId(options.storage, reqCtx.workspaceId);
     if (body.data.enabled === undefined) {
-      const existing = await options.storage.repos.plugins.getPluginById(c.req.param('id'));
-      if (!existing || existing.workspaceId !== workspaceId) {
+      const existing = await options.pluginManager.getPlugin(workspaceId, c.req.param('id'));
+      if (!existing) {
         return c.json({ error: 'Plugin not found' }, 404);
       }
       return c.json({ plugin: existing });

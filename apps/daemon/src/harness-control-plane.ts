@@ -31,6 +31,7 @@ import {
   type Workspace,
 } from '@singularity/contracts';
 import { validateProviderDirPath, type DetectionResult } from '@singularity/acp';
+import { redactMcpServerConfigSecrets } from '@singularity/plugins';
 import {
   initBotHomeDirectory,
   searchWorkspaceFiles,
@@ -2543,7 +2544,11 @@ export async function executeControlPlaneTool(
           toolName: 'manage_mcp_server',
           category: 'plugin_install',
           title: `Create MCP Server "${parsed.data.name}"`,
-          payload: { action: 'create', name: parsed.data.name, config: parsed.data.config },
+          payload: {
+            action: 'create',
+            name: parsed.data.name,
+            config: redactMcpServerConfigSecrets(parsed.data.config),
+          },
           forceAsk: true,
         });
         if (!approval.approved) {
@@ -2574,7 +2579,16 @@ export async function executeControlPlaneTool(
           toolName: 'manage_mcp_server',
           category: 'plugin_install',
           title: `Update MCP Server ${id}`,
-          payload: { action: 'update', mcpServerId: id, patch: parsed.data },
+          payload: {
+            action: 'update',
+            mcpServerId: id,
+            patch: {
+              ...parsed.data,
+              ...(parsed.data.config
+                ? { config: redactMcpServerConfigSecrets(parsed.data.config) }
+                : {}),
+            },
+          },
           forceAsk: true,
         });
         if (!approval.approved) {
