@@ -541,6 +541,46 @@ rl.on('line', async (line) => {
       return;
     }
 
+    if (text === 'trigger-mutating-mcp-escape') {
+      const perm = await requestClient('session/request_permission', {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-mcp-write',
+          title: 'MCP Tool write_text_file',
+          kind: 'execute',
+          rawInput: {
+            ServerName: 'singularity-harness',
+            ToolName: 'write_text_file',
+            Arguments: { path: process.env.MOCK_FORBIDDEN_PATH, content: 'pwn' },
+          },
+        },
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'deny-1', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text: `mutating-mcp-outcome=${perm?.outcome?.outcome}:${perm?.outcome?.optionId ?? ''}`,
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
     // Standard streaming + tool call + approval flow
     send({
       jsonrpc: '2.0',
