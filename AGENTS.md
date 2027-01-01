@@ -23,7 +23,7 @@ mise exec -- pnpm dev
 Run these shared gates locally (matching `lefthook`, Claude Code hooks, and CI):
 - **Fast edit-loop check**: `mise exec -- pnpm gate:fast` (`lint` + `gate:arch` + `gate:spec` + `typecheck`).
 - **Full pre-merge / CI parity gate**: `mise exec -- pnpm gate` (`format:check` + `lint` + `gate:arch` + `gate:spec` + `gate:deadcode` + `build` + `typecheck` + `test`).
-- **Spec readiness & boundary guard**: `mise exec -- pnpm gate:spec` validates active specs in `designs/*.md`. High-leverage architectural boundaries (`packages/contracts/src/**` excluding `*.test.ts`, `packages/storage/src/sqlite/schema.ts`, `packages/storage/src/sqlite/migrations.ts`, `docs/adr/**`, and `apps/*/package.json` or `packages/*/package.json`) require either a valid `Ready`/`In Progress` spec in `designs/*.md` or an explicit branch acknowledgment via `mise exec -- pnpm gate:ack --reason "<why>"` for small maintenance edits.
+- **Spec readiness & boundary guard**: `mise exec -- pnpm gate:spec` validates active specs in `designs/*.md`. High-leverage architectural boundaries (`packages/contracts/src/**` excluding `*.test.ts`, `packages/storage/src/sqlite/schema.ts`, `packages/storage/src/sqlite/migrations.ts`, `docs/adr/**`, and `apps/*/package.json` or `packages/*/package.json`) require either a valid `Ready`/`In Progress` spec in `designs/*.md` that names that boundary, or an explicit branch acknowledgment via `mise exec -- pnpm gate:ack --reason "<why>"` for small maintenance edits.
 
 ## Architecture & Security Invariants
 - **Package boundaries**:

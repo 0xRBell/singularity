@@ -736,6 +736,9 @@ export class GitWorktreeService {
 
     if (opts.explicitBranch) {
       const explicitBranch = assertValidGitBranchName(opts.explicitBranch);
+      if (opts.baseBranch) {
+        assertValidGitBranchName(opts.baseBranch, 'base branch');
+      }
       const existingWorktrees = await this.listGitWorktrees(opts.project.rootPath);
       const checkedOut = existingWorktrees.find((wt) => wt.branch === explicitBranch);
       if (checkedOut) {
@@ -1317,6 +1320,7 @@ export class GitWorktreeService {
     if (!trimmedHead) {
       return { ghAvailable: true, pullRequests: [] };
     }
+    assertValidGitBranchName(trimmedHead, 'head branch');
 
     return ghPrLookupSemaphore(async (): Promise<PrListForHeadResult> => {
       try {
@@ -1484,7 +1488,7 @@ export class GitWorktreeService {
     if (prune) {
       gitArgs.push('--prune');
     }
-    gitArgs.push(remote);
+    gitArgs.push('--', remote);
     if (branch) {
       gitArgs.push(branch);
     }
@@ -1536,8 +1540,8 @@ export class GitWorktreeService {
     const rebase = Boolean(params.rebase);
     const mode: 'ff-only' | 'rebase' = rebase ? 'rebase' : 'ff-only';
     const gitArgs = rebase
-      ? ['pull', '--rebase', remote, remoteBranch]
-      : ['pull', '--ff-only', remote, remoteBranch];
+      ? ['pull', '--rebase', '--', remote, remoteBranch]
+      : ['pull', '--ff-only', '--', remote, remoteBranch];
 
     const headBefore = await this.getHeadSha(params.worktreePath);
 
@@ -1607,11 +1611,12 @@ export class GitWorktreeService {
       );
     }
     assertValidGitBranchName(branch);
+    assertValidGitBranchName(params.defaultBranch, 'default branch');
 
     const force = Boolean(params.force);
     const gitArgs = force
-      ? ['push', '--force-with-lease', '-u', remote, branch]
-      : ['push', '-u', remote, branch];
+      ? ['push', '--force-with-lease', '-u', '--', remote, branch]
+      : ['push', '-u', '--', remote, branch];
 
     try {
       const res = await this.runExec('git', gitArgs, {
@@ -1667,6 +1672,11 @@ export class GitWorktreeService {
         400,
       );
     }
+    assertValidGitBranchName(branch);
+    if (params.base) {
+      assertValidGitBranchName(params.base, 'base branch');
+    }
+    assertValidGitBranchName(params.defaultBranch, 'default branch');
 
     let pushed = false;
     if (params.pushFirst) {

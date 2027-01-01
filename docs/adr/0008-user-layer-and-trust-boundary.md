@@ -11,6 +11,6 @@ Singularity reads the **User Layer** (`~/.agents/`) directly in place as a read-
 
 ## Consequences
 
-- Isolated **Bots** and **Code Sessions** receive read-only access (`read_text_file` and Seatbelt) to `~/.agents/` and resolved symlink target directories discovered inside it, while ACP/User Layer hard denies (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/Library/Keychains`, `~/.singularity/`, and peer **Bot** `private/` dirs) remain absolute; conflicting symlinks stay denied with a warning. Seatbelt grants the provider process login-Keychain access separately ([ADR-0018](./0018-sandboxed-providers-use-login-keychain.md)).
+- Isolated **Bots** and **Code Sessions** receive read-only access (`read_text_file` and Seatbelt) to `~/.agents/` and resolved symlink target directories discovered inside it, while ACP/User Layer hard denies (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/Library/Keychains`, `~/.singularity/`, and peer **Bot** `private/` dirs) remain absolute; conflicting symlinks stay denied with a warning. Seatbelt grants the provider process login-Keychain access separately ([ADR-0025](./0025-sandboxed-providers-use-login-keychain.md)).
 - Any edit that changes the executable definition digest of a **User Layer** **MCP Server**, hook, or **Plugin** resets it to `pending_review` until re-approved.
 - The **User Layer** is strictly read-only from Singularity's UI; editing remains in the user's editor or other harnesses, while Singularity tracks enable/disable state, per-**Bot** overrides, and approval digests.

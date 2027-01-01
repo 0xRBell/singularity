@@ -89,9 +89,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
       - uses: jdx/mise-action@v2
       - run: mise exec -- pnpm install --frozen-lockfile
-      - run: mise exec -- pnpm build
-      - run: mise exec -- pnpm typecheck
-      - run: mise exec -- pnpm test
+      - run: mise exec -- pnpm gate
 
   package:
     needs: [prepare, verify]

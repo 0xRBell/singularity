@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { writeGateAck } from '../../scripts/gates/ack.mjs';
 import { isLintableCodeFile, runPostEdit } from '../../scripts/gates/post-edit.mjs';
-import { evaluatePreEdit, isBoundaryPath } from '../../scripts/gates/pre-edit.mjs';
+import {
+  evaluatePreEdit,
+  isBoundaryPath,
+  specNamesBoundary,
+} from '../../scripts/gates/pre-edit.mjs';
 import { checkDesignsDir, checkSpecContent } from '../../scripts/gates/spec-check.mjs';
 import { hasDirtyCodeFiles, runStopGate } from '../../scripts/gates/stop-gate.mjs';
 
@@ -16,6 +20,8 @@ const REPO_ROOT = path.resolve(THIS_DIR, '../..');
 const VALID_READY_SPEC = `# Example Feature
 
 **Status:** Ready
+
+Touches \`packages/contracts/src\`, \`packages/storage/src/sqlite/schema.ts\`, \`packages/storage/src/sqlite/migrations.ts\`, \`docs/adr\`, and \`apps/daemon/package.json\`.
 
 ## 1. Non-Goals & Scope Fence
 - Nothing out of scope.
@@ -241,6 +247,70 @@ describe('scripts/gates/pre-edit.mjs', () => {
     });
     expect(blockedInvalidSpec.allowed).toBe(false);
     expect(blockedInvalidSpec.exitCode).toBe(2);
+  });
+
+  it('allows a boundary edit only when a Ready spec names that boundary', () => {
+    expect(
+      specNamesBoundary(
+        'Update packages/contracts/src/common.ts',
+        'packages/contracts/src/common.ts',
+      ),
+    ).toBe(true);
+    expect(
+      specNamesBoundary('Owns packages/contracts/**', 'packages/contracts/src/common.ts'),
+    ).toBe(true);
+    expect(specNamesBoundary('See docs/adr for decisions', 'docs/adr/0025-example.md')).toBe(true);
+    expect(specNamesBoundary('Touches apps/daemon/package.json', 'apps/daemon/package.json')).toBe(
+      true,
+    );
+    expect(specNamesBoundary('Generic package.json note', 'apps/web/package.json')).toBe(false);
+    expect(specNamesBoundary('Browser inspection only', 'docs/adr/0025-example.md')).toBe(false);
+
+    const root = makeTempDir('pre-edit-named-boundary-');
+    writeFile(
+      path.join(root, 'designs/browser.md'),
+      `# Browser Inspection
+
+**Status:** Ready
+
+Owns packages/contracts/** and packages/browser/package.json.
+
+## 1. Non-Goals & Scope Fence
+- Nothing out of scope.
+
+## 2. Invariants & Security Boundaries
+- Keep everything isolated.
+
+## 6. Ordered Milestones
+1. Milestone 1.
+
+## 7. Verification ("Done When")
+- All tests pass.
+`,
+    );
+
+    const contractsAllowed = evaluatePreEdit({
+      root,
+      filePath: 'packages/contracts/src/common.ts',
+      branch: 'main',
+    });
+    expect(contractsAllowed.allowed).toBe(true);
+
+    const adrBlocked = evaluatePreEdit({
+      root,
+      filePath: 'docs/adr/0099-example.md',
+      branch: 'main',
+    });
+    expect(adrBlocked.allowed).toBe(false);
+    expect(adrBlocked.exitCode).toBe(2);
+    expect(adrBlocked.message).toContain('do not name architectural boundary');
+
+    const webPkgBlocked = evaluatePreEdit({
+      root,
+      filePath: 'apps/web/package.json',
+      branch: 'main',
+    });
+    expect(webPkgBlocked.allowed).toBe(false);
   });
 
   it('allows matching-branch ack and rejects stale-branch ack', () => {

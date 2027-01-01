@@ -21,6 +21,9 @@
       "entry": ["src/lib/api/types.ts"],
       "project": ["src/**/*.{ts,svelte,css}"]
     },
+    "apps/cli": {
+      "project": ["src/**/*.ts"]
+    },
     "packages/contracts": {
       "project": ["src/**/*.ts"]
     },
