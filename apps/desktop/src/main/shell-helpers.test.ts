@@ -2,10 +2,17 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildAttachmentTempPath,
   extractSessionCookieValue,
+  filenameFromContentDisposition,
   isAllowedWindowNavigation,
+  isLoopbackHttpUrl,
+  isSafeAttachmentOpenPath,
+  isTrustedSessionCookieOrigin,
+  resolveAttachmentOpenFilename,
   resolveAuthoritativeWorkspaceRoot,
   resolveTargetWorkbenchUrl,
+  sanitizeAttachmentOpenFilename,
   seedWindowSessionCookie,
   type ElectronCookieDetails,
 } from './shell-helpers';
@@ -119,7 +126,7 @@ describe('shell-helpers', () => {
 
       const res = await seedWindowSessionCookie({
         daemonUrl: 'http://127.0.0.1:43010',
-        targetOrigin: 'https://singularity.tailnet.ts.net',
+        targetOrigin: 'https://127.0.0.1:43010',
         token: 'tok_secret',
         fetchImpl: fetchMock,
         setCookie,
@@ -128,22 +135,108 @@ describe('shell-helpers', () => {
       expect(res.ok).toBe(true);
       expect(setCookie).toHaveBeenCalledWith(
         expect.objectContaining({
-          url: 'https://singularity.tailnet.ts.net',
+          url: 'https://127.0.0.1:43010',
           secure: true,
         }),
       );
     });
+
+    it('refuses to seed a session cookie onto an untrusted origin', async () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      const setCookie = vi.fn<(details: ElectronCookieDetails) => Promise<void>>();
+
+      const result = await seedWindowSessionCookie({
+        daemonUrl: 'http://127.0.0.1:43010',
+        targetOrigin: 'https://evil.example',
+        token: 'tok_secret_local',
+        fetchImpl: fetchMock,
+        setCookie,
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('untrusted origin');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(setCookie).not.toHaveBeenCalled();
+    });
   });
 
   describe('resolveTargetWorkbenchUrl', () => {
-    it('returns valid http/https devRendererUrl or falls back to daemon loopback URL', () => {
+    it('returns loopback http/https devRendererUrl or falls back to daemon loopback URL', () => {
       expect(resolveTargetWorkbenchUrl(43010, 'http://127.0.0.1:5173')).toBe(
         'http://127.0.0.1:5173',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'http://localhost:5173')).toBe(
+        'http://localhost:5173',
       );
       expect(resolveTargetWorkbenchUrl(43010)).toBe('http://127.0.0.1:43010');
       expect(resolveTargetWorkbenchUrl(44000, '')).toBe('http://127.0.0.1:44000');
       expect(resolveTargetWorkbenchUrl(43010, 'file:///etc/passwd')).toBe('http://127.0.0.1:43010');
       expect(resolveTargetWorkbenchUrl(43010, 'not-a-url')).toBe('http://127.0.0.1:43010');
+    });
+
+    it('ignores non-loopback ELECTRON_RENDERER_URL values', () => {
+      expect(resolveTargetWorkbenchUrl(43010, 'https://evil.example')).toBe(
+        'http://127.0.0.1:43010',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'http://192.168.1.20:5173')).toBe(
+        'http://127.0.0.1:43010',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'https://singularity.tailnet.ts.net')).toBe(
+        'http://127.0.0.1:43010',
+      );
+    });
+
+    it('keeps packaged Electron on the daemon loopback URL even when a renderer URL is set', () => {
+      expect(resolveTargetWorkbenchUrl(43010, 'http://127.0.0.1:5173', { packaged: true })).toBe(
+        'http://127.0.0.1:43010',
+      );
+      expect(resolveTargetWorkbenchUrl(43010, 'https://evil.example', { packaged: true })).toBe(
+        'http://127.0.0.1:43010',
+      );
+    });
+  });
+
+  describe('loopback and cookie origin allowlisting', () => {
+    it('accepts only loopback http(s) URLs and origins', () => {
+      expect(isLoopbackHttpUrl('http://127.0.0.1:43010')).toBe(true);
+      expect(isLoopbackHttpUrl('http://localhost:5173')).toBe(true);
+      expect(isLoopbackHttpUrl('http://[::1]:43010')).toBe(true);
+      expect(isLoopbackHttpUrl('https://evil.example')).toBe(false);
+      expect(isLoopbackHttpUrl('file:///tmp/offline.html')).toBe(false);
+      expect(isTrustedSessionCookieOrigin('http://127.0.0.1:5173')).toBe(true);
+      expect(isTrustedSessionCookieOrigin('https://evil.example')).toBe(false);
+    });
+  });
+
+  describe('attachment open filename sanitization', () => {
+    it('keeps safe document names and rewrites OS-handler payloads', () => {
+      expect(sanitizeAttachmentOpenFilename('report.pdf')).toBe('report.pdf');
+      expect(sanitizeAttachmentOpenFilename('notes.md')).toBe('notes.md');
+      expect(sanitizeAttachmentOpenFilename('evil.command')).toBe('evil.command.txt');
+      expect(sanitizeAttachmentOpenFilename('page.html')).toBe('page.html.txt');
+      expect(sanitizeAttachmentOpenFilename('payload.HTML')).toBe('payload.HTML.txt');
+      expect(sanitizeAttachmentOpenFilename('../../etc/passwd')).toBe('passwd.txt');
+      expect(sanitizeAttachmentOpenFilename('..\\windows\\evil.command')).toBe('evil.command.txt');
+      expect(sanitizeAttachmentOpenFilename('')).toBe('attachment.txt');
+    });
+
+    it('prefers the daemon Content-Disposition filename over the renderer filename', () => {
+      expect(filenameFromContentDisposition('inline; filename="notes.md"')).toBe('notes.md');
+      expect(resolveAttachmentOpenFilename('evil.command', 'inline; filename="report.pdf"')).toBe(
+        'report.pdf',
+      );
+      expect(resolveAttachmentOpenFilename('page.html', null)).toBe('page.html.txt');
+    });
+
+    it('builds a temp path whose extension cannot launch OS-handler payloads', () => {
+      const safeName = sanitizeAttachmentOpenFilename('launch.command');
+      const tempPath = buildAttachmentTempPath('att_123', safeName, '/tmp');
+      expect(tempPath).toBe('/tmp/singularity-attachment-att_123-launch.command.txt');
+      expect(isSafeAttachmentOpenPath(tempPath)).toBe(true);
+      expect(isSafeAttachmentOpenPath('/tmp/singularity-attachment-att_123-launch.command')).toBe(
+        false,
+      );
+      expect(isSafeAttachmentOpenPath('/tmp/singularity-attachment-att_123-page.html')).toBe(false);
     });
   });
 

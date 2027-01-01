@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +36,30 @@ export interface ResolveWorkspaceRootParams {
 
 const SESSION_COOKIE_NAME = 'singularity_session';
 
+/** Extensions the desktop shell may hand to the OS file handler. */
+export const SAFE_ATTACHMENT_OPEN_EXTENSIONS: ReadonlySet<string> = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'heic',
+  'heif',
+  'pdf',
+  'txt',
+  'md',
+  'markdown',
+  'csv',
+  'json',
+  'yml',
+  'yaml',
+  'log',
+]);
+
+export interface ResolveTargetWorkbenchUrlOptions {
+  packaged?: boolean;
+}
+
 export function extractSessionCookieValue(
   setCookieHeader: string | string[] | null | undefined,
 ): string | null {
@@ -62,11 +87,51 @@ export function extractSessionCookieValue(
   return null;
 }
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === '127.0.0.1' ||
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  );
+}
+
+export function isLoopbackHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return isLoopbackHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isTrustedSessionCookieOrigin(origin: string): boolean {
+  return isLoopbackHttpUrl(origin);
+}
+
 export async function seedWindowSessionCookie(
   params: SeedWindowSessionCookieParams,
 ): Promise<SeedWindowSessionCookieResult> {
   const fetchImpl = params.fetchImpl ?? ((input, init) => fetch(input, init));
   const baseUrl = params.daemonUrl.replace(/\/+$/, '');
+
+  if (!isLoopbackHttpUrl(baseUrl) && !isLoopbackHttpUrl(params.daemonUrl)) {
+    return {
+      ok: false,
+      error: 'Refusing to authenticate against a non-loopback daemon URL.',
+    };
+  }
+
+  if (!isTrustedSessionCookieOrigin(params.targetOrigin)) {
+    return {
+      ok: false,
+      error: 'Refusing to seed session cookie onto an untrusted origin.',
+    };
+  }
 
   try {
     const res = await fetchImpl(`${baseUrl}/api/v1/auth/session`, {
@@ -149,19 +214,81 @@ export async function seedWindowSessionCookie(
 export function resolveTargetWorkbenchUrl(
   daemonPort: number,
   devRendererUrl?: string | null,
+  options?: ResolveTargetWorkbenchUrlOptions,
 ): string {
+  const daemonUrl = `http://127.0.0.1:${daemonPort}`;
+  if (options?.packaged) {
+    return daemonUrl;
+  }
+
   const candidate = devRendererUrl?.trim();
-  if (candidate) {
+  if (candidate && isLoopbackHttpUrl(candidate)) {
+    return candidate;
+  }
+  return daemonUrl;
+}
+
+export function filenameFromContentDisposition(header: string | null | undefined): string | null {
+  if (!header) return null;
+
+  const utfMatch = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utfMatch?.[1]) {
     try {
-      const parsed = new URL(candidate);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return candidate;
-      }
+      const decoded = decodeURIComponent(utfMatch[1].trim().replace(/^"|"$/g, ''));
+      if (decoded.length > 0) return decoded;
     } catch {
-      // Fall back to daemon-served URL
+      // Fall through to the plain filename parameter
     }
   }
-  return `http://127.0.0.1:${daemonPort}`;
+
+  const quoted = header.match(/filename\s*=\s*"((?:\\.|[^"\\])*)"/i);
+  if (quoted?.[1]) {
+    const value = quoted[1].replace(/\\"/g, '"').trim();
+    if (value.length > 0) return value;
+  }
+
+  const unquoted = header.match(/filename\s*=\s*([^;]+)/i);
+  if (unquoted?.[1]) {
+    const value = unquoted[1].trim().replace(/^"|"$/g, '');
+    if (value.length > 0) return value;
+  }
+
+  return null;
+}
+
+export function sanitizeAttachmentOpenFilename(filename: string): string {
+  const base = path
+    .basename(filename.replace(/\\/g, '/'))
+    .replace(/[^\w.\- ()[\]]+/g, '_')
+    .replace(/^\.+$/, '')
+    .trim();
+  const cleaned = (base || 'attachment').slice(0, 180);
+  const ext = path.extname(cleaned).slice(1).toLowerCase();
+  if (!ext || !SAFE_ATTACHMENT_OPEN_EXTENSIONS.has(ext)) {
+    return `${cleaned}.txt`;
+  }
+  return cleaned;
+}
+
+export function resolveAttachmentOpenFilename(
+  rendererFilename: string,
+  contentDisposition?: string | null,
+): string {
+  const daemonFilename = filenameFromContentDisposition(contentDisposition);
+  return sanitizeAttachmentOpenFilename(daemonFilename ?? rendererFilename);
+}
+
+export function buildAttachmentTempPath(
+  attachmentId: string,
+  filename: string,
+  tmpDir = os.tmpdir(),
+): string {
+  return path.join(tmpDir, `singularity-attachment-${attachmentId}-${filename}`);
+}
+
+export function isSafeAttachmentOpenPath(filePath: string): boolean {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  return SAFE_ATTACHMENT_OPEN_EXTENSIONS.has(ext);
 }
 
 function canonicalizePath(filePath: string): string {
