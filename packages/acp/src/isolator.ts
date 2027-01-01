@@ -432,6 +432,143 @@ function appendLoginKeychainSeatbeltRules(lines: string[]): void {
   }
 }
 
+/**
+ * Last-match-wins Seatbelt denies for credential/personal host trees and
+ * sensitive `/etc` files. Login Keychains stay omitted so the later Keychain
+ * grant can remain in effect.
+ */
+function appendSeatbeltSensitiveHardDenies(lines: string[]): void {
+  const sensitive = sensitiveHostReadDenyPaths();
+  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
+    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
+  }
+}
+
+function seatbeltGrantContainsHardDeniedRoot(
+  resolvedGrant: string,
+  policy: IsolationPolicy,
+): boolean {
+  const sensitive = sensitiveHostReadDenyPaths();
+  const protectedRoots = [
+    ...sensitive.subpaths,
+    ...sensitive.literals,
+    ...HARD_DENIED_SYSTEM_LITERALS,
+    policy.appInternalRoot,
+    ...(policy.otherBotPrivateDirs ?? []),
+  ].filter(Boolean);
+
+  for (const root of protectedRoots) {
+    try {
+      const resolvedRoot = resolveRealPathSafe(root);
+      if (
+        isSubpath(resolvedRoot, resolvedGrant) &&
+        !matchesLiteralPath(resolvedGrant, resolvedRoot)
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore unresolvable optional roots
+    }
+  }
+  return false;
+}
+
+function isUnsafeSeatbeltGrantPath(candidate: string, policy: IsolationPolicy): boolean {
+  if (!candidate) return true;
+  let resolved: string;
+  try {
+    resolved = resolveRealPathSafe(candidate);
+  } catch {
+    return true;
+  }
+  return (
+    isHardDeniedPath(resolved, policy) || seatbeltGrantContainsHardDeniedRoot(resolved, policy)
+  );
+}
+
+function resolveSafeGitMetadataSeatbeltPaths(
+  gitMetadataWritePaths: string[] | undefined,
+  policy: IsolationPolicy,
+): string[] {
+  const safe: string[] = [];
+  for (const raw of gitMetadataWritePaths ?? []) {
+    if (!raw) continue;
+    escapeSeatbeltString(raw);
+    if (!isUnsafeSeatbeltGrantPath(raw, policy)) {
+      safe.push(raw);
+    }
+  }
+  return expandCanonicalPaths(safe);
+}
+
+function appendMountedWorktreeSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
+  const readOnlyRoots = resolveSafeWorktreeSeatbeltPaths(policy.readOnlyWorktreePaths, policy);
+  const writableRoots = resolveSafeWorktreeSeatbeltPaths(policy.writableWorktreePaths, policy);
+  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
+
+  for (const resolved of readOnlyRoots) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  for (const resolved of writableRoots) {
+    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+}
+
+/**
+ * Seatbelt is last-match-wins. Re-apply hard denies after every later allow
+ * (runtime/extra reallows, worktrees, git metadata, attachments, compaction,
+ * Keychain) so poisoned grants cannot reopen sensitive trees.
+ *
+ * Managed worktrees live under `appInternalRoot`, so they are re-granted after
+ * the internal deny and before the final sensitive denies.
+ */
+function appendLastMatchIsolationDenies(lines: string[], policy: IsolationPolicy): void {
+  if (policy.appInternalRoot) {
+    for (const resolved of expandCanonicalPaths([policy.appInternalRoot])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+  }
+
+  if (policy.mode !== 'code_session') {
+    for (const resolved of expandCanonicalPaths(policy.otherBotHomes ?? [])) {
+      lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  appendMountedWorktreeSeatbeltRules(lines, policy);
+
+  // Worktree allows would otherwise reopen writes to `.git/hooks` and `.git/config`
+  // when the git dir lives inside a writable mount. Re-apply scoped git grants last.
+  if (policy.mode === 'code_session') {
+    appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths, policy);
+  }
+
+  if (hasLinkedBotHome(policy)) {
+    if (policy.botPrivateDir) {
+      for (const resolved of expandCanonicalPaths([policy.botPrivateDir])) {
+        lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+      }
+    }
+    for (const resolved of expandCanonicalPaths(policy.otherBotPrivateDirs ?? [])) {
+      lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
+    }
+  }
+
+  appendSeatbeltSensitiveHardDenies(lines);
+}
+
 function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   const lines: string[] = ['(version 1)', '(allow default)', '(deny file-write*)'];
 
@@ -604,18 +741,7 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
   // <appInternalRoot>/worktrees/<projectId>/<slug>/.
   // Filter out any dangerous/hard-denied roots defensively so misconfigured writableRoots
   // can never override appInternalRoot or sensitive host denies.
-  const readOnlyRoots = resolveSafeWorktreeSeatbeltPaths(policy.readOnlyWorktreePaths, policy);
-  const writableRoots = resolveSafeWorktreeSeatbeltPaths(policy.writableWorktreePaths, policy);
-  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [...readOnlyRoots, ...writableRoots]);
-
-  for (const resolved of readOnlyRoots) {
-    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-
-  for (const resolved of writableRoots) {
-    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
+  appendMountedWorktreeSeatbeltRules(lines, policy);
 
   if (hasLinkedBotHome(policy)) {
     if (policy.botPrivateDir) {
@@ -628,25 +754,20 @@ function buildCodeSessionSeatbeltProfile(policy: IsolationPolicy): string {
     }
   }
 
-  // Defense-in-depth final denies for sensitive credential/personal host trees and system literals
-  // AFTER writable/read-only worktree subpath rules so last-match-wins always keeps them denied.
-  for (const resolved of expandCanonicalPaths(seatbeltSensitiveReadDenySubpaths())) {
-    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-  for (const resolved of expandCanonicalPaths(sensitive.literals)) {
-    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
-  }
-  for (const resolved of expandCanonicalPaths([...HARD_DENIED_SYSTEM_LITERALS])) {
-    lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(resolved)}"))`);
-  }
+  // Defense-in-depth denies for sensitive credential/personal host trees and system literals
+  // AFTER writable/read-only worktree subpath rules so last-match-wins keeps them denied
+  // until later git/attachment/compaction/Keychain grants. Those grants are followed by
+  // appendLastMatchIsolationDenies so they cannot reopen hard-denied trees.
+  appendSeatbeltSensitiveHardDenies(lines);
 
   // Linked git worktrees store index/refs/objects/logs in the repo's common .git dir.
   // Allow scoped writes there while keeping hooks/ and config write-denied (last-match-wins)
   // so a sandboxed agent cannot plant host-executed hooks or rewrite remotes/helpers.
-  appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths);
+  appendGitMetadataSeatbeltRules(lines, policy.gitMetadataWritePaths, policy);
   appendConversationAttachmentSeatbeltRules(lines, policy);
-  appendGrokCompactionSeatbeltRules(lines);
+  appendGrokCompactionSeatbeltRules(lines, policy);
   appendLoginKeychainSeatbeltRules(lines);
+  appendLastMatchIsolationDenies(lines, policy);
 
   return `${lines.join('\n')}\n`;
 }
@@ -696,8 +817,9 @@ function appendAncestorMetadataAllows(
 function appendGitMetadataSeatbeltRules(
   lines: string[],
   gitMetadataWritePaths: string[] | undefined,
+  policy: IsolationPolicy,
 ): void {
-  const gitDirs = expandCanonicalPaths(gitMetadataWritePaths ?? []);
+  const gitDirs = resolveSafeGitMetadataSeatbeltPaths(gitMetadataWritePaths, policy);
   for (const resolved of gitDirs) {
     lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
     lines.push(
@@ -820,30 +942,14 @@ export function buildSeatbeltProfile(policy: IsolationPolicy): string {
 
   // Last-match-wins: explicitly grant read-only or read-write access to attached Code Session
   // Worktrees / Project roots (including managed worktrees under <appInternalRoot>/worktrees/...).
-  const readOnlyWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
-    policy.readOnlyWorktreePaths,
-    policy,
-  );
-  const writableWorktreeRoots = resolveSafeWorktreeSeatbeltPaths(
-    policy.writableWorktreePaths,
-    policy,
-  );
-  appendAncestorMetadataAllows(lines, policy.appInternalRoot, [
-    ...readOnlyWorktreeRoots,
-    ...writableWorktreeRoots,
-  ]);
-  for (const resolved of readOnlyWorktreeRoots) {
-    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-    lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
-
-  for (const resolved of writableWorktreeRoots) {
-    lines.push(`(allow file-read* file-write* (subpath "${escapeSeatbeltString(resolved)}"))`);
-  }
+  appendMountedWorktreeSeatbeltRules(lines, policy);
 
   appendConversationAttachmentSeatbeltRules(lines, policy);
-  appendGrokCompactionSeatbeltRules(lines);
+  appendGrokCompactionSeatbeltRules(lines, policy);
   appendLoginKeychainSeatbeltRules(lines);
+  // Re-deny sensitive trees after runtime/extra reallows, worktrees, attachments,
+  // compaction, and Keychain grants so later allows cannot reopen hard-denied paths.
+  appendLastMatchIsolationDenies(lines, policy);
 
   return `${lines.join('\n')}\n`;
 }
@@ -1429,10 +1535,19 @@ export function isGrokCompactionPath(candidatePath: string): boolean {
   return false;
 }
 
-function appendGrokCompactionSeatbeltRules(lines: string[]): void {
+function appendGrokCompactionSeatbeltRules(lines: string[], policy: IsolationPolicy): void {
   for (const home of grokHomeDirs()) {
+    if (isUnsafeSeatbeltGrantPath(home, policy)) {
+      continue;
+    }
     const projectsRoot = path.join(home, 'agent-host', 'projects');
+    if (isUnsafeSeatbeltGrantPath(projectsRoot, policy)) {
+      continue;
+    }
     for (const resolved of expandCanonicalPaths([projectsRoot])) {
+      if (isUnsafeSeatbeltGrantPath(resolved, policy)) {
+        continue;
+      }
       const escaped = escapeSeatbeltRegex(resolved);
       lines.push(
         `(allow file-read* file-write* (regex #"^${escaped}/[^/]+/agent-transcripts/[^/]+/compaction(/.*)?$"))`,
