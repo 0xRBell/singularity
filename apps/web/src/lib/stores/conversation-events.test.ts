@@ -3,6 +3,7 @@ import type {
   Approval,
   Checklist,
   Conversation,
+  Message,
   MessageBlock,
   WsEventEnvelope,
 } from '@singularity/contracts';
@@ -10,7 +11,9 @@ import {
   applyApprovalWsEvent,
   applyConversationChecklistUpdate,
   applyConversationWsEvent,
+  conversationMessagesHaveOlderThanFetched,
   filterPendingApprovalsForConversation,
+  mergeConversationMessages,
   mergeInitialMessageInMap,
   mergeMessageBlock,
   mergeResumedMessageInMap,
@@ -1097,5 +1100,81 @@ describe('bot autonomous cycle WS events', () => {
       distilled: true,
       archivePath: 'bots/atlas/memory/archive/handoff-conv_1.md',
     });
+  });
+});
+
+describe('mergeConversationMessages', () => {
+  function makeMsg(overrides: Partial<Message> & Pick<Message, 'id'>): Message {
+    return {
+      workspaceId: 'ws_1',
+      conversationId: 'conv_1',
+      actor: { kind: 'bot', id: 'bot_1', displayName: 'Builder' },
+      turnId: 'turn_1',
+      providerProfileId: 'prof_1',
+      status: 'completed',
+      contentMd: '',
+      blocks: [],
+      createdAt: '2026-12-30T12:00:00.000Z',
+      updatedAt: '2026-12-30T12:00:00.000Z',
+      traceId: null,
+      hopCount: 0,
+      parentDelegationId: null,
+      ...overrides,
+    };
+  }
+
+  it('keeps older cached pages and in-flight WS messages missing from the latest fetch', () => {
+    const existing = [
+      makeMsg({
+        id: 'msg_old',
+        actor: { kind: 'human', id: 'local-owner' },
+        turnId: null,
+        contentMd: 'older page',
+        createdAt: '2026-12-30T11:00:00.000Z',
+      }),
+      makeMsg({
+        id: 'msg_live',
+        status: 'streaming',
+        contentMd: 'partial ws delta that is longer',
+        createdAt: '2026-12-30T12:01:00.000Z',
+      }),
+      makeMsg({
+        id: 'msg_ws_new',
+        status: 'streaming',
+        contentMd: 'brand new WS message',
+        createdAt: '2026-12-30T12:02:00.000Z',
+      }),
+    ];
+    const fetched = [
+      makeMsg({
+        id: 'msg_live',
+        status: 'streaming',
+        contentMd: 'partial',
+        createdAt: '2026-12-30T12:01:00.000Z',
+      }),
+    ];
+
+    const merged = mergeConversationMessages(existing, fetched);
+    expect(merged.map((m) => m.id)).toEqual(['msg_old', 'msg_live', 'msg_ws_new']);
+    expect(merged[1]?.contentMd).toBe('partial ws delta that is longer');
+    expect(conversationMessagesHaveOlderThanFetched(existing, fetched)).toBe(true);
+  });
+
+  it('does not treat newer WS messages as an older cached page', () => {
+    const fetched = [
+      makeMsg({
+        id: 'msg_1',
+        createdAt: '2026-12-30T12:00:00.000Z',
+      }),
+    ];
+    const existing = [
+      ...fetched,
+      makeMsg({
+        id: 'msg_ws_new',
+        status: 'streaming',
+        createdAt: '2026-12-30T12:02:00.000Z',
+      }),
+    ];
+    expect(conversationMessagesHaveOlderThanFetched(existing, fetched)).toBe(false);
   });
 });

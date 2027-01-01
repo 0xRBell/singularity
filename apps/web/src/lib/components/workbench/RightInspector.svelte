@@ -250,7 +250,10 @@
   let openThreads = $derived(
     openThreadIds
       .map((id) => conversationsStore.findById(id))
-      .filter((thread): thread is NonNullable<typeof thread> => Boolean(thread)),
+      .filter(
+        (thread): thread is NonNullable<typeof thread> =>
+          thread != null && thread.parentConversationId === selectedConversation?.id,
+      ),
   );
   let hasOpenThreads = $derived(openThreadIds.length > 0);
   let hasUnseenOpenThreads = $derived(openThreadIds.some((id) => uiStore.isThreadUnseen(id)));

@@ -149,6 +149,7 @@
   $effect(() => {
     if (session.id !== lastSessionId) {
       lastSessionId = session.id;
+      composerText = '';
       actionError = null;
       revokeComposerAttachmentPreviews(attachmentChips);
       attachmentChips = [];
