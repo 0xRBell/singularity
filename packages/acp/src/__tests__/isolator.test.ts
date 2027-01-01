@@ -2117,4 +2117,132 @@ describe('ExecutionIsolator & Path ACL', () => {
       }
     }
   });
+
+  function lastSubpathRuleIndex(profile: string, action: 'allow' | 'deny', target: string): number {
+    const escaped = target.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const patterns =
+      action === 'allow'
+        ? [
+            `(allow file-read* (subpath "${escaped}"))`,
+            `(allow file-write* (subpath "${escaped}"))`,
+            `(allow file-read* file-write* (subpath "${escaped}"))`,
+          ]
+        : [
+            `(deny file-read* (subpath "${escaped}"))`,
+            `(deny file-write* (subpath "${escaped}"))`,
+            `(deny file-read* file-write* (subpath "${escaped}"))`,
+          ];
+    return Math.max(...patterns.map((pattern) => profile.lastIndexOf(pattern)));
+  }
+
+  function expectLastMatchDeny(profile: string, target: string): void {
+    const lastAllow = lastSubpathRuleIndex(profile, 'allow', target);
+    const lastDeny = lastSubpathRuleIndex(profile, 'deny', target);
+    expect(lastDeny, `deny ${target}`).toBeGreaterThan(-1);
+    expect(lastDeny, `last-match deny ${target}`).toBeGreaterThan(lastAllow);
+  }
+
+  it('Bot Seatbelt profiles re-deny sensitive trees after runtime and extraReadWritePath reallows', () => {
+    const { policy } = makeTempWorkspace();
+    const sshDir = path.resolve(os.homedir(), '.ssh');
+    const documentsDir = path.resolve(os.homedir(), 'Documents');
+    const poisonedBotPolicy: IsolationPolicy = {
+      ...policy,
+      extraReadWritePaths: [...policy.extraReadWritePaths, sshDir, documentsDir],
+      sandboxRuntimeWritePaths: [sshDir, documentsDir],
+    };
+
+    const profile = buildSeatbeltProfile(poisonedBotPolicy);
+    const lastRuntimeAllow = Math.max(
+      profile.lastIndexOf(`(allow file-read* (subpath "${sshDir}"))`),
+      profile.lastIndexOf(`(allow file-write* (subpath "${sshDir}"))`),
+      profile.lastIndexOf(`(allow file-read* file-write* (subpath "${sshDir}"))`),
+    );
+    expect(lastRuntimeAllow).toBeGreaterThan(-1);
+    expectLastMatchDeny(profile, sshDir);
+    expectLastMatchDeny(profile, documentsDir);
+    expectLastMatchDeny(profile, path.resolve(os.homedir(), '.aws'));
+    expect(
+      profile.lastIndexOf(`(deny file-read* file-write* (subpath "${sshDir}"))`),
+    ).toBeGreaterThan(
+      profile.lastIndexOf(
+        `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`,
+      ),
+    );
+  });
+
+  it('Agent Seatbelt profiles keep sensitive trees denied after git, compaction, and Keychain allows', () => {
+    const { root, policy: botPolicy } = makeTempWorkspace();
+    const managedWritable = path.join(
+      botPolicy.appInternalRoot,
+      'worktrees',
+      'proj_1',
+      'feat-last',
+    );
+    fs.mkdirSync(managedWritable, { recursive: true });
+    const sshDir = path.resolve(os.homedir(), '.ssh');
+    const previousGrokHome = process.env.GROK_HOME;
+    process.env.GROK_HOME = sshDir;
+
+    try {
+      const codePolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [managedWritable],
+        readOnlyWorktreePaths: [],
+        gitMetadataWritePaths: [sshDir, botPolicy.appInternalRoot],
+        sandboxRuntimeWritePaths: [sshDir],
+      });
+
+      const profile = buildSeatbeltProfile(codePolicy);
+      const realWritable = fs.realpathSync(managedWritable);
+      const keychainAllow = `(allow file-read* file-write* (subpath "${path.resolve(os.homedir(), 'Library', 'Keychains')}"))`;
+      const sshProjects = path.join(sshDir, 'agent-host', 'projects');
+
+      expect(profile).toContain(`(allow file-read* file-write* (subpath "${realWritable}"))`);
+      expect(profile).toContain(keychainAllow);
+      expect(profile).not.toContain(`(allow file-read* file-write* (subpath "${sshDir}"))`);
+      expect(profile).not.toContain(
+        `(allow file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+      );
+      expect(profile).not.toContain(sshProjects);
+      expectLastMatchDeny(profile, sshDir);
+      expectLastMatchDeny(profile, path.resolve(os.homedir(), '.gnupg'));
+      expect(
+        profile.lastIndexOf(`(deny file-read* file-write* (subpath "${sshDir}"))`),
+      ).toBeGreaterThan(profile.lastIndexOf(keychainAllow));
+      expect(
+        profile.lastIndexOf(
+          `(deny file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+        ),
+      ).toBeGreaterThan(profile.lastIndexOf(keychainAllow));
+      expect(
+        profile.lastIndexOf(`(allow file-read* file-write* (subpath "${realWritable}"))`),
+      ).toBeGreaterThan(
+        profile.lastIndexOf(
+          `(deny file-read* file-write* (subpath "${fs.realpathSync(botPolicy.appInternalRoot)}"))`,
+        ),
+      );
+
+      const gitPointerWorktree = path.join(root, 'poisoned-git-worktree');
+      fs.mkdirSync(gitPointerWorktree, { recursive: true });
+      fs.writeFileSync(path.join(gitPointerWorktree, '.git'), `gitdir: ${sshDir}\n`, 'utf8');
+      const pointerPolicy = buildCodeSessionIsolationPolicy({
+        workspaceRoot: botPolicy.workspaceRoot,
+        appInternalRoot: botPolicy.appInternalRoot,
+        writableWorktreePaths: [gitPointerWorktree],
+        readOnlyWorktreePaths: [],
+        gitMetadataWritePaths: [sshDir],
+      });
+      const pointerProfile = buildSeatbeltProfile(pointerPolicy);
+      expect(pointerProfile).not.toContain(`(allow file-read* file-write* (subpath "${sshDir}"))`);
+      expectLastMatchDeny(pointerProfile, sshDir);
+    } finally {
+      if (previousGrokHome === undefined) {
+        delete process.env.GROK_HOME;
+      } else {
+        process.env.GROK_HOME = previousGrokHome;
+      }
+    }
+  });
 });
