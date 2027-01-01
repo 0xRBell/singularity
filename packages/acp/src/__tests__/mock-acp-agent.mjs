@@ -371,6 +371,36 @@ rl.on('line', async (line) => {
       return;
     }
 
+    if (text.includes('echo-env')) {
+      const keys = [
+        'SSH_AUTH_SOCK',
+        'SINGULARITY_HOME',
+        'AWS_SECRET_ACCESS_KEY',
+        'GITHUB_TOKEN',
+        'ANTHROPIC_API_KEY',
+        'PATH',
+        'HOME',
+      ];
+      const payload = keys.map((key) => `${key}=${process.env[key] ?? ''}`).join(';');
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: payload },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { stopReason: 'end_turn' },
+      });
+      return;
+    }
+
     if (text.includes('echo-prompt')) {
       send({
         jsonrpc: '2.0',

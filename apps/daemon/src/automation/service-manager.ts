@@ -90,6 +90,46 @@ function isPortAvailable(port: number): Promise<boolean> {
   });
 }
 
+const SERVICE_HEALTH_INHERITED_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'SHELL',
+  'NODE_ENV',
+] as const;
+
+/**
+ * Explicit Service health-check environment. Script probes must not inherit the
+ * daemon process environment, including `SINGULARITY_*` control-plane variables
+ * and host credentials.
+ */
+export function buildServiceHealthCheckEnv(
+  assignedPort: number | null,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: baseEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: baseEnv.HOME ?? os.homedir(),
+    TMPDIR: baseEnv.TMPDIR ?? os.tmpdir(),
+  };
+  for (const key of SERVICE_HEALTH_INHERITED_ENV_KEYS) {
+    const value = baseEnv[key];
+    if (value !== undefined) env[key] = value;
+  }
+  if (assignedPort !== null) {
+    env.PORT = String(assignedPort);
+  }
+  return env;
+}
+
 function checkTcpPort(port: number, timeoutMs: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const socket = net.createConnection({ host: '127.0.0.1', port });
@@ -970,7 +1010,10 @@ export class ServiceManager {
           healthy = await checkTcpPort(record.assignedPort, hc.timeoutMs);
         } else if (hc.kind === 'script' && hc.command) {
           healthy = await new Promise<boolean>((resolve) => {
-            const p = spawn(hc.command!, hc.args ?? [], { stdio: 'ignore' });
+            const p = spawn(hc.command!, hc.args ?? [], {
+              stdio: 'ignore',
+              env: buildServiceHealthCheckEnv(record.assignedPort),
+            });
             const timer = setTimeout(() => {
               try {
                 p.kill('SIGKILL');

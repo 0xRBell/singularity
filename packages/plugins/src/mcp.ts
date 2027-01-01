@@ -262,6 +262,43 @@ export async function resolveBotMcpServers(
   };
 }
 
+const MCP_PROBE_INHERITED_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'SHELL',
+  'NODE_ENV',
+] as const;
+
+/**
+ * Builds an explicit MCP health-probe environment that does not inherit the daemon
+ * process environment. Declared server `env` values (including HTTP-proxy shim vars)
+ * are applied on top of a small runtime allowlist.
+ */
+export function buildMcpProbeEnv(
+  resolvedConfigEnv: Record<string, string>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of MCP_PROBE_INHERITED_ENV_KEYS) {
+    const value = baseEnv[key];
+    if (value !== undefined) env[key] = value;
+  }
+  for (const [key, value] of Object.entries(resolvedConfigEnv)) {
+    if (value === undefined) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
 async function resolveExecutableOnPath(command: string): Promise<string | null> {
   if (command.includes('/') || command.includes('\\')) {
     try {
@@ -472,10 +509,7 @@ export async function probeMcpServer(
 
     const child = spawn(config.command, config.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...envRes.resolved,
-      },
+      env: buildMcpProbeEnv(envRes.resolved),
     });
 
     const cleanup = () => {

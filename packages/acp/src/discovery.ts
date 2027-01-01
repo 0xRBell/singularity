@@ -75,28 +75,84 @@ export function findBinary(binaryName: string, extraPaths: string[] = []): strin
 const BLOCKED_SPAWN_ENV_PREFIXES = ['SINGULARITY_'] as const;
 
 /**
+ * Host credential variables that isolated Agent and Bot processes must not inherit.
+ * Filesystem isolation already denies `~/.ssh`, `~/.aws`, `~/.kube`, and related trees;
+ * these env vars would otherwise bypass that boundary.
+ */
+const HOST_CREDENTIAL_ENV_KEYS = new Set([
+  'SSH_AUTH_SOCK',
+  'SSH_AGENT_PID',
+  'SSH_ASKPASS',
+  'SSH_ASKPASS_REQUIRE',
+  'GPG_AGENT_INFO',
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'AWS_SECURITY_TOKEN',
+  'AWS_PROFILE',
+  'AWS_SHARED_CREDENTIALS_FILE',
+  'AWS_CONFIG_FILE',
+  'AWS_WEB_IDENTITY_TOKEN_FILE',
+  'AWS_ROLE_ARN',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE',
+  'AZURE_CLIENT_SECRET',
+  'AZURE_CLIENT_CERTIFICATE_PATH',
+  'KUBECONFIG',
+  'DOCKER_CONFIG',
+  'DOCKER_AUTH_CONFIG',
+  'NETRC',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITLAB_TOKEN',
+  'NPM_TOKEN',
+  'NODE_AUTH_TOKEN',
+]);
+
+export interface SanitizeSpawnEnvOptions {
+  /** When true, also strip host credentials such as `SSH_AUTH_SOCK`. */
+  stripHostCredentials?: boolean;
+}
+
+function isBlockedSpawnEnvKey(key: string, stripHostCredentials: boolean): boolean {
+  const upper = key.toUpperCase();
+  if (BLOCKED_SPAWN_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+    return true;
+  }
+  return stripHostCredentials && HOST_CREDENTIAL_ENV_KEYS.has(upper);
+}
+
+function applySanitizedEnvEntries(
+  target: NodeJS.ProcessEnv,
+  source: NodeJS.ProcessEnv | Record<string, string>,
+  stripHostCredentials: boolean,
+): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (isBlockedSpawnEnvKey(key, stripHostCredentials)) continue;
+    target[key] = value;
+  }
+}
+
+/**
  * Builds a sanitized child-process environment for ACP agent and probe subprocesses.
  * Strips Singularity-internal daemon/control-plane variables (`SINGULARITY_*`) from the
  * inherited parent environment while preserving host runtime variables needed by provider
- * CLIs and applying explicit caller overrides.
+ * CLIs and applying explicit caller overrides. Overrides are sanitized with the same
+ * blocked-prefix rules so they cannot reintroduce stripped keys. Isolated spawns can
+ * additionally drop host credentials such as `SSH_AUTH_SOCK`.
  */
 export function sanitizeSpawnEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   overrides?: Record<string, string>,
+  options?: SanitizeSpawnEnvOptions,
 ): NodeJS.ProcessEnv {
+  const stripHostCredentials = options?.stripHostCredentials === true;
   const sanitized: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue;
-    if (BLOCKED_SPAWN_ENV_PREFIXES.some((prefix) => key.toUpperCase().startsWith(prefix))) {
-      continue;
-    }
-    sanitized[key] = value;
-  }
+  applySanitizedEnvEntries(sanitized, baseEnv, stripHostCredentials);
   if (overrides) {
-    for (const [key, value] of Object.entries(overrides)) {
-      if (value === undefined) continue;
-      sanitized[key] = value;
-    }
+    applySanitizedEnvEntries(sanitized, overrides, stripHostCredentials);
   }
   return sanitized;
 }

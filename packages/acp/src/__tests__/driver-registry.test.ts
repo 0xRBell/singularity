@@ -119,4 +119,66 @@ describe('DriverRegistry & Discovery', () => {
     expect(result.Singularity_Port).toBeUndefined();
     expect(baseEnv).toEqual(baseSnapshot);
   });
+
+  it('sanitizeSpawnEnv re-strips blocked prefixes from overrides so they cannot be reintroduced', () => {
+    const result = sanitizeSpawnEnv(
+      {
+        PATH: '/usr/bin',
+        HOME: '/Users/tester',
+        SINGULARITY_HOME: '/tmp/internal',
+      },
+      {
+        PATH: '/opt/bin:/usr/bin',
+        SINGULARITY_HOME: '/tmp/reintroduced',
+        SINGULARITY_SERVICE_EVENT_TOKEN: 'leaked-token',
+        singularity_token: 'lowercase-override',
+        CLAUDE_CONFIG_DIR: '/tmp/claude',
+      },
+    );
+
+    expect(result).toEqual({
+      PATH: '/opt/bin:/usr/bin',
+      HOME: '/Users/tester',
+      CLAUDE_CONFIG_DIR: '/tmp/claude',
+    });
+    expect(result.SINGULARITY_HOME).toBeUndefined();
+    expect(result.SINGULARITY_SERVICE_EVENT_TOKEN).toBeUndefined();
+    expect(result.singularity_token).toBeUndefined();
+  });
+
+  it('sanitizeSpawnEnv strips host credentials for isolated spawns, including override reintroduction', () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      HOME: '/Users/tester',
+      SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      GITHUB_TOKEN: 'ghp_host',
+      ANTHROPIC_API_KEY: 'provider-key',
+    };
+
+    const inherited = sanitizeSpawnEnv(baseEnv);
+    expect(inherited.SSH_AUTH_SOCK).toBe('/tmp/ssh-agent.sock');
+    expect(inherited.ANTHROPIC_API_KEY).toBe('provider-key');
+
+    const isolated = sanitizeSpawnEnv(
+      baseEnv,
+      {
+        SSH_AUTH_SOCK: '/tmp/override.sock',
+        KUBECONFIG: '/tmp/kube',
+        CLAUDE_CONFIG_DIR: '/tmp/claude',
+      },
+      { stripHostCredentials: true },
+    );
+
+    expect(isolated).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/Users/tester',
+      ANTHROPIC_API_KEY: 'provider-key',
+      CLAUDE_CONFIG_DIR: '/tmp/claude',
+    });
+    expect(isolated.SSH_AUTH_SOCK).toBeUndefined();
+    expect(isolated.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(isolated.GITHUB_TOKEN).toBeUndefined();
+    expect(isolated.KUBECONFIG).toBeUndefined();
+  });
 });
