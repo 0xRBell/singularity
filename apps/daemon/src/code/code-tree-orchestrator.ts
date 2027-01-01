@@ -4,6 +4,7 @@ import {
   CodeBriefSchema,
   SpawnCodeSessionInputSchema,
   summarizeChecklistProgress,
+  type Approval,
   type ChecklistProgressSummary,
   type CodeMessage,
   type CodeSession,
@@ -194,27 +195,29 @@ export class CodeTreeOrchestrator {
     };
   }
 
+  public async preflightCodeSplit(
+    workspaceId: string,
+    approvalId: string,
+    decision: 'approve_once' | 'deny',
+    editedSplit?: EditedSplitPayload,
+  ): Promise<void> {
+    const { approval, parentId } = await this.requireSplitApproval(workspaceId, approvalId);
+    if (decision === 'deny') return;
+    const original = SpawnCodeSessionInputSchema.parse({
+      children: approval.payload.children,
+    });
+    const children = editedSplit?.children ?? original.children;
+    const parent = await this.requireActiveSession(workspaceId, parentId);
+    await this.validateSpawnSpecs(workspaceId, parent, children);
+  }
+
   public async resolveCodeSplit(
     workspaceId: string,
     approvalId: string,
     decision: 'approve_once' | 'deny',
     editedSplit?: EditedSplitPayload,
   ): Promise<SpawnChildrenResult> {
-    const approval = await this.host.storage.repos.approvals.getById(approvalId);
-    if (!approval || approval.workspaceId !== workspaceId || approval.category !== 'code_split') {
-      throw new CodeSessionError(404, 'NOT_FOUND', `Split Approval not found: ${approvalId}`);
-    }
-    const parentId =
-      typeof approval.payload.parentCodeSessionId === 'string'
-        ? approval.payload.parentCodeSessionId
-        : approval.codeSessionId;
-    if (!parentId) {
-      throw new CodeSessionError(
-        400,
-        'INVALID_STATE',
-        'Split Approval is missing a parent Code Session',
-      );
-    }
+    const { approval, parentId } = await this.requireSplitApproval(workspaceId, approvalId);
     await this.resetUnattendedCount(parentId);
     if (decision === 'deny') {
       await this.appendParentNote(
@@ -243,11 +246,75 @@ export class CodeTreeOrchestrator {
     return { status: 'spawned', children: spawned, overlapWarnings };
   }
 
+  public async preflightSpawnContinue(
+    workspaceId: string,
+    approvalId: string,
+    decision: 'approve_once' | 'deny',
+  ): Promise<void> {
+    const { approval, parentId } = await this.requireSpawnContinueApproval(workspaceId, approvalId);
+    if (decision === 'deny') return;
+    const parsed = SpawnCodeSessionInputSchema.parse({ children: approval.payload.children });
+    const parent = await this.requireActiveSession(workspaceId, parentId);
+    await this.validateSpawnSpecs(workspaceId, parent, parsed.children);
+  }
+
   public async resolveSpawnContinue(
     workspaceId: string,
     approvalId: string,
     decision: 'approve_once' | 'deny',
   ): Promise<SpawnChildrenResult> {
+    const { approval, parentId } = await this.requireSpawnContinueApproval(workspaceId, approvalId);
+    if (decision === 'deny') {
+      return { status: 'spawned', children: [], overlapWarnings: [] };
+    }
+    await this.resetUnattendedCount(parentId);
+    const parsed = SpawnCodeSessionInputSchema.parse({ children: approval.payload.children });
+    const parent = await this.requireActiveSession(workspaceId, parentId);
+    const overlapWarnings = detectOwnsOverlapWarnings(parsed.children);
+    await this.validateSpawnSpecs(workspaceId, parent, parsed.children);
+    const spawned = await this.launchChildren(workspaceId, parent, parsed.children);
+    const root = await this.host.storage.repos.codeSessions.getRoot(parent.id);
+    if (root) {
+      await this.host.storage.repos.codeSessions.incrementUnattendedSpawnCount(
+        root.id,
+        spawned.length,
+      );
+    }
+    return { status: 'spawned', children: spawned, overlapWarnings };
+  }
+
+  private async requireSplitApproval(
+    workspaceId: string,
+    approvalId: string,
+  ): Promise<{
+    approval: Approval;
+    parentId: string;
+  }> {
+    const approval = await this.host.storage.repos.approvals.getById(approvalId);
+    if (!approval || approval.workspaceId !== workspaceId || approval.category !== 'code_split') {
+      throw new CodeSessionError(404, 'NOT_FOUND', `Split Approval not found: ${approvalId}`);
+    }
+    const parentId =
+      typeof approval.payload.parentCodeSessionId === 'string'
+        ? approval.payload.parentCodeSessionId
+        : approval.codeSessionId;
+    if (!parentId) {
+      throw new CodeSessionError(
+        400,
+        'INVALID_STATE',
+        'Split Approval is missing a parent Code Session',
+      );
+    }
+    return { approval, parentId };
+  }
+
+  private async requireSpawnContinueApproval(
+    workspaceId: string,
+    approvalId: string,
+  ): Promise<{
+    approval: Approval;
+    parentId: string;
+  }> {
     const approval = await this.host.storage.repos.approvals.getById(approvalId);
     if (
       !approval ||
@@ -271,23 +338,7 @@ export class CodeTreeOrchestrator {
         'Spawn pause is missing a parent Code Session',
       );
     }
-    if (decision === 'deny') {
-      return { status: 'spawned', children: [], overlapWarnings: [] };
-    }
-    await this.resetUnattendedCount(parentId);
-    const parsed = SpawnCodeSessionInputSchema.parse({ children: approval.payload.children });
-    const parent = await this.requireActiveSession(workspaceId, parentId);
-    const overlapWarnings = detectOwnsOverlapWarnings(parsed.children);
-    await this.validateSpawnSpecs(workspaceId, parent, parsed.children);
-    const spawned = await this.launchChildren(workspaceId, parent, parsed.children);
-    const root = await this.host.storage.repos.codeSessions.getRoot(parent.id);
-    if (root) {
-      await this.host.storage.repos.codeSessions.incrementUnattendedSpawnCount(
-        root.id,
-        spawned.length,
-      );
-    }
-    return { status: 'spawned', children: spawned, overlapWarnings };
+    return { approval, parentId };
   }
 
   public async messageCodeSession(
