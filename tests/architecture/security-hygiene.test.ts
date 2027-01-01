@@ -55,7 +55,11 @@ function collectNonTestCodeFiles(absDir: string): Array<{ relPath: string; conte
   return results;
 }
 
+const parsedAstCache = new Map<string, AstNode>();
+
 function parseTsAst(code: string): AstNode {
+  const cached = parsedAstCache.get(code);
+  if (cached) return cached;
   const parsed = tsParser.parseForESLint(code, {
     ecmaVersion: 'latest',
     sourceType: 'module',
@@ -63,7 +67,9 @@ function parseTsAst(code: string): AstNode {
     comment: false,
     tokens: false,
   });
-  return parsed.ast as unknown as AstNode;
+  const ast = parsed.ast as unknown as AstNode;
+  parsedAstCache.set(code, ast);
+  return ast;
 }
 
 function walkAst(

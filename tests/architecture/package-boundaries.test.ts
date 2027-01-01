@@ -108,7 +108,11 @@ function extractSvelteScriptBlocks(content: string): Array<{ code: string; lineO
   return blocks;
 }
 
+const parsedAstCache = new Map<string, AstNode>();
+
 function parseTsAst(code: string): AstNode {
+  const cached = parsedAstCache.get(code);
+  if (cached) return cached;
   const parsed = tsParser.parseForESLint(code, {
     ecmaVersion: 'latest',
     sourceType: 'module',
@@ -116,7 +120,9 @@ function parseTsAst(code: string): AstNode {
     comment: false,
     tokens: false,
   });
-  return parsed.ast as unknown as AstNode;
+  const ast = parsed.ast as unknown as AstNode;
+  parsedAstCache.set(code, ast);
+  return ast;
 }
 
 export function extractModuleSpecifiers(
